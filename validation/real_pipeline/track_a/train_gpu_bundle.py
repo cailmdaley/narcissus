@@ -1,9 +1,9 @@
 """GPU training bundle for Track A Rungs 3, 4, and 5 on Narval A100.
 
-Loads the 10 train block shards ONCE into a single padded GPU-resident tensor
-(fixed chunk size 1,000,000, ~2.1 GB VRAM out of 40 GB) and differentiates all
-11.76M arm-rows via ``jax.lax.scan`` + ``jax.checkpoint`` with zero tail-shape
-recompilations and zero per-step host-device transfers.
+Supports ``--stage gpu`` (trains Rung 3, Rung 5, and Rung 4's 5-layer
+``TransferModel`` on A100 GPU, skipping existing ``.npz`` checkpoints) and
+``--stage emu-opt`` (runs ``selection.selected_sample`` L-BFGS-B optimization
+and val/test predictions in a venv with ``ducc0``).
 """
 
 from __future__ import annotations
@@ -52,11 +52,11 @@ def load_padded_gpu_dataset(shard_paths: Sequence[Path], chunk_rows: int = 1_000
     xb_l, xs_l, sel_l, eall_l, arm_l = [], [], [], [], []
     for p in shard_paths:
         z = np.load(p)
-        xb_l.append(z["x_branch"])  # float16 (M, 5, 7)
-        xs_l.append(z["x_static"])  # float16 (M, 27)
-        sel_l.append(z["sel"].astype(np.uint8))  # (M, 5)
-        eall_l.append(z["e_all"])  # float32 (M, 5, 2)
-        arm_l.append(z["arm"])  # uint8 (M,)
+        xb_l.append(z["x_branch"])
+        xs_l.append(z["x_static"])
+        sel_l.append(z["sel"].astype(np.uint8))
+        eall_l.append(z["e_all"])
+        arm_l.append(z["arm"])
     xb = np.concatenate(xb_l, axis=0)
     xs = np.concatenate(xs_l, axis=0)
     sel = np.concatenate(sel_l, axis=0)
@@ -134,6 +134,7 @@ def train_direct_gpu(
     scale_s = jnp.asarray(scale[nb:], dtype=jnp.float32)
     has_s = len(s_idx) > 0
     inv_2h = jnp.float32(1.0 / (2.0 * H_MCAL))
+    data_tuple = (ds["x_branch"], ds["x_static"], ds["sel"], ds["e_all"], ds["arm"])
 
     @jax.checkpoint
     def _chunk_fn(p, xb_c, xs_c, sel_c, eall_c, arm_c):
@@ -163,7 +164,7 @@ def train_direct_gpu(
         )
 
     @jax.jit
-    def loss_and_grad(p, lam_m):
+    def loss_and_grad(p, lam_m, data_t):
         init_carry = (
             jnp.zeros((4, 5), jnp.float32),
             jnp.zeros((4,), jnp.float32),
@@ -179,11 +180,7 @@ def train_direct_gpu(
                 st = _chunk_fn(pp, xb_c, xs_c, sel_c, eall_c, arm_c)
                 return tuple(a + b for a, b in zip(carry, st)), None
 
-            tot, _ = jax.lax.scan(
-                _body,
-                init_carry,
-                (ds["x_branch"], ds["x_static"], ds["sel"], ds["e_all"], ds["arm"]),
-            )
+            tot, _ = jax.lax.scan(_body, init_carry, data_t)
             met = metrics_from_sufficient_stats(tot)
             loss = (
                 -jnp.log(jnp.maximum(met["shear_info"], 1.0))
@@ -204,7 +201,7 @@ def train_direct_gpu(
     lam_j = jnp.float32(lambda_m)
 
     for step in range(1, steps + 1):
-        (loss_val, met), g_tot = loss_and_grad(params, lam_j)
+        (loss_val, met), g_tot = loss_and_grad(params, lam_j, data_tuple)
         loss_f = float(loss_val)
         gnorm = float(
             jnp.sqrt(sum(jnp.sum(x * x) for x in jax.tree_util.tree_leaves(g_tot)) + 1e-12)
@@ -295,6 +292,7 @@ def train_score_gpu(
     mean_s = jnp.asarray(mean[nb:], dtype=jnp.float32)
     scale_s = jnp.asarray(scale[nb:], dtype=jnp.float32)
     has_s = len(s_idx) > 0
+    data_tuple = (ds["x_branch"], ds["x_static"], ds["sel"], ds["e_all"], ds["arm"])
 
     @jax.checkpoint
     def _chunk_fn(p, xb_c, xs_c, sel_c, eall_c, arm_c):
@@ -311,7 +309,7 @@ def train_score_gpu(
         )
 
     @jax.jit
-    def loss_and_grad(p, lam_m):
+    def loss_and_grad(p, lam_m, data_t):
         init_carry = (
             jnp.zeros((4, 5), jnp.float32),
             jnp.zeros((4, 5, 2), jnp.float32),
@@ -326,11 +324,7 @@ def train_score_gpu(
                 st = _chunk_fn(pp, xb_c, xs_c, sel_c, eall_c, arm_c)
                 return tuple(a + b for a, b in zip(carry, st)), None
 
-            tot, _ = jax.lax.scan(
-                _body,
-                init_carry,
-                (ds["x_branch"], ds["x_static"], ds["sel"], ds["e_all"], ds["arm"]),
-            )
+            tot, _ = jax.lax.scan(_body, init_carry, data_t)
             met = score_metrics_from_stats(tot)
             scale_reg = 0.01 * (met["R_total"] - 1.0) ** 2
             wd = weight_decay * sum(jnp.sum(w * w) for w, _ in pp)
@@ -359,7 +353,7 @@ def train_score_gpu(
     lam_j = jnp.float32(lambda_m)
 
     for step in range(1, steps + 1):
-        (loss_val, met), g_tot = loss_and_grad(params, lam_j)
+        (loss_val, met), g_tot = loss_and_grad(params, lam_j, data_tuple)
         loss_f = float(loss_val)
         gnorm = float(
             jnp.sqrt(sum(jnp.sum(x * x) for x in jax.tree_util.tree_leaves(g_tot)) + 1e-12)
@@ -422,45 +416,33 @@ def train_score_gpu(
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir", type=Path, required=True)
-    parser.add_argument("--out-dir", type=Path, required=True)
-    args = parser.parse_args()
-
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[gpu-bundle] JAX devices: {jax.devices()}", flush=True)
+def run_gpu_stage(data_dir: Path, out_dir: Path) -> None:
+    """Train Rung 3, Rung 5, and Rung 4's TransferModel on GPU."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[gpu-stage] JAX devices: {jax.devices()}", flush=True)
     t0 = time.time()
 
-    shard_paths = sorted((args.data_dir / "train_blocks").glob("block_*.npz"))
+    shard_paths = sorted((data_dir / "train_blocks").glob("block_*.npz"))
     assert len(shard_paths) == 10, f"Expected 10 train block shards, found {len(shard_paths)}"
     ds = load_padded_gpu_dataset(shard_paths, chunk_rows=1_000_000)
 
-    # ---- Rung 3: Direct differentiable weights ----
     direct_specs = [
-        # Exact match to Rung 4 (3D quadratic, 9 params, info-only)
         ("direct_ngmix_3d_quad", "ngmix_3d", "quad", 0.0, 1e-4, 120, 0.06),
-        # Pure spin-0 ngmix (excluding g_err and T_err_rel, to separate |e|-error coupling!)
         ("direct_ngmix_no_err_mlp", "ngmix_no_err", "mlp", 0.0, 2e-4, 120, 0.03),
-        # Full per-branch ngmix (7 features): quad & smooth MLP, info-only & |m|-penalised
-        ("direct_ngmix_branch_quad", "ngmix_branch", "quad", 0.0, 1e-4, 120, 0.05),
         ("direct_ngmix_branch_mlp", "ngmix_branch", "mlp", 0.0, 2e-4, 140, 0.03),
         ("direct_ngmix_branch_mlp_mpen100", "ngmix_branch", "mlp", 100.0, 2e-4, 140, 0.03),
         ("direct_ngmix_branch_mlp_mpen500", "ngmix_branch", "mlp", 500.0, 2e-4, 140, 0.03),
         ("direct_ngmix_branch_mlp_mpen2000", "ngmix_branch", "mlp", 2000.0, 2e-4, 140, 0.03),
-        # All allowlisted observables (without NEIGH_*/TILE_DET_DENSITY for Balrog comparability)
         ("direct_all_obs_noneigh_mlp", "all_obs_noneigh", "mlp", 0.0, 3e-4, 140, 0.03),
         ("direct_all_obs_noneigh_mlp_mpen500", "all_obs_noneigh", "mlp", 500.0, 3e-4, 140, 0.03),
-        # All allowlisted observables (full 34 columns)
         ("direct_all_obs_mlp", "all_obs", "mlp", 0.0, 3e-4, 140, 0.03),
-        ("direct_all_obs_mlp_mpen100", "all_obs", "mlp", 100.0, 3e-4, 140, 0.03),
         ("direct_all_obs_mlp_mpen500", "all_obs", "mlp", 500.0, 3e-4, 140, 0.03),
-        ("direct_all_obs_mlp_mpen2000", "all_obs", "mlp", 2000.0, 3e-4, 140, 0.03),
     ]
-
-    direct_models: dict[str, DirectWeightModel] = {}
     for name, fs, fam, lm, wd, steps, lr in direct_specs:
-        out_p = args.out_dir / f"{name}.npz"
+        out_p = out_dir / f"{name}.npz"
+        if out_p.exists():
+            print(f"[skip] {out_p.name} exists", flush=True)
+            continue
         t1 = time.time()
         print(f"\n=== Training {name} ({fs}, {fam}, lambda_m={lm}) ===", flush=True)
         mdl = train_direct_gpu(
@@ -474,20 +456,23 @@ def main() -> None:
             lr=lr,
         )
         mdl.save(out_p)
-        direct_models[name] = mdl
         print(f"Saved {out_p.name} in {time.time() - t1:.1f}s", flush=True)
 
-    # ---- Rung 5: Learned conditional radial score estimator ----
     score_specs = [
         ("score_snr_size", "snr_size", 0.0, 1e-4, 140, 0.02),
         ("score_ngmix_no_err", "ngmix_no_err", 0.0, 2e-4, 140, 0.02),
         ("score_ngmix_branch", "ngmix_branch", 0.0, 2e-4, 160, 0.02),
-        ("score_all_obs_noneigh", "all_obs_noneigh", 0.0, 3e-4, 160, 0.02),
-        ("score_all_obs", "all_obs", 0.0, 3e-4, 160, 0.02),
         ("score_ngmix_branch_mpen500", "ngmix_branch", 500.0, 2e-4, 160, 0.02),
+        ("score_all_obs_noneigh", "all_obs_noneigh", 0.0, 3e-4, 160, 0.02),
+        ("score_all_obs_noneigh_mpen500", "all_obs_noneigh", 500.0, 3e-4, 160, 0.02),
+        ("score_all_obs", "all_obs", 0.0, 3e-4, 160, 0.02),
+        ("score_all_obs_mpen500", "all_obs", 500.0, 3e-4, 160, 0.02),
     ]
     for name, fs, lm, wd, steps, lr in score_specs:
-        out_p = args.out_dir / f"{name}.npz"
+        out_p = out_dir / f"{name}.npz"
+        if out_p.exists():
+            print(f"[skip] {out_p.name} exists", flush=True)
+            continue
         t1 = time.time()
         print(f"\n=== Training {name} ({fs}, lambda_m={lm}) ===", flush=True)
         smdl = train_score_gpu(
@@ -502,27 +487,40 @@ def main() -> None:
         smdl.save(out_p)
         print(f"Saved {out_p.name} in {time.time() - t1:.1f}s", flush=True)
 
-    # Free GPU training shards before fitting Rung 4 TransferModel
-    mean_3d, scale_3d = _fs_stats_from_gpu(ds, "ngmix_3d")
     del ds
 
-    # ---- Rung 4: Emulator in the loop (narcissus.observe.transfer) ----
-    print("\n=== Fitting Rung 4 TransferModel on train blocks ===", flush=True)
-    t_emu = time.time()
-    emu_tr = dict(np.load(args.data_dir / "emu_train.npz"))
-    emu_va = dict(np.load(args.data_dir / "emu_val.npz"))
-    emu_te = dict(np.load(args.data_dir / "emu_test.npz"))
+    # Rung 4 TransferModel fitting on GPU
+    tm_path = out_dir / "transfer_model.npz"
+    if not tm_path.exists():
+        print("\n=== Fitting Rung 4 TransferModel on train blocks ===", flush=True)
+        t_emu = time.time()
+        emu_tr = dict(np.load(data_dir / "emu_train.npz"))
+        tmodel = fit_transfer_emulator(
+            emu_tr,
+            seed=42,
+            steps_det=12_000,
+            steps_meas=25_000,
+            steps_shapes=12_000,
+            steps_resp=15_000,
+            steps_coup=15_000,
+        )
+        transfer.save(tmodel, tm_path)
+        print(f"Saved transfer_model.npz in {time.time() - t_emu:.1f}s", flush=True)
 
-    tmodel = fit_transfer_emulator(
-        emu_tr,
-        seed=42,
-        steps_det=12_000,
-        steps_meas=25_000,
-        steps_shapes=12_000,
-        steps_resp=15_000,
-        steps_coup=15_000,
-    )
-    transfer.save(tmodel, args.out_dir / "transfer_model.npz")
+    print(f"\n[gpu-stage] ALL DONE in {time.time() - t0:.1f}s", flush=True)
+
+
+def run_emu_opt_stage(data_dir: Path, out_dir: Path) -> None:
+    """Optimize the 9-param quadratic ngmix_3d weight through ``selected_sample``."""
+    t0 = time.time()
+    print(f"[emu-opt] JAX devices: {jax.devices()}", flush=True)
+    tmodel = transfer.load(out_dir / "transfer_model.npz")
+    d3 = DirectWeightModel.load(out_dir / "direct_ngmix_3d_quad.npz")
+    mean_3d, scale_3d = d3.mean, d3.scale
+
+    emu_tr = dict(np.load(data_dir / "emu_train.npz"))
+    emu_va = dict(np.load(data_dir / "emu_val.npz"))
+    emu_te = dict(np.load(data_dir / "emu_test.npz"))
 
     rng = np.random.default_rng(123)
     n_tr_emu = len(emu_tr["detected"])
@@ -539,11 +537,10 @@ def main() -> None:
         weight_decay=1e-4,
         maxiter=80,
     )
-    emu_wmodel.save(args.out_dir / "emu_ngmix_3d_quad.npz")
+    emu_wmodel.save(out_dir / "emu_ngmix_3d_quad.npz")
 
     phi_zero = np.zeros(9, dtype=np.float32)
     phi_emu = np.asarray(emu_opt_info["phi_opt"], dtype=np.float32)
-    d3 = direct_models["direct_ngmix_3d_quad"]
     phi_dir = _pack_quad_phi(d3.params["alpha"], d3.params["B"]).astype(np.float32)
 
     emu_preds = {}
@@ -555,9 +552,21 @@ def main() -> None:
                 tmodel, ds_s, phi_dir, mean_3d, scale_3d
             ),
         }
-    (args.out_dir / "emu_predictions.json").write_text(json.dumps(emu_preds, indent=2) + "\n")
-    print(f"Rung 4 complete in {time.time() - t_emu:.1f}s", flush=True)
-    print(f"\n[gpu-bundle] ALL DONE in {time.time() - t0:.1f}s", flush=True)
+    (out_dir / "emu_predictions.json").write_text(json.dumps(emu_preds, indent=2) + "\n")
+    print(f"[emu-opt] ALL DONE in {time.time() - t0:.1f}s", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--stage", choices=("gpu", "emu-opt", "all"), default="all")
+    args = parser.parse_args()
+
+    if args.stage in ("gpu", "all"):
+        run_gpu_stage(args.data_dir, args.out_dir)
+    if args.stage in ("emu-opt", "all"):
+        run_emu_opt_stage(args.data_dir, args.out_dir)
 
 
 if __name__ == "__main__":
