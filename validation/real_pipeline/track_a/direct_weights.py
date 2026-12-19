@@ -257,15 +257,16 @@ def _chunk_sufficient_stats(
     e1 = e_ns[:, 1]
     e2_half = 0.5 * (e0 * e0 + e1 * e1)
 
-    # Accumulate per arm via segment_sum (exact float32 -> cast to float64 outside)
-    w_sum = jax.ops.segment_sum(w_all, arm, num_segments=4)  # (4, 5)
-    w2_sum = jax.ops.segment_sum(w0_sq, arm, num_segments=4)  # (4,)
-    e_ns_0 = jax.ops.segment_sum(w_all * e0[:, None], arm, num_segments=4)  # (4, 5)
-    e_ns_1 = jax.ops.segment_sum(w_all * e1[:, None], arm, num_segments=4)  # (4, 5)
+    # Accumulate per arm via one-hot matmul (avoids GPU atomicAdd serialization on 4 segments)
+    arm_oh = jax.nn.one_hot(arm, 4, dtype=jnp.float32)  # (N, 4)
+    w_sum = arm_oh.T @ w_all  # (4, 5)
+    w2_sum = arm_oh.T @ w0_sq  # (4,)
+    e_ns_0 = arm_oh.T @ (w_all * e0[:, None])  # (4, 5)
+    e_ns_1 = arm_oh.T @ (w_all * e1[:, None])  # (4, 5)
     e_ns_sum = jnp.stack([e_ns_0, e_ns_1], axis=-1)  # (4, 5, 2)
-    rg_sum = jax.ops.segment_sum(w0[:, None] * rg, arm, num_segments=4)  # (4, 4)
-    w2_e_sum = jax.ops.segment_sum(w0_sq[:, None] * e_ns, arm, num_segments=4)  # (4, 2)
-    w2_e2_sum = jax.ops.segment_sum(w0_sq * e2_half, arm, num_segments=4)  # (4,)
+    rg_sum = arm_oh.T @ (w0[:, None] * rg)  # (4, 4)
+    w2_e_sum = arm_oh.T @ (w0_sq[:, None] * e_ns)  # (4, 2)
+    w2_e2_sum = arm_oh.T @ (w0_sq * e2_half)  # (4,)
     return w_sum, w2_sum, e_ns_sum, rg_sum, w2_e_sum, w2_e2_sum
 
 

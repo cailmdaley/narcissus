@@ -109,15 +109,16 @@ def _chunk_score_stats(
     rad_w = jnp.sum(a_all * phi_all, axis=-1)  # (N, 5)
     psi_all = e_all * rad_w[..., None] * sel[..., None]  # (N, 5, 2)
 
-    w_sum = jax.ops.segment_sum(sel, arm, num_segments=4)  # (4, 5)
-    e_own_0 = jax.ops.segment_sum(psi_all[:, :, 0], arm, num_segments=4)  # (4, 5)
-    e_own_1 = jax.ops.segment_sum(psi_all[:, :, 1], arm, num_segments=4)  # (4, 5)
+    arm_oh = jax.nn.one_hot(arm, 4, dtype=jnp.float32)  # (N, 4)
+    w_sum = arm_oh.T @ sel  # (4, 5)
+    e_own_0 = arm_oh.T @ psi_all[:, :, 0]  # (4, 5)
+    e_own_1 = arm_oh.T @ psi_all[:, :, 1]  # (4, 5)
     e_own_sum = jnp.stack([e_own_0, e_own_1], axis=-1)  # (4, 5, 2)
 
     psi0 = psi_all[:, 0, :]  # (N, 2)
     psi0_sq = 0.5 * (psi0[:, 0] ** 2 + psi0[:, 1] ** 2) * sel[:, 0]
-    w2_e_sum = jax.ops.segment_sum(psi0, arm, num_segments=4)  # (4, 2)
-    w2_e2_sum = jax.ops.segment_sum(psi0_sq, arm, num_segments=4)  # (4,)
+    w2_e_sum = arm_oh.T @ psi0  # (4, 2)
+    w2_e2_sum = arm_oh.T @ psi0_sq  # (4,)
     return w_sum, e_own_sum, w2_e_sum, w2_e2_sum, w_sum[:, 0]
 
 
