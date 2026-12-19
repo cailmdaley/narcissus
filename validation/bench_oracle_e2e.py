@@ -182,7 +182,7 @@ def main() -> None:
         try:
             st = jax.devices()[0].memory_stats() or {}
             t["peak_vram_gb"] = st.get("peak_bytes_in_use", 0) / 1e9
-        except Exception:  # CPU backend has no memory_stats
+        except (RuntimeError, AttributeError, NotImplementedError):  # CPU backend has no memory_stats
             t["peak_vram_gb"] = 0.0
         rows.append(t)
         print(json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in t.items()}), flush=True)

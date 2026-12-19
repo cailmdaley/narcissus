@@ -624,7 +624,7 @@ def run_real_sky_balrog_tiles(
         det_real = run_stage2_detection(real_bg, cfg=cfg)
         if len(det_real.object_id) > 0:
             tree_r = cKDTree(np.column_stack([det_real.x0, det_real.y0]) * real_bg.pixel_scale)
-            for aname, md in arms_matched.items():
+            for md in arms_matched.values():
                 xy_i = np.column_stack([md["x_px"], md["y_px"]]) * real_bg.pixel_scale
                 d_r, _ = tree_r.query(xy_i, k=1)
                 md["r_near_arcsec"] = np.minimum(md["r_near_arcsec"], d_r.astype(np.float32))
@@ -1154,11 +1154,11 @@ def run_science_ab_suite(science_dir: Path, *, which: tuple[str, ...] = ("exp1",
                     "z_true_mean": float(np.mean(z_t[in_n])) if np.sum(in_n) > 0 else float("nan"),
                     "R_sel_tomo": rsel_tomo,
                     "delta_zbar_1p_1m": dz_bar,
-                    "mig_frac_bin": float(np.mean((tb_p_tr[in_n] != tb_m_tr[in_n]))) if np.sum(in_n) > 0 else float("nan"),
+                    "mig_frac_bin": float(np.mean(tb_p_tr[in_n] != tb_m_tr[in_n])) if np.sum(in_n) > 0 else float("nan"),
                 }
 
             return {
-                "n_wl": int(len(z_t)),
+                "n_wl": len(z_t),
                 "z_lt_1p2_tractor": _zstats(zp_tr, z_t < 1.2),
                 "z_lt_1p2_gaap": _zstats(zp_ga, z_t < 1.2),
                 "all_z_tractor": _zstats(zp_tr, np.ones_like(z_t, dtype=bool)),

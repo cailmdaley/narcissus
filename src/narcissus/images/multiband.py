@@ -44,32 +44,32 @@ from narcissus.images.sampling import (
 )
 
 __all__ = [
-    "SERSIC_N_MIN",
-    "SERSIC_N_MAX",
-    "check_galaxy_params",
-    "sersic_hankel_table",
-    "eval_sersic_hankel",
-    "psf_stamp_to_rfft",
-    "chromatic_psf_lie_modes",
-    "apply_chromatic_psf_shift",
-    "render_fft_batched",
-    "render_bdf_fft_batched",
-    "stamp_origin_and_offset",
-    "scatter_add_to_frame",
-    "ChromaticPsfModel",
     "MEGACAM_CALIBRATED_CHROM",
+    "SERSIC_N_MAX",
+    "SERSIC_N_MIN",
     "BandConditions",
+    "ChromaticPsfModel",
     "MultibandTileConditions",
     "MultibandTileImage",
-    "default_unions_band_conditions",
-    "make_moffat_psf_stamp",
+    "apply_chromatic_psf_shift",
+    "check_galaxy_params",
+    "chromatic_psf_lie_modes",
     "compute_chromatic_psf_shifts",
-    "render_multiband_tile",
     "crn_normal_plane",
     "crn_sky_noise",
-    "load_real_unions_6band_patch",
+    "default_unions_band_conditions",
+    "eval_sersic_hankel",
     "extract_empirical_band_psfs",
     "inject_real_sky_balrog_6band",
+    "load_real_unions_6band_patch",
+    "make_moffat_psf_stamp",
+    "psf_stamp_to_rfft",
+    "render_bdf_fft_batched",
+    "render_fft_batched",
+    "render_multiband_tile",
+    "scatter_add_to_frame",
+    "sersic_hankel_table",
+    "stamp_origin_and_offset",
 ]
 
 _HANKEL_N_SAMPLES: int = 120
@@ -994,7 +994,16 @@ def _add_rendered_chunk(
             + chrom[:, 1, None, None] * lie_k[1][None, :, :]
             + chrom[:, 2, None, None] * lie_k[2][None, :, :]
         )
-    common = dict(dx=dx, dy=dy, psf_rfft=psf_k, nx=stamp_size, ny=stamp_size, scale=scale, fft_size=fft_size, dtype=dtype)
+    common = {
+        "dx": dx,
+        "dy": dy,
+        "psf_rfft": psf_k,
+        "nx": stamp_size,
+        "ny": stamp_size,
+        "scale": scale,
+        "fft_size": fft_size,
+        "dtype": dtype,
+    }
     if kind == "point":
         ones = jnp.ones_like(flux)
         st = render_fft_batched(profile="point", flux=flux, hlr=ones, g1=0.0 * ones, g2=0.0 * ones, mu=ones, validate=False, **common)
@@ -1079,9 +1088,9 @@ def _render_band_noiseless_jax(
             sl = idx[start : start + chunk_size]
             n_bucket = min(chunk_size, max(256, 1 << (sl.size - 1).bit_length()))
 
-            def _col(name, arr):
-                out = np.full(n_bucket, pad_vals[name], dtype=np.float32)
-                out[: sl.size] = arr[sl]
+            def _col(name, arr, *, _sl=sl, _nb=n_bucket):
+                out = np.full(_nb, pad_vals[name], dtype=np.float32)
+                out[: _sl.size] = arr[_sl]
                 return jnp.asarray(out, dtype=dtype)
 
             chrom = None
@@ -1319,7 +1328,7 @@ def extract_empirical_band_psfs(
         im = images[band].astype(np.float64)
         stamps = []
         for cx_r, cy_r in keep_stars[:80]:
-            ix, iy = int(round(cx_r)), int(round(cy_r))
+            ix, iy = round(cx_r), round(cy_r)
             if iy - half < 0 or iy + half + 1 > ny or ix - half < 0 or ix + half + 1 > nx:
                 continue
             sub = im[iy - half : iy + half + 1, ix - half : ix + half + 1].copy()

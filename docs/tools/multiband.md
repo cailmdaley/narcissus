@@ -44,10 +44,22 @@ Verified on NVIDIA H100 GPUs against untruncated C++ GalSim (`folding_threshold 
 
 - **Sérsic FFTLog parity (`tests/test_multiband_oracle.py`)**: `< 3.3 × 10⁻⁶` shear and `< 1.8 × 10⁻⁶` flux parity across `n ∈ [0.3, 6.2]`, `< 10⁻⁸` autodiff vs central finite differences across all seven profile parameters, and `7.92M stamps/s` on H100.
 - **Noiseless Stage 5 shear closure**: `m₁ = +0.37 × 10⁻³`, `m₂ = +0.36 × 10⁻³` on isolated Sérsic stamps (`|de/2δg − R₁₁| ~ 6 × 10⁻⁵` on isolated full-tile bulge+disc galaxies).
-- **Throughput**: `~60 s` per `2048 × 2048` 6-band tile across all 10 paired arms (`noshear, 1p, 1m, 2p, 2m` × `rot0, rot90`) on one H100 (`~6 s` per full 5-stage arm).
+- **Throughput**: `5.5–8.6 s` per `2048 × 2048` 6-band tile across all 10 paired arms (`noshear, 1p, 1m, 2p, 2m` × `rot0, rot90`) on one H100 (`~7.5 s/tile` steady single-process with 12 Stage-2 CPU workers; `~5.5 s/tile` aggregate with 2 shards sharing one H100 and 16 CPU cores; `~2.3 GB` VRAM).
+  Real-sky 6-band Balrog injection runs at `0.085 s/arm` on H100.
+  CPU-only execution (`JAX_PLATFORMS=cpu`) runs at `127–255 s/tile` on 32 EPYC 9654 cores (`~4,500 core-s/tile`, dominated by Stage 5 float64 LM fitting).
 - **Real-sky `187.257` 6-band Balrog (`5,470` paired rows across 5 patches)**: `F_r / F_true = 1.0085`, matched-PSF `m_iso = −28.9 ± 18.5 × 10⁻³` (all WL), `−301.9 ± 76.6 × 10⁻³` (`r_near < 1.5″`), and `−140.7 ± 38.7 × 10⁻³` (faint compact `r ≥ 23, hlr < 0.3″`), shifting to `−136.7 ± 12.1 × 10⁻³` under a `+8%` `dT/T` PSF mismatch.
 
 Reproduce with `pytest tests/test_multiband_oracle.py` and `python -u validation/validate_multiband_oracle.py --mode pilot` (or `--mode full`, `--mode real_balrog`, `--mode science_ab`) inside a GPU Slurm allocation.
+
+## Throughput and Execution
+
+The 6-band renderer stays device-resident in JAX (`_render_band_noiseless_jax`) with power-of-two object chunking and cached tile-grid CRN noise planes shared with Stage 5.
+In multi-tile runs, `stream_paired_arms_oracle` pipelines tiles one deep: it renders tile `t + 1` on GPU and dispatches its 10 Stage 2 (`sep`) detections to a `spawn` CPU worker pool while the GPU executes Stages 3–5 for tile `t`.
+
+- **`--workers N`**: Size the Stage 2 `sep` CPU process pool (use `10–12` workers for a single GPU process, or `6` workers per shard when running 2 shards on 16 cores).
+- **`--shard i/K`**: Partition the tile list into `K` disjoint shards (`0 <= i < K`) to run multiple processes concurrently on one GPU; manifest updates use a file lock.
+- **`JAX_COMPILATION_CACHE_DIR=/path/to/cache`**: Persist compiled XLA kernels across fresh Python processes so cold-start compilation drops from `~30–40 s` to a few seconds (also cuts Pillar 5 emulator refits from `43.7 s` to `6.4 s`).
+- **Benchmarking**: Run `python -u validation/bench_oracle_e2e.py` to profile per-stage wall times, CPU core-seconds, host RSS, and peak GPU VRAM on a synthetic tile.
 
 ## Limitations
 

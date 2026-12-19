@@ -50,7 +50,6 @@ from narcissus.images.multiband import (
     apply_chromatic_psf_shift,
     compute_chromatic_psf_shifts,
     crn_sky_noise,
-    default_unions_band_conditions,
     psf_stamp_to_rfft,
     render_fft_batched,
 )
@@ -59,7 +58,6 @@ from narcissus.images.sampling import (
     UNIONS_BANDS,
     UNIONS_EXTINCTION_RATIOS,
     UNIONS_TOMO_BIN_EDGES,
-    UNIONS_ZEROPOINTS,
     MultibandTruthCatalog,
     _load_unions_sed_tables_np,
     adu_to_ujy,
@@ -75,26 +73,25 @@ from narcissus.redshift.frostz import (
     make_zgrid,
     posterior_summaries,
     prepare_photometry,
-    reference_magnitude,
     trap_weights,
 )
 
 __all__ = [
+    "FiveStageResult",
+    "PairedTileJob",
     "SelfContainedConfig",
     "Stage2Detection",
     "Stage3Tractor",
     "Stage4Frostz",
     "Stage5Shapes",
-    "FiveStageResult",
+    "match_oracle_to_truth",
+    "run_five_stage_oracle",
+    "run_paired_arms_oracle",
     "run_stage2_detection",
     "run_stage3_tractor",
     "run_stage4_frostz",
     "run_stage5_shapes",
-    "run_five_stage_oracle",
-    "run_paired_arms_oracle",
     "stream_paired_arms_oracle",
-    "PairedTileJob",
-    "match_oracle_to_truth",
 ]
 
 # Lanczos-15 interpolant k-range in pixel units (exact GalSim 2.8.5 lanczos15 maxk)
@@ -334,7 +331,6 @@ def run_stage2_detection(
     r_img = np.ascontiguousarray(tile_img.images["r"], dtype=np.float32)
     r_wht = np.ascontiguousarray(tile_img.weights["r"], dtype=np.float32)
     r_psf = np.asarray(tile_img.psf_stamps["r"], dtype=np.float64)
-    r_sig = float(tile_img.sky_rms["r"])
     zp_r = float(tile_img.zeropoints["r"])
     ny, nx = r_img.shape
     valid_r = (r_wht > 0.0) & np.isfinite(r_img)
@@ -1066,10 +1062,10 @@ def run_stage3_tractor(
         n_act = end - start
         pad_n = bs - n_act
 
-        def _pad(arr):
-            if pad_n == 0:
-                return jnp.asarray(arr[start:end])
-            return jnp.asarray(np.pad(arr[start:end], [(0, pad_n)] + [(0, 0)] * (arr.ndim - 1), mode="constant"))
+        def _pad(arr, *, _start=start, _end=end, _pad_n=pad_n):
+            if _pad_n == 0:
+                return jnp.asarray(arr[_start:_end])
+            return jnp.asarray(np.pad(arr[_start:_end], [(0, _pad_n)] + [(0, 0)] * (arr.ndim - 1), mode="constant"))
 
         t_nbrs_b, t_pt_b = prerender(
             _pad(nbr_dx), _pad(nbr_dy), _pad(nbr_hlr), _pad(dx), _pad(dy), psf_rffts
@@ -1333,10 +1329,10 @@ def _run_frostz_core(
         n_act = en - st
         pad_n = bs - n_act
 
-        def _pad(arr, val=0):
-            if pad_n == 0:
-                return jnp.asarray(arr[st:en])
-            return jnp.asarray(np.pad(arr[st:en], [(0, pad_n)] + [(0, 0)] * (arr.ndim - 1), constant_values=val))
+        def _pad(arr, val=0, *, _st=st, _en=en, _pad_n=pad_n):
+            if _pad_n == 0:
+                return jnp.asarray(arr[_st:_en])
+            return jnp.asarray(np.pad(arr[_st:_en], [(0, _pad_n)] + [(0, 0)] * (arr.ndim - 1), constant_values=val))
 
         ln_pz_b, z50_b, z16_b, z84_b, odds_b, fail_b, c2_b, bln_b, vdcr_b = [
             np.asarray(x)[:n_act]
@@ -2271,10 +2267,10 @@ def run_stage5_shapes(
         n_act = en - st
         pad_n = bs - n_act
 
-        def _pad(arr):
-            if pad_n == 0:
-                return jnp.asarray(arr[st:en])
-            return jnp.asarray(np.pad(arr[st:en], [(0, pad_n)] + [(0, 0)] * (arr.ndim - 1), mode="edge"))
+        def _pad(arr, *, _st=st, _en=en, _pad_n=pad_n):
+            if _pad_n == 0:
+                return jnp.asarray(arr[_st:_en])
+            return jnp.asarray(np.pad(arr[_st:_en], [(0, _pad_n)] + [(0, 0)] * (arr.ndim - 1), mode="edge"))
 
         res = solver(_pad(imgs), _pad(nois), _pad(psfs_all), _pad(whts), mit_homog_j)
         gb, Tb, s2nb, snrfeb, flb, nitb, eeb, rcb, Trecb, Torib, gorib = [np.asarray(x)[:n_act] for x in res]
@@ -2401,8 +2397,7 @@ def _compute_blend_flux_5arcsec(cat: MultibandTruthCatalog, idx_t: np.ndarray) -
             d2 = float((xy_all[j, 0] - xy_all[ti, 0]) ** 2 + (xy_all[j, 1] - xy_all[ti, 1]) ** 2)
             fj = float(f_all[j])
             f_nb_w += fj * math.exp(-d2 / sig2)
-            if fj > f_nb_max:
-                f_nb_max = fj
+            f_nb_max = max(f_nb_max, fj)
         blend_flux[out_i] = np.float32(math.log10(1.0 + f_nb_w / f_i))
         if f_nb_max > 0.0:
             blend_dmag[out_i] = np.float32(-2.5 * math.log10(f_nb_max / f_i))
