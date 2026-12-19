@@ -1191,6 +1191,27 @@ def run_synthetic_benchmark(
     mp_f_bal, mm_f_bal = _measure_pair(full_bal_p, full_bal_m)
     # 4. Tractor + frostz Subtract-and-Reshear
     fit_full = _fit_scenes_batch_tractor(full_noisy, sky_sigma, cat, psf_31, prior_sig=DEFAULT_PRIOR_SIG)
+    # 5. Hybrid Estimator: Resheared-Sky Balrog (clean GalSim targets injected onto Tractor+frostz resheared sky!)
+    cat_nbr = {"x": cat["x"][:, 1:], "y": cat["y"][:, 1:], "re_pix": cat["re_pix"][:, 1:]}
+    nbr_noisy = nbr_only + sky_noise
+    fit_nbr = _fit_scenes_batch_tractor(nbr_noisy, sky_sigma, cat_nbr, psf_31, prior_sig=DEFAULT_PRIOR_SIG)
+    tgt_gz_p = _render_scenes_galsim(cat, psf_31, "clumpy", gam_true_z, only_target_idx=0, n_workers=n_workers)
+    tgt_gz_m = _render_scenes_galsim(cat, psf_31, "clumpy", -gam_true_z, only_target_idx=0, n_workers=n_workers)
+    rs_nbr_gz_p, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, gam_phot_z[:, 1:])
+    rs_nbr_gz_m, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, -gam_phot_z[:, 1:])
+    mp_rsbal_gz, mm_rsbal_gz = _measure_pair(rs_nbr_gz_p + tgt_gz_p, rs_nbr_gz_m + tgt_gz_m)
+    rs_nbr_coh_p, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, gam_coh[:, 1:])
+    rs_nbr_coh_m, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, -gam_coh[:, 1:])
+    mp_rsbal_coh, mm_rsbal_coh = _measure_pair(rs_nbr_coh_p + tgt_p, rs_nbr_coh_m + tgt_m)
+    # Also Resheared-Sky Balrog WITHOUT faint undetected bg (proves zero BDF/noise/prior self-bias!)
+    nbr_clp_noisy = (clp_clean - tgt_0) + sky_noise
+    fit_nbr_clp = _fit_scenes_batch_tractor(nbr_clp_noisy, sky_sigma, cat_nbr, psf_31, prior_sig=DEFAULT_PRIOR_SIG)
+    rs_nbr_clp_p, _ = _reshear_scenes_batch(nbr_clp_noisy, fit_nbr_clp, psf_31, gam_phot_z[:, 1:])
+    rs_nbr_clp_m, _ = _reshear_scenes_batch(nbr_clp_noisy, fit_nbr_clp, psf_31, -gam_phot_z[:, 1:])
+    mp_rsbal_nofbg, mm_rsbal_nofbg = _measure_pair(rs_nbr_clp_p + tgt_gz_p, rs_nbr_clp_m + tgt_gz_m)
+    results["ablations"]["rung4b_resheared_sky_balrog_clumpy_photoz"] = _summarize_bias_splits(
+        mp_rsbal_nofbg, mm_rsbal_nofbg, gam_true_z[:, 0], cat
+    )
     # Rung 5: true z + faint bg (isolating undetected bg floor)
     sr5_p, _ = _reshear_scenes_batch(full_noisy, fit_full, psf_31, gam_true_z)
     sr5_m, _ = _reshear_scenes_batch(full_noisy, fit_full, psf_31, -gam_true_z)
@@ -1219,6 +1240,10 @@ def run_synthetic_benchmark(
         "standard_balrog": _summarize_bias_splits(mp_f_bal, mm_f_bal, np.full(n_sc, GAMMA_TEST), cat),
         "subtract_reshear_gz": _summarize_bias_splits(mp_sr6, mm_sr6, gam_true_z[:, 0], cat),
         "subtract_reshear_coherent": _summarize_bias_splits(mp_sr6_coh, mm_sr6_coh, np.full(n_sc, GAMMA_TEST), cat),
+        "resheared_sky_balrog_gz": _summarize_bias_splits(mp_rsbal_gz, mm_rsbal_gz, gam_true_z[:, 0], cat),
+        "resheared_sky_balrog_coherent": _summarize_bias_splits(
+            mp_rsbal_coh, mm_rsbal_coh, np.full(n_sc, GAMMA_TEST), cat
+        ),
         "ground_truth_gz_redetected": _summarize_bias_splits(
             mp_f_gt, mm_f_gt, gam_true_z[:, 0], cat, extra_sel_p=det_gt_p, extra_sel_m=det_gt_m
         ),
@@ -1240,9 +1265,21 @@ def run_synthetic_benchmark(
     sr_pos_p, _ = _reshear_scenes_batch(full_noisy, fit_full, psf_31, gam_phot_z, shear_positions=True)
     sr_pos_m, _ = _reshear_scenes_batch(full_noisy, fit_full, psf_31, -gam_phot_z, shear_positions=True)
     mp_pos_sr, mm_pos_sr = _measure_pair(sr_pos_p, sr_pos_m)
+    tgt_gz_pos_p = _render_scenes_galsim(
+        cat, psf_31, "clumpy", gam_true_z, only_target_idx=0, shear_pos=True, n_workers=n_workers
+    )
+    tgt_gz_pos_m = _render_scenes_galsim(
+        cat, psf_31, "clumpy", -gam_true_z, only_target_idx=0, shear_pos=True, n_workers=n_workers
+    )
+    rs_nbr_pos_p, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, gam_phot_z[:, 1:], shear_positions=True)
+    rs_nbr_pos_m, _ = _reshear_scenes_batch(nbr_noisy, fit_nbr, psf_31, -gam_phot_z[:, 1:], shear_positions=True)
+    mp_pos_rsbal, mm_pos_rsbal = _measure_pair(rs_nbr_pos_p + tgt_gz_pos_p, rs_nbr_pos_m + tgt_gz_pos_m)
     results["position_shear_ablation"] = {
         "ground_truth_shape_and_pos": _summarize_bias_splits(mp_pos_gt, mm_pos_gt, gam_true_z[:, 0], cat),
         "subtract_reshear_shape_and_pos": _summarize_bias_splits(mp_pos_sr, mm_pos_sr, gam_true_z[:, 0], cat),
+        "resheared_sky_balrog_shape_and_pos": _summarize_bias_splits(
+            mp_pos_rsbal, mm_pos_rsbal, gam_true_z[:, 0], cat
+        ),
     }
 
     # --- Full 4x4 Tomographic Response Matrix M_{alpha, beta} (Truth vs Subtract-and-Reshear) ---
@@ -2070,9 +2107,480 @@ def run_real_tiles(
     return summary
 
 
+def _paired_diff_jackknife(
+    mp_a: dict[str, np.ndarray],
+    mm_a: dict[str, np.ndarray],
+    mp_b: dict[str, np.ndarray],
+    mm_b: dict[str, np.ndarray],
+    gamma_val: float,
+    patch: np.ndarray,
+    mask: np.ndarray | None = None,
+) -> dict[str, float]:
+    """Paired CRN jackknife difference ``Delta m_shear = m_shear(A) - m_shear(B)``."""
+    msk = np.ones(len(patch), dtype=bool) if mask is None else mask
+    sa = mp_a["sel_ns"] & mm_a["sel_ns"] & msk
+    sb = mp_b["sel_ns"] & mm_b["sel_ns"] & msk
+    if np.sum(sa) < 8 or np.sum(sb) < 8:
+        return {"dm_shear": float("nan"), "dm_shear_err": float("nan")}
+
+    def _m_on(sel: np.ndarray, mp: dict[str, np.ndarray], mm: dict[str, np.ndarray]) -> float:
+        num = float(np.mean(mp["e1"][sel] - mm["e1"][sel]))
+        den = float(np.mean(mp["R11"][sel] + mm["R11"][sel]))
+        return (num / (den * gamma_val)) - 1.0
+
+    full = _m_on(sa, mp_a, mm_a) - _m_on(sb, mp_b, mm_b)
+    uniq = np.unique(patch[sa | sb])
+    jk = []
+    for u in uniq:
+        keep = patch != u
+        if np.sum(sa & keep) >= 4 and np.sum(sb & keep) >= 4:
+            jk.append(_m_on(sa & keep, mp_a, mm_a) - _m_on(sb & keep, mp_b, mm_b))
+    if len(jk) >= 2:
+        arr = np.asarray(jk)
+        n_jk = len(arr)
+        err = float(np.sqrt((n_jk - 1.0) / n_jk * np.sum((arr - np.mean(arr)) ** 2)))
+    else:
+        err = float("nan")
+    return {"dm_shear": float(full), "dm_shear_err": err}
+
+
+def _run_one_real_balrog_tile(
+    tile_name: str,
+    stage34_npz: Path,
+    engine: Any,
+    *,
+    n_balrog_pairs: int = 5000,
+) -> dict[str, Any]:
+    """Head-to-head real-sky Standard Balrog vs Resheared-Sky Balrog on one UNIONS tile.
+
+    Tests the exact same ``2 * n_balrog_pairs`` injected templates & clean unmasked sky
+    sites across four regimes:
+      1. Standard Balrog (unsheared real sky),
+      2. Coherent Resheared-Sky Balrog — shape-only (real galaxies resheared in shape),
+      3. Coherent Resheared-Sky Balrog — shape + local position (real galaxies within
+         24 px resheared in shape AND relative separation around each Balrog target),
+      4. Tomographic gamma(z) Resheared-Sky Balrog (real galaxies resheared at their
+         own frostz redshift, injected templates sheared at their frostz redshift).
+    """
+    from shapepipe.modules.tractor_package import tile as sp_tile
+
+    t0 = time.perf_counter()
+    utp_root = Path("/project/6001537/cmurray/unions_tractor_photometry")
+    rtiles_dir = Path("/project/6001537/unions-wl/tiles")
+    cat_p = utp_root / f"data/cat/cat_{tile_name}.npz"
+
+    print(f"[real-balrog:{tile_name}] Loading tile, Stage 3/4, and fitting Tractor...")
+    loaded = sp_tile.load_band_image(tile_name, "r", [utp_root / "data/tiles", rtiles_dir])
+    if loaded is None:
+        raise FileNotFoundError(f"Could not find CFIS.{tile_name}.r.fits")
+    img_raw, iv_raw, hdr, good = loaded
+    img_cal, iv_cal, cal_info = sp_tile.calibrate_band(img_raw, iv_raw, good)
+    nc = float(cal_info.get("noise_corr", 1.0))
+    iv_pix = (iv_cal * (nc * nc)).astype(np.float32)
+
+    cat_d = np.load(cat_p, allow_pickle=False)
+    s34 = np.load(stage34_npz, allow_pickle=False)
+    ra = np.asarray(cat_d["XWIN_WORLD"], dtype=np.float64)
+    dec = np.asarray(cat_d["YWIN_WORLD"], dtype=np.float64)
+    x_pix, y_pix = sp_tile.pixel_xy(hdr, ra, dec)
+    mag_auto = np.asarray(cat_d["MAG_AUTO"], dtype=np.float64)
+    flux_rad = np.asarray(cat_d["FLUX_RADIUS"], dtype=np.float64)
+    flags_sex = np.asarray(cat_d["FLAGS"], dtype=np.int32)
+    star_score = np.asarray(cat_d["star_score"], dtype=np.float64)
+    m4 = np.asarray(cat_d["MASK_4_Stars"], dtype=np.int32)
+    m8 = np.asarray(cat_d["MASK_8_Manual"], dtype=np.int32)
+    m64 = np.asarray(cat_d["MASK_64_r"], dtype=np.int32)
+    m1024 = np.asarray(cat_d["MASK_1024_Maximask"], dtype=np.int32)
+
+    psf_stars_sel, fr_star = sp_tile.select_stars(mag_auto, flux_rad, flags_sex)
+    psf_41, _, _ = sp_tile.build_empirical_psf(
+        img_cal, iv_cal, x_pix[psf_stars_sel], y_pix[psf_stars_sel], ncell=5
+    )
+    psf_51 = _pad_psf_odd(psf_41, STAMP_N)
+    height, width = img_cal.shape
+    cx = np.clip((x_pix / width * 5).astype(np.int32), 0, 4)
+    cy = np.clip((y_pix / height * 5).astype(np.int32), 0, 4)
+    cells = cy * 5 + cx
+
+    is_star = (
+        (np.isfinite(star_score) & (star_score > 0.5))
+        | (m4 != 0)
+        | (
+            (flags_sex == 0)
+            & (mag_auto < 21.5)
+            & np.isfinite(flux_rad)
+            & (np.abs(flux_rad - fr_star) < 0.25)
+        )
+    )
+    interior = (
+        np.isfinite(x_pix) & np.isfinite(y_pix)
+        & (x_pix > 40.0) & (x_pix < width - 40.0)
+        & (y_pix > 40.0) & (y_pix < height - 40.0)
+        & np.isfinite(mag_auto)
+    )
+    ext_r = np.nan_to_num(s34["EXTINCTION_r"].astype(np.float64), nan=0.0)
+    ujy_to_adu = (10.0 ** (0.4 * (30.0 - 23.9))) * (10.0 ** (-0.4 * ext_r))
+    s3_flux_adu = np.nan_to_num(s34["FLUX_r"].astype(np.float64), nan=0.0) * ujy_to_adu
+    s3_re_pix = np.clip(np.nan_to_num(s34["TRACTOR_RE"].astype(np.float64), nan=0.25) / PIX_SCALE, 0.2, 40.0)
+    s3_n = np.clip(np.nan_to_num(s34["TRACTOR_N"].astype(np.float64), nan=1.2), 0.5, 6.0)
+    s3_g1 = np.clip(np.nan_to_num(s34["TRACTOR_G1"].astype(np.float64), nan=0.0), -0.85, 0.85)
+    s3_g2 = np.clip(np.nan_to_num(s34["TRACTOR_G2"].astype(np.float64), nan=0.0), -0.85, 0.85)
+    z_phot = np.asarray(s34["Z_PHOT"], dtype=np.float64)
+
+    fit = fit_scenes_jax(
+        img_cal, iv_cal, x_pix, y_pix, psf_41,
+        re_guess_pix=s3_re_pix, n_guess=s3_n, g1_guess=s3_g1, g2_guess=s3_g2,
+        flux_guess=np.maximum(s3_flux_adu, 1.0), is_star=is_star, psf_idx=cells,
+        n_iter=12, prior_sig=DEFAULT_PRIOR_SIG, chunk=1024,
+    )
+    res0 = subtract_and_reshear_image(
+        img_cal, fit.x_fit, fit.y_fit, fit.re_pix, fit.sersic_n,
+        fit.g1, fit.g2, np.maximum(fit.flux, 0.0), psf_41, 0.0, 0.0,
+        is_star=is_star, psf_idx=cells, return_model_and_residual=True,
+    )
+    assert res0.model is not None
+    im_c1p = subtract_and_reshear_image(
+        img_cal, fit.x_fit, fit.y_fit, fit.re_pix, fit.sersic_n,
+        fit.g1, fit.g2, np.maximum(fit.flux, 0.0), psf_41, +GAMMA_TEST, 0.0,
+        is_star=is_star, psf_idx=cells,
+    ).resheared
+    im_c1m = subtract_and_reshear_image(
+        img_cal, fit.x_fit, fit.y_fit, fit.re_pix, fit.sersic_n,
+        fit.g1, fit.g2, np.maximum(fit.flux, 0.0), psf_41, -GAMMA_TEST, 0.0,
+        is_star=is_star, psf_idx=cells,
+    ).resheared
+
+    shell_bounds = [(0.10, 0.38), (0.38, 0.55), (0.55, 0.75), (0.75, 1.20), (1.20, 9.99)]
+    g_smooth = np.zeros(len(x_pix), dtype=np.float64)
+    for beta, (zlo, zhi) in enumerate(shell_bounds[:4]):
+        in_b = (~is_star) & np.isfinite(z_phot) & (z_phot >= zlo) & (z_phot < zhi)
+        g_smooth[in_b] = SHELL_GAMMAS[beta]
+    g_smooth[(~is_star) & np.isfinite(z_phot) & (z_phot >= 1.20)] = FAINT_BG_GAMMA
+    im_gzp = subtract_and_reshear_image(
+        img_cal, fit.x_fit, fit.y_fit, fit.re_pix, fit.sersic_n,
+        fit.g1, fit.g2, np.maximum(fit.flux, 0.0), psf_41, +g_smooth, 0.0,
+        is_star=is_star, psf_idx=cells,
+    ).resheared
+    im_gzm = subtract_and_reshear_image(
+        img_cal, fit.x_fit, fit.y_fit, fit.re_pix, fit.sersic_n,
+        fit.g1, fit.g2, np.maximum(fit.flux, 0.0), psf_41, -g_smooth, 0.0,
+        is_star=is_star, psf_idx=cells,
+    ).resheared
+
+    # Clean WL template pool & clean footprint-masked random injection sites
+    clean_gal = (
+        interior & (~is_star) & (m4 == 0) & (m8 == 0) & (m64 == 0) & (m1024 == 0)
+        & fit.ok & (fit.flux > 0) & (mag_auto > 19.5) & (mag_auto < 24.3)
+        & (fit.re_pix > 0.4) & (fit.re_pix < 8.0) & np.isfinite(z_phot) & (z_phot >= 0.10) & (z_phot < 1.20)
+    )
+    pool_idx = np.flatnonzero(clean_gal)
+    tree_all = cKDTree(np.c_[x_pix, y_pix])
+    bad_obj = (m4 != 0) | (m8 != 0) | (m64 != 0) | (m1024 != 0)
+    tree_bad = cKDTree(np.c_[x_pix[bad_obj], y_pix[bad_obj]]) if np.any(bad_obj) else None
+    bright_star = is_star & (mag_auto < 17.0)
+    tree_bs = cKDTree(np.c_[x_pix[bright_star], y_pix[bright_star]]) if np.any(bright_star) else None
+
+    rng_b = np.random.default_rng(77000 + int(tile_name.replace(".", "")))
+    n_cand = int(n_balrog_pairs * 1.45)
+    bx_p = rng_b.uniform(120.0, width - 120.0, n_cand)
+    by_p = rng_b.uniform(120.0, height - 120.0, n_cand)
+    ok_pos = np.ones(n_cand, dtype=bool)
+    ix_c = np.round(bx_p).astype(int)
+    iy_c = np.round(by_p).astype(int)
+    for k in range(n_cand):
+        if np.any(iv_pix[iy_c[k] - 7 : iy_c[k] + 8, ix_c[k] - 7 : ix_c[k] + 8] <= 0.0):
+            ok_pos[k] = False
+    if tree_bad is not None:
+        d_bad, _ = tree_bad.query(np.c_[bx_p, by_p], k=1)
+        ok_pos &= (d_bad * PIX_SCALE) > 5.0
+    if tree_bs is not None:
+        d_bs, _ = tree_bs.query(np.c_[bx_p, by_p], k=1)
+        ok_pos &= (d_bs * PIX_SCALE) > 15.0
+
+    bx_p = bx_p[ok_pos][:n_balrog_pairs]
+    by_p = by_p[ok_pos][:n_balrog_pairs]
+    n_bp = len(bx_p)
+    draw_i = rng_b.choice(pool_idx, size=n_bp, replace=True)
+    d_b, _ = tree_all.query(np.c_[bx_p, by_p], k=1)
+    d_b = d_b * PIX_SCALE
+
+    bx = np.repeat(bx_p, 2)
+    by = np.repeat(by_p, 2)
+    b_re = np.repeat(np.clip(fit.re_pix[draw_i], 0.3, 10.0), 2)
+    b_n = np.repeat(np.clip(fit.sersic_n[draw_i], 0.5, 4.5), 2)
+    b_fl = np.repeat(np.maximum(fit.flux[draw_i], 1.0), 2)
+    b_z = np.repeat(z_phot[draw_i], 2)
+    b_sh = np.clip(np.digitize(b_z, TOMO_EDGES) - 1, 0, 3)
+    b_gz = np.asarray(SHELL_GAMMAS, dtype=np.float64)[b_sh]
+    b_g1 = np.empty(2 * n_bp)
+    b_g2 = np.empty(2 * n_bp)
+    b_g1[0::2] = fit.g1[draw_i]
+    b_g2[0::2] = fit.g2[draw_i]
+    b_g1[1::2] = -fit.g1[draw_i]
+    b_g2[1::2] = -fit.g2[draw_i]
+    b_cells = np.clip((by / height * 5).astype(np.int32), 0, 4) * 5 + np.clip((bx / width * 5).astype(np.int32), 0, 4)
+    b_rnbr = np.repeat(d_b, 2)
+    b_patch = np.repeat(np.arange(n_bp) % 20, 2)
+
+    half = STAMP_N // 2
+    b_ix = np.round(bx).astype(np.int64)
+    b_iy = np.round(by).astype(np.int64)
+    sx_b = (bx - (b_ix - half)).astype(np.float32)
+    sy_b = (by - (b_iy - half)).astype(np.float32)
+
+    st_bg, wts_b_raw, nois_b, psfs_b, offs_b = _extract_tile_stamps(
+        img_cal, iv_pix, bx, by, psf_51, b_cells,
+        noise_seed=91000 + int(tile_name.replace(".", "")),
+    )
+
+    def _cut_stamps(im_src: np.ndarray) -> np.ndarray:
+        out = np.empty((2 * n_bp, STAMP_N, STAMP_N), dtype=np.float32)
+        for i in range(2 * n_bp):
+            out[i] = im_src[b_iy[i] - half : b_iy[i] + half + 1, b_ix[i] - half : b_ix[i] + half + 1]
+        return out
+
+    st_mod = _cut_stamps(res0.model)
+    st_c1p = _cut_stamps(im_c1p)
+    st_c1m = _cut_stamps(im_c1m)
+    st_gzp = _cut_stamps(im_gzp)
+    st_gzm = _cut_stamps(im_gzm)
+
+    # Local coherent shape + position reshear of real neighbours around each unique Balrog target
+    nbr_lists_u = tree_all.query_ball_point(np.c_[bx_p, by_p], r=24.0)
+    u_idx_list, j_idx_list = [], []
+    sx0_l, sy0_l, sxp_l, syp_l, sxm_l, sym_l = [], [], [], [], [], []
+    fac = 1.0 / np.sqrt(1.0 - GAMMA_TEST * GAMMA_TEST)
+    for u, nlist in enumerate(nbr_lists_u):
+        ix_u = int(b_ix[2 * u])
+        iy_u = int(b_iy[2 * u])
+        bx_st = float(bx_p[u] - (ix_u - half))
+        by_st = float(by_p[u] - (iy_u - half))
+        for j in nlist:
+            if is_star[j] or (not fit.ok[j]) or (fit.flux[j] <= 0.0):
+                continue
+            sx0 = float(fit.x_fit[j] - (ix_u - half))
+            sy0 = float(fit.y_fit[j] - (iy_u - half))
+            dx = sx0 - bx_st
+            dy = sy0 - by_st
+            u_idx_list.append(u)
+            j_idx_list.append(j)
+            sx0_l.append(sx0)
+            sy0_l.append(sy0)
+            sxp_l.append(bx_st + fac * (1.0 + GAMMA_TEST) * dx)
+            syp_l.append(by_st + fac * (1.0 - GAMMA_TEST) * dy)
+            sxm_l.append(bx_st + fac * (1.0 - GAMMA_TEST) * dx)
+            sym_l.append(by_st + fac * (1.0 + GAMMA_TEST) * dy)
+
+    st_pos_p = st_bg.copy()
+    st_pos_m = st_bg.copy()
+    if len(j_idx_list) > 0:
+        j_arr = np.asarray(j_idx_list, dtype=np.int64)
+        u_arr = np.asarray(u_idx_list, dtype=np.int64)
+        ng1_p, ng2_p = compose_reduced_shear(fit.g1[j_arr], fit.g2[j_arr], +GAMMA_TEST, 0.0)
+        ng1_m, ng2_m = compose_reduced_shear(fit.g1[j_arr], fit.g2[j_arr], -GAMMA_TEST, 0.0)
+        re_n = np.clip(fit.re_pix[j_arr], 0.05, 40.0)
+        sn_n = np.clip(fit.sersic_n[j_arr], 0.5, 6.0)
+        fl_n = np.maximum(fit.flux[j_arr], 0.0)
+        c_n = cells[j_arr]
+        m0_n = render_sersic_stamps(
+            np.asarray(sx0_l), np.asarray(sy0_l), re_n, sn_n, fit.g1[j_arr], fit.g2[j_arr], fl_n, psf_41,
+            stamp_s=STAMP_N, psf_idx=c_n,
+        )
+        mp_n = render_sersic_stamps(
+            np.asarray(sxp_l), np.asarray(syp_l), re_n, sn_n, ng1_p, ng2_p, fl_n, psf_41,
+            stamp_s=STAMP_N, psf_idx=c_n,
+        )
+        mm_n = render_sersic_stamps(
+            np.asarray(sxm_l), np.asarray(sym_l), re_n, sn_n, ng1_m, ng2_m, fl_n, psf_41,
+            stamp_s=STAMP_N, psf_idx=c_n,
+        )
+        dp_n = (mp_n - m0_n).astype(np.float32)
+        dm_n = (mm_n - m0_n).astype(np.float32)
+        for k in range(len(u_arr)):
+            u = int(u_arr[k])
+            st_pos_p[2 * u] += dp_n[k]
+            st_pos_p[2 * u + 1] += dp_n[k]
+            st_pos_m[2 * u] += dm_n[k]
+            st_pos_m[2 * u + 1] += dm_n[k]
+
+    # Foreign-island noisefill masking matching real-tile targets
+    fr_clean = np.clip(np.nan_to_num(flux_rad, nan=2.0), 1.0, 15.0)
+    nbr_lists_b = tree_all.query_ball_point(np.c_[bx, by], r=36.0)
+    nbr_xy_b = [
+        (x_pix[nlist] - (b_ix[i] - half), y_pix[nlist] - (b_iy[i] - half), fr_clean[nlist])
+        for i, nlist in enumerate(nbr_lists_b)
+    ]
+    ub_b = _build_noisefill_masks(STAMP_N, sx_b, sy_b, nbr_xy_b, min_deblend_pix=8.1, r_keep_pix=6.5)
+    rng_fill = np.random.default_rng(96000 + int(tile_name.replace(".", "")))
+    med_iv_b = np.maximum(np.median(wts_b_raw, axis=(1, 2)), 1e-12)
+    sig_b_loc = np.where(
+        wts_b_raw > 0.0,
+        1.0 / np.sqrt(np.maximum(wts_b_raw, 1e-12)),
+        1.0 / np.sqrt(med_iv_b[:, None, None]),
+    )
+    fill_b = (rng_fill.standard_normal(wts_b_raw.shape) * sig_b_loc).astype(np.float32)
+    wts_b = np.where(ub_b, 0.0, wts_b_raw).astype(np.float32)
+
+    # Render clean sheared Balrog targets (coherent and tomographic)
+    bg1_p, bg2_p = compose_reduced_shear(b_g1, b_g2, +GAMMA_TEST, 0.0)
+    bg1_m, bg2_m = compose_reduced_shear(b_g1, b_g2, -GAMMA_TEST, 0.0)
+    inj_p = render_sersic_stamps(sx_b, sy_b, b_re, b_n, bg1_p, bg2_p, b_fl, psf_41, stamp_s=STAMP_N, psf_idx=b_cells)
+    inj_m = render_sersic_stamps(sx_b, sy_b, b_re, b_n, bg1_m, bg2_m, b_fl, psf_41, stamp_s=STAMP_N, psf_idx=b_cells)
+
+    bg1_gzp, bg2_gzp = compose_reduced_shear(b_g1, b_g2, +b_gz, 0.0)
+    bg1_gzm, bg2_gzm = compose_reduced_shear(b_g1, b_g2, -b_gz, 0.0)
+    inj_gzp = render_sersic_stamps(sx_b, sy_b, b_re, b_n, bg1_gzp, bg2_gzp, b_fl, psf_41, stamp_s=STAMP_N, psf_idx=b_cells)
+    inj_gzm = render_sersic_stamps(sx_b, sy_b, b_re, b_n, bg1_gzm, bg2_gzm, b_fl, psf_41, stamp_s=STAMP_N, psf_idx=b_cells)
+
+    # Noise-free FRACFLUX_r from Tractor model
+    t0_b = 0.5 * (inj_p + inj_m)
+    w_t0 = np.maximum(t0_b, 0.0)
+    self_f = np.sum(w_t0 * w_t0, axis=(1, 2))
+    mod_f = np.sum(w_t0 * np.maximum(st_mod, 0.0), axis=(1, 2))
+    b_ff = mod_f / np.maximum(self_f + mod_f, 1e-30)
+
+    def _run_pair(bg_p: np.ndarray, bg_m: np.ndarray, tg_p: np.ndarray, tg_m: np.ndarray):
+        mp = measure_stamps_metacal(
+            engine, np.where(ub_b, fill_b, bg_p + tg_p).astype(np.float32), wts_b, nois_b, psfs_b, offs_b
+        )
+        mm = measure_stamps_metacal(
+            engine, np.where(ub_b, fill_b, bg_m + tg_m).astype(np.float32), wts_b, nois_b, psfs_b, offs_b
+        )
+        return mp, mm
+
+    mp_std, mm_std = _run_pair(st_bg, st_bg, inj_p, inj_m)
+    mp_shp, mm_shp = _run_pair(st_c1p, st_c1m, inj_p, inj_m)
+    mp_pos, mm_pos = _run_pair(st_pos_p, st_pos_m, inj_p, inj_m)
+    mp_gz, mm_gz = _run_pair(st_gzp, st_gzm, inj_gzp, inj_gzm)
+
+    def _summ(mp, mm, g_arr: np.ndarray | float) -> dict[str, Any]:
+        def _c(mask: np.ndarray) -> dict[str, float]:
+            sp = mp["sel_ns"] & mask
+            sm = mm["sel_ns"] & mask
+            if np.sum(sp) < 4 or np.sum(sm) < 4:
+                return {"m": float("nan"), "m_err": float("nan"), "m_shear": float("nan"), "m_shear_err": float("nan")}
+            gv = float(g_arr) if np.ndim(g_arr) == 0 else 0.5 * (float(np.mean(g_arr[sp])) + float(np.mean(g_arr[sm])))
+            return measure_paired_shear_bias(
+                mp["e1"], mm["e1"], mp["R11"], mm["R11"], gv,
+                sel_plus=sp, sel_minus=sm,
+                sel_plus_1p=mp["sel_1p"] & mask, sel_plus_1m=mp["sel_1m"] & mask,
+                sel_minus_1p=mm["sel_1p"] & mask, sel_minus_1m=mm["sel_1m"] & mask,
+                mcal_step=MCAL_STEP, patch=b_patch,
+            )
+
+        return {
+            "all": _c(np.ones(2 * n_bp, dtype=bool)),
+            "close_lt_1p5": _c(b_rnbr < 1.5),
+            "isolated_ge_1p5": _c(b_rnbr >= 1.5),
+            "fracflux_bins": {
+                f"{a:.2f}-{b:.2f}": _c((b_ff >= a) & (b_ff < b))
+                for a, b in ((0.0, 0.05), (0.05, 0.20), (0.20, 0.50), (0.50, 1.01))
+            },
+            "tomo_bins": [_c(b_sh == k) for k in range(4)],
+        }
+
+    res_std = _summ(mp_std, mm_std, GAMMA_TEST)
+    res_shp = _summ(mp_shp, mm_shp, GAMMA_TEST)
+    res_pos = _summ(mp_pos, mm_pos, GAMMA_TEST)
+    res_gz = _summ(mp_gz, mm_gz, b_gz)
+
+    diffs = {
+        "shape_minus_std_all": _paired_diff_jackknife(mp_shp, mm_shp, mp_std, mm_std, GAMMA_TEST, b_patch),
+        "shape_minus_std_close": _paired_diff_jackknife(mp_shp, mm_shp, mp_std, mm_std, GAMMA_TEST, b_patch, b_rnbr < 1.5),
+        "shape_minus_std_iso": _paired_diff_jackknife(mp_shp, mm_shp, mp_std, mm_std, GAMMA_TEST, b_patch, b_rnbr >= 1.5),
+        "shapepos_minus_std_all": _paired_diff_jackknife(mp_pos, mm_pos, mp_std, mm_std, GAMMA_TEST, b_patch),
+        "shapepos_minus_std_close": _paired_diff_jackknife(mp_pos, mm_pos, mp_std, mm_std, GAMMA_TEST, b_patch, b_rnbr < 1.5),
+        "shapepos_minus_std_iso": _paired_diff_jackknife(mp_pos, mm_pos, mp_std, mm_std, GAMMA_TEST, b_patch, b_rnbr >= 1.5),
+    }
+
+    print(
+        f"[real-balrog:{tile_name}] ({2*n_bp} inj, close={np.mean(b_rnbr < 1.5)*100:.1f}%): "
+        f"Std={res_std['all']['m_shear']*1e3:+.1f}±{res_std['all']['m_shear_err']*1e3:.1f}, "
+        f"RS-Shape={res_shp['all']['m_shear']*1e3:+.1f} (d={diffs['shape_minus_std_all']['dm_shear']*1e3:+.1f}±{diffs['shape_minus_std_all']['dm_shear_err']*1e3:.1f}), "
+        f"RS-Shape+Pos={res_pos['all']['m_shear']*1e3:+.1f} (d={diffs['shapepos_minus_std_all']['dm_shear']*1e3:+.1f}±{diffs['shapepos_minus_std_all']['dm_shear_err']*1e3:.1f}), "
+        f"RS-gamma(z)={res_gz['all']['m_shear']*1e3:+.1f}e-3"
+    )
+    return {
+        "tile": tile_name,
+        "n_injections": int(2 * n_bp),
+        "close_frac": float(np.mean(b_rnbr < 1.5)),
+        "standard_balrog": res_std,
+        "resheared_balrog_shape": res_shp,
+        "resheared_balrog_shape_and_pos": res_pos,
+        "resheared_balrog_tomo_gz": res_gz,
+        "paired_diffs": diffs,
+        "wall_sec": float(time.perf_counter() - t0),
+    }
+
+
+def run_real_balrog_tiles(
+    out_dir: Path,
+    stage34_dir: Path,
+    tiles: tuple[str, ...] = ("187.257", "261.285"),
+    *,
+    n_balrog_pairs: int = 5000,
+    batch_size: int = 512,
+) -> dict[str, Any]:
+    """Run head-to-head real-sky Standard Balrog vs Resheared-Sky Balrog across UNIONS tiles."""
+    t0 = time.perf_counter()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    engine = _try_build_jax_engine(batch_size=batch_size, require=True)
+    per_tile = {}
+    for tname in tiles:
+        tdash = tname.replace(".", "-")
+        per_tile[tname] = _run_one_real_balrog_tile(
+            tname, stage34_dir / f"stage34_{tdash}.npz", engine, n_balrog_pairs=n_balrog_pairs
+        )
+
+    def _ivw_pair(key_path: list[str], val_k: str = "m_shear", err_k: str = "m_shear_err") -> dict[str, float]:
+        vs, es = [], []
+        for t in per_tile.values():
+            cur: Any = t
+            for k in key_path:
+                cur = cur[k]
+            v, e = cur.get(val_k, float("nan")), cur.get(err_k, float("nan"))
+            if np.isfinite(v) and np.isfinite(e) and e > 0:
+                vs.append(v)
+                es.append(e)
+        if not vs:
+            return {val_k: float("nan"), err_k: float("nan")}
+        w = 1.0 / (np.asarray(es) ** 2)
+        return {val_k: float(np.sum(w * vs) / np.sum(w)), err_k: float(1.0 / np.sqrt(np.sum(w)))}
+
+    combined = {}
+    for est in ("standard_balrog", "resheared_balrog_shape", "resheared_balrog_shape_and_pos", "resheared_balrog_tomo_gz"):
+        combined[est] = {
+            sp: {**_ivw_pair([est, sp], "m", "m_err"), **_ivw_pair([est, sp], "m_shear", "m_shear_err")}
+            for sp in ("all", "close_lt_1p5", "isolated_ge_1p5")
+        }
+        combined[est]["fracflux_bins"] = {
+            fk: {**_ivw_pair([est, "fracflux_bins", fk], "m", "m_err"), **_ivw_pair([est, "fracflux_bins", fk], "m_shear", "m_shear_err")}
+            for fk in ("0.00-0.05", "0.05-0.20", "0.20-0.50", "0.50-1.01")
+        }
+    combined["paired_diffs"] = {
+        dk: _ivw_pair(["paired_diffs", dk], "dm_shear", "dm_shear_err")
+        for dk in (
+            "shape_minus_std_all", "shape_minus_std_close", "shape_minus_std_iso",
+            "shapepos_minus_std_all", "shapepos_minus_std_close", "shapepos_minus_std_iso",
+        )
+    }
+
+    out = {
+        "tiles": list(tiles),
+        "per_tile": per_tile,
+        "combined": combined,
+        "wall_sec": float(time.perf_counter() - t0),
+        "peak_vram_gb": _gpu_peak_vram_gb(),
+    }
+    out_json = out_dir / "real_sky_balrog_comparison.json"
+    out_json.write_text(json.dumps(out, indent=2))
+    print(f"[real-balrog] Done in {out['wall_sec']:.1f}s (VRAM {out['peak_vram_gb']:.2f} GB) -> {out_json}")
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate Tractor + frostz subtract-and-reshear.")
-    parser.add_argument("--mode", choices=("synthetic", "real", "all"), default="synthetic")
+    parser.add_argument("--mode", choices=("synthetic", "real", "real-balrog", "all"), default="synthetic")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--stage34-dir", type=Path, default=Path("."))
     parser.add_argument("--n-pairs", type=int, default=800)
@@ -2099,6 +2607,14 @@ def main() -> None:
             n_balrog_pairs=args.n_balrog_pairs,
             batch_size=args.batch_size,
             require_jax_engine=True,
+        )
+    if args.mode == "real-balrog":
+        run_real_balrog_tiles(
+            args.out_dir,
+            args.stage34_dir,
+            tiles=tuple(args.tiles),
+            n_balrog_pairs=args.n_balrog_pairs,
+            batch_size=args.batch_size,
         )
 
 
