@@ -16,10 +16,10 @@ We extend `observe.transfer`, `observe.emulated`, `observe.selection`, `observe.
 
 We validate the same emulator code on two distinct datasets with strict held-out tile splits and separate provenance:
 
-1. **Real six-band pixel oracle (`pillar4_pixel_oracle`, 45 tiles).** Forty synthetic six-band pixel tiles (32 train, 8 held-out) plus five real-sky UNIONS tile `187.257` matched/mismatched-PSF Balrog patches (3 train, 2 held-out), totaling 69,350 galaxies across 35 training tiles and 10 held-out tiles (`tomo_bin_edges = [0.10, 0.40, 0.65, 0.90, 1.20]`).
-2. **Calibrated closed-loop six-pair benchmark (`calibrated_6band_closed_loop_benchmark`, 40 tiles).** Thirty-two training tiles (192,000 galaxies) spanning continuous and corner knob configurations, eight held-out tiles (48,000 galaxies), twelve held-out counterfactual mitigation sweeps, and an exact blind counterfactual evaluation bundle (`tomo_bin_edges = [0.10, 0.40, 0.70, 1.00, 1.50]`).
+1. **Six-band pixel simulation (`pillar4_pixel_oracle`, 45 tiles).** Forty synthetic six-band pixel tiles (32 train, 8 held-out) plus five real-sky UNIONS tile `187.257` matched/mismatched-PSF Balrog patches (3 train, 2 held-out), totaling 69,350 galaxies across 35 training tiles and 10 held-out tiles (`tomo_bin_edges = [0.10, 0.40, 0.65, 0.90, 1.20]`).
+2. **Hand-written six-pair formula benchmark (`calibrated_6band_closed_loop_benchmark`, 40 tiles).** `_simulate_tile_from_truth` in `validation/validate_shapepipe_emulator.py` generates it from closed-form expressions with no images, and sets the counter-stretch leakage to cross zero near 0.60. It tests the emulator and optimizer, and forecasts nothing for UNIONS. Thirty-two training tiles (192,000 galaxies) spanning continuous and corner knob configurations, eight held-out tiles (48,000 galaxies), twelve held-out counterfactual mitigation sweeps, and an exact blind counterfactual evaluation bundle (`tomo_bin_edges = [0.10, 0.40, 0.70, 1.00, 1.50]`).
 
-| Metric (held-out tiles; uncertainties are oracle $1\sigma$ errors, pulls use matched-object difference errors) | Real pixel oracle (45 tiles, 10 held-out) | Closed-loop benchmark (40 tiles, 8 held-out) |
+| Metric (held-out tiles; uncertainties are oracle $1\sigma$ errors, pulls use matched-object difference errors) | Pixel simulation (45 tiles, 10 held-out) | Formula benchmark (40 tiles, 8 held-out) |
 |---|---:|---:|
 | Detection AUC / ECE | 0.9214 / 0.0268 | 0.9259 / 0.0052 |
 | All WL $m \times 10^3$ (oracle vs emulator, pull) | $-129.1 \pm 23.6$ vs $-127.8$ ($+0.05\sigma$) | $-85.9 \pm 1.5$ vs $-91.4$ ($-2.27\sigma$) |
@@ -49,11 +49,14 @@ Random tile sampling reaches $6.21 \times 10^{-3}$ by $N = 20$ tiles and project
 
 Joint `jax.grad` optimization over all eight mitigation knobs plus either five smooth Stage 2–5 cuts or 16-parameter continuous weights against a 15-parameter UNIONS 4-bin cosmic-shear Fisher $\sigma(S_8)$ objective (with selection-dependent Balrog $m$, photo-$z$, and PSF-leakage budgets) drives `mit_chromatic_psf` to 0.98–1.00, `mit_star_split` to 1.00, `mit_fixnoise` to 0.98–0.99, and `mit_tractor_sky` to the interior `0.451–0.477` (`SKYSIG > 5.2–5.5σ`) optimum from all three starts on the closed-loop benchmark.
 For Option A `counter_psf_strength`, the over-mitigated cut start lands at 0.594 (matching the Exp3C 0.60 zero-crossing), the cold cut start reaches 0.801, and the 16-parameter continuous weights shift to 0.035 because the learned weights downweight close blends directly.
-Verified blindly on the held-out benchmark oracle (evaluated from the cold cut start and the 24-parameter joint weights), closed-loop co-optimization lowers $\sigma(S_8)$ from $0.03484 \pm 0.00169$ (unmitigated) and $0.00849 \pm 0.00049$ (hand-mitigated Stack-5 + Option A) to $0.00731 \pm 0.00027$ with joint cuts ($-13.9\%$ vs hand-mitigated, $-79.0\%$ vs unmitigated, $-23.6\%$ mean $|m(z)|$) and $0.00734 \pm 0.00017$ with 16-parameter weights ($-13.6\%$ vs hand-mitigated, $-21.2\%$ mean $|m(z)|$), outperforming the fixed-prior failure control ($0.00757 \pm 0.00030$).
-On Pillar 4's fixed 10 held-out real pixel-oracle tiles (re-weighted without counterfactual pixel re-rendering), the learned 16-parameter continuous weights lower emulator $\sigma(S_8)$ from 0.03754 to 0.02463 ($-34.4\%$) and cut blind real-pixel $|m(z)|$ by $-52.4\%$ ($161.8 \to 77.1 \times 10^{-3}$) while increasing $n_{\mathrm{eff}}$ by $+11.9\%$ ($12.20 \to 13.65\;\mathrm{arcmin}^{-2}$); blind real-pixel $\sigma(S_8)$ remains noise-limited at $0.060 \pm 0.046$ vs $0.044 \pm 0.057$ (hand-mitigated) due to finite-sample $\alpha_{\mathrm{PSF}}$ variance across only 10 constant-PSF tiles.
+Scored with the same benchmark formulas (from the cold cut start and the 24-parameter joint weights), co-optimization lowers the benchmark $\sigma(S_8)$ from $0.03484 \pm 0.00169$ (unmitigated) and $0.00849 \pm 0.00049$ (hand-mitigated Stack-5 + Option A) to $0.00731 \pm 0.00027$ with joint cuts ($-13.9\%$ vs hand-mitigated, $-79.0\%$ vs unmitigated, $-23.6\%$ mean $|m(z)|$) and $0.00734 \pm 0.00017$ with 16-parameter weights ($-13.6\%$ vs hand-mitigated, $-21.2\%$ mean $|m(z)|$), outperforming the fixed-prior failure control ($0.00757 \pm 0.00030$).
+On the 10 held-out pixel-simulation tiles, re-weighted without re-rendering, the learned 16-parameter weights move mean $|m(z)|$ from $162 \pm 46$ to $77 \pm 36$ ($\times 10^{-3}$), a change of $-85 \pm 50$.
+Returning to the `FLUX/FLUX_ERR > 10` cut with nothing learned gives $88 \pm 42$.
+$\sigma(S_8)$ does not improve on these tiles: $0.044 \pm 0.057$ hand-set, $0.060 \pm 0.046$ with weights, and $0.087 \pm 0.074$ with cuts.
+The weights use the true neighbour distance and blend count, so they can't be evaluated on a real catalogue as written.
 
 ![Closed-loop sigma(S8) and |m(z)| co-optimization against blind held-out oracle](../figures/shapepipe_emulator_coopt.png)
-*Marginalized $\sigma(S_8)$ (left) and mean tomographic $|m(z)|$ (right) on the 6-pair benchmark: 5-stage emulator (orange) versus blind held-out oracle with delete-one-tile jackknife errors (blue).*
+*Marginalized $\sigma(S_8)$ (left) and mean tomographic $|m(z)|$ (right) on the 6-pair benchmark: 5-stage emulator (orange) versus the benchmark formulas with delete-one-tile jackknife errors (blue).*
 
 ## Reproduce these numbers
 

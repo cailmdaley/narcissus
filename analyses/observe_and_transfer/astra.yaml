@@ -312,13 +312,13 @@ findings:
       p3_mismatched -0.44 sigma) to AUC = 0.9214 (ECE = 0.0268), All-WL m
       within +0.05 sigma (-129.1 +/- 23.6 vs -127.8e-3), close blends
       (< 1.5 arcsec) within +0.88 sigma, faint compact isolated within
-      +1.19 sigma, and 4-bin tomographic max pull = 1.61 sigma. Joint jax.grad
-      co-optimization of 8 mitigation knobs and Stage 2-5 cuts/weights cuts
-      blind counterfactual sigma(S_8) by -13.9% vs hand-mitigated (-79.0% vs
-      unmitigated) on the 6-pair benchmark, and cuts fixed-tile blind |m(z)|
-      by -52.4% (161.8 to 77.1e-3, +11.9% n_eff; sigma(S_8) noise-limited at
-      0.060 +/- 0.046 vs 0.044 +/- 0.057 on 10 constant-PSF tiles) on the
-      real pixel oracle.
+      +1.19 sigma, and 4-bin tomographic max pull = 1.61 sigma. The
+      All-WL match has an error of 27e-3. On a benchmark of hand-written
+      formulas (_simulate_tile_from_truth), joint jax.grad optimization of 8
+      mitigation knobs and Stage 2-5 cuts lowers sigma(S_8) by 13.9% vs the
+      hand-set knobs; this tests the optimizer and is not a UNIONS forecast.
+      Re-weighting the held-out pixel tiles changes mean |m(z)| by
+      -85 +/- 50 e-3 and does not improve sigma(S_8).
     evidence:
       - artifact: shapepipe_emulator_pillar4_closure#committed
       - artifact: shapepipe_emulator_pillar4_optimise#committed
