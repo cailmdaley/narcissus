@@ -489,6 +489,154 @@ def _emu_cond_base(
     }
 
 
+def _prepare_emu_cache(
+    model: Any,
+    ds: Mapping[str, np.ndarray],
+    *,
+    chunk_size: int = 8192,
+) -> dict[str, Any]:
+    """Precompute TransferModel layer outputs in float64 (identical to selection.prepare_sample_cache)."""
+    from narcissus.observe import transfer
+
+    pop = _make_emu_population(ds)
+    n = len(pop["z"])
+    n_chunks = (n + chunk_size - 1) // chunk_size
+    pad = n_chunks * chunk_size - n
+
+    def _chunk(a: np.ndarray) -> jax.Array:
+        if pad:
+            a = np.concatenate([a, np.repeat(a[-1:], pad, axis=0)], axis=0)
+        return jnp.asarray(a.reshape(n_chunks, chunk_size, *a.shape[1:]), dtype=jnp.float64)
+
+    mask = np.ones(n, dtype=np.float64)
+    if pad:
+        mask = np.concatenate([mask, np.zeros(pad, dtype=np.float64)])
+    mask_c = jnp.asarray(mask.reshape(n_chunks, chunk_size), dtype=jnp.float64)
+    bin_c = _chunk(pop["bin_prob"])
+    epsf_sq_c = _chunk(np.sum(pop["e_psf"] ** 2, axis=-1))
+    inp_c = {k: _chunk(pop[k]) for k in EMU_INPUT_NAMES}
+
+    def _layer_one(c_inp, c_epsf_sq):
+        p_det = transfer.detection_probability(model.detection, c_inp).astype(jnp.float64)
+        w_m, mu_m, chol_m = transfer._sub_gaussian(model.measurement, c_inp, EMU_OUTPUT_NAMES)
+        w_m = w_m.astype(jnp.float64)
+        mu_m = mu_m.astype(jnp.float64)
+        chol_m = chol_m.astype(jnp.float64)
+
+        xr = (
+            transfer._stack(c_inp, model.response.input_names) - model.response.mean
+        ) / model.response.scale
+        r_obj = transfer._mlp(model.response.params, xr)[:, 0].astype(jnp.float64)
+
+        xsh = (
+            transfer._stack(c_inp, model.shapes.input_names) - model.shapes.mean
+        ) / model.shapes.scale
+        _, alpha_obj, log_sig = transfer._shape_coefficients(model.shapes.params, xsh)
+        var_e_obj = 0.5 * (alpha_obj.astype(jnp.float64) ** 2) * c_epsf_sq + jnp.exp(
+            2.0 * log_sig.astype(jnp.float64)
+        )
+
+        xc = (
+            transfer._stack(c_inp, model.coupling.input_names) - model.coupling.mean
+        ) / model.coupling.scale
+        dxi = transfer._mlp(model.coupling.obs_params, xc).astype(jnp.float64)
+        c_r = transfer._mlp(model.coupling.resp_params, xc).astype(jnp.float64)
+        return p_det, w_m, mu_m, chol_m, r_obj, var_e_obj, dxi, c_r
+
+    layers = jax.lax.map(lambda args: _layer_one(*args), (inp_c, epsf_sq_c))
+    return {"layers": layers, "bin_prob": bin_c, "mask": mask_c, "n": float(n)}
+
+
+def _eval_emu_from_cache(
+    cache: dict[str, Any],
+    phi: jax.Array,
+    mean: jax.Array,
+    scale: jax.Array,
+    *,
+    clip_c: float = 4.0,
+    n_quad: int = 4,
+) -> dict[str, jax.Array]:
+    """Exact Genz-Cholesky expectation + ShearCoupling JVP matching selection.selected_sample."""
+    from narcissus.observe import transfer
+
+    bounds = {
+        "log_snr": (float(np.log(10.0)), float(np.log(500.0))),
+        "log_size": (float(np.log(0.4)), float(np.log(9.0))),
+        "log_g_err": (None, None),
+    }
+
+    def _w_fn(y: dict[str, jax.Array]) -> jax.Array:
+        u = jnp.stack(
+            [
+                (y["log_snr"] - mean[0]) / scale[0],
+                (y["log_size"] - mean[1]) / scale[1],
+                (y["log_g_err"] - mean[2]) / scale[2],
+            ],
+            axis=-1,
+        )
+        alpha, b_sym = _unpack_quad_phi_jax(phi, d=3)
+        lin = jnp.einsum("...d,d->...", u, alpha)
+        quad = 0.5 * jnp.einsum("...i,ij,...j->...", u, b_sym, u)
+        return jnp.exp(clip_c * jnp.tanh((lin + quad) / clip_c))
+
+    def _chunk_eval(args):
+        (p_det, w_m, mu_m, chol_m, r_obj, var_e_obj, dxi, c_r), c_bin, c_mask = args
+        y_bar = jnp.sum(w_m[..., None] * mu_m, axis=1)
+
+        def _fused(y: dict[str, jax.Array]):
+            wy = _w_fn(y)
+            dr = (
+                c_r[:, None, None, 0] * (y["log_snr"] - y_bar[:, None, None, 0])
+                + c_r[:, None, None, 1] * (y["log_size"] - y_bar[:, None, None, 1])
+                + c_r[:, None, None, 2] * (y["log_g_err"] - y_bar[:, None, None, 2])
+            )
+            dr = jnp.clip(dr, -0.5, 0.5)
+            return wy, wy * wy, wy * (r_obj[:, None, None] + dr)
+
+        w1, w2, wr = transfer._expectation_from_gaussian(
+            w_m, mu_m, chol_m, _fused, EMU_OUTPUT_NAMES, bounds=bounds, n_quad=n_quad
+        )
+        e_w1 = p_det * w1
+        e_w2 = p_det * w2
+        e_wr = p_det * wr
+
+        dxi_b = jnp.broadcast_to(dxi[:, None, :], mu_m.shape)
+        _, dw_dshear = jax.jvp(
+            lambda m: p_det
+            * transfer._expectation_from_gaussian(
+                w_m, m, chol_m, _w_fn, EMU_OUTPUT_NAMES, bounds=bounds, n_quad=n_quad
+            ),
+            (mu_m,),
+            (dxi_b,),
+        )
+
+        wb = c_mask[:, None] * c_bin
+        s1 = jnp.einsum("nb,n->b", wb, e_w1)
+        s2 = jnp.einsum("nb,n->b", wb, e_w2)
+        ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
+        sr = jnp.einsum("nb,n->b", wb, e_wr)
+        ssel = jnp.einsum("nb,n->b", wb, dw_dshear)
+        return s1, s2, ve, sr, ssel
+
+    outs = jax.lax.map(_chunk_eval, (cache["layers"], cache["bin_prob"], cache["mask"]))
+    s1, s2, ve, sr, ssel = (jnp.sum(x, axis=0) for x in outs)
+    eps = jnp.asarray(1e-30, dtype=jnp.float64)
+    s1_s = jnp.maximum(s1, eps)
+    s2_s = jnp.maximum(s2, eps)
+    n_eff = (s1 * s1) / (cache["n"] * s2_s)
+    sigma_e = jnp.sqrt(jnp.maximum(ve / s2_s, eps))
+    r_gamma = sr / s1_s
+    r_sel = ssel / s1_s
+    r_total = r_gamma + r_sel
+    return {
+        "n_eff": n_eff,
+        "sigma_e": sigma_e,
+        "R_gamma": r_gamma,
+        "R_sel": r_sel,
+        "R_total": r_total,
+    }
+
+
 def predict_emulator_metrics(
     model: Any,
     ds: Mapping[str, np.ndarray],
@@ -500,14 +648,15 @@ def predict_emulator_metrics(
     cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate emulator-predicted (n_eff, sigma_e, R_gamma, R_sel, R_total, shear_info)."""
-    from narcissus.observe import selection
-
-    pop = _make_emu_population(ds)
-    cond = _emu_cond_base(mean, scale, clip_c=clip_c)
     if cache is None:
-        cache = selection.prepare_sample_cache(model, pop, cond)
-    cond["cache"] = cache
-    out = selection.selected_sample(jnp.asarray(phi, dtype=jnp.float64), model, pop, cond)
+        cache = _prepare_emu_cache(model, ds)
+    out = _eval_emu_from_cache(
+        cache,
+        jnp.asarray(phi, dtype=jnp.float64),
+        jnp.asarray(mean, dtype=jnp.float64),
+        jnp.asarray(scale, dtype=jnp.float64),
+        clip_c=clip_c,
+    )
     ne = np.asarray(out["n_eff"], dtype=np.float64)
     se = np.asarray(out["sigma_e"], dtype=np.float64)
     rg = np.asarray(out["R_gamma"], dtype=np.float64)
@@ -551,18 +700,15 @@ def optimize_weight_through_emulator(
     weight_decay: float = 1e-4,
     maxiter: int = 80,
 ) -> tuple[DirectWeightModel, dict[str, Any]]:
-    """Optimize the 9-parameter quadratic ``ngmix_3d`` weight through ``selected_sample``."""
-    from narcissus.observe import selection
-
-    pop = _make_emu_population(train_pop_ds)
-    cond = _emu_cond_base(mean, scale, clip_c=clip_c)
-    cache = selection.prepare_sample_cache(model, pop, cond)
-    cond["cache"] = cache
+    """Optimize the 9-parameter quadratic ``ngmix_3d`` weight through the TransferModel."""
+    cache = _prepare_emu_cache(model, train_pop_ds)
+    mean_j = jnp.asarray(mean, dtype=jnp.float64)
+    scale_j = jnp.asarray(scale, dtype=jnp.float64)
 
     @jax.jit
-    def loss_and_grad(phi: jax.Array):
+    def loss_and_grad(phi: jax.Array, c):
         def _obj(p):
-            out = selection.selected_sample(p, model, pop, cond)
+            out = _eval_emu_from_cache(c, p, mean_j, scale_j, clip_c=clip_c)
             ne0 = out["n_eff"][0]
             se0 = out["sigma_e"][0]
             rt0 = out["R_total"][0]
@@ -579,7 +725,7 @@ def optimize_weight_through_emulator(
     )
 
     def _scipy_fn(x_np: np.ndarray):
-        val, grad = loss_and_grad(jnp.asarray(x_np, dtype=jnp.float64))
+        val, grad = loss_and_grad(jnp.asarray(x_np, dtype=jnp.float64), cache)
         return float(val), np.asarray(grad, dtype=np.float64)
 
     res = minimize(
@@ -590,7 +736,7 @@ def optimize_weight_through_emulator(
         bounds=[(-3.0, 3.0)] * 9,
         options={"maxiter": maxiter, "ftol": 1e-10},
     )
-    phi_opt = res.x.astype(np.float32)
+    phi_opt = res.x.astype(np.float64)
     alpha_opt, b_opt = _unpack_quad_phi_jax(jnp.asarray(phi_opt), d=3)
     pred_opt = predict_emulator_metrics(
         model, train_pop_ds, phi_opt, mean, scale, clip_c=clip_c, cache=cache
@@ -612,7 +758,7 @@ def optimize_weight_through_emulator(
         mean=mean.astype(np.float32),
         scale=scale.astype(np.float32),
         clip_c=clip_c,
-        params={"alpha": np.asarray(alpha_opt), "B": np.asarray(b_opt)},
+        params={"alpha": np.asarray(alpha_opt, dtype=np.float32), "B": np.asarray(b_opt, dtype=np.float32)},
         metadata={
             "optimizer_success": bool(res.success),
             "optimizer_message": str(res.message),

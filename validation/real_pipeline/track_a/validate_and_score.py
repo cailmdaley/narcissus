@@ -47,6 +47,8 @@ def _load_candidates(
     mode: str,
     selected_mpen_ngmix: str = "direct_ngmix_branch_mlp_mpen500",
     selected_mpen_all: str = "direct_all_obs_mlp_mpen500",
+    skip_plugin: bool = False,
+    skip_cuts: bool = False,
     cache_dir: Path = CACHE_DIR,
 ) -> dict[str, tuple[str, Any]]:
     """Return ordered ``{name: (rung_label, candidate_callable)}`` dict."""
@@ -54,21 +56,26 @@ def _load_candidates(
 
     # Rung 1: existing baselines (rerun, not retyped)
     base = build_train_baselines(cache_dir=cache_dir)
-    for k in (
-        "release",
-        "snr_gt_12",
-        "snr_gt_15",
-        "snr_gt_20",
-        "size_gt_07",
-        "size_gt_10",
-        "cell_iv",
-        "escore",
-    ):
+    base_keys = (
+        ("release", "cell_iv", "escore")
+        if (mode == "val" and skip_cuts)
+        else (
+            "release",
+            "snr_gt_12",
+            "snr_gt_15",
+            "snr_gt_20",
+            "size_gt_07",
+            "size_gt_10",
+            "cell_iv",
+            "escore",
+        )
+    )
+    for k in base_keys:
         cands[k] = ("rung1_baseline", base[k])
 
     # Rung 2: plug-in optimal weights without differentiation
     plugin_pkl = artifact_dir / "plugin_models.pkl"
-    if plugin_pkl.exists():
+    if plugin_pkl.exists() and not (mode == "val" and skip_plugin):
         with plugin_pkl.open("rb") as fh:
             pmodels = pickle.load(fh)
         p_keys = (
@@ -252,6 +259,8 @@ def main() -> None:
     parser.add_argument("--out-json", type=Path, default=None)
     parser.add_argument("--mpen-ngmix", default="direct_ngmix_branch_mlp_mpen500")
     parser.add_argument("--mpen-all", default="direct_all_obs_mlp_mpen500")
+    parser.add_argument("--skip-plugin", action="store_true")
+    parser.add_argument("--skip-cuts", action="store_true")
     args = parser.parse_args()
 
     cands = _load_candidates(
@@ -259,6 +268,8 @@ def main() -> None:
         mode=args.mode,
         selected_mpen_ngmix=args.mpen_ngmix,
         selected_mpen_all=args.mpen_all,
+        skip_plugin=args.skip_plugin,
+        skip_cuts=args.skip_cuts,
     )
     rungs = {k: v[0] for k, v in cands.items()}
 
