@@ -24,9 +24,12 @@ Usage (on Rorqual H100 inside Slurm allocation):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import Executor, ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 import json
 import math
+import multiprocessing as mp
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -55,6 +58,7 @@ from narcissus.observe.shapepipe_oracle import (
     SelfContainedConfig,
     match_oracle_to_truth,
     run_five_stage_oracle,
+    run_paired_arms_oracle,
 )
 
 DEFAULT_ORACLE_DIR = Path("/scratch/cdaley/narcissus-multiband/oracle_data")
@@ -409,6 +413,7 @@ def run_synthetic_oracle_tiles(
     nx: int = 2048,
     ny: int = 2048,
     overwrite: bool = False,
+    executor: Executor | None = None,
 ) -> None:
     """Run paired 5-arm (+rot90) 6-band 5-stage oracle tiles and stream each Parquet + manifest."""
     oracle_dir.mkdir(parents=True, exist_ok=True)
@@ -458,17 +463,11 @@ def run_synthetic_oracle_tiles(
         arms = make_multiband_paired_arms(
             cat, dg=SHEAR_STEP, include_g2=True, include_rot90=True, shear_positions=False
         )
-        arms_matched: dict[str, dict[str, np.ndarray]] = {}
-        tile_img_ns: MultibandTileImage | None = None
-        ebv_mean = float(np.mean(cat.ebv))
-        for aname, cat_a in arms.items():
-            ti = render_multiband_tile(cat_a, cond, arm_name=aname)
-            if aname == "noshear":
-                tile_img_ns = ti
-            res5 = run_five_stage_oracle(ti, cond=cond, ebv=ebv_mean, seed=sp.seed, cfg=cfg)
-            arms_matched[aname] = match_oracle_to_truth(cat_a, res5, match_radius_arcsec=cfg.match_radius_arcsec)
-
-        assert tile_img_ns is not None
+        arms_matched, tile_img_ns = run_paired_arms_oracle(
+            arms,
+            lambda aname, cat_a: render_multiband_tile(cat_a, cond, arm_name=aname),  # noqa: B023
+            cond=cond, ebv=float(np.mean(cat.ebv)), seed=sp.seed, cfg=cfg, executor=executor,
+        )
         cond_meta = {
             "fwhm": {b: cond.bands[b].seeing_fwhm for b in UNIONS_BANDS},
             "depth": {b: cond.bands[b].mag5_depth for b in UNIONS_BANDS},
@@ -521,6 +520,7 @@ def run_real_sky_balrog_tiles(
     science_dir: Path,
     *,
     overwrite: bool = False,
+    executor: Executor | None = None,
 ) -> dict[str, Any]:
     """Run real-sky 6-band UNIONS tile 187.257 Balrog across 4 patches (matched & mismatched PSF)."""
     oracle_dir.mkdir(parents=True, exist_ok=True)
@@ -576,22 +576,13 @@ def run_real_sky_balrog_tiles(
         arms = make_multiband_paired_arms(
             cat, dg=SHEAR_STEP, include_g2=True, include_rot90=True, shear_positions=False
         )
-        arms_matched: dict[str, dict[str, np.ndarray]] = {}
-        tile_img_ns: MultibandTileImage | None = None
-        for aname, cat_a in arms.items():
-            ti = inject_real_sky_balrog_6band(
-                cat_a,
-                real_bg,
-                arm_name=aname,
-                use_chromatic_psf=True,
-                psf_mismatch_dT_over_T=dT_mis,
-            )
-            if aname == "noshear":
-                tile_img_ns = ti
-            res5 = run_five_stage_oracle(ti, ebv=float(np.mean(cat.ebv)), seed=seed, cfg=cfg)
-            arms_matched[aname] = match_oracle_to_truth(cat_a, res5, match_radius_arcsec=cfg.match_radius_arcsec)
-
-        assert tile_img_ns is not None
+        arms_matched, tile_img_ns = run_paired_arms_oracle(
+            arms,
+            lambda aname, cat_a: inject_real_sky_balrog_6band(  # noqa: B023
+                cat_a, real_bg, arm_name=aname, use_chromatic_psf=True, psf_mismatch_dT_over_T=dT_mis
+            ),
+            ebv=float(np.mean(cat.ebv)), seed=seed, cfg=cfg, executor=executor,
+        )
         # Also record real-sky baseline neighbour separation for each injected galaxy!
         from narcissus.observe.shapepipe_oracle import run_stage2_detection
         from scipy.spatial import cKDTree
@@ -1163,6 +1154,11 @@ def run_science_ab_suite(science_dir: Path, *, which: tuple[str, ...] = ("exp1",
     return out
 
 
+def _cpu_only_worker() -> None:
+    """Keep Stage 2 worker processes off the GPU."""
+    os.environ["JAX_PLATFORMS"] = "cpu"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pillar 4 6-band ShapePipe GPU pixel oracle runner.")
     parser.add_argument(
@@ -1174,16 +1170,26 @@ def main() -> None:
     parser.add_argument("--science-dir", type=Path, default=DEFAULT_SCIENCE_DIR)
     parser.add_argument("--real-tile-dir", type=Path, default=DEFAULT_REAL_TILE_DIR)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--workers", type=int, default=len(os.sched_getaffinity(0)) - 1,
+        help="Stage 2 detection processes (one per spare core; 0 = one background thread)",
+    )
     args = parser.parse_args()
+    executor = (
+        ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn"), initializer=_cpu_only_worker)
+        if args.workers > 0 else None
+    )
 
     if args.mode == "pilot":
         specs = build_synthetic_tile_specs(40)[:8]
-        run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite)
+        run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite, executor=executor)
     elif args.mode == "full":
         specs = build_synthetic_tile_specs(40)
-        run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite)
+        run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite, executor=executor)
     elif args.mode == "real_balrog":
-        run_real_sky_balrog_tiles(args.oracle_dir, args.real_tile_dir, args.science_dir, overwrite=args.overwrite)
+        run_real_sky_balrog_tiles(
+            args.oracle_dir, args.real_tile_dir, args.science_dir, overwrite=args.overwrite, executor=executor
+        )
     elif args.mode == "science_ab":
         run_science_ab_suite(args.science_dir)
     elif args.mode == "exp2_exp3":

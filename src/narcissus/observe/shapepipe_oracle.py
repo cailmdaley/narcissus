@@ -26,9 +26,12 @@ UNIONS systematic + mitigation pairs:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
+import time
 from typing import Any, Literal
 
 import jax
@@ -48,7 +51,6 @@ from narcissus.images.multiband import (
     default_unions_band_conditions,
     psf_stamp_to_rfft,
     render_fft_batched,
-    render_multiband_tile,
     _stamp_second_moments,
 )
 from narcissus.images.sampling import (
@@ -61,7 +63,6 @@ from narcissus.images.sampling import (
     _load_unions_sed_tables_np,
     adu_to_ujy,
     compute_galaxy_chromatic_moments,
-    make_multiband_paired_arms,
     native_object_id,
 )
 from narcissus.redshift.frostz import (
@@ -2335,8 +2336,6 @@ def run_five_stage_oracle(
     cfg: SelfContainedConfig = SelfContainedConfig(),
 ) -> FiveStageResult:
     """Run all 5 self-contained ShapePipe stages on one 6-band tile image."""
-    import time
-
     timings: dict[str, float] = {}
     t0 = time.perf_counter()
     det = run_stage2_detection(tile_img, cfg=cfg) if fixed_det is None else fixed_det
@@ -2566,38 +2565,59 @@ def match_oracle_to_truth(
     return out
 
 
+def _stage2_timed(tile_img: MultibandTileImage, cfg: SelfContainedConfig) -> tuple[Stage2Detection, float]:
+    t0 = time.perf_counter()
+    det = run_stage2_detection(tile_img, cfg=cfg)
+    return det, time.perf_counter() - t0
+
+
 def run_paired_arms_oracle(
-    base_cat: MultibandTruthCatalog,
-    cond: MultibandTileConditions,
+    arms: dict[str, MultibandTruthCatalog],
+    render: Callable[[str, MultibandTruthCatalog], MultibandTileImage],
     *,
-    dg: float = 0.02,
-    include_g2: bool = False,
-    include_rot90: bool = True,
+    cond: MultibandTileConditions | None = None,
+    ebv: float = 0.025,
     detect_on_sheared_arms: bool = True,
-    shear_positions: bool = True,
     cfg: SelfContainedConfig = SelfContainedConfig(),
     seed: int = 0,
-) -> dict[str, dict[str, np.ndarray]]:
-    """Run paired `(+gamma, -gamma, 0)` (optional `2p/2m` & `rot90`) 6-band 5-stage pixel oracle."""
-    arms = make_multiband_paired_arms(
-        base_cat, dg=dg, include_g2=include_g2, include_rot90=include_rot90, shear_positions=shear_positions
-    )
-    results: dict[str, dict[str, np.ndarray]] = {}
-    fixed_dets: dict[str, Stage2Detection] = {}
+    executor: Executor | None = None,
+) -> tuple[dict[str, dict[str, np.ndarray]], MultibandTileImage]:
+    """Run the 5-stage pixel oracle on every paired shear arm of one tile.
 
+    ``render(arm_name, cat)`` produces each arm's image on the device (a synthetic render
+    or a real-sky Balrog injection). Every arm is rendered up front and its CPU Stage 2
+    detection is submitted to ``executor``, so detection of later arms overlaps the GPU
+    Stages 3-5 of earlier ones. Pass a ``ProcessPoolExecutor`` (spawn context) with one
+    worker per spare core to run the arms' detections in parallel; the default is one
+    background thread. With ``detect_on_sheared_arms=False``, sheared arms reuse the
+    detection of their ``noshear`` twin. Returns the truth-matched columns per arm and the
+    ``noshear`` image.
+    """
     order = [k for k in arms if k.startswith("noshear")] + [k for k in arms if not k.startswith("noshear")]
-    for arm_name in order:
-        cat_a = arms[arm_name]
-        tile_img = render_multiband_tile(cat_a, cond, arm_name=arm_name)
-        ref_key = "noshear_rot90" if arm_name.endswith("_rot90") else "noshear"
-        use_fixed = None if (detect_on_sheared_arms or arm_name.startswith("noshear")) else fixed_dets[ref_key]
-        ebv_mean = float(np.mean(cat_a.ebv))
-        res = run_five_stage_oracle(
-            tile_img, cond=cond, ebv=ebv_mean, fixed_det=use_fixed, seed=seed, cfg=cfg
-        )
-        if arm_name.startswith("noshear"):
-            fixed_dets[arm_name] = res.stage2
-        matched = match_oracle_to_truth(cat_a, res, match_radius_arcsec=cfg.match_radius_arcsec)
-        matched["timings_sec"] = res.timings_sec  # type: ignore[assignment]
-        results[arm_name] = matched
-    return results
+    own = executor is None
+    ex = ThreadPoolExecutor(max_workers=1) if own else executor
+    images: dict[str, MultibandTileImage] = {}
+    futures: dict[str, Future] = {}
+    try:
+        for name in order:
+            ti = render(name, arms[name])
+            images[name] = ti
+            if detect_on_sheared_arms or name.startswith("noshear"):
+                r_only = replace(ti, images={"r": ti.images["r"]}, weights={"r": ti.weights["r"]})
+                futures[name] = ex.submit(_stage2_timed, r_only, cfg)
+
+        matched: dict[str, dict[str, np.ndarray]] = {}
+        for name in order:
+            ref = name if name in futures else ("noshear_rot90" if name.endswith("_rot90") else "noshear")
+            det, t_det = futures[ref].result()
+            res = run_five_stage_oracle(images[name], cond=cond, ebv=ebv, fixed_det=det, seed=seed, cfg=cfg)
+            res.timings_sec["stage2_det"] = t_det if ref == name else 0.0
+            res.timings_sec["total"] = sum(v for k, v in res.timings_sec.items() if k != "total")
+            matched[name] = match_oracle_to_truth(arms[name], res, match_radius_arcsec=cfg.match_radius_arcsec)
+            matched[name]["timings_sec"] = res.timings_sec  # type: ignore[assignment]
+            if name != "noshear":
+                images.pop(name)
+    finally:
+        if own:
+            ex.shutdown()
+    return matched, images["noshear"]

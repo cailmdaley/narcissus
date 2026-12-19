@@ -2,7 +2,8 @@
 
 Runs one synthetic oracle tile (the `syn_000` design of `validate_multiband_oracle.py`)
 `--repeat` times and reports, per repeat, the wall seconds spent in catalogue sampling,
-rendering, Stages 2-5, truth matching, table packing, and Parquet writing. The first
+rendering, Stages 2-5 (summed over arms; Stage 2 runs concurrently with the GPU stages),
+the oracle's wall time, table packing, and Parquet writing. The first
 repeat includes JIT compilation; later repeats are steady state. `--dump` writes the
 matched per-arm columns of the last repeat to an `.npz` for parity checks between
 branches; `--cprofile` writes a cProfile of the last repeat.
@@ -13,8 +14,10 @@ branches; `--cprofile` writes a cProfile of the last repeat.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import cProfile
 import json
+import multiprocessing as mp
 from pathlib import Path
 import resource
 import sys
@@ -25,14 +28,14 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from validate_multiband_oracle import SHEAR_STEP, _pack_paired_tile_table, build_synthetic_tile_specs  # noqa: E402
+from validate_multiband_oracle import SHEAR_STEP, _cpu_only_worker, _pack_paired_tile_table, build_synthetic_tile_specs  # noqa: E402
 
 from narcissus.images.multiband import default_unions_band_conditions, render_multiband_tile  # noqa: E402
 from narcissus.images.sampling import UNIONS_BANDS, make_multiband_paired_arms, sample_multiband_tile  # noqa: E402
 from narcissus.observe import shapepipe_oracle as so  # noqa: E402
 
 
-def run_tile(sp, nx: int, out_dir: Path) -> tuple[dict[str, float], dict[str, dict[str, np.ndarray]]]:
+def run_tile(sp, nx: int, out_dir: Path, executor) -> tuple[dict[str, float], dict[str, dict[str, np.ndarray]]]:
     t: dict[str, float] = {}
 
     def tick(key: str, t0: float) -> float:
@@ -62,23 +65,22 @@ def run_tile(sp, nx: int, out_dir: Path) -> tuple[dict[str, float], dict[str, di
     arms = make_multiband_paired_arms(cat, dg=SHEAR_STEP, include_g2=True, include_rot90=True, shear_positions=False)
     t0 = tick("sample", t0)
 
-    ebv_mean = float(np.mean(cat.ebv))
-    matched: dict[str, dict[str, np.ndarray]] = {}
-    ti_ns = None
-    n_det = 0
-    for aname, cat_a in arms.items():
+    def render(aname, cat_a):
+        t_r = time.perf_counter()
         ti = render_multiband_tile(cat_a, cond, arm_name=aname)
-        t0 = tick("render", t0)
-        if aname == "noshear":
-            ti_ns = ti
-        res = so.run_five_stage_oracle(ti, cond=cond, ebv=ebv_mean, seed=sp.seed, cfg=cfg)
+        t["render"] = t.get("render", 0.0) + time.perf_counter() - t_r
+        return ti
+
+    matched, ti_ns = so.run_paired_arms_oracle(
+        arms, render, cond=cond, ebv=float(np.mean(cat.ebv)), seed=sp.seed, cfg=cfg, executor=executor
+    )
+    t0 = tick("oracle_wall", t0)
+    for aname, d in matched.items():
+        tim = d.pop("timings_sec")
         for k in ("stage2_det", "stage3_tractor", "stage4_frostz", "stage5_shapes"):
-            t[k] = t.get(k, 0.0) + res.timings_sec[k]
-        n_det += len(res.stage2.object_id)
-        t0 = time.perf_counter()
-        matched[aname] = so.match_oracle_to_truth(cat_a, res, match_radius_arcsec=cfg.match_radius_arcsec)
-        t0 = tick("match", t0)
-        print(f"  {aname}: n_det={len(res.stage2.object_id)} " + " ".join(f"{k}={v:.2f}" for k, v in res.timings_sec.items()), flush=True)
+            t[k] = t.get(k, 0.0) + tim[k]
+        print(f"  {aname}: " + " ".join(f"{k}={v:.2f}" for k, v in tim.items()), flush=True)
+    t0 = time.perf_counter()
 
     tbl = _pack_paired_tile_table(
         tile_id=sp.tile_id, split=sp.split, bg_mode="synthetic", arms_matched=matched, tile_img_ns=ti_ns,
@@ -93,8 +95,7 @@ def run_tile(sp, nx: int, out_dir: Path) -> tuple[dict[str, float], dict[str, di
     t0 = tick("pack", t0)
     pq.write_table(tbl, out_dir / f"bench_{sp.tile_id}.parquet", compression="zstd")
     tick("parquet", t0)
-    t["total"] = sum(v for k, v in t.items())
-    t["n_det_arms"] = n_det
+    t["wall"] = t["sample"] + t["oracle_wall"] + t["pack"] + t["parquet"]
     t["n_truth"] = len(cat.x_px)
     t["n_rows"] = tbl.num_rows
     return t, matched
@@ -109,7 +110,12 @@ def main() -> None:
     ap.add_argument("--dump", type=Path, default=None)
     ap.add_argument("--cprofile", type=Path, default=None)
     ap.add_argument("--workdir", type=Path, default=Path("."))
+    ap.add_argument("--workers", type=int, default=0, help="Stage 2 processes (0 = one background thread)")
     args = ap.parse_args()
+    executor = (
+        ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn"), initializer=_cpu_only_worker)
+        if args.workers > 0 else None
+    )
 
     import jax
 
@@ -119,7 +125,12 @@ def main() -> None:
         prof = cProfile.Profile() if (args.cprofile and r == args.repeat - 1) else None
         if prof:
             prof.enable()
-        t, matched = run_tile(sp, args.nx, args.workdir)
+        ru0 = resource.getrusage(resource.RUSAGE_SELF)
+        t, matched = run_tile(sp, args.nx, args.workdir, executor)
+        ru1 = resource.getrusage(resource.RUSAGE_SELF)
+        t["main_cpu_s"] = (ru1.ru_utime + ru1.ru_stime) - (ru0.ru_utime + ru0.ru_stime)
+        # Pool workers are single-threaded, so their CPU seconds equal their Stage 2 wall seconds
+        t["core_s"] = t["main_cpu_s"] + (t["stage2_det"] if executor is not None else 0.0)
         if prof:
             prof.disable()
             prof.dump_stats(str(args.cprofile))
