@@ -933,7 +933,7 @@ def _stray_light_plane(ny: int, nx: int, sl_adu_px: float, band: str, rng: np.ra
 
 
 @jax.jit
-def _add_crn_noise(sig: jax.Array, z_shot: jax.Array, sky: jax.Array, gain: float) -> jax.Array:
+def _add_crn_noise(sig: jax.Array, z_shot: jax.Array, sky: jax.Array, gain: float | jax.Array) -> jax.Array:
     """Add CRN Poisson shot noise (Gaussian limit, in electrons) and sky noise to a signal frame."""
     s = sig.astype(z_shot.dtype)
     lam_e = jnp.maximum(s, 0.0) * gain
@@ -942,7 +942,9 @@ def _add_crn_noise(sig: jax.Array, z_shot: jax.Array, sky: jax.Array, gain: floa
 
 
 @jax.jit
-def _inject_with_shot_noise(syn: jax.Array, z_shot: jax.Array, real_sci: jax.Array, valid: jax.Array, gain: float) -> jax.Array:
+def _inject_with_shot_noise(
+    syn: jax.Array, z_shot: jax.Array, real_sci: Any, valid: Any, gain: float | jax.Array
+) -> jax.Array:
     """``RENDER_POISSON_THEN_ADD_BACKGROUND``: shot-noise the synthetic buffer, add real sky, zero masked pixels."""
     s = syn.astype(z_shot.dtype)
     lam_e = jnp.maximum(s, 0.0) * gain
