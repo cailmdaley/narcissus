@@ -173,12 +173,12 @@ def train_direct_gpu(
             jnp.zeros((4,), jnp.float32),
         )
 
-        def _body(carry, chunk):
-            xb_c, xs_c, sel_c, eall_c, arm_c = chunk
-            st = _chunk_fn(p, xb_c, xs_c, sel_c, eall_c, arm_c)
-            return tuple(a + b for a, b in zip(carry, st)), None
-
         def _obj(pp):
+            def _body(carry, chunk):
+                xb_c, xs_c, sel_c, eall_c, arm_c = chunk
+                st = _chunk_fn(pp, xb_c, xs_c, sel_c, eall_c, arm_c)
+                return tuple(a + b for a, b in zip(carry, st)), None
+
             tot, _ = jax.lax.scan(
                 _body,
                 init_carry,
@@ -320,12 +320,12 @@ def train_score_gpu(
             jnp.zeros((4,), jnp.float32),
         )
 
-        def _body(carry, chunk):
-            xb_c, xs_c, sel_c, eall_c, arm_c = chunk
-            st = _chunk_fn(p, xb_c, xs_c, sel_c, eall_c, arm_c)
-            return tuple(a + b for a, b in zip(carry, st)), None
-
         def _obj(pp):
+            def _body(carry, chunk):
+                xb_c, xs_c, sel_c, eall_c, arm_c = chunk
+                st = _chunk_fn(pp, xb_c, xs_c, sel_c, eall_c, arm_c)
+                return tuple(a + b for a, b in zip(carry, st)), None
+
             tot, _ = jax.lax.scan(
                 _body,
                 init_carry,
