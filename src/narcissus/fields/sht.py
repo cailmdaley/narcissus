@@ -51,6 +51,8 @@ import jaxbind.jaxbind as _jb
 from jaxtyping import ArrayLike
 import numpy as np
 
+from . import _gpu_sht
+
 __all__ = [
     "alm2map",
     "map2alm",
@@ -1068,13 +1070,25 @@ def gl_weights(ntheta: int, nphi: int) -> np.ndarray:
     return w
 
 
-def _check_gl_backend(spin: int, backend: str) -> int:
+def _check_gl_backend(spin: int, backend: str) -> tuple[int, str]:
     ncomp = _check_spin(spin)
-    if backend not in ("ducc0", "shtns"):
-        raise ValueError(f"backend must be 'ducc0' or 'shtns', got {backend!r}")
+    if backend not in ("ducc0", "shtns", "gpu", "auto"):
+        raise ValueError(
+            f"backend must be 'ducc0', 'shtns', 'gpu', or 'auto', got {backend!r}"
+        )
     if backend == "shtns" and spin != 0:
         raise ValueError("the SHTns backend runs spin-0 transforms only")
-    return ncomp
+    if backend == "gpu":
+        if spin not in (0, 2):
+            raise ValueError(f"the GPU GL backend runs spin-0 and spin-2 transforms only, got spin={spin}")
+        if not _gpu_sht.gpu_available():
+            raise RuntimeError("backend='gpu' requested, but no CUDA GPU with libnvrtc is available")
+        return ncomp, "gpu"
+    if backend == "auto":
+        if spin in (0, 2) and _gpu_sht.gpu_available():
+            return ncomp, "gpu"
+        return ncomp, "ducc0"
+    return ncomp, backend
 
 
 @lru_cache(maxsize=8)
@@ -1223,10 +1237,11 @@ def alm2map_gl(
 ) -> jax.Array:
     """Synthesize complex `alm` onto a 2D Gauss-Legendre grid `(ntheta, nphi)` (or `(2, ntheta, nphi)`).
 
-    `backend="shtns"` runs spin-0 transforms with SHTns (on a GPU when SHTns was built with
-    CUDA; the grid needs a multiple of four rings and an even `nphi`, as `gl_shape` gives).
+    `backend` selects `"ducc0"` (default CPU), `"gpu"` (zero-dependency NVRTC CUDA kernel for
+    spin 0 and 2), `"auto"` (`"gpu"` when CUDA + `libnvrtc` are available, else `"ducc0"`),
+    or `"shtns"` (spin-0 SHTns).
     """
-    ncomp = _check_gl_backend(spin, backend)
+    ncomp, resolved = _check_gl_backend(spin, backend)
     alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
@@ -1241,6 +1256,23 @@ def alm2map_gl(
         nphi = np_def if nphi is None else int(nphi)
 
     alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
+    if not isinstance(alm_2d, jax.core.Tracer):
+        if resolved == "gpu":
+            inp = alm_2d[0] if spin == 0 else alm_2d
+            res = _gpu_sht.alm2map_gl_gpu(inp, lmax=int(lmax), spin=int(spin), ntheta=int(ntheta), nphi=int(nphi))
+            return res if squeeze or spin != 0 else res[None, :, :]
+        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
+            maps_np = ducc0.sht.synthesis_2d(
+                alm=np.asarray(alm_2d),
+                lmax=int(lmax),
+                mmax=int(lmax),
+                spin=int(spin),
+                geometry="GL",
+                ntheta=int(ntheta),
+                nphi=int(nphi),
+                nthreads=int(nthreads),
+            )
+            return jnp.asarray(maps_np[0] if squeeze else maps_np)
     (maps,) = _gl_syn_2d_prim(
         alm_2d,
         lmax=int(lmax),
@@ -1248,7 +1280,7 @@ def alm2map_gl(
         ntheta=int(ntheta),
         nphi=int(nphi),
         nthreads=int(nthreads),
-        backend=backend,
+        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return maps[0] if squeeze else maps
 
@@ -1262,13 +1294,28 @@ def adjoint_alm2map_gl(
     backend: str = "ducc0",
 ) -> jax.Array:
     """Exact spherical-harmonic adjoint of `alm2map_gl` (`ducc0.sht.adjoint_synthesis_2d`)."""
-    ncomp = _check_gl_backend(spin, backend)
+    ncomp, resolved = _check_gl_backend(spin, backend)
     maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 2
     maps_3d = maps[None, :, :] if squeeze else maps
     if maps_3d.ndim != 3 or maps_3d.shape[0] != ncomp:
         raise ValueError(f"Expected GL map shape {(ncomp, 'ntheta', 'nphi')}, got {maps_3d.shape}")
     ntheta, nphi = int(maps_3d.shape[1]), int(maps_3d.shape[2])
+    if not isinstance(maps_3d, jax.core.Tracer):
+        if resolved == "gpu":
+            inp = maps_3d[0] if spin == 0 else maps_3d
+            res = _gpu_sht.map2alm_gl_gpu(inp, lmax=int(lmax), spin=int(spin), adjoint=True)
+            return res if squeeze or spin != 0 else res[None, :]
+        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
+            alm_np = ducc0.sht.adjoint_synthesis_2d(
+                map=np.asarray(maps_3d),
+                lmax=int(lmax),
+                mmax=int(lmax),
+                spin=int(spin),
+                geometry="GL",
+                nthreads=int(nthreads),
+            )
+            return jnp.asarray(alm_np[0] if squeeze else alm_np)
     (alm,) = _gl_adj_syn_2d_prim(
         maps_3d,
         lmax=int(lmax),
@@ -1276,7 +1323,7 @@ def adjoint_alm2map_gl(
         ntheta=ntheta,
         nphi=nphi,
         nthreads=int(nthreads),
-        backend=backend,
+        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return alm[0] if squeeze else alm
 
@@ -1293,9 +1340,9 @@ def map2alm_gl(
 
     Inverts `alm2map_gl` to machine precision in one pass (requires `ntheta >= lmax + 1`
     and `nphi >= 2 * lmax + 1`), with exact single-pass VJP via `ducc0.sht.adjoint_analysis_2d`.
-    `backend="shtns"` as in `alm2map_gl`.
+    `backend` as in `alm2map_gl`.
     """
-    ncomp = _check_gl_backend(spin, backend)
+    ncomp, resolved = _check_gl_backend(spin, backend)
     maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 2
     maps_3d = maps[None, :, :] if squeeze else maps
@@ -1307,6 +1354,21 @@ def map2alm_gl(
             f"GL grid {(ntheta, nphi)} too small for exact analysis at lmax={lmax} "
             f"(need ntheta >= {lmax + 1}, nphi >= {2 * lmax + 1})"
         )
+    if not isinstance(maps_3d, jax.core.Tracer):
+        if resolved == "gpu":
+            inp = maps_3d[0] if spin == 0 else maps_3d
+            res = _gpu_sht.map2alm_gl_gpu(inp, lmax=int(lmax), spin=int(spin), adjoint=False)
+            return res if squeeze or spin != 0 else res[None, :]
+        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
+            alm_np = ducc0.sht.analysis_2d(
+                map=np.asarray(maps_3d),
+                lmax=int(lmax),
+                mmax=int(lmax),
+                spin=int(spin),
+                geometry="GL",
+                nthreads=int(nthreads),
+            )
+            return jnp.asarray(alm_np[0] if squeeze else alm_np)
     (alm,) = _gl_ana_2d_prim(
         maps_3d,
         lmax=int(lmax),
@@ -1314,7 +1376,7 @@ def map2alm_gl(
         ntheta=ntheta,
         nphi=nphi,
         nthreads=int(nthreads),
-        backend=backend,
+        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return alm[0] if squeeze else alm
 
@@ -1333,7 +1395,7 @@ def adjoint_map2alm_gl(
 
     Satisfies `<map2alm_gl(m), a>_alm == <m, adjoint_map2alm_gl(a)>_pix` to machine precision.
     """
-    ncomp = _check_gl_backend(spin, backend)
+    ncomp, resolved = _check_gl_backend(spin, backend)
     alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
@@ -1343,6 +1405,12 @@ def adjoint_map2alm_gl(
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
     alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
+    if resolved == "gpu" and not isinstance(alm_2d, jax.core.Tracer):
+        inp = alm_2d[0] if spin == 0 else alm_2d
+        syn = _gpu_sht.alm2map_gl_gpu(inp, lmax=int(lmax), spin=int(spin), ntheta=int(ntheta), nphi=int(nphi))
+        w = jnp.asarray(gl_weights(int(ntheta), int(nphi)), dtype=syn.dtype)
+        res = syn * (w[:, None] if spin == 0 else w[None, :, None])
+        return res if squeeze or spin != 0 else res[None, :, :]
     (maps,) = _gl_adj_ana_2d_prim(
         alm_2d,
         lmax=int(lmax),
@@ -1350,7 +1418,7 @@ def adjoint_map2alm_gl(
         ntheta=int(ntheta),
         nphi=int(nphi),
         nthreads=int(nthreads),
-        backend=backend,
+        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return maps[0] if squeeze else maps
 
@@ -1485,11 +1553,14 @@ def synthesis_points(
     spin: int = 0,
     epsilon: float | None = None,
     nthreads: int = 1,
+    device: str = "cpu",
 ) -> jax.Array:
     """Evaluate spin-0 or spin-2 `alm` at arbitrary `(ra, dec)` positions in degrees.
 
-    Backed by `ducc0.sht.synthesis_general` with exact JVP/VJP via
-    `ducc0.sht.adjoint_synthesis_general` and no HEALPix pixel window.
+    Backed by `ducc0.sht.synthesis_general` on CPU (with exact JVP/VJP via
+    `ducc0.sht.adjoint_synthesis_general`) or the footprint-restricted NVRTC GPU
+    kernel (`device="gpu"` / `"auto"` for `float32` / `complex64`), with no
+    HEALPix pixel window.
 
     For `spin=0`, `alm` has shape `(nalm,)` (returning `(N,)`) or `(1, nalm)`
     (returning `(1, N)`). For `spin=2`, `alm` has shape `(2, nalm)` (`[E, B]`)
@@ -1504,14 +1575,46 @@ def synthesis_points(
     if alm_2d.shape != (ncomp, nalm(lmax)):
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
-    loc = _ra_dec_to_loc(ra, dec)
+    resolved_dev = _gpu_sht.resolve_device(device)
+    is_traced = any(isinstance(x, jax.core.Tracer) for x in (alm_2d, ra, dec))
     rdtype = _real_dtype(alm_2d.dtype)
+    if (
+        resolved_dev == "gpu"
+        and not is_traced
+        and spin in (0, 2)
+        and rdtype == jnp.float32
+        and (epsilon is None or float(epsilon) >= 1e-5)
+    ):
+        if spin == 0:
+            k_out, _, _ = _gpu_sht.synthesis_points_kqu_gpu(
+                alm_2d[0], None, ra, dec, lmax=int(lmax)
+            )
+            assert k_out is not None
+            return k_out if squeeze else k_out[None, :]
+        _, q_out, u_out = _gpu_sht.synthesis_points_kqu_gpu(
+            None, alm_2d, ra, dec, lmax=int(lmax)
+        )
+        assert q_out is not None and u_out is not None
+        return jnp.stack([q_out, u_out], axis=0)
+
+    loc = _ra_dec_to_loc(ra, dec)
     if loc.shape[0] == 0:
         out = jnp.zeros((ncomp, 0), dtype=rdtype)
         return out[0] if squeeze else out
 
     eps = _default_epsilon(rdtype, epsilon)
     alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
+    if not is_traced and jax.devices()[0].platform == "gpu":
+        vals_np = ducc0.sht.synthesis_general(
+            alm=np.asarray(alm_2d),
+            spin=int(spin),
+            lmax=int(lmax),
+            mmax=int(lmax),
+            loc=np.asarray(loc, dtype=np.float64),
+            epsilon=eps,
+            nthreads=int(nthreads),
+        )
+        return jnp.asarray(vals_np[0] if squeeze else vals_np)
     (values,) = _general_sht_prim(
         loc,
         alm_2d,
