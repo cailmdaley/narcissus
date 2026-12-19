@@ -40,7 +40,9 @@ Checked against untruncated C++ GalSim (`folding_threshold=1e-4`, `maximum_fft_s
 - **Paired REGAUSS shear response (analytic Moffat PSF)**: $\Delta m = -0.3 \pm 0.7\times 10^{-5}$ against C++ GalSim.
 - **Paired REGAUSS shear response (45-px oversampled image PSF)**: $\Delta m = -8.9 \pm 0.3\times 10^{-4}$ against GalSim's `InterpolatedImage`; against the untruncated true PSF, `fast_jax` sits at $+8.7\times 10^{-4}$ versus $+17.6\times 10^{-4}$ for `InterpolatedImage` (wing truncation of the 45-px stamp dominates both).
 - **Autodiff vs central finite differences** (`float64`): agrees within $2\times 10^{-4}$ relative across all galaxy parameters and `scale`.
-- **1-core CPU throughput** (`48×48` Sérsic stamps, single-core pinned, `OMP_NUM_THREADS=1`, XLA single-threaded): C++ GalSim (default `gsparams`) `45.3` stamps/s vs `fast_jax` `7,634` stamps/s (`float32`, `fft_size=96`, `168×`), `3,845` stamps/s (`float32`, `fft_size=128`, `85×`), `3,950` stamps/s (`float64`, `fft_size=96`, `87×`), and `2,007` stamps/s (`float64`, `fft_size=128`, `44×`).
+- **Like-for-like throughput** (`48×48` Sérsic stamps, `validation/validate_fast_jax.py`):
+  - **1-core CPU** (single-core pinned, `OMP_NUM_THREADS=1`, XLA single-threaded): C++ GalSim (default `gsparams`) `45.3` stamps/s vs `fast_jax` `7,634` (`float32`, `fft_size=96`, `168×`), `3,845` (`float32`, `fft_size=128`, `85×`), `3,950` (`float64`, `fft_size=96`, `87×`), and `2,007` stamps/s (`float64`, `fft_size=128`, `44×`).
+  - **NVIDIA H100 80GB GPU** (`batch=4096`): `1.72M` (`float32`, `fft_size=96`, `38,000×` vs 1-core CPU GalSim), `1.34M` (`float32`, `fft_size=128`, `29,500×`), `1.15M` (`float64`, `fft_size=96`, `25,400×`), and `0.83M` stamps/s (`float64`, `fft_size=128`, `18,300×`).
 
 Reproduce with `python validation/validate_fast_jax.py` (and `JAX_PLATFORMS=cpu taskset -c 0 python validation/validate_fast_jax.py --cpu-only` for 1-core CPU throughput) and `pytest tests/test_fast_jax_render.py`.
 
