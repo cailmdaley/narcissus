@@ -359,23 +359,122 @@ def measure_tile_and_block_stats(
                 n_side=n_side,
             )
 
-            for pid in range(n_patch):
-                pmask = pids == pid
-                if not np.any(pmask):
-                    continue
-                patch_acc["all"][pid].add_arm(
-                    arm_idx, pmask, w_br, e_br, pos_br, rg_per_obj, is_blend
-                )
-                for bi, bname in enumerate(Z_BIN_NAMES, start=1):
-                    patch_acc[bname][pid].add_arm(
-                        arm_idx,
-                        pmask & (z_bin == bi),
-                        w_br,
-                        e_br,
-                        pos_br,
-                        rg_per_obj,
-                        is_blend,
+            # Vectorized accumulation into (5 slices: 0=all, 1..4=z_bins) x n_patch via bincount.
+            # Slice 0 accumulates all rows; slices 1..4 accumulate z_bin == bi.
+            n_tot_bins = 5 * n_patch
+            p0 = pos_br[0]
+            if np.any(p0):
+                pid0 = pids[p0]
+                zb0 = z_bin[p0]
+                w0 = w_br[0][p0]
+                w0_sq = w0 * w0
+                e00 = e_br[0][0, p0]
+                e01 = e_br[0][1, p0]
+                bl0 = is_blend[p0]
+                rg00 = rg_per_obj[0, 0, p0]
+                rg10 = rg_per_obj[1, 0, p0]
+                rg01 = rg_per_obj[0, 1, p0]
+                rg11 = rg_per_obj[1, 1, p0]
+
+                for idx_arr, sl_mask in ((pid0, None), (zb0 * n_patch + pid0, zb0 > 0)):
+                    if sl_mask is not None:
+                        if not np.any(sl_mask):
+                            continue
+                        idx_a = idx_arr[sl_mask]
+                        ww = w0[sl_mask]
+                        ww2 = w0_sq[sl_mask]
+                        e0a, e1a = e00[sl_mask], e01[sl_mask]
+                        bla = bl0[sl_mask]
+                        r00a, r10a, r01a, r11a = (
+                            rg00[sl_mask],
+                            rg10[sl_mask],
+                            rg01[sl_mask],
+                            rg11[sl_mask],
+                        )
+                    else:
+                        idx_a, ww, ww2 = idx_arr, w0, w0_sq
+                        e0a, e1a, bla = e00, e01, bl0
+                        r00a, r10a, r01a, r11a = rg00, rg10, rg01, rg11
+                    if len(idx_a) == 0:
+                        continue
+                    ng = np.bincount(idx_a, minlength=n_tot_bins)
+                    ws = np.bincount(idx_a, weights=ww, minlength=n_tot_bins)
+                    w2s = np.bincount(idx_a, weights=ww2, minlength=n_tot_bins)
+                    wbs = np.bincount(idx_a, weights=ww * bla, minlength=n_tot_bins)
+                    we0 = np.bincount(idx_a, weights=ww * e0a, minlength=n_tot_bins)
+                    we1 = np.bincount(idx_a, weights=ww * e1a, minlength=n_tot_bins)
+                    w2e0 = np.bincount(idx_a, weights=ww2 * e0a, minlength=n_tot_bins)
+                    w2e1 = np.bincount(idx_a, weights=ww2 * e1a, minlength=n_tot_bins)
+                    w2e2 = np.bincount(
+                        idx_a,
+                        weights=0.5 * ww2 * (e0a * e0a + e1a * e1a),
+                        minlength=n_tot_bins,
                     )
+                    wr00 = np.bincount(idx_a, weights=ww * r00a, minlength=n_tot_bins)
+                    wr10 = np.bincount(idx_a, weights=ww * r10a, minlength=n_tot_bins)
+                    wr01 = np.bincount(idx_a, weights=ww * r01a, minlength=n_tot_bins)
+                    wr11 = np.bincount(idx_a, weights=ww * r11a, minlength=n_tot_bins)
+                    for si, sname in enumerate(slices):
+                        base = si * n_patch
+                        for pid in range(n_patch):
+                            k = base + pid
+                            if ng[k] == 0:
+                                continue
+                            u = patch_acc[sname][pid]
+                            u.n_gal[arm_idx] += ng[k]
+                            u.w_sum[arm_idx, 0] += ws[k]
+                            u.w2_sum[arm_idx] += w2s[k]
+                            u.w_blend[arm_idx] += wbs[k]
+                            u.e_ns_sum[arm_idx, 0, 0] += we0[k]
+                            u.e_ns_sum[arm_idx, 0, 1] += we1[k]
+                            u.e_own_sum[arm_idx, 0, 0] += we0[k]
+                            u.e_own_sum[arm_idx, 0, 1] += we1[k]
+                            u.w2_e_sum[arm_idx, 0] += w2e0[k]
+                            u.w2_e_sum[arm_idx, 1] += w2e1[k]
+                            u.w2_e2_sum[arm_idx] += w2e2[k]
+                            u.rg_sum[arm_idx, 0, 0] += wr00[k]
+                            u.rg_sum[arm_idx, 1, 0] += wr10[k]
+                            u.rg_sum[arm_idx, 0, 1] += wr01[k]
+                            u.rg_sum[arm_idx, 1, 1] += wr11[k]
+
+            for b in range(1, 5):
+                pb = pos_br[b]
+                if not np.any(pb):
+                    continue
+                pidb = pids[pb]
+                zbb = z_bin[pb]
+                wb = w_br[b][pb]
+                ens0 = e_br[0][0, pb]
+                ens1 = e_br[0][1, pb]
+                eow0 = e_br[b][0, pb]
+                eow1 = e_br[b][1, pb]
+                for idx_a, mask_a in ((pidb, None), (zbb * n_patch + pidb, zbb > 0)):
+                    if mask_a is not None:
+                        if not np.any(mask_a):
+                            continue
+                        idx_a = idx_a[mask_a]
+                        ww = wb[mask_a]
+                        n0, n1 = ens0[mask_a], ens1[mask_a]
+                        o0, o1 = eow0[mask_a], eow1[mask_a]
+                    else:
+                        ww, n0, n1, o0, o1 = wb, ens0, ens1, eow0, eow1
+                    ws = np.bincount(idx_a, weights=ww, minlength=n_tot_bins)
+                    wn0 = np.bincount(idx_a, weights=ww * n0, minlength=n_tot_bins)
+                    wn1 = np.bincount(idx_a, weights=ww * n1, minlength=n_tot_bins)
+                    wo0 = np.bincount(idx_a, weights=ww * o0, minlength=n_tot_bins)
+                    wo1 = np.bincount(idx_a, weights=ww * o1, minlength=n_tot_bins)
+                    for si, sname in enumerate(slices):
+                        base = si * n_patch
+                        for pid in range(n_patch):
+                            k = base + pid
+                            if ws[k] == 0.0:
+                                continue
+                            u = patch_acc[sname][pid]
+                            u.w_sum[arm_idx, b] += ws[k]
+                            u.e_ns_sum[arm_idx, b, 0] += wn0[k]
+                            u.e_ns_sum[arm_idx, b, 1] += wn1[k]
+                            u.e_own_sum[arm_idx, b, 0] += wo0[k]
+                            u.e_own_sum[arm_idx, b, 1] += wo1[k]
 
         tile_entry: dict[str, Any] = {
             "dataset": ds,
