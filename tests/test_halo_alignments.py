@@ -10,6 +10,9 @@ import numpy as np
 
 from narcissus.fields import alignments
 from narcissus.galaxies import halo_alignments as ha
+import pytest
+
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.ia_field_model")
 
 jax.config.update("jax_enable_x64", True)
 

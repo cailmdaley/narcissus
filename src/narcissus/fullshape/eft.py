@@ -825,6 +825,8 @@ def _compute_single_loop_table(
     return table, sigma2w
 
 
+# @sc [decision:fullshape_clustering.eft_loop_and_ir_resummation,label:units] fullshape-eft-hmpc-boundary
+# Core fullshape.eft operates in h/Mpc and (Mpc/h)^3; conversions to/from Mpc happen strictly at eft_multipoles_from_cosmology / fullshape.joint.
 def eft_loop_table(
     k_lin: jax.Array,
     pk_lin: jax.Array,
@@ -1069,6 +1071,7 @@ def eft_pk_mu(
     return p_lin_ir + damp * peft_w + (1.0 - damp) * peft_nw
 
 
+# @sc [decision:fullshape_clustering.eft_loop_and_ir_resummation]
 def eft_multipoles(
     loop_table: EFTLoopTable,
     k_obs: jax.Array,

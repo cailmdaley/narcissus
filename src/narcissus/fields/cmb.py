@@ -1175,6 +1175,7 @@ def _extract_t_alm(
     return t_alm
 
 
+# @sc [decision:astrophysics_and_cmb.cmb_lensing_estimator]
 def reconstruct_cmb_lensing(
     cmb_maps: ArrayLike,
     cls_weight: dict[str, jax.Array | np.ndarray],
@@ -1449,6 +1450,7 @@ def reconstruct_cmb_lensing(
     return sht.alm2map(kappa_hat_alm, ns_out, lmax=lmax_o, spin=0, nthreads=nt)
 
 
+# @sc [decision:astrophysics_and_cmb.cmb_lensing_estimator]
 def reconstruct_cmb_lensing_hardened(
     cmb_map: ArrayLike,
     cls_weight: dict[str, jax.Array | np.ndarray],

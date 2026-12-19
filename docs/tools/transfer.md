@@ -4,11 +4,12 @@ A survey pipeline turns each true object into either nothing or a row of measure
 What it returns depends on the object, the observing conditions where the object fell, and its neighbors.
 Synthetic-source injection codes (DES Balrog, SKiLLS, [`images`](images.md)) sample that mapping at hundreds of CPU-hours per square degree.
 `narcissus.observe.transfer` learns the mapping from such a matched truth-to-measurement table and applies it to any truth catalog in pure JAX, with gradients.
-A fitted model has three layers:
+A fitted model has three core layers plus an optional shear-coupling layer:
 
 - a calibrated neural-network detection probability, with an optional ellipticity-squared logit slope (`fit_shear_selection`) so selection weights respond smoothly to shear;
 - a mixture density network (a network that outputs a Gaussian mixture) for the joint measured photometry, signal-to-noise, and size;
-- a rotation-equivariant shape model with weight-decayed per-object shear response (`fit_shear_response`).
+- a rotation-equivariant shape model with weight-decayed per-object shear response (`fit_shear_response`, supporting Walker-Vose alias minibatch sampling for high-dynamic-range sample weights such as $1/N_{\mathrm{inj}}$);
+- an optional `ShearCoupling` layer (`fit_shear_coupling`) calibrated on paired sheared arms to capture residual observable-shear covariance $\Delta\xi_k(x)$ beyond the geometric lensing derivative.
 
 If you train only a detection layer, on "selected into a sample", the model is a selection-function emulator.
 
@@ -21,12 +22,13 @@ from narcissus.observe import transfer
 det = transfer.fit_detection(inputs, detected, key=jax.random.key(0))
 meas = transfer.fit_measurement({k: v[detected] for k, v in inputs.items()}, outputs, key=jax.random.key(1))
 shapes = transfer.fit_shapes(inputs_det, e_int, e_psf, e_obs, key=jax.random.key(2))
-resp = transfer.fit_shear_response(inputs_arms, e_plus, e_minus, step=0.01, key=jax.random.key(3))
-det = transfer.fit_shear_selection(
-    det, shapes, resp, inputs_arms, e_int_arms, e_psf_arms, sel_plus, sel_minus, e_plus, e_minus,
-    step=0.01, key=jax.random.key(4),
+resp = transfer.fit_shear_response(inputs_arms, e_plus, e_minus, step=0.01, weight=w_pop, key=jax.random.key(3))
+coupling = transfer.fit_shear_coupling(
+    meas, shapes, resp, inputs_arms,
+    e_plus=e_plus, e_minus=e_minus, y_plus=y_plus, y_minus=y_minus,
+    step=0.01, weight=w_pop, key=jax.random.key(4),
 )
-model = transfer.TransferModel(det, meas, shapes, resp)
+model = transfer.TransferModel(det, meas, shapes, resp, coupling=coupling)
 transfer.save(model, "des_y6_metadetect.npz")
 
 latents = transfer.draw_latents(jax.random.key(5), model, n=len(truth_inputs["mag_i"]))
@@ -47,7 +49,7 @@ We trained on 20 million DES Y6 Balrog injections (Anbajagane et al. 2025) and c
 
 - **Detection:** AUC 0.970, expected calibration error 0.0010; completeness against true $i$ is within 0.0065 in every bin.
 - **Measured quantities:** in bins of true $i$ below 23.5, medians of measured-minus-true magnitude are within 0.007 mag, and 16–84% widths are within 1.6%.
-- **Shear response:** $\langle R \rangle$ = 0.8435 against metadetect's $0.8431 \pm 0.0008$. For synthetic pixel-oracle closure of both $R_\gamma$ and autodiff $R_{\mathrm{sel}}$ across selection cuts, see [`observe`](observe.md).
+- **Shear response:** unweighted $\langle R \rangle = 0.8420$ against metadetect's $0.8431 \pm 0.0008$, and $1/N_{\mathrm{inj}}$-weighted sky-population $\langle R \rangle = 0.74682$ against metadetect's $0.74684 \pm 0.00276$ ($0.01\sigma$). For selection-response closure across cuts and weights with `ShearCoupling`, see the [selection optimization study](../studies/selection-optimisation.md); for synthetic pixel-oracle closure of both $R_\gamma$ and autodiff $R_{\mathrm{sel}}$, see [`observe`](observe.md).
 - **Magnification response** $\mathrm{d}\ln N / \mathrm{d}\kappa$ of the metadetect sample: 0.830 by autodiff against Balrog's $0.821 \pm 0.009$.
 - **Source density** in deciles of seven survey properties: within 0.0026 of Balrog's $n/\langle n \rangle$ in all 89 bins.
 - **Against edelweiss** (the GalSBI emulator), on the same 4 million training and 1 million held-out injections: expected calibration error 0.0015 against 0.020, and 0.72 million objects per second on 16 CPU cores against 0.030 million (31 million per second on an A100 slice).

@@ -265,6 +265,8 @@ class Fp6Fit:
     prior: Fp6Prior
 
 
+# @sc [decision:images_and_psf.psf_model,label:coupling] fp6-dilation-preserving-moments
+# Dilation-preserving design coupling (dM_i += dT * M_i / T) prevents pure PSF size corrections from leaking ellipticity into rho1.
 def fp6_design_matrix(
     model_moments: np.ndarray,
     *,
@@ -455,6 +457,7 @@ def predict_fp6_moments(
     return mm + delta
 
 
+# @sc [decision:images_and_psf.psf_model]
 def learn_fp6_prior(
     exp_idx: np.ndarray,
     star_moments: np.ndarray,

@@ -11,6 +11,8 @@ import pytest
 
 from narcissus.fields import lensing, raytrace, sht
 
+pytestmark = [pytest.mark.decision("lightcone_engine.lensing_transport"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 NSIDE = 32

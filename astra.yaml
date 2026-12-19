@@ -1,0 +1,404 @@
+# ASTRA 0.1 scientific decision record and validation DAG for Narcissus
+# (`cailmdaley/narcissus`).
+#
+# Membership test: a choice belongs in `decisions:` if a different defensible
+# option would change simulated fields, power spectra, catalogues, images,
+# measured responses, redshift distributions, or inferred posteriors. Internal
+# plumbing, thread counts, and formatting do not belong here.
+#
+# Code-to-record coupling (`tests/helpers/decisions.py`, `tests/test_decisions.py`):
+#   * Tag every implementing site with `@sc [decision:<id>]` (bare for root
+#     decisions, `<subanalysis>.<id>` for sub-analysis decisions).
+#   * Local invariants add a unique id and prose:
+#     `@sc [decision:<id>,label:<kind>] <contract-id>`.
+#   * A rationale ending with `Values: <ref> = <value>; ... .` pins static
+#     literals (module constants, class fields, or function defaults via `::`).
+#     Every ref must resolve to exactly one site tagged for that decision.
+#   * Universe `committed` records the choices implemented on `main`;
+#     `oracle_reference` selects the slow physical oracle on every oracle-vs-
+#     emulator split; `glass_like` selects GLASS-equivalent lightcone choices.
+
+spec_version: "0.1.0"
+label: Narcissus — survey-conditioned differentiable cosmology simulator
+description: >-
+  Codebase-level scientific decision record and validation, benchmark, and study
+  DAG for `cailmdaley/narcissus`. Membership test: a different defensible choice
+  would change simulated fields, power spectra, catalogues, images, measured
+  responses, redshift distributions, or inferred posteriors.
+tags:
+  - narcissus
+  - cosmology
+  - weak-lensing
+  - forward-model
+  - codebase-record
+
+inputs:
+  population_seds:
+    label: Committed SED and filter archive
+    path: src/narcissus/galaxies/data/population_seds.npz
+    description: >-
+      Committed galaxy, star, and quasar template library (5 Blanton & Roweis
+      2007 kcorrect templates, 29 Pickles 1998 main-sequence stars, Selsing 2016
+      quasar composite, and speclite bandpasses for CFHT MegaCam, HSC,
+      Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell).
+  one_tile_truth:
+    label: Synthetic one-tile TruthCatalog fixture
+    path: tests/fixtures/one_tile/truth_catalog.parquet
+    description: >-
+      500-object synthetic MegaCam-like UNIONS tile truth catalogue carrying
+      CONVENTIONS_META_KEY metadata, galaxies, stars, quasars, Balrog tiers,
+      and 90-degree rotated pairs.
+  one_tile_exposures:
+    label: Synthetic one-tile ExposureTable fixture
+    path: tests/fixtures/one_tile/exposure_table.parquet
+    description: >-
+      3-CCD MegaCam exposure metadata fixture matching `one_tile_truth` with
+      WCS, zeropoint, gain, trim offsets, and saturation level.
+  xgpaint_reference:
+    label: XGPaint.jl reference flux fixture
+    path: tests/fixtures/xgpaint_extragalactic.npz
+    description: >-
+      Frozen XGPaint.jl 0.4.0 CIB and radio reference fluxes used to check
+      `narcissus.fields.extragalactic` parity.
+  plot_style:
+    label: Repository matplotlib figure style
+    path: docs/assets/narcissus.mplstyle
+    description: >-
+      Shared matplotlib stylesheet applied by every figure-producing script in
+      `validation/`.
+
+analyses:
+  theory_and_spectra:
+    path: analyses/theory_and_spectra
+  lightcone_engine:
+    path: analyses/lightcone_engine
+  astrophysics_and_cmb:
+    path: analyses/astrophysics_and_cmb
+  galaxies_and_survey:
+    path: analyses/galaxies_and_survey
+  images_and_psf:
+    path: analyses/images_and_psf
+  observe_and_transfer:
+    path: analyses/observe_and_transfer
+  redshift_calibration:
+    path: analyses/redshift_calibration
+  fullshape_clustering:
+    path: analyses/fullshape_clustering
+  end_to_end_studies:
+    path: analyses/end_to_end_studies
+
+outputs:
+  n5k_benchmark:
+    label: LSST DESC N5K non-Limber benchmark archive
+    type: data
+    format: dir
+    description: >-
+      Public LSST DESC N5K non-Limber challenge reference spectra, redshift
+      distributions, and matter power spectra (`LSSTDESC/N5K`).
+    recipe:
+      command: >-
+        git clone --depth 1 https://github.com/LSSTDESC/N5K.git {output}
+  takahashi_lightcones:
+    label: Takahashi et al. (2017) full-sky N-body lightcones
+    type: data
+    format: dir
+    description: >-
+      Full-sky N-body matter shells, convergence maps, and linear power spectra
+      from Takahashi et al. (2017) (`allskymap_nres12`), staged in
+      `$TAKAHASHI_DATA`.
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.environ['TAKAHASHI_DATA'], '{output}')"
+  websky_catalog:
+    label: WebSky v0.0 halo catalogue and CMB foreground maps
+    type: data
+    format: dir
+    description: >-
+      WebSky halo catalogue (`halos.pksc`) and reference tSZ/CIB maps from CITA
+      (`mocks.cita.utoronto.ca/data/websky/v0.0/`), staged under `$DATA/websky`.
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.path.join(os.environ['DATA'], 'websky'), '{output}')"
+  baryonforge_example:
+    label: BaryonForge example shell and halo catalogue
+    type: data
+    format: dir
+    description: >-
+      BaryonForge reference shell (`0.213 < z < 0.240`, 18,512 halos, `nside =
+      1024`, `shell.fits.fz` + `halos.npy`) staged in `$BARYONFORGE_DATA` for
+      `baryonify` and `validate_ksz_velocity_variance.py`.
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.environ['BARYONFORGE_DATA'], '{output}')"
+  dr9_legacy_survey:
+    label: DESI Legacy Imaging DR9 CCDs, footprint, SFD dust, and Gaia tables
+    type: data
+    format: dir
+    description: >-
+      Public Legacy Surveys DR9 annotated CCD tables (90Prime/BASS, Mosaic),
+      pixweight dark-time map, SFD dust maps, and Gaia star counts used by
+      `skymaps` and `selection` validations.
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.path.join(os.environ['SCRATCH'], 'narcissus-campaign/survey-maps/data'), '{output}')"
+  unions_dr6_zensus:
+    label: UNIONS DR6 GAaP photometry and CANFAR zensus/20261122 spec-z patch
+    type: data
+    format: dir
+    description: >-
+      199.37 deg^2 UNIONS DR6 `ugriz` GAaP photometry (856 tiles) paired with
+      CANFAR HATS `zensus/20261122` spectroscopic redshifts (142,776 spectra),
+      staged into `$SCRATCH/unions-nz` via `validation/staging/unions_nz/stage_unions_nz.py`.
+    recipe:
+      command: >-
+        python validation/staging/unions_nz/stage_unions_nz.py --stage all &&
+        cp -r "$SCRATCH/unions-nz/staged" {output}
+  unions_real_exposures:
+    label: UNIONS MegaCam real exposures, tiles, PSF star catalogues, and site metadata
+    type: data
+    format: dir
+    description: >-
+      Staged UNIONS/CFIS MegaCam exposures, coadd tiles (e.g. `CFIS.181.308.r`,
+      `253.246`), held-out PSF star catalogues (`stars_flat.npz`), CADC header
+      tables, and Maunakea Weather Center seeing (`mkwc.npz`).
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.environ['UNIONS_REAL_DATA'], '{output}')"
+  desy6_balrog:
+    label: DES Y6 public Balrog, metadetect, MagLim++, and survey-property maps
+    type: data
+    format: dir
+    description: >-
+      DES Y6 public Balrog injection/matched catalogues, metadetect shape
+      catalogues, Gold/MagLim++ samples, and survey-property maps staged via
+      `validation/staging/desy6/stage_transfer.py` steps.
+    recipe:
+      command: >-
+        for s in injections measured arms maglim magnified maps lens gold; do
+          python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
+        done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
+  desy6_sompz_data:
+    label: DES Y6 public SOMPZ deep/wide/Balrog/COSMOS2020/WZ catalogues
+    type: data
+    format: dir
+    description: >-
+      21.47 GB DES Y6 public redshift calibration datasets staged via
+      `validation/staging/desy6/stage_data.py` steps (deep fields, wide
+      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues, BOSS/eBOSS WZ).
+    recipe:
+      command: >-
+        for s in deep wide balrog cosmos2020 specz manifest; do
+          python validation/staging/desy6/stage_data.py "$s" || exit 1;
+        done && cp -r "$SCRATCH/desy6/staged" {output}
+  desi_dr1_lrg:
+    label: DESI DR1 public LRG LSS catalogues (iron v1.5)
+    type: data
+    format: dir
+    description: >-
+      Public DESI DR1 LRG NGC clustering and random catalogues (`0.4 < z < 0.6`,
+      `iron/LSScats/v1.5`) consumed by `validation/fit_desi_dr1_lrg.py`.
+    recipe:
+      command: >-
+        python -c "import os, shutil; shutil.copytree(os.environ['DESI_DR1_DIR'], '{output}')"
+
+decisions:
+  spin2_convention:
+    label: Spin-2 shear and ellipticity sign convention across the field-to-catalog boundary
+    rationale: >-
+      Spherical harmonic transforms and field-level lensing (`fields.sht`,
+      `fields.lensing`, `fields.raytrace`, `fields.nbody`) follow the HEALPix
+      spin-2 sign convention (matching ducc0, healpy, and GLASS), where
+      spherical Kaiser-Squires applies a negative sign
+      `E_lm = -sqrt((l+2)(l-1)/(l(l+1))) * kappa_lm`. Catalog, pixel, and
+      measurement boundaries (`contracts.truth`, `contracts.conditions`,
+      `galaxies.catalog`, `images.injection`) default to the IAU convention
+      (`e2_IAU = -gamma2_HEALPix`), enforced on Parquet reads via mandatory
+      `CONVENTIONS_META_KEY` metadata and converted explicitly at the catalog
+      painting and `recipes.threextwopt` cross-spectrum boundaries.
+      Values: CONVENTIONS_META_KEY = b"narcissus.conventions";
+      Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
+      ExposureMetadata.spin2 = Spin2Convention.IAU;
+      paint_catalog::spin2 = "IAU".
+    options:
+      iau_boundary_healpix_fields:
+        label: HEALPix spin-2 inside spherical fields, IAU at catalog/pixel boundaries
+        insights:
+          - tessore23_glass
+      healpix_everywhere:
+        label: HEALPix spin-2 on catalogs and exposures as well
+        description: >-
+          Selectable per catalog via `Spin2Convention.HEALPIX` and
+          `paint_catalog(spin2="HEALPix")`; reverses the `e2` sign on sky
+          tangent planes relative to GalSim/ShapePipe/metadetect.
+
+  magnification_ownership:
+    label: Single-application magnification ownership and AB nanomaggy flux convention
+    rationale: >-
+      `TruthCatalog` stores pre-lensing fluxes (in AB nanomaggies, zeropoint
+      22.5) and pre-lensing circularised half-light radii (`hlr`), together with
+      `(gamma1, gamma2, kappa)`. Non-linear magnification
+      `mu = 1 / ((1 - kappa)^2 - gamma1^2 - gamma2^2)` is applied exactly once
+      at the observation boundary — by `images.injection` in the pixel path and
+      by `observe.emulated._magnify` in the transfer-emulator path — so
+      fluxes and sizes are never double-magnified and stars are excluded.
+      Values: NANOMAGGY_ZP = 22.5.
+    options:
+      pre_lensing_truth_apply_once:
+        label: Pre-lensing TruthCatalog; apply exact nonlinear mu once in observe/injection
+      pre_magnified_truth:
+        label: Store magnified fluxes and sizes directly in TruthCatalog
+        excluded: >-
+          Couples lensing realizations into the truth population table and risks
+          double-applying magnification whenever injection or emulation also
+          reads `(kappa, gamma1, gamma2)`.
+
+  recipe_observation_contract:
+    label: Uniform observe signature, static-shape weighted catalogs, and explicit latents
+    rationale: >-
+      Every `narcissus.recipes` module (`shear`, `cmb_lensing`, `threextwopt`)
+      exposes `draw_latents`, `simulate`, and `log_density` with explicit
+      unit-normal/uniform latents and `numpyro.distributions`-only log
+      probabilities (no `numpyro.sample` or effect handlers). Differentiable
+      observation backends (`observe.analytic`, `observe.emulated`) expose
+      `observe(c, cond, latents) -> c_hat`, while the C/C++ pixel oracle
+      (`observe.pixels`) takes an explicit integer `seed` (`observe(c, cond,
+      seed=0) -> c_hat`). All three return length-`n` arrays aligned row-for-
+      row with `c`, using a `weight` column instead of dropping rows so shapes
+      remain static under `jax.jit`, `jax.vmap`, and `jax.grad`.
+      Values: emulated.py#observe::latents = None; pixels.py#observe::seed = 0.
+    options:
+      aligned_weighted_static_shapes:
+        label: Aligned static-shape arrays with weight column and explicit latents
+      variable_length_filtered:
+        label: Drop undetected objects inside observe
+        excluded: >-
+          Breaks static array shapes required by `jax.jit`, `jax.vmap`, and
+          reverse-mode differentiation through selection weights.
+
+prior_insights:
+  tessore23_glass:
+    claim: >-
+      GLASS generates correlated lognormal matter shells and integrates Born
+      lensing convergence and shear in the HEALPix spin-2 convention, serving as
+      the parity reference for Narcissus's core lightcone engine.
+    evidence:
+      - doi: "10.21105/astro.2302.01942"
+
+findings:
+  glass_lightcone_parity:
+    claim: >-
+      Given identical Gaussian harmonic coefficients, Narcissus matches GLASS
+      matter shells to 1.5e-13 relative RMS and Born convergence/shear to
+      5.7e-12, while running 6.6-8.0x faster in float64 and 11-14x faster in
+      streamed float32 using 26-46% of GLASS peak memory.
+    evidence:
+      - artifact: lightcone_engine.glass_parity#committed
+      - artifact: lightcone_engine.benchmark_time_fig#committed
+      - artifact: lightcone_engine.benchmark_memory_fig#committed
+  closure_3x2pt_recovery:
+    claim: >-
+      Across 64 UNIONS-scale 3x2pt mocks (3,626 deg^2, 94 shells), NUTS fits
+      recover all seven cosmological and nuisance parameters within 0.13 sigma
+      with ensemble-mean chi2 = 186.7 / 190 (PTE = 0.554).
+    evidence:
+      - artifact: end_to_end_studies.closure_summary#committed
+      - artifact: end_to_end_studies.closure_recovery_fig#committed
+  autodiff_precision_gate:
+    claim: >-
+      All 96 float64 gradient cases across Narcissus's differentiable primitives
+      satisfy exact JVP/VJP transpose identity to rtol = 1e-12 and central
+      finite-difference checks to rtol = 1e-10.
+    evidence:
+      - artifact: end_to_end_studies.gradient_gate#committed
+  balrog_transfer_closure:
+    claim: >-
+      Trained on 20M DES Y6 Balrog injections and evaluated on 5M held-out sky
+      injections, the neural transfer emulator achieves detection AUC = 0.970
+      (ECE = 0.00105) and mean shear response 0.8435 against metadetect's
+      0.8431 +/- 0.0008.
+    evidence:
+      - artifact: observe_and_transfer.transfer_validation#committed
+      - artifact: observe_and_transfer.transfer_sp_trends_fig#committed
+
+universes:
+  committed:
+    label: Committed defaults on main
+    description: >-
+      Exact committed function and recipe defaults of `cailmdaley/narcissus` on
+      `main`: standalone analytic `theory.nonlinear_matter_power`, hybrid
+      non-Limber shell spectra, HEALPix lognormal shells without oversampling,
+      16-node cell-integrated Born lensing, uniform-in-pixel linear-bias galaxy
+      defaults, neural transfer emulation, and float64 autodiff gates.
+    decisions:
+      spin2_convention: iau_boundary_healpix_fields
+      magnification_ownership: pre_lensing_truth_apply_once
+      recipe_observation_contract: aligned_weighted_static_shapes
+      theory_and_spectra.background_neutrino_model: one_massive_komatsu11
+      theory_and_spectra.matter_power_source: analytic_eh98_halofit
+      theory_and_spectra.shell_projection_method: hybrid_fftlog_nonlimber
+      theory_and_spectra.tomographic_spectra_projection: fkem_nonlimber_cb_split
+      theory_and_spectra.camb_matter_species: total_matter_delta_tot
+      lightcone_engine.sht_grid_mode: healpix_iterative
+      lightcone_engine.matter_field_model: shifted_lognormal
+      lightcone_engine.lognormal_oversampling: native_lmax
+      lightcone_engine.born_integration: cell_quadrature_16
+      lightcone_engine.lensing_transport: born
+      lightcone_engine.nbody_neutrino_response: supereasy_linear_response
+      lightcone_engine.constrained_realization_solver: harmonic_wiener_hr
+      astrophysics_and_cmb.ia_field_model: nla
+      astrophysics_and_cmb.baryonic_feedback: bcemu_spectral
+      astrophysics_and_cmb.cmb_lensing_estimator: gmv_gl_exact
+      astrophysics_and_cmb.mm_foreground_model: websky_cib_radio_tsz
+      galaxies_and_survey.galaxy_position_sampling: uniform_in_pixel
+      galaxies_and_survey.galaxy_bias_model: linear_projected
+      galaxies_and_survey.shear_composition: seitz_schneider_reduced
+      galaxies_and_survey.galactic_extinction_law: schlafly_finkbeiner_f99
+      galaxies_and_survey.galaxy_population_morphology: circularised_hlr_reduced_e
+      images_and_psf.injection_domain_and_noise: single_exposure_poisson_then_real_bg
+      images_and_psf.balrog_sampling_scheme: five_tier_mis_hex
+      images_and_psf.psf_model: fp6_gp8_interpolator
+      images_and_psf.coadd_resampling: swarp_lanczos3
+      images_and_psf.measurement_matching_and_response: hungarian_3arm_response
+      observe_and_transfer.observation_layer: neural_transfer_emulated
+      observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
+      observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl
+      redshift_calibration.photometric_nz_method: som_direct_3sdir
+      redshift_calibration.clustering_redshift_likelihood: marginalised_powerlaw_hartlap
+      fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir
+      fullshape_clustering.fullshape_window_and_cov: wilson_gaunt_fftlog_ssc
+      end_to_end_studies.inference_sampler: nuts_blackjax
+      end_to_end_studies.autodiff_verification_gate: float64_jvp_vjp_fd_gate
+
+  oracle_reference:
+    label: Slow physical oracle reference path
+    description: >-
+      Selects the highest-fidelity physical oracle and exact-grid path at every
+      oracle-vs-emulator split in `docs/design.md`: cloelib HMcode-2020 P(k),
+      Gauss-Legendre exact SHTs, oversampled shells, particle-mesh + PGD matter
+      shells, multi-plane spherical ray tracing, HOD halo galaxies with sub-
+      pixel rejection, Lagrangian IA, Schneider-2025 halo baryonification,
+      physical optics/atmosphere PSF, and single-exposure pixel injection.
+    derived_from: committed
+    decisions:
+      theory_and_spectra.matter_power_source: cloelib_mead2020_feedback
+      lightcone_engine.sht_grid_mode: gauss_legendre_exact
+      lightcone_engine.lognormal_oversampling: oversampled_gen_lmax
+      lightcone_engine.matter_field_model: particle_mesh_pgd
+      lightcone_engine.lensing_transport: multiplane_raytrace
+      astrophysics_and_cmb.ia_field_model: lagrangian_ia
+      astrophysics_and_cmb.baryonic_feedback: halo_baryonify_s25
+      galaxies_and_survey.galaxy_position_sampling: subpixel_rejection
+      galaxies_and_survey.galaxy_bias_model: hod_halos
+      images_and_psf.psf_model: physical_optics_atmosphere
+      observe_and_transfer.observation_layer: pixel_oracle
+
+  glass_like:
+    label: GLASS-equivalent lightcone configuration
+    description: >-
+      Configures Narcissus's lightcone stages to match GLASS defaults for
+      direct map-by-map and ensemble parity: point-plane Born weights and
+      linear shear composition on top of HEALPix iterative lognormal shells.
+    derived_from: committed
+    decisions:
+      lightcone_engine.born_integration: point_planes
+      galaxies_and_survey.shear_composition: linear_additive

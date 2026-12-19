@@ -33,18 +33,21 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.special import loggamma
 
+# @sc [decision:theory_and_spectra.background_neutrino_model]
 C_KMS = 299792.458
 # Present-day photon density Omega_gamma * h^2 at T_cmb = 2.7255 K
 _OMEGA_GAMMA_H2_REF = 2.47282e-5
 # Single-species massless neutrino factor (7/8) * (4/11)^(4/3)
 _NU_FACTOR = 0.22710731766
 # m_nu [eV] / (Omega_nu * h^2) for a single massive neutrino species
+# @sc [decision:theory_and_spectra.background_neutrino_model]
 _MNU_TO_OMEGAH2 = 93.14
 # C_1 rho_crit of the nonlinear-alignment model: C_1 = 5e-14 h^-2 Msun^-1 Mpc^3 (Brown et al.
 # 2002) times rho_crit = 2.77536627e11 h^2 Msun Mpc^-3, dimensionless; CCL's and GLASS's value
 C1_RHO_CRIT = 5e-14 * 2.77536627e11
 
 
+# @sc [decision:theory_and_spectra.background_neutrino_model]
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True)
 class Cosmology:
@@ -226,6 +229,7 @@ def hubble_e(cosmo: Cosmology, z: ArrayLike) -> jax.Array:
     return jnp.sqrt(e2)
 
 
+# @sc [decision:theory_and_spectra.background_neutrino_model]
 def comoving_distance(cosmo: Cosmology, z: ArrayLike, *, n_quad: int = 32) -> jax.Array:
     """Radial comoving distance `chi(z)` in Mpc via Gauss-Legendre quadrature."""
     z = jnp.asarray(z)
@@ -1020,9 +1024,12 @@ def _interp_z_lagrange4(table_zk: jax.Array, x_z: jax.Array) -> jax.Array:
     return val + hi + lo
 
 
+# @sc [decision:theory_and_spectra.matter_power_source]
 _CLOE_DEFAULT_K_MIN = 1e-4
+# @sc [decision:theory_and_spectra.matter_power_source]
 _CLOE_DEFAULT_K_MAX = 500.0
 _CLOE_DEFAULT_N_K = 500
+# @sc [decision:theory_and_spectra.matter_power_source]
 _MEAD2020_LOG_T_AGN = 7.8
 _LINEAR_SIGMA_LOG_T_AGN = 7.6
 _RESPONSE_K_MIN = 0.01
@@ -1944,6 +1951,7 @@ def _limber_shell_cls_nodes(
     return cl
 
 
+# @sc [decision:theory_and_spectra.shell_projection_method]
 def shell_cls_from_pk(
     cosmo: Cosmology,
     windows: Sequence,

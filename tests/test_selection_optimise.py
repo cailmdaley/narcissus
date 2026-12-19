@@ -292,3 +292,55 @@ def test_fisher_sigma_s8_gradient_through_selected_sample():
     val = float(objective(jnp.asarray(23.2)))
     assert np.isfinite(val) and val > 0.0
     check_grads(objective, (jnp.asarray(23.2),), order=1, modes=("rev",), eps=1e-4, rtol=1e-3)
+
+
+def test_selected_sample_with_shear_coupling_shifts_responses_and_passes_grads():
+    """`ShearCoupling` shifts `R_sel` and `R_gamma` smoothly and matches cached and `check_grads`."""
+    base = _toy_model(seed=9)
+    pop = _toy_population(n=32, n_bins=2, seed=10)
+    k = jax.random.split(jax.random.key(19), 2)
+    obs_p = transfer._init_mlp(k[0], (3, 8, 2))
+    obs_p = [*obs_p[:-1], (obs_p[-1][0] * 0.05, jnp.array([0.08, 0.12], dtype=jnp.float64))]
+    resp_p = transfer._init_mlp(k[1], (3, 8, 2))
+    resp_p = [*resp_p[:-1], (resp_p[-1][0] * 0.05, jnp.array([0.06, 0.04], dtype=jnp.float64))]
+    coup = transfer.ShearCoupling(
+        mean=base.response.mean,
+        scale=base.response.scale,
+        input_names=base.response.input_names,
+        obs_params=obs_p,
+        obs_output_names=("snr", "hlr"),
+        resp_params=resp_p,
+        resp_output_names=("snr", "hlr"),
+    )
+    model = transfer.TransferModel(base.detection, base.measurement, base.shapes, base.response, coup)
+    z_edges = jnp.linspace(0.0, 1.6, 17, dtype=jnp.float64)
+    cond = {
+        "depth": jnp.asarray(24.5, dtype=jnp.float64),
+        "e_psf": jnp.array([0.01, -0.01], dtype=jnp.float64),
+        "z_edges": z_edges,
+        "density_scale": jnp.asarray(10.0, dtype=jnp.float64),
+        "outputs": ("mag", "snr", "hlr"),
+        "chunk_size": 16,
+    }
+    phi = {
+        "mag": (None, jnp.asarray(23.2, dtype=jnp.float64)),
+        "snr": (jnp.asarray(16.0, dtype=jnp.float64), None),
+        "hlr": (jnp.asarray(0.45, dtype=jnp.float64), None),
+    }
+    out_base = selection.selected_sample(phi, base, pop, cond)
+    out_coup = selection.selected_sample(phi, model, pop, cond)
+    # Positive obs shift and positive response slope under lower bounds lift both R_sel and R_gamma.
+    assert bool(jnp.all(out_coup["R_sel"] > out_base["R_sel"]))
+    assert bool(jnp.all(out_coup["R_gamma"] > out_base["R_gamma"]))
+
+    cond_c = {**cond, "cache": selection.prepare_sample_cache(model, pop, cond)}
+    out_cached = selection.selected_sample(phi, model, pop, cond_c)
+    for key in ("n_eff", "R_gamma", "R_sel", "R_total", "nz"):
+        np.testing.assert_allclose(out_cached[key], out_coup[key], rtol=1e-11, atol=1e-12)
+
+    def scalar(s_lo, h_lo):
+        p = {"mag": (None, jnp.asarray(23.2, dtype=jnp.float64)), "snr": (s_lo, None), "hlr": (h_lo, None)}
+        s = selection.selected_sample(p, model, pop, cond_c)
+        return jnp.sum(s["R_gamma"]) + jnp.sum(s["R_sel"]) + jnp.sum(s["nz"] * s["z_mid"][None, :])
+
+    check_grads(scalar, (jnp.asarray(16.0), jnp.asarray(0.45)), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-4)

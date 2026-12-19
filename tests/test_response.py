@@ -5,6 +5,9 @@ from __future__ import annotations
 import numpy as np
 
 from narcissus.measure.response import response_split
+import pytest
+
+pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
 
 DG = 0.02
 

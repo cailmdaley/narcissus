@@ -12,6 +12,8 @@ import transformcl
 
 from narcissus.fields import lognormal, sht
 
+pytestmark = [pytest.mark.decision("lightcone_engine.matter_field_model"), pytest.mark.decision("lightcone_engine.lognormal_oversampling")]
+
 jax.config.update("jax_enable_x64", True)
 
 

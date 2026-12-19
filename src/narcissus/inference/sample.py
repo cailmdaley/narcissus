@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import inspect
 from typing import Any, Literal
 
 import jax
@@ -34,18 +35,18 @@ def _sample_nuts(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-
-    adapt_kwargs = {
-        k: kwargs[k]
-        for k in (
-            "is_mass_matrix_diagonal",
-            "initial_inverse_mass_matrix",
-            "initial_step_size",
-            "target_acceptance_rate",
-        )
-        if k in kwargs
+    allowed = {
+        "is_mass_matrix_diagonal",
+        "initial_inverse_mass_matrix",
+        "initial_step_size",
+        "target_acceptance_rate",
     }
+    unknown = sorted(set(kwargs) - allowed)
+    if unknown:
+        raise TypeError(f"Unexpected keyword argument(s) for method='nuts': {', '.join(unknown)}")
+    adapt_kwargs = {k: kwargs[k] for k in allowed if k in kwargs}
+
+    import blackjax
 
     def run_chain(chain_key: PRNGKeyArray):
         k_warm, k_samp = jax.random.split(chain_key)
@@ -80,7 +81,12 @@ def _sample_mclmc(
 
     diagonal_preconditioning = kwargs.pop("diagonal_preconditioning", True)
     desired_energy_var = kwargs.pop("desired_energy_var", 5e-4)
-    kernel = blackjax.mcmc.mclmc.build_kernel(desired_energy_var=desired_energy_var)
+    build_sig = inspect.signature(blackjax.mcmc.mclmc.build_kernel)
+    kernel = (
+        blackjax.mcmc.mclmc.build_kernel(desired_energy_var=desired_energy_var)
+        if "desired_energy_var" in build_sig.parameters
+        else blackjax.mcmc.mclmc.build_kernel()
+    )
 
     def run_chain(chain_key: PRNGKeyArray):
         k_init, k_tune, k_samp = jax.random.split(chain_key, 3)
@@ -127,9 +133,6 @@ def _sample_nautilus(
     num_chains: int,
     **kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
-    import blackjax
-    import nautilus
-
     dtype = jnp.asarray(0.0).dtype
     x0_j, unravel = ravel_pytree(init)
     x0 = np.asarray(x0_j, dtype=np.float64)
@@ -143,6 +146,8 @@ def _sample_nautilus(
     if bounds is not None:
         lo_j, hi_j = _flatten_bounds(bounds, init, dtype)
         lo, hi = np.asarray(lo_j, dtype=np.float64), np.asarray(hi_j, dtype=np.float64)
+        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(hi > lo)):
+            raise ValueError("Nautilus `bounds` must specify finite `low < high` for every parameter.")
         log_vol = float(np.sum(np.log(hi - lo)))
         prior_fn = lambda u: lo + (hi - lo) * u
         log_q_fn = lambda x: -log_vol
@@ -151,6 +156,9 @@ def _sample_nautilus(
         log_q_fn = lambda x: np.sum(
             -np.log(np.pi * prior_scale) - np.log1p(((x - x0) / prior_scale) ** 2), axis=-1
         )
+
+    import blackjax
+    import nautilus
 
     batch_ld = jax.jit(jax.vmap(lambda v: log_density(unravel(v))))
     like_fn = lambda x: np.asarray(batch_ld(jnp.asarray(x, dtype=dtype)), dtype=np.float64) - log_q_fn(x)
@@ -175,6 +183,7 @@ def _sample_nautilus(
     return samples, diag
 
 
+# @sc [decision:end_to_end_studies.inference_sampler]
 def sample(
     log_density: Callable[[Any], Float[Array, ""]],
     init: Any,
@@ -208,7 +217,11 @@ def sample(
         Number of chains; returned leaves have leading shape ``(num_chains, num_samples)``.
     **kwargs
         Forwarded to the chosen backend (for example ``is_mass_matrix_diagonal`` for NUTS,
-        ``diagonal_preconditioning`` for MCLMC, or ``bounds`` / ``n_live`` for Nautilus).
+        ``diagonal_preconditioning`` or ``desired_energy_var`` for MCLMC, or ``bounds`` /
+        ``n_live`` for Nautilus). For high-dimensional curved posteriors (e.g. field-level
+        models with ``d >= 10^3``), pass a tight ``desired_energy_var`` (such as ``1e-7`` to
+        ``1e-6`` so ``d * desired_energy_var << 1e-2``) to suppress unadjusted symplectic
+        shadow-Hamiltonian bias on amplitude parameters.
 
     Returns
     -------

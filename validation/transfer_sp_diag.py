@@ -41,7 +41,7 @@ for popname, pop in pops.items():
 blend = _blend(ra, dec, variants[("tier0", "csfd")]["mag_i"], gold)
 blend_all = _blend(ra, dec, variants[("all", "csfd")]["mag_i"], gold)
 jax = _jax()
-from narcissus.survey import transfer
+from narcissus.observe import transfer
 pixT = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True); nT = hp.nside2npix(NSIDE_TREND)
 n_rand = np.bincount(pixT, minlength=nT).astype(float)
 theta, phi = hp.pix2ang(NSIDE_TREND, np.arange(nT)); regions = hp.ang2pix(NSIDE_JK, theta, phi)

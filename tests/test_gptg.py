@@ -7,6 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.fields import gptg, lognormal
+import pytest
+
+pytestmark = pytest.mark.decision("lightcone_engine.matter_field_model")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -113,3 +116,45 @@ def test_gptg_shells_gradients_vs_finite_diff():
         pm[i] -= eps
         fd = (float(loss(*pp)) - float(loss(*pm))) / (2.0 * eps)
         assert np.isclose(float(g), fd, rtol=1e-5, atol=1e-10), f"arg {i}: ad={g}, fd={fd}"
+
+
+def test_solve_gptg_spectra_unit_variance_and_steep_shell():
+    """Diagonal Gaussian spectra have unit variance even when nonlinear power leaks above lmax."""
+    lmax = 64
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    # Steep high-ell power spectrum like an unsmoothed matter shell (large band-leakage)
+    auto = 1e-4 * (10.0 / (ell + 10.0)) ** 0.7
+    auto[0] = 0.0
+    cls = np.zeros((2, 2, lmax + 1), dtype=np.float64)
+    cls[0, 0] = auto
+    cls[1, 1] = 0.8 * auto
+    cls[0, 1] = cls[1, 0] = 0.6 * np.sqrt(0.8) * auto
+    # Steep heavy-tailed transform (small c_1^2)
+    params = jnp.array(
+        [[0.4, 1.3, 0.2, 1.5, 0.0], [0.3, 1.1, 0.4, 2.0, 0.05]],
+        dtype=jnp.float64,
+    )
+    gls, scales = gptg.solve_gptg_spectra(jnp.asarray(cls), params, order=32, n_quad=96, cltol=1e-10)
+    var_g = np.asarray(lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T))
+    assert np.allclose(var_g, 1.0, atol=1e-9), f"expected unit variance, got {var_g}"
+    sigma_bl = np.sqrt(np.asarray(lognormal.cl2var(jnp.diagonal(jnp.asarray(cls), axis1=0, axis2=1).T)))
+    assert np.all(np.asarray(scales) > sigma_bl), "scales must exceed band-limited std when power leaks above lmax"
+    c = scales[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
+    for i in range(2):
+        for j in range(i + 1):
+            cl_rec = gptg.gaussian_to_gptg_spectrum(gls[i, j], c[i], c[j])
+            assert np.allclose(np.asarray(cl_rec[1:]), cls[i, j, 1:], rtol=1e-8, atol=1e-12)
+
+
+def test_fit_gptg_params_monotone_on_heavy_tailed_matter():
+    rng = np.random.default_rng(7)
+    # Heavy-tailed shifted lognormal mimicking a low-z matter shell (delta > -1, skew ~ 3)
+    x = rng.normal(size=200_000)
+    delta = np.expm1(0.85 * x - 0.5 * 0.85**2)
+    p5 = gptg.fit_gptg_params(delta, five_param=True)
+    assert p5[4] >= 0.0, f"expected b >= 0 for monotonicity, got {p5[4]}"
+    grid = jnp.linspace(-5.0, 5.0, 200)
+    y_grid = np.asarray(gptg.transform(grid, jnp.asarray(p5)))
+    assert np.all(np.diff(y_grid) > 0.0), "fitted GPTG transform must be strictly increasing"
+    y_fit = np.asarray(gptg.transform(jnp.asarray(x), jnp.asarray(p5), scale=float(np.std(delta))))
+    assert np.isclose(np.mean((y_fit / np.std(y_fit)) ** 3), np.mean((delta / np.std(delta)) ** 3), rtol=0.05)

@@ -15,6 +15,8 @@ from scipy.special import spherical_jn
 from narcissus.cosmology import theory
 from narcissus.fields import lensing, lognormal, sht
 
+pytestmark = [pytest.mark.decision("theory_and_spectra.background_neutrino_model"), pytest.mark.decision("theory_and_spectra.matter_power_source"), pytest.mark.decision("theory_and_spectra.shell_projection_method")]
+
 jax.config.update("jax_enable_x64", True)
 
 

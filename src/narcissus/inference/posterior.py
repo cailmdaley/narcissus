@@ -42,6 +42,7 @@ class Posterior(eqx.Module):
         return self.flow.log_prob(theta_norm, condition=d_norm) - jnp.sum(jnp.log(self.theta_std))
 
 
+# @sc [decision:end_to_end_studies.inference_sampler]
 def fit_posterior(
     theta: Float[ArrayLike, "n p"],
     d: Float[ArrayLike, "n m"],

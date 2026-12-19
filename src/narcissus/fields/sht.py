@@ -338,6 +338,8 @@ def _complex_dtype(dtype) -> jnp.dtype:
     return dtype
 
 
+# @sc [decision:lightcone_engine.sht_grid_mode,label:adjoint] sht-complex-real-inner-product
+# m > 0 modes carry sqrt(2) / 1/sqrt(2) scaling (and 2*conj / 0.5*conj on SHT transposes) so JAX VJPs preserve the real SH inner product.
 def complex_alm_to_real(alm: jax.Array, lmax: int) -> jax.Array:
     """Pack complex HEALPix `alm` into the isometric real vector expected by jaxbind.
 
@@ -722,6 +724,7 @@ def _resolve_weights(npix: int, dtype, weights: jax.Array | None) -> jax.Array:
     return jnp.asarray(weights, dtype=dtype)
 
 
+# @sc [decision:lightcone_engine.sht_grid_mode]
 def map2alm(
     maps: jax.Array,
     lmax: int,
@@ -1034,6 +1037,7 @@ def adjoint_alm2map_rings(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:lightcone_engine.sht_grid_mode]
 def gl_shape(lmax: int, oversample: float = 1.0) -> tuple[int, int]:
     """Return `(ntheta, nphi)` for a Gauss-Legendre grid supporting band limit `lmax`.
 

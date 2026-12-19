@@ -11,6 +11,8 @@ from scipy.special import eval_jacobi, eval_legendre, lpmv, spherical_jn
 from narcissus.cosmology import spectra, theory
 from narcissus.fullshape import joint
 
+pytestmark = pytest.mark.decision("theory_and_spectra.tomographic_spectra_projection")
+
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(m_nu=0.0)

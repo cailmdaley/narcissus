@@ -17,6 +17,8 @@ import pytest
 
 from narcissus.fields import lensing, lognormal, sht
 
+pytestmark = [pytest.mark.decision("lightcone_engine.born_integration"), pytest.mark.decision("theory_and_spectra.camb_matter_species"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 

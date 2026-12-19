@@ -167,6 +167,7 @@ def _supereasy_from_k2(
     return jnp.where(k_pos, factor, jnp.ones_like(factor))
 
 
+# @sc [decision:lightcone_engine.nbody_neutrino_response]
 def supereasy_factor(
     k: jax.Array,
     a: float | jax.Array,
@@ -603,6 +604,8 @@ def _n_channels(operators: Sequence[str]) -> int:
     return sum(2 if o in SPIN2_OPERATORS else 1 for o in operators)
 
 
+# @sc [decision:spin2_convention,label:coupling] nbody-spin2-operator-sign
+# Spin-2 Lagrangian operators project as (O_phiphi - O_thetatheta, -2*O_thetaphi) to match HEALPix convention of lensing.kappa_alm_to_shear_alm.
 def _operator_channels(operators: Sequence[str], background_of: Callable):
     """`channels(lag, params, r, a) -> (m, K)`: each particle's basis weights at its crossing.
 
@@ -777,6 +780,8 @@ def lpt_shells(
     return _basis(counts, operators, edges, n**3, box_size)
 
 
+# @sc [decision:lightcone_engine.matter_field_model,decision:lightcone_engine.nbody_neutrino_response,label:adjoint] pm-kdk-reversible-pgd-decoupled
+# Reverse-mode KDK checkpointing relies on exact dynamics reversibility; PGD sub-grid shifts apply only to painted particle positions, never to KDK steps.
 def pm_shells(
     cosmo: Cosmology,
     delta: ArrayLike,
@@ -1024,6 +1029,7 @@ def emulator_displacement(psi1: jax.Array, omega_m: ArrayLike, d1: ArrayLike, *,
     return (out / h).astype(dtype)
 
 
+# @sc [decision:lightcone_engine.matter_field_model]
 def emulator_shells(
     cosmo: Cosmology,
     delta: jax.Array,
@@ -1036,7 +1042,8 @@ def emulator_shells(
     n_blocks: int = 8,
     margin: float = 64.0,
     chunk_particles: int = 2**23,
-) -> jax.Array:
+    operators: Sequence[str] | None = None,
+) -> jax.Array | dict[str, jax.Array]:
     """Lightcone matter shells from emulated N-body displacements (`emulator_displacement`).
 
     The particle positions are emulated at nodes on the shell edges, one node per
@@ -1066,17 +1073,18 @@ def emulator_shells(
         Shells between successive emulator evaluations.
     tile
         As in `emulator_displacement`.
-    n_blocks, margin, chunk_particles
+    n_blocks, margin, chunk_particles, operators
         As in `lpt_shells`.
 
     Returns
     -------
     delta_shells
-        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell.
+        `(S, 12 nside^2)` HEALPix RING surface-density contrast of each shell, or with
+        `operators` the dict of basis shells of `lpt_shells`.
     """
     n = delta.shape[0]
     edges = np.asarray(chi_edges, dtype=np.float64)
-    chunk = _chunk(n, n_blocks, chunk_particles)
+    chunk = _chunk(n, n_blocks, chunk_particles, 0 if operators is None else _n_channels(operators))
     n_shells = len(edges) - 1
     bg = background(cosmo)
     psi1, _ = lpt(delta, box_size)
@@ -1090,7 +1098,7 @@ def emulator_shells(
         return q + _to_blocks(psi, n_blocks)
 
     def crossing(fields, params, block, offset):
-        x0, x1 = fields
+        x0, x1 = fields[:2]
         a0, a1, bg = params
         d0, d1 = bg.at(bg.d1, a0), bg.at(bg.d1, a1)
 
@@ -1103,6 +1111,11 @@ def emulator_shells(
             a = jnp.clip(bg.a_of_chi(jnp.linalg.norm(position(a), axis=-1)), a0, a1)
         return position(a), a
 
+    extra, channels = (), None
+    if operators is not None:
+        extra = (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
+        channels = _operator_channels(operators, lambda params: params[2])
+
     counts = []
     a_hi = a_of_edge(edges[-1])
     x_hi = node(a_hi)
@@ -1110,11 +1123,15 @@ def emulator_shells(
         lo = max(0, hi - shells_per_node)
         a_lo = a_of_edge(edges[lo])
         x_lo = node(a_lo)
-        paint = _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside)
-        counts.append(paint((x_hi, x_lo), (a_hi, a_lo, bg)))
+        paint = _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, channels)
+        c = paint((x_hi, x_lo) + extra, (a_hi, a_lo, bg))
+        x_lo, c = jax.lax.optimization_barrier((x_lo, c))
+        counts.append(c)
         a_hi, x_hi = a_lo, x_lo
     counts = jnp.concatenate(counts[::-1], axis=0)
-    return _counts_to_delta(counts, edges, n**3, box_size)
+    if operators is None:
+        return _counts_to_delta(counts, edges, n**3, box_size)
+    return _basis(counts, operators, edges, n**3, box_size)
 
 
 def healpix_interp_weights(theta: ArrayLike, phi: ArrayLike, nside: int) -> tuple[jax.Array, jax.Array]:
@@ -1203,8 +1220,15 @@ def _emulator_apply(params: dict, x: jax.Array, omega_m: jax.Array, d1: jax.Arra
         w = w / jnp.sqrt(jnp.sum(w**2, axis=(1, 2, 3, 4), keepdims=True) + 1e-8)
         return w.transpose(2, 3, 4, 1, 0)  # (k, k, k, in, out)
 
+    use_cpu_vjp = jax.default_backend() == "cpu"
+
     def conv(x, p):
-        return _conv_valid(x, kernel(p)) + p["bias"]
+        k = kernel(p)
+        if use_cpu_vjp:
+            return _conv_valid(x, k) + p["bias"]
+        return jax.lax.conv_general_dilated(
+            x[None], k, (1, 1, 1), "VALID", dimension_numbers=("NDHWC", "DHWIO", "NDHWC")
+        )[0] + p["bias"]
 
     def down(x, p):
         # Downsampling by 2 (2^3 kernel, stride 2): output cell i takes input cells 2i + a.
@@ -1434,19 +1458,20 @@ def _pm_force_and_vjp(
 
     def component(axis, carry):
         force, x_bar, s_bar = carry
-        g0 = _force_kernel(axis, n_mesh, box_size, x.dtype)
-        g = g0 if scale is None else g0 * scale
+        g = _force_kernel(axis, n_mesh, box_size, x.dtype, scale)
         c = cotangent[:, axis]
         mesh = jnp.fft.irfftn(g * delta_k, s=shape).ravel()
         force = jax.lax.dynamic_update_index_in_dim(force, _cic_read(mesh, x, n_mesh, cell), axis, axis=1)
         x_bar = x_bar + c[:, None] * _cic_read(mesh, x, n_mesh, cell, gradient=True)
-        force, x_bar, mesh = jax.lax.optimization_barrier((force, x_bar, mesh))
+        force, x_bar, delta_k_ = jax.lax.optimization_barrier((force, x_bar, delta_k))
         mesh_bar = _cic_paint(x, c, n_mesh, cell)
         mesh_bar_k = jnp.fft.rfftn(mesh_bar.reshape(shape))
-        counts_bar = jnp.fft.irfftn(jnp.conj(g) * mesh_bar_k, s=shape).ravel()
+        g0 = _force_kernel(axis, n_mesh, box_size, x.dtype)
+        g_bwd = g0 if scale is None else g0 * scale
+        counts_bar = jnp.fft.irfftn(jnp.conj(g_bwd) * mesh_bar_k, s=shape).ravel()
         x_bar = x_bar + (n_mesh**3 / x.shape[0]) * _cic_read(counts_bar, x, n_mesh, cell, gradient=True)
         if s_bar is not None:
-            s_bar = s_bar + jnp.real(jnp.conj(mesh_bar_k) * g0 * delta_k)
+            s_bar = s_bar + jnp.real(jnp.conj(mesh_bar_k) * g0 * delta_k_)
         return force, x_bar, s_bar
 
     force, x_bar, s_bar = jax.lax.fori_loop(0, 3, component, (jnp.zeros_like(x), jnp.zeros_like(x), s_bar_init))
@@ -1573,13 +1598,16 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1, di
             x = x - drift[i] * p
             if painters[i] is not None:
                 j -= 1
-                xs, painted_vjp = jax.vjp(painted, x, a_steps[i], a_steps[i + 1], theta)
+                painted_fn = painted if displace is None else jax.checkpoint(painted)
+                xs, painted_vjp = jax.vjp(painted_fn, x, a_steps[i], a_steps[i + 1], theta)
+                xs = jax.lax.optimization_barrier(xs)
                 # `extra_bar` is the painter's initial carry, so its adjoint adds into it in place.
                 fields_bar, (b0, b1, bbg) = painters[i].backward(
                     (blocks(xs), blocks(p)) + extra, (a_steps[i], a_steps[i + 1], bg), counts_bar[j],
                     (jnp.zeros_like(blocks(x)), jnp.zeros_like(blocks(p))) + extra_bar,
                 )
                 bx, bp, extra_bar = fields_bar[0], fields_bar[1], fields_bar[2:]
+                bx, bp, extra_bar = jax.lax.optimization_barrier((bx, bp, extra_bar))
                 bx, c0, c1, ctheta = painted_vjp(bx.reshape(x.shape))
                 b0, b1 = b0 + c0, b1 + c1
                 theta_bar = jax.tree_util.tree_map(jnp.add, theta_bar, ctheta)
@@ -1587,6 +1615,7 @@ def _evolve(n_mesh: int, box_size: float, painters: tuple, n_blocks: int = 1, di
                 p_bar = p_bar + bp.reshape(x.shape)
                 a_bar = a_bar.at[i].add(b0).at[i + 1].add(b1)
                 bg_bar = jax.tree_util.tree_map(jnp.add, bg_bar, bbg)
+                x_bar, p_bar, theta_bar = jax.lax.optimization_barrier((x_bar, p_bar, theta_bar))
             kick = kick0[i] + kick1[i - 1] if i > 0 else kick0[i]
             f, x_add, a_add, nu_add = force_and_vjp(x, kick * p_bar, a_steps[i], bg.nu)
             if nu_add is not None:

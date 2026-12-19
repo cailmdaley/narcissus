@@ -63,6 +63,7 @@ __all__ = [
     "y_to_temperature",
 ]
 
+# @sc [decision:astrophysics_and_cmb.mm_foreground_model]
 T_CMB = 2.7255  # K
 _H = 6.62607015e-34  # J s
 _K_B = 1.380649e-23  # J/K
@@ -77,6 +78,7 @@ _JY = 1e-26  # W m^-2 Hz^-1
 # dividing by `shang_I0 = 92`. `CIB_PARAMS` divides that by 1.1765, which matches the mean intensity of the
 # Websky v0.4 CIB maps at 143, 353 and 545 GHz to 2% (`validation/validate_extragalactic.py websky_cl`).
 XGPAINT_L0 = 1e6 / 92.0
+# @sc [decision:astrophysics_and_cmb.mm_foreground_model]
 CIB_PARAMS = dict(
     T0=20.7,
     alpha=0.2,
@@ -94,6 +96,7 @@ JIANG14_SHMF = dict(gamma1=0.13, alpha1=-0.83, gamma2=1.33, alpha2=-0.02, beta=5
 
 # Radio sources of Sehgal et al. (2010) as XGPaint's `Radio_Sehgal2009`; luminosities in W/Hz at 151 MHz.
 # The `a1, a2, a3` core-spectrum coefficients are drawn per source from uniform ranges (`radio_sources`).
+# @sc [decision:astrophysics_and_cmb.mm_foreground_model]
 RADIO_PARAMS = dict(
     min_mass=1e13,
     I_R_int=10**-2.6, I_gamma=6.0, I_N0=1.0, I_M0=4e13, I_alpha=0.1, I_L_b=1e24, I_m=-1.55, I_n=0.0,

@@ -494,6 +494,7 @@ def _auto_cutsky_box(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:fullshape_clustering.fullshape_window_and_cov]
 def power_spectrum_multipoles(
     positions: ArrayLike,
     *,

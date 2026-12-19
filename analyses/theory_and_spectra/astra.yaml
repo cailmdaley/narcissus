@@ -1,0 +1,242 @@
+spec_version: "0.1.0"
+label: Cosmological theory, matter power spectra, and angular spectra
+description: >-
+  Background distances with massive neutrinos, linear and nonlinear matter
+  power spectra (analytic EH98/Halofit and cloelib HMcode-2020), exact-Mellin
+  FFTLog non-Limber shell spectra, 3x2pt/6x2pt tomographic angular spectra
+  (FKEM, 1-loop bias, TATT), and the CAMB massive-neutrino counts study.
+
+analyses:
+  root:
+    path: ../..
+
+outputs:
+  theory_validation:
+    label: Shell spectra and P(k) validation against CAMB
+    type: metric
+    format: json
+    description: >-
+      43-shell non-Limber hybrid C_ell and parameter-derivative comparison
+      against CAMB `mead2020` (`validation/results/theory_validation.json`).
+    decisions:
+      - background_neutrino_model
+      - matter_power_source
+      - shell_projection_method
+    recipe:
+      command: >-
+        narcissus-validate validate_theory.py --artifact validation/results/theory_validation.json --out {output}
+
+  cloelib_vs_hybrid_fig:
+    label: Cloelib P(k) shell spectra versus CAMB figure
+    type: figure
+    format: png
+    description: >-
+      Figure comparing `CloelibPowerSpectrum` shell spectra against CAMB
+      (`docs/figures/cloelib_vs_hybrid.png`).
+    inputs:
+      - root.plot_style
+      - theory_validation
+    decisions:
+      - matter_power_source
+      - shell_projection_method
+    recipe:
+      command: >-
+        narcissus-validate validate_theory_cloelib.py --artifact docs/figures/cloelib_vs_hybrid.png --out {output}
+
+  spectra_validation:
+    label: Tomographic 3x2pt/6x2pt spectra validation (N5K, CCL, CAMB, TATT)
+    type: metric
+    format: json
+    description: >-
+      Summary metrics comparing `cosmology.spectra` against N5K, CCL, CAMB,
+      FAST-PT TATT templates, and finite-difference Jacobians
+      (`validation/results/spectra_validation.json`).
+    inputs:
+      - root.n5k_benchmark
+    decisions:
+      - background_neutrino_model
+      - matter_power_source
+      - tomographic_spectra_projection
+    recipe:
+      command: >-
+        narcissus-validate validate_spectra.py --env N5K_DIR={inputs.root.n5k_benchmark} --artifact validation/results/spectra_validation.json --out {output}
+
+  spectra_bench:
+    label: Angular power spectra N5K landscape benchmark
+    type: table
+    format: json
+    description: >-
+      Head-to-head N5K speed, memory, and Delta chi2 benchmark against CCL,
+      LimberJack, FKEM, Levin, and MATTER
+      (`validation/results/landscape/spectra.json`).
+    inputs:
+      - root.n5k_benchmark
+    decisions:
+      - tomographic_spectra_projection
+    recipe:
+      command: >-
+        narcissus-validate bench_spectra.sh --env N5K_DIR={inputs.root.n5k_benchmark} --artifact validation/results/landscape/spectra.json --out {output}
+
+  spectra_landscape_fig:
+    label: Angular power spectra N5K landscape figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Summary figure for `docs/tools/spectra.md` plotting N5K accuracy and
+      timing across codes (`docs/figures/spectra_landscape.png`).
+    inputs:
+      - root.plot_style
+      - spectra_validation
+      - spectra_bench
+    recipe:
+      command: >-
+        narcissus-validate plot_spectra.py --artifact docs/figures/spectra_landscape.png --out {output}
+
+  neutrino_validation:
+    label: Massive-neutrino CAMB counts vs total-matter shell bias study
+    type: metric
+    format: json
+    description: >-
+      Measures the +1.1% to +1.7% lensing bias from weighting CAMB CDM-only
+      counts shells by total Omega_m, and verifies `target="delta_tot"` removes
+      it (`validation/results/neutrino_validation.json`).
+    decisions:
+      - background_neutrino_model
+      - camb_matter_species
+    recipe:
+      command: >-
+        narcissus-validate validate_neutrinos.py --artifact validation/results/neutrino_validation.json --out {output}
+
+  neutrino_study_fig:
+    label: Massive-neutrino ensemble cosmic-shear bias check figure
+    type: figure
+    format: png
+    description: >-
+      Figure for `docs/studies/neutrinos.md` showing the ensemble shear check
+      (`docs/figures/neutrino_ensemble_shear_check.png`).
+    inputs:
+      - root.plot_style
+      - neutrino_validation
+    decisions:
+      - camb_matter_species
+    recipe:
+      command: >-
+        narcissus-validate validate_neutrinos.py --artifact docs/figures/neutrino_ensemble_shear_check.png --out {output} -- --replot-ensemble
+
+decisions:
+  background_neutrino_model:
+    label: Flat w0CDM background with one massive neutrino species
+    rationale: >-
+      `Cosmology` models a flat w0CDM background (default Planck-like baseline
+      with `m_nu = 0.06` eV, `N_eff = 3.044`, `T_cmb = 2.7255` K) using one
+      massive neutrino species with smooth Komatsu et al. (2011) relativistic-
+      to-nonrelativistic density transition and 32-point Gauss-Legendre
+      comoving-distance quadrature. Values: C_KMS = 299792.458;
+      _MNU_TO_OMEGAH2 = 93.14; Cosmology.m_nu = 0.06; Cosmology.N_eff = 3.044;
+      Cosmology.T_cmb = 2.7255; comoving_distance::n_quad = 32.
+    options:
+      one_massive_komatsu11:
+        label: One massive neutrino species with Komatsu+2011 transition
+      massless_lcdm:
+        label: Massless neutrinos (m_nu = 0)
+        description: >-
+          Selected by setting `Cosmology(m_nu=0.0)`; removes neutrino free-
+          streaming suppression and the massive-neutrino background term.
+
+  matter_power_source:
+    label: Nonlinear matter power spectrum backend
+    rationale: >-
+      Production forecasts and validation default to `CloelibPowerSpectrum`
+      (`cloelib@cmbx` CosmoPower-JAX emulator with HMcode-2020 baryonic
+      feedback at default `log10_T_AGN = 7.8`, spanning `k in [1e-4, 500]`
+      Mpc^-1), while `cosmology.theory` also ships a standalone differentiable
+      analytic EH98 + EH99-neutrino + Takahashi+2012/Bird+2012 Halofit backend.
+      Values: _CLOE_DEFAULT_K_MIN = 0.0001; _CLOE_DEFAULT_K_MAX = 500.0;
+      _MEAD2020_LOG_T_AGN = 7.8.
+    options:
+      cloelib_mead2020_feedback:
+        label: Cloelib CosmoPower-JAX emulator with HMcode-2020 feedback
+      analytic_eh98_halofit:
+        label: Standalone analytic EH98 + Takahashi/Bird Halofit
+
+  shell_projection_method:
+    label: Thin-shell matter power spectrum projection (non-Limber vs Limber)
+    rationale: >-
+      `shell_cls_from_pk` and `shell_cls` default to `method = "hybrid"`:
+      exact piecewise-linear Mellin FFTLog non-Limber integration below
+      `ell_limber = 400` (with `n_k = 4096`, `l_log = 14.5`, `k_min = 2e-5`,
+      and `two_term = True` linear-in-z slope correction across each shell),
+      switching smoothly to extended Limber above `ell_limber`. Pure Limber
+      incurs 32% median / 57% max error on 150 Mpc shells.
+      Values: shell_cls_from_pk::method = "hybrid";
+      shell_cls_from_pk::ell_limber = 400; shell_cls_from_pk::n_k = 4096;
+      shell_cls_from_pk::l_log = 14.5; shell_cls_from_pk::k_min = 2e-5;
+      shell_cls_from_pk::two_term = True.
+    options:
+      hybrid_fftlog_nonlimber:
+        label: Exact-Mellin FFTLog non-Limber below ell=400, extended Limber above
+      extended_limber:
+        label: Extended Limber approximation at all multipoles
+
+  tomographic_spectra_projection:
+    label: Tomographic 3x2pt/6x2pt FKEM non-Limber projection and CB/total split
+    rationale: >-
+      `cosmology.spectra.angular_cls` uses FKEM non-Limber projection up to
+      `ell_limber = 800` on an `n_z = 801` grid (`Z_CMB = 1089.9`), splitting
+      CDM+baryon power (`pk_cb_fn`) for galaxy clustering and RSD from total
+      matter power (`pk_fn`) for weak lensing and IA, with CCL/DES TATT
+      normalization (`z_pivot = 0.62`) and FAST-PT low-k counterterm
+      renormalization (`_PT_LOW_K`).
+      Values: Z_CMB = 1089.9; angular_cls::ell_limber = 800;
+      angular_cls::n_z = 801; WeakLensing.z_pivot = 0.62.
+    options:
+      fkem_nonlimber_cb_split:
+        label: FKEM non-Limber (ell <= 800) with CB/total matter split
+      limber_total_matter:
+        label: Pure Limber using total matter power for all tracers
+
+  camb_matter_species:
+    label: CAMB matter species weighting for lensing shells with massive neutrinos
+    rationale: >-
+      CAMB's native `counts` source returns CDM-only fluctuations, biasing Born
+      lensing power high by +1.11% (z=0.2) to +1.66% (z=5.0) at sum m_nu =
+      0.06 eV if weighted by total Omega_m. `camb_matter_shell_cls` attaches a
+      2D transfer ratio `sqrt(P_tot / P_cdm)` (`target = "delta_tot"`,
+      `limber_lmin = 100`) to recover total-matter lensing to 0.02%.
+      Values: camb_matter_shell_cls::target = "delta_tot";
+      camb_matter_shell_cls::limber_lmin = 100.
+    options:
+      total_matter_delta_tot:
+        label: Rescale CAMB counts to total matter (delta_tot)
+      cdm_counts_uncorrected:
+        label: Use raw CAMB CDM counts shells directly
+        excluded: >-
+          Biases weak-lensing convergence power by +1.1% to +1.7% for
+          sum m_nu = 0.06 eV when weighted by total Omega_m.
+
+findings:
+  theory_camb_agreement:
+    claim: >-
+      Hybrid FFTLog non-Limber shell spectra match CAMB mead2020 to 1.18%
+      median auto error (0.30% on convergence C_ell) across 43 thin shells in
+      1.41 s versus 90.3 s for CAMB, with autodiff matching finite differences
+      to 7.8e-6.
+    evidence:
+      - artifact: theory_validation#committed
+  n5k_challenge_closure:
+    claim: >-
+      At committed ell_limber = 800, tomographic 3x2pt spectra pass the LSST
+      DESC N5K non-Limber challenge (Delta chi2 = 0.54 < 1, max relative auto
+      difference 0.50% at ell >= 10) in 43 ms per data vector on one CPU core,
+      and match FAST-PT TATT templates to 1.1e-8.
+    evidence:
+      - artifact: spectra_validation#committed
+      - artifact: spectra_bench#committed
+  neutrino_counts_bias_removed:
+    claim: >-
+      Rescaling CAMB counts shells via target="delta_tot" eliminates the +1.11%
+      to +1.66% massive-neutrino lensing bias to 0.02%.
+    evidence:
+      - artifact: neutrino_validation#committed

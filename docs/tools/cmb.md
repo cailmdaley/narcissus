@@ -69,7 +69,16 @@ For lensed maps and the quadratic estimator, we used `nside = 512` with CMB mult
 - Over 24 lensed simulations, the cross-spectrum of the reconstruction with the input convergence is 1.0022 ± 0.0052 (`tt`) and 1.0006 ± 0.0013 (`gmv`) of the input auto-spectrum for $L$ 20 to 400.
 - The `gmv` reconstruction takes 0.92 s on two threads, against 5.0 s for `plancklens`, and uses about twice the memory (0.84 against 0.38 GiB).
 
-Numbers from `validation/validate_cmb.py` and `validation/validate_cmb_lensing_qe.py`.
+At survey scale (`nside = 2048`, $\ell_{\rm CMB} \in [30, 3000]$ and $[30, 3500]$, $L_{\max} = 2000$, 1.4-arcmin beam, $6\,\mu\mathrm{K}$-arcmin white noise, 12 CPU threads; `validation/bench_cmb_qe_2048.py`, `validation/results/cmb_qe_2048_bench.json`):
+
+- On the default Gauss-Legendre grid (`grid="gl"`), a compiled reconstruction at $\ell_{\max} = 3000$ takes 0.44 s (`tt`, 1.58 GiB RSS) or 1.19 s (`gmv`, 3.15 GiB); at $\ell_{\max} = 3500$ it takes 0.60 s (`tt`, 2.52 GiB) or 1.66 s (`gmv`, 4.39 GiB)—nearly $2\times$ faster and $0.5\text{–}1.2$ GiB lighter than `grid="healpix"`. `lens_cmb` takes 4.08 s (`TQU`, $\ell_{\max} = 3000$) to 4.46 s ($\ell_{\max} = 3500$) at 1.2–1.8 GiB RSS; `qe_response_n0` takes 0.02 s (`tt`) and 1.77–2.21 s (`gmv`).
+- Using CAMB's lensed-gradient CMB spectra (`get_lensed_gradient_cls`, Lewis, Challinor & Hanson 2011) in `cls_weight` over 8 clean lensed simulations at $\ell_{\max} = 3500$ ($L \in [30, 1500]$), cross-spectrum closure is $1.0006 \pm 0.0006$ (`tt`) and $1.0000 \pm 0.0006$ (`gmv`); using ordinary lensed spectra `lensed_scalar` instead biases `tt` low to $0.9832 \pm 0.0006$ ($-1.7\%$) because $C_\ell^{\rm grad, TT} / C_\ell^{\rm len, TT}$ falls to $0.843$ at $\ell = 3500$. Over 6 null Gaussian simulations, simulated noise matches analytic $N_L^{(0)}$ to $1.0002 \pm 0.0004$ (`tt`) and $1.0003 \pm 0.0005$ (`gmv`).
+
+Numbers from `validation/validate_cmb.py`, `validation/validate_cmb_lensing_qe.py`, and `validation/bench_cmb_qe_2048.py`.
+
+![Analytic N0 and clean-sky closure at nside 2048 and lmax 3500 for plain, GMV, hardened, and gradient-cleaned QEs](../figures/cmb_qe_2048_validation.png)
+
+*Left: analytic $N_L^{(0)}$ and 6 null simulations at `nside = 2048`, $\ell_{\max} = 3500$. Right: clean-sky closure over 8 realizations with lensed-gradient weights $C_\ell^{\rm grad}$ (all five estimators on $1.000$), compared with ordinary lensed weights $C_\ell^{\rm len}$ (dashed grey, $-1.7\%$). *
 
 ![Quadratic-estimator noise against plancklens, cross-spectrum closure, and the bias from a correlated foreground](../figures/cmb_qe_validation.png)
 
@@ -85,5 +94,6 @@ Numbers from `validation/validate_cmb.py` and `validation/validate_cmb_lensing_q
 - The quadratic estimator assumes full sky and isotropic filtering, with no survey masks, anisotropic noise, mean-field subtraction, or realization-dependent $N_0$.
 - Lensed $B$ modes draw power from unlensed $E$ modes well above their own multipole: with unlensed input to $\ell = 1200$, `BB` at $\ell$ 50 to 850 is 0.852 of CAMB's.
   Pass unlensed coefficients several hundred multipoles beyond the band you need.
-- The lensing and reconstruction transforms run on the CPU, and we haven't measured timing at `nside` 2048 and above.
+- At $\ell_{\max} \gtrsim 2500$, pass lensed-gradient spectra ($C_\ell^{\rm grad}$) rather than total lensed spectra ($C_\ell^{\rm len}$) as `cls_weight` to avoid a $\sim 1.7\%$ response bias.
+- The lensing and reconstruction transforms run on the CPU (`ducc0` via `jaxbind`); at `nside = 2048` and $\ell_{\max} = 3500$, 12 CPU threads run `gmv` in 1.66 s and `tt` in 0.60 s under 4.5 GiB RSS.
 - `cmb` uses the Born approximation, as [`lensing`](lensing.md) does.

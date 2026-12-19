@@ -356,6 +356,7 @@ def _compose_chunk(
     return e1_o, e2_o, e1_n, e2_n, g1, g2
 
 
+# @sc [decision:galaxies_and_survey.shear_composition]
 def paint_sources(
     ra: ArrayLike,
     dec: ArrayLike,
@@ -744,6 +745,7 @@ def per_galaxy(
     return arr[jnp.asarray(tomo_bin, dtype=jnp.int32)]
 
 
+# @sc [decision:spin2_convention,decision:galaxies_and_survey.shear_composition]
 def paint_catalog(
     ra: ArrayLike,
     dec: ArrayLike,

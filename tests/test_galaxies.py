@@ -15,6 +15,8 @@ from narcissus.cosmology import theory
 from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
+pytestmark = [pytest.mark.decision("galaxies_and_survey.galaxy_position_sampling"), pytest.mark.decision("galaxies_and_survey.galaxy_bias_model")]
+
 jax.config.update("jax_enable_x64", True)
 
 

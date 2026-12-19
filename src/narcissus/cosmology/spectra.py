@@ -70,6 +70,7 @@ __all__ = [
 PkFn = Callable[[Cosmology, jax.Array, jax.Array], jax.Array]
 
 # Redshift of the CMB last-scattering surface
+# @sc [decision:theory_and_spectra.tomographic_spectra_projection]
 Z_CMB = 1089.9
 
 # Bessel-derivative type and multipole factor of each kernel family
@@ -200,6 +201,7 @@ class NumberCounts:
         return half + half.T
 
 
+# @sc [decision:theory_and_spectra.tomographic_spectra_projection]
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class WeakLensing:
@@ -404,6 +406,8 @@ def _lensing_efficiency(n: jax.Array, bg: _Background) -> jax.Array:
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:theory_and_spectra.tomographic_spectra_projection,label:coupling] spectra-cb-total-matter-split
+# Galaxy clustering and RSD use pk_cb_fn (CDM+baryons) while lensing and IA use total-matter pk_fn; cross-spectra use sqrt(P_cb P).
 def angular_cls(
     cosmo: Cosmology,
     tracers: Sequence[Tracer],

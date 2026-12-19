@@ -255,9 +255,14 @@ def _read_sextractor_table(cat_path: Path) -> Any:
 
     with fits.open(cat_path, memmap=False) as hdul:
         if "LDAC_OBJECTS" in hdul:
-            return np.array(hdul["LDAC_OBJECTS"].data)
+            hdu = hdul["LDAC_OBJECTS"]
+            if hdu.data is None or len(hdu.data) == 0:
+                return np.empty(0, dtype=[(c.name, np.float64) for c in hdu.columns])
+            return np.array(hdu.data)
         for hdu in hdul:
             if isinstance(hdu, (fits.BinTableHDU, fits.TableHDU)) and len(hdu.columns) > 2:
+                if hdu.data is None or len(hdu.data) == 0:
+                    return np.empty(0, dtype=[(c.name, np.float64) for c in hdu.columns])
                 return np.array(hdu.data)
     raise ValueError(f"No SExtractor object table HDU found in {cat_path}")
 
@@ -410,6 +415,9 @@ def run_sextractor(
     weight_path: str | Path | None = None,
     *,
     config: SExtractorConfig | None = None,
+    psf_stamp: np.ndarray | None = None,
+    measure_shapes: bool = True,
+    stamp_size: int = 33,
     segmap_path: str | Path | None = None,
     background_path: str | Path | None = None,
     return_paths: bool = False,
@@ -418,7 +426,9 @@ def run_sextractor(
 
     All intermediate files are staged inside `$SLURM_TMPDIR` (or `config.workdir`).
     When `segmap_path` is provided, SExtractor writes a `SEGMENTATION` checkimage
-    to that destination.
+    to that destination. When `psf_stamp` is provided and `measure_shapes=True`,
+    GalSim HSM `REGAUSS` PSF-corrected ellipticities are measured at SExtractor's
+    windowed centroids and stored in `e1` and `e2`.
     """
     cfg = SExtractorConfig() if config is None else config
     img_path = Path(image_path).resolve()
@@ -469,8 +479,11 @@ def run_sextractor(
             sex_cfg_path.write_text("\n".join(lines) + "\n")
 
         cat_path = stage_dir / "sexcat.fits"
+        exe = cfg.executable
+        if container_path is None and exe == "source-extractor" and shutil.which(exe) is None and shutil.which("sex") is not None:
+            exe = "sex"
         cli_args: list[str] = [
-            cfg.executable,
+            exe,
             str(staged_img),
             "-c",
             str(sex_cfg_path),
@@ -580,6 +593,38 @@ def run_sextractor(
             adapter_version=cfg.adapter_version,
             seed_manifest=cfg.seed_manifest,
         )
+        if psf_stamp is not None and measure_shapes and len(meas) > 0:
+            from .sep import _measure_hsm_shapes
+
+            sci_data = np.ascontiguousarray(fits.getdata(staged_img, 0), dtype=np.float64)
+            col_names = set(meas.column_names)
+            if "xwin_image" in col_names and "ywin_image" in col_names:
+                x0 = np.asarray(meas["xwin_image"], dtype=np.float64) - 1.0
+                y0 = np.asarray(meas["ywin_image"], dtype=np.float64) - 1.0
+                if "x_image" in col_names and "y_image" in col_names:
+                    bad = (~np.isfinite(x0)) | (~np.isfinite(y0))
+                    x0 = np.where(bad, np.asarray(meas["x_image"], dtype=np.float64) - 1.0, x0)
+                    y0 = np.where(bad, np.asarray(meas["y_image"], dtype=np.float64) - 1.0, y0)
+            else:
+                x0 = np.asarray(meas["x_image"], dtype=np.float64) - 1.0
+                y0 = np.asarray(meas["y_image"], dtype=np.float64) - 1.0
+            pix_scale = _pixel_scale_from_header(img_header) or 0.187
+            cd_det = float(img_header.get("CD1_1", -1.0)) * float(img_header.get("CD2_2", 1.0)) - float(
+                img_header.get("CD1_2", 0.0)
+            ) * float(img_header.get("CD2_1", 0.0))
+            e1, e2 = _measure_hsm_shapes(
+                sci_data,
+                x0,
+                y0,
+                psf_stamp,
+                pixel_scale=pix_scale,
+                flip_e2=(cd_det > 0.0),
+                stamp_size=stamp_size,
+            )
+            cols = {name: np.asarray(meas[name]) for name in meas.column_names}
+            cols["e1"] = e1
+            cols["e2"] = e2
+            meas = MeasuredCatalog.from_arrays(cols, metadata=meas.metadata)
         if return_paths:
             return meas, outputs
         return meas

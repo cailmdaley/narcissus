@@ -78,6 +78,8 @@ def _default_example(bounds: Mapping[str, Any] | tuple[Any, Any], dtype: jnp.dty
     if isinstance(bounds, Mapping):
         return {k: _default_example(v, dtype) for k, v in bounds.items()}
     lo, hi = jnp.asarray(bounds[0], dtype=dtype), jnp.asarray(bounds[1], dtype=dtype)
+    if not bool(jnp.all(jnp.isfinite(lo) & jnp.isfinite(hi))):
+        raise ValueError("Supply `example` when `bounds` contains non-finite entries.")
     return 0.5 * (lo + hi)
 
 
@@ -121,7 +123,18 @@ def unconstrain(
     _, unravel = ravel_pytree(ex_tree)
     lo, hi = _flatten_bounds(bounds, ex_tree, dtype)
 
-    bounded = jnp.isfinite(lo) & jnp.isfinite(hi)
+    fin_lo = jnp.isfinite(lo)
+    fin_hi = jnp.isfinite(hi)
+    bounded = fin_lo & fin_hi
+    if not isinstance(lo, jax.core.Tracer) and not isinstance(hi, jax.core.Tracer):
+        if bool(jnp.any(fin_lo != fin_hi)):
+            raise ValueError(
+                "Half-bounded intervals are not supported by `unconstrain`; "
+                "use finite `(low, high)` boxes or `(-inf, inf)`."
+            )
+        unbounded_bad = (~fin_lo) & (~fin_hi) & ((lo != -jnp.inf) | (hi != jnp.inf))
+        if bool(jnp.any(unbounded_bad)) or bool(jnp.any(bounded & (lo >= hi))):
+            raise ValueError("Bounds must satisfy `low < high` for every bounded dimension and `(-inf, inf)` when unbounded.")
     safe_lo = jnp.where(bounded, lo, 0.0)
     safe_hi = jnp.where(bounded, hi, 1.0)
 

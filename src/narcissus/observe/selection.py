@@ -79,6 +79,7 @@ __all__ = [
 Observer = Callable[[Mapping[str, Any], Mapping[str, Any], Any], Mapping[str, Any]]
 Cut = Callable[[Any], Float[Array, "..."]]
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 _FWHM_TO_HLR = 0.5  # Gaussian: half-light radius = FWHM / 2
 
 
@@ -108,7 +109,9 @@ def standardize_templates(templates: ArrayLike, mask: ArrayLike) -> Array:
     wsum = jnp.sum(m)
     mean = jnp.sum(t * m, axis=-1, keepdims=True) / wsum
     var = jnp.sum((t - mean) ** 2 * m, axis=-1, keepdims=True) / wsum
-    return jnp.where(m > 0, (t - mean) / jnp.sqrt(var), 0.0)
+    pos_var = var > 0
+    safe_std = jnp.sqrt(jnp.where(pos_var, var, 1.0))
+    return jnp.where((m > 0) & pos_var, (t - mean) / safe_std, 0.0)
 
 
 def template_selection(
@@ -253,6 +256,7 @@ def _pixel_index(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 def flux_error(
     depth: ArrayLike,
     *,
@@ -850,7 +854,7 @@ def _extract_population_arrays(
     else:
         req_names = dict.fromkeys(
             name
-            for layer in (model.detection, model.measurement, model.shapes, model.response)
+            for layer in (model.detection, model.measurement, model.shapes, model.response, getattr(model, "coupling", None))
             if layer is not None
             for name in layer.input_names
         )
@@ -929,7 +933,44 @@ def _layer_state_for_chunk(
     one = jnp.asarray(1.0, dtype=dtype)
     state0, d_kap = jax.jvp(lambda k: _state(k, zero), (zero,), (one,))
     _, d_shr = jax.jvp(lambda s: _state(zero, s), (zero,), (one,))
-    return r_obj, a_obj, var_e_obj, state0, d_kap, d_shr
+
+    # Scale geometric shear tangent by 0.5 * A * |e_int| and add any calibrated residual
+    # observable-shear shift delta_xi(x) directly onto the MDN mean tangent.
+    scale_geom = 0.5 * a_obj * c_e_abs
+    dp_s, dw_s, dmu_s, dchol_s, dinp_s = d_shr
+    dp_eff = dp_s * scale_geom
+    dw_eff = dw_s * scale_geom[:, None]
+    dmu_eff = dmu_s * scale_geom[:, None, None]
+    dchol_eff = dchol_s * scale_geom[:, None, None, None]
+    dinp_eff = {k: v * scale_geom for k, v in dinp_s.items()}
+
+    coupling = getattr(model, "coupling", None)
+    d_out = len(outputs)
+    c_r = jnp.zeros((chunk_size, max(d_out, 1)), dtype=dtype)
+    if coupling is not None and model.measurement is not None and d_out > 0:
+        xc = (transfer._stack(chunk_inputs, coupling.input_names) - coupling.mean) / coupling.scale
+        if coupling.obs_params is not None and coupling.obs_output_names:
+            dxi_all = transfer._mlp(coupling.obs_params, xc).astype(dtype)
+            dxi_cols = [
+                dxi_all[:, coupling.obs_output_names.index(name)]
+                if name in coupling.obs_output_names
+                else jnp.zeros(chunk_size, dtype=dtype)
+                for name in outputs
+            ]
+            dxi_mat = jnp.stack(dxi_cols, axis=-1)
+            dmu_eff = dmu_eff + dxi_mat[:, None, :]
+        if coupling.resp_params is not None and coupling.resp_output_names:
+            cr_all = transfer._mlp(coupling.resp_params, xc).astype(dtype)
+            cr_cols = [
+                cr_all[:, coupling.resp_output_names.index(name)]
+                if name in coupling.resp_output_names
+                else jnp.zeros(chunk_size, dtype=dtype)
+                for name in outputs
+            ]
+            c_r = jnp.stack(cr_cols, axis=-1)
+
+    d_shr_eff = (dp_eff, dw_eff, dmu_eff, dchol_eff, dinp_eff)
+    return r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r
 
 
 def prepare_sample_cache(
@@ -1077,8 +1118,15 @@ def selected_sample(
             mask_valid = jnp.concatenate([mask_valid, jnp.zeros(pad, dtype=dtype)], axis=0)
         mask_chunks = mask_valid.reshape(n_chunks, chunk_size)
 
+    coupling = getattr(model, "coupling", None)
+    has_resp_slope = bool(
+        coupling is not None
+        and coupling.resp_params is not None
+        and any(name in coupling.resp_output_names for name in outputs)
+    )
+
     def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid):
-        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr = layer_state
+        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r = layer_state
         p_det0, w_m0, mu_m0, chol_m0, inp0 = state0
 
         def _expected_weight_from_state(st):
@@ -1099,8 +1147,9 @@ def selected_sample(
         if model.measurement is None:
             e_w1 = p_det0
             e_w2 = p_det0
+            e_wr = p_det0 * r_obj
             e_mom: dict[str, Array] = {}
-        elif weight_fn is None and summary_fn is None:
+        elif weight_fn is None and summary_fn is None and not has_resp_slope:
             p_box = (
                 transfer._box_prob_from_gaussian(w_m0, mu_m0, chol_m0, outputs, bounds0, n_quad=n_quad).astype(dtype)
                 if bounds0
@@ -1108,25 +1157,37 @@ def selected_sample(
             )
             e_w1 = p_det0 * p_box
             e_w2 = e_w1
+            e_wr = e_w1 * r_obj
             e_mom = {}
         else:
-            def _fused(y: dict[str, Array]) -> tuple[Array, Array, dict[str, Array]]:
+            y_bar = jnp.sum(w_m0[..., None] * mu_m0, axis=1)
+
+            def _fused(y: dict[str, Array]) -> tuple[Array, Array, Array, dict[str, Array]]:
                 if weight_fn is not None:
                     w_y = weight_fn(y, phi, inp0).astype(dtype)
                 else:
                     w_y = jnp.ones_like(next(iter(y.values())), dtype=dtype)
+                if has_resp_slope:
+                    dr_y = jnp.zeros_like(w_y)
+                    for k_i, name in enumerate(outputs):
+                        dr_y = dr_y + c_r[:, None, None, k_i] * (y[name].astype(dtype) - y_bar[:, None, None, k_i])
+                    dr_y = jnp.clip(dr_y, -0.5, 0.5)
+                    wr_y = w_y * (r_obj[:, None, None] + dr_y)
+                else:
+                    wr_y = w_y * r_obj[:, None, None]
                 moms = summary_fn(y, inp0) if summary_fn is not None else {}
-                return w_y, w_y * w_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
+                return w_y, w_y * w_y, wr_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
 
-            w1_c, w2_c, mom_c = transfer._expectation_from_gaussian(
+            w1_c, w2_c, wr_c, mom_c = transfer._expectation_from_gaussian(
                 w_m0, mu_m0, chol_m0, _fused, outputs, bounds=bounds0, n_quad=n_quad
             )
             e_w1 = p_det0 * w1_c.astype(dtype)
             e_w2 = p_det0 * w2_c.astype(dtype)
+            e_wr = p_det0 * wr_c.astype(dtype)
             e_mom = {k: p_det0 * v.astype(dtype) for k, v in mom_c.items()}
 
         _, dw_dkappa = jax.jvp(_expected_weight_from_state, (state0,), (d_kap,))
-        _, dw_dshear = jax.jvp(_expected_weight_from_state, (state0,), (d_shr,))
+        _, dw_dshear_eff = jax.jvp(_expected_weight_from_state, (state0,), (d_shr_eff,))
 
         if model.detection.ellipticity_slope is not None:
             beta = model.detection.ellipticity_slope[0].astype(dtype)
@@ -1138,11 +1199,11 @@ def selected_sample(
         s1 = jnp.einsum("nb,n->b", wb, e_w1)
         s2 = jnp.einsum("nb,n->b", wb, e_w2)
         ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
-        sr = jnp.einsum("nb,n->b", wb, e_w1 * r_obj)
-        ssel = jnp.einsum("nb,n->b", wb, 0.5 * dw_dshear * a_obj * c_e_abs + rsel_extra)
+        sr = jnp.einsum("nb,n->b", wb, e_wr)
+        ssel = jnp.einsum("nb,n->b", wb, dw_dshear_eff + rsel_extra)
         skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
 
-        w_nz = wb * (e_w1 * r_obj * c_z_in)[:, None]
+        w_nz = wb * (e_wr * c_z_in)[:, None]
         nz_chunk = jnp.zeros((n_bins, n_z), dtype=dtype).at[:, c_z_idx].add(w_nz.T)
         mom_sums = {k: jnp.einsum("nb,n->b", wb, v) for k, v in e_mom.items()}
         return s1, s2, ve, sr, ssel, skap, nz_chunk, mom_sums
@@ -1370,6 +1431,7 @@ def _to_cl(xi: jax.Array, d: np.ndarray, wts: np.ndarray, lmax: int) -> jax.Arra
     return 2 * math.pi * (xi * jnp.asarray(wts)) @ jnp.asarray(d[:, : lmax + 1])
 
 
+# @sc [decision:observe_and_transfer.variable_depth_mode_coupling]
 def expected_cls(
     cls: ArrayLike,
     weights_a: ArrayLike,

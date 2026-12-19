@@ -58,6 +58,8 @@ from narcissus.images.psf import (
     wiener_bound,
 )
 
+pytestmark = pytest.mark.decision("images_and_psf.psf_model")
+
 
 def test_jitter_kernel_moments_and_calibration():
     pytest.importorskip("galsim")

@@ -13,6 +13,8 @@ from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import clustering
 from narcissus.redshift import redshift_clustering as wz
 
+pytestmark = pytest.mark.decision("redshift_calibration.clustering_redshift_likelihood")
+
 jax.config.update("jax_enable_x64", True)
 
 

@@ -10,6 +10,8 @@ import pytest
 
 from narcissus.survey import skymaps
 
+pytestmark = pytest.mark.decision("galaxies_and_survey.galactic_extinction_law")
+
 jax.config.update("jax_enable_x64", True)
 
 

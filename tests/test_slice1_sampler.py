@@ -43,6 +43,8 @@ from narcissus.survey.surveys.unions_tiles import (
     select_clean_interior_tile,
 )
 
+pytestmark = pytest.mark.decision("images_and_psf.balrog_sampling_scheme")
+
 # Staged UNIONS image-simulation data and the real-tile truth artefacts; the real-tile test skips without them.
 IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))
 REAL_TRUTH_DIR = Path(os.environ.get("NARCISSUS_SLICE1_TRUTH_DIR", "/nonexistent"))

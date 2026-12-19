@@ -1,0 +1,115 @@
+spec_version: "0.1.0"
+label: Full-shape 3D redshift-space clustering and joint 3D x 2D lensing
+description: >-
+  1-loop EFTofLSS multipoles with IR resummation (FOLPS-nu parity), Wilson
+  Gaunt-Legendre window convolution, Yamamoto FKP estimators and Gaussian+SSC
+  covariances, DESI DR1 LRG public fit, and joint 3D full-shape x 2D lensing
+  forecasts.
+
+analyses:
+  root:
+    path: ../..
+  theory_and_spectra:
+    path: ../theory_and_spectra
+
+outputs:
+  fullshape_estimators_fig:
+    label: 3D power spectrum and correlation estimator parity figure
+    type: figure
+    format: png
+    description: >-
+      Compares `fullshape.estimators` and `fullshape.covariance` against
+      pypower, pycorr, and Corrfunc (`docs/figures/fullshape_estimators_parity.png`).
+    inputs:
+      - root.plot_style
+    decisions:
+      - fullshape_window_and_cov
+    recipe:
+      command: >-
+        narcissus-validate benchmark_fullshape_estimators.py --out {output} -- --fig {output}
+
+  desi_dr1_lrg_window_fig:
+    label: DESI DR1 LRG public full-shape fit with window convolution figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Full-shape 1-loop EFT fit to public DESI DR1 LRG NGC (0.4 < z < 0.6)
+      demonstrating window convolution impact (`docs/figures/desi_dr1_lrg_window.png`).
+    inputs:
+      - root.desi_dr1_lrg
+      - root.plot_style
+    decisions:
+      - eft_loop_and_ir_resummation
+      - fullshape_window_and_cov
+    recipe:
+      command: >-
+        narcissus-validate fit_desi_dr1_lrg.py --artifact docs/figures/desi_dr1_lrg_window.png --out {output} -- --desi-dir {inputs.root.desi_dr1_lrg}
+
+  fullshape_joint_contours_fig:
+    label: Joint 3D full-shape clustering and 2D galaxy-galaxy lensing forecast figure
+    type: figure
+    format: png
+    description: >-
+      Demonstrates degeneracy breaking in joint 3D+2D forward modeling
+      (`docs/figures/fullshape_joint_contours.png`).
+    inputs:
+      - root.plot_style
+    decisions:
+      - theory_and_spectra.tomographic_spectra_projection
+      - eft_loop_and_ir_resummation
+      - fullshape_window_and_cov
+    recipe:
+      command: >-
+        narcissus-validate benchmark_fullshape_joint.py --artifact docs/figures/fullshape_joint_contours.png --out {output}
+
+decisions:
+  eft_loop_and_ir_resummation:
+    label: 1-loop FFTLog EFTofLSS multipoles, Baldauf IR resummation, and h/Mpc unit boundary
+    rationale: >-
+      `fullshape.eft` computes 1-loop EFTofLSS multipoles in `h/Mpc` and
+      `(Mpc/h)^3` via FFTLog (`eft_loop_table`: `n_fftlog = 128`,
+      `r_bao = 104.0` Mpc/h) with Baldauf+2015 / Noriega+2022 IR resummation
+      (`ir_resum = True`) and exact 8-node Gauss-Legendre Alcock-Paczynski
+      projection (`ells = (0, 2, 4)`, `n_mu = 8`), matching FOLPS-nu to <0.1%
+      at 38x speedup. `fullshape.joint` bridges to `cosmology` in `Mpc` units
+      (`C1_RHO_CRIT_NLA = 0.0134`). Values: eft_loop_table::n_fftlog = 128;
+      eft_loop_table::r_bao = 104.0; eft_multipoles::n_mu = 8;
+      eft_multipoles::ir_resum = True; C1_RHO_CRIT_NLA = 0.0134.
+    options:
+      fftlog_1loop_baldauf_ir:
+        label: 1-loop FFTLog EFT with Baldauf IR resummation and exact AP projection
+      tree_level_kaiser:
+        label: Linear tree-level Kaiser multipoles without 1-loop or IR resummation
+
+  fullshape_window_and_cov:
+    label: Wilson Gaunt-Legendre window operator ordering, TSC FKP estimators, and SSC covariance
+    rationale: >-
+      `observe_pk_multipoles` applies observational operators in strict order:
+      photo-z radial smearing -> Yamamoto wide-angle -> 3D Wilson+2017 Gaunt-
+      Legendre window (`build_window_matrix`: `n_fft = 512`, `bias = -1.5`) ->
+      additive fiber collision. `power_spectrum_multipoles` defaults to
+      interlaced compensated TSC (`resampler = "tsc"`, `interlaced = True`,
+      `compensated = True`), and `ssc_pk_covariance` uses `growth_coeff =
+      68/21` with `local_average = True`.
+      Values: build_window_matrix::n_fft = 512;
+      build_window_matrix::bias = -1.5;
+      power_spectrum_multipoles::resampler = "tsc";
+      power_spectrum_multipoles::interlaced = True;
+      ssc_pk_covariance::local_average = True.
+    options:
+      wilson_gaunt_fftlog_ssc:
+        label: Exact Wilson Gaunt-Legendre window, interlaced TSC FKP, and Gaussian+SSC cov
+      unconvolved_gaussian:
+        label: Unconvolved periodic Gaussian covariance without window or SSC
+
+findings:
+  folps_eft_parity:
+    claim: >-
+      1-loop EFTofLSS multipoles match FOLPS-nu to better than 0.1% at 38x
+      speedup (1.02 ms vs 39.1 ms) and recover public DESI DR1 LRG clustering
+      with exact window convolution.
+    evidence:
+      - artifact: desi_dr1_lrg_window_fig#committed
+      - artifact: fullshape_estimators_fig#committed

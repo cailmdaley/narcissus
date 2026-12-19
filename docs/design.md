@@ -96,7 +96,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `recipes` | End-to-end forward models (`draw_latents`, `simulate`, `log_density`) | `cmb_lensing`, `shear`, `threextwopt` |
 | `contracts` | Convention tags, Parquet boundary validation, and pixel-path Arrow tables | `conditions`, `truth` |
 | `cosmology` | Cosmological parameters to matter and angular power spectra | `theory`, `spectra` |
-| `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
+| `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |

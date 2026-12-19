@@ -238,7 +238,7 @@ def solve_gptg_spectrum(
     *,
     pad: int | None = None,
     cltol: float = 1e-10,
-    maxiter: int = 40,
+    maxiter: int = 60,
     fix_monopole: bool = True,
     nthreads: int = 1,
 ) -> jax.Array:
@@ -267,6 +267,7 @@ def solve_gptg_spectrum(
     )
 
 
+# @sc [decision:lightcone_engine.matter_field_model]
 def solve_gptg_spectra(
     shell_cls: jax.Array,
     params: jax.Array,
@@ -277,7 +278,7 @@ def solve_gptg_spectra(
     ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
-    maxiter: int = 40,
+    maxiter: int = 60,
     fix_monopole: bool = True,
     nthreads: int = 1,
 ) -> tuple[jax.Array, jax.Array]:
@@ -299,7 +300,9 @@ def solve_gptg_spectra(
     gls
         Symmetric Gaussian spectra with unit point variance on the diagonal, `(S, S, nl)`.
     scales
-        Target shell standard deviations `sqrt(cl2var(shell_cls[i, i]))`, shape `(S,)`.
+        Total shell standard deviations (including variance leaked above `lmax`) such that
+        each diagonal Gaussian spectrum has exact unit variance `cl2var(gls[i, i]) == 1`,
+        shape `(S,)`.
     """
     shell_cls = jnp.asarray(shell_cls)
     n_shells, _, n_ell = shell_cls.shape
@@ -307,22 +310,24 @@ def solve_gptg_spectra(
     params_arr = jnp.asarray(params, dtype=dtype)
     if params_arr.ndim == 1:
         params_arr = jnp.broadcast_to(params_arr[None, :], (n_shells, params_arr.shape[0]))
-    diag_var = lognormal.cl2var(jnp.diagonal(shell_cls, axis1=0, axis2=1).T)
-    scales = jnp.sqrt(jnp.maximum(diag_var, jnp.asarray(0.0, dtype=dtype)))
     c_hat = hermite_coefficients(params_arr, order=order, n_quad=n_quad)  # (S, order)
-    coeffs = scales[:, None] * c_hat
-
     pad_eff = 2 * n_ell if pad is None else int(pad)
     l_cut = max(0, min(int(ncorr_full_below_ell), n_ell))
     max_lag = n_shells - 1 if ncorr is None or l_cut >= n_ell else min(int(ncorr), n_shells - 1)
-    tasks = [
+    diag_tasks = [(i, i, n_ell) for i in range(n_shells)]
+    off_tasks = [
         (i, j, n_ell if i - j <= max_lag else l_cut)
         for i in range(n_shells)
-        for j in range(i + 1)
+        for j in range(i)
         if i - j <= max_lag or l_cut > 0
     ]
 
-    def _solve(cl, pk, n, threads):
+    def _solve_diag(cl, p_hat, threads):
+        return _solve_gptg_auto_core(
+            cl, p_hat, pad_eff, float(cltol), int(maxiter), bool(fix_monopole), threads
+        )
+
+    def _solve_off(cl, pk, n, threads):
         return _solve_gptg_cl_core(
             cl, pk, pad_eff if n == n_ell else 2 * n, float(cltol), int(maxiter), bool(fix_monopole), threads
         )
@@ -330,35 +335,70 @@ def solve_gptg_spectra(
     is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(params_arr, jax.core.Tracer)
     if not is_traced:
         cls_np = np.asarray(shell_cls)
-        coeffs_np = np.asarray(coeffs)
-        tasks = [t for t in tasks if np.any(cls_np[t[0], t[1], : t[2]] != 0.0)]
+        chat_np = np.asarray(c_hat)
         nthreads_i = max(1, int(nthreads))
 
-        def _solve_task(t):
+        active_diag = [t for t in diag_tasks if np.any(cls_np[t[0], t[0]] != 0.0)]
+
+        def _solve_diag_task(t):
+            i = t[0]
+            cl = jnp.asarray(cls_np[i, i], dtype=dtype)
+            ph = jnp.asarray(chat_np[i] ** 2, dtype=dtype)
+            gl, u = _solve_diag(cl, ph, 1 if nthreads_i > 1 else nthreads_i)
+            return i, np.asarray(gl), float(u)
+
+        gls_np = np.zeros_like(cls_np)
+        u_np = np.zeros((n_shells,), dtype=np.float64 if dtype == jnp.float64 else np.float32)
+        if active_diag:
+            d_res = [_solve_diag_task(active_diag[0])]
+            if nthreads_i > 1 and len(active_diag) > 1:
+                with ThreadPoolExecutor(max_workers=min(nthreads_i, len(active_diag) - 1)) as pool:
+                    d_res += list(pool.map(_solve_diag_task, active_diag[1:]))
+            else:
+                d_res += [_solve_diag_task(t) for t in active_diag[1:]]
+            for i, gl, u in d_res:
+                gls_np[i, i] = gl
+                u_np[i] = u
+
+        scales_np = np.sqrt(np.maximum(u_np, 0.0))
+        coeffs_np = scales_np[:, None] * chat_np
+        active_off = [
+            t for t in off_tasks
+            if scales_np[t[0]] > 0.0 and scales_np[t[1]] > 0.0 and np.any(cls_np[t[0], t[1], : t[2]] != 0.0)
+        ]
+
+        def _solve_off_task(t):
             i, j, n = t
             cl = jnp.asarray(cls_np[i, j, :n], dtype=dtype)
             pk = jnp.asarray(coeffs_np[i] * coeffs_np[j], dtype=dtype)
-            return t, np.asarray(_solve(cl, pk, n, 1 if nthreads_i > 1 else nthreads_i))
+            return t, np.asarray(_solve_off(cl, pk, n, 1 if nthreads_i > 1 else nthreads_i))
 
-        gls_np = np.zeros_like(cls_np)
-        if tasks:
-            results = [_solve_task(tasks[0])]
-            if nthreads_i > 1 and len(tasks) > 1:
-                with ThreadPoolExecutor(max_workers=min(nthreads_i, len(tasks) - 1)) as pool:
-                    results += list(pool.map(_solve_task, tasks[1:]))
+        if active_off:
+            o_res = [_solve_off_task(active_off[0])]
+            if nthreads_i > 1 and len(active_off) > 1:
+                with ThreadPoolExecutor(max_workers=min(nthreads_i, len(active_off) - 1)) as pool:
+                    o_res += list(pool.map(_solve_off_task, active_off[1:]))
             else:
-                results += [_solve_task(t) for t in tasks[1:]]
-            for (i, j, n), gl in results:
+                o_res += [_solve_off_task(t) for t in active_off[1:]]
+            for (i, j, n), gl in o_res:
                 gls_np[i, j, :n] = gl
                 gls_np[j, i, :n] = gl
-        return jnp.asarray(gls_np), scales
+        return jnp.asarray(gls_np, dtype=dtype), jnp.asarray(scales_np, dtype=dtype)
 
-    gls = jnp.zeros_like(shell_cls)
-    for n in sorted({t[2] for t in tasks}):
-        ii = np.asarray([t[0] for t in tasks if t[2] == n], dtype=np.int32)
-        jj = np.asarray([t[1] for t in tasks if t[2] == n], dtype=np.int32)
+    diag_cls = jnp.diagonal(shell_cls, axis1=0, axis2=1).T  # (S, n_ell)
+    gl_diag, u_diag = jax.lax.map(
+        lambda pair: _solve_diag(pair[0], pair[1], int(nthreads)),
+        (diag_cls, c_hat**2),
+    )
+    scales = jnp.sqrt(jnp.maximum(u_diag, jnp.asarray(0.0, dtype=dtype)))
+    coeffs = scales[:, None] * c_hat
+    idx = jnp.arange(n_shells)
+    gls = jnp.zeros_like(shell_cls).at[idx, idx].set(gl_diag)
+    for n in sorted({t[2] for t in off_tasks}):
+        ii = np.asarray([t[0] for t in off_tasks if t[2] == n], dtype=np.int32)
+        jj = np.asarray([t[1] for t in off_tasks if t[2] == n], dtype=np.int32)
         gl = jax.lax.map(
-            lambda pair: _solve(pair[0], pair[1], n, int(nthreads)),
+            lambda pair: _solve_off(pair[0], pair[1], n, int(nthreads)),
             (shell_cls[ii, jj, :n], coeffs[ii] * coeffs[jj]),
         )
         gls = gls.at[ii, jj, :n].set(gl).at[jj, ii, :n].set(gl)
@@ -434,7 +474,7 @@ def gptg_shells(
     ncorr_full_below_ell: int = 0,
     pad: int | None = None,
     cltol: float = 1e-10,
-    maxiter: int = 40,
+    maxiter: int = 60,
     fix_monopole: bool = True,
     grid: str = "healpix",
     gl_oversample: float = 1.0,
@@ -495,12 +535,16 @@ def fit_gptg_params(
     z_min: float = -4.0,
     z_max: float = 5.0,
     n_quad: int = 96,
+    weighted: bool = True,
 ) -> np.ndarray:
     """Fit GPTG parameters `(a1, a2, x0, t[, b])` to empirical 1D samples by quantile matching.
 
     Matches the standardised empirical quantiles of `samples` to the normalised GPTG
     transform evaluated at Gaussian quantiles spanning `[z_min, z_max]`, using
-    `scipy.optimize.least_squares` with bounds keeping the transform smooth and monotone.
+    `scipy.optimize.least_squares` with bounds (`a1, a2, t > 0`, `b >= 0`) keeping the
+    transform smooth and strictly monotone. When `weighted=True` (default), weights
+    residuals by `exp(-z^2 / 4)` (Wasserstein-2 metric) so heavy-tailed matter fields
+    do not let extreme high-sigma quantiles dominate the bulk fit.
     """
     from scipy.optimize import least_squares
     from scipy.special import ndtr
@@ -514,6 +558,7 @@ def fit_gptg_params(
     z_grid = np.linspace(float(z_min), float(z_max), int(n_quantiles))
     probs = ndtr(z_grid)
     y_emp = np.quantile(vals_std, probs)
+    w = np.exp(-0.25 * z_grid * z_grid) if weighted else np.ones_like(z_grid)
 
     # Initial guess from sample skewness via shifted lognormal
     skew = float(np.mean(vals_std**3))
@@ -535,11 +580,11 @@ def fit_gptg_params(
         m = np.sum(wq * hq)
         s = np.sqrt(max(np.sum(wq * (hq - m) ** 2), 1e-30))
         y_mod = (_eval_np(z_grid, p) - m) / s
-        return y_mod - y_emp
+        return w * (y_mod - y_emp)
 
     if five_param:
         p0 = np.array([alpha0, alpha0, 0.0, 1.0, 0.0], dtype=np.float64)
-        lo = np.array([1e-3, 1e-3, -4.0, 0.1, -0.5], dtype=np.float64)
+        lo = np.array([1e-3, 1e-3, -4.0, 0.1, 0.0], dtype=np.float64)
         hi = np.array([2.0, 2.0, 4.0, 10.0, 1.0], dtype=np.float64)
     else:
         p0 = np.array([alpha0, alpha0, 0.0, 1.0], dtype=np.float64)
@@ -572,6 +617,10 @@ def _solve_gptg_cl_core(
 
     p1_safe = jnp.where(jnp.abs(pk[0]) > 1e-30, pk[0], jnp.asarray(1.0, dtype=dtype))
     gl0 = (cl / p1_safe) * mask
+    # Keep |rho(theta)| <= 0.95 at iteration 0 so the Mehler polynomial cannot overflow
+    # when c_1^2 is small on strongly non-Gaussian matter shells.
+    var0 = lognormal.cl2var(jnp.abs(gl0))
+    gl0 = jnp.where(var0 > 0.95, gl0 * (jnp.asarray(0.95, dtype=dtype) / jnp.maximum(var0, jnp.asarray(1e-30, dtype=dtype))), gl0)
 
     def eval_residual(gl):
         rho = lognormal.cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads)
@@ -655,3 +704,175 @@ def _solve_gptg_cl_jvp(pad, cltol, maxiter, fix_monopole, nthreads, primals, tan
         s_matvec, sqrt_d * rhs, solve=lambda mv, b: lognormal._pcg_spd(mv, s_precond, b), symmetric=True
     )
     return gl_star, y_sol / sqrt_d
+
+
+def _solve_gptg_cl_from_init(
+    cl: jax.Array,
+    pk: jax.Array,
+    gl_init: jax.Array,
+    pad: int,
+    cltol: float,
+    maxiter: int,
+    fix_monopole: bool,
+    nthreads: int,
+) -> jax.Array:
+    """Gauss-Newton solve starting from an explicit initial guess `gl_init`."""
+    n = cl.shape[0]
+    dtype = cl.dtype
+    mask = jnp.ones(n, dtype=dtype)
+    if fix_monopole:
+        mask = mask.at[0].set(0.0)
+
+    def eval_residual(gl):
+        rho = lognormal.cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads)
+        rl = lognormal.corr2cl(_mehler_poly(rho, pk), nthreads=nthreads)[:n]
+        fl = (rl - cl) * mask
+        return rho, fl, lognormal._scale_relerr(fl, cl)
+
+    gl0 = gl_init * mask
+    rho0, fl0, err0 = eval_residual(gl0)
+
+    def outer_cond(state):
+        _, _, _, err, it, converged = state
+        return (it < maxiter) & (err > cltol) & (~converged)
+
+    def outer_body(state):
+        gl, rho, fl, err, it, _ = state
+        ft = lognormal.cl2corr(jnp.pad(fl, (0, pad)), nthreads=nthreads)
+        dt = _mehler_poly_deriv(rho, pk)
+        dt_floor = jnp.maximum(jnp.max(jnp.abs(dt)) * jnp.asarray(1e-12, dtype=dtype), jnp.asarray(1e-30, dtype=dtype))
+        dt_safe = jnp.where(dt >= 0.0, jnp.maximum(dt, dt_floor), jnp.minimum(dt, -dt_floor))
+        xl0 = -lognormal.corr2cl(ft / dt_safe, nthreads=nthreads)[:n] * mask
+
+        def ls_cond(ls_state):
+            _, _, _, _, ls_it, improved = ls_state
+            return (~improved) & (ls_it < 25)
+
+        def ls_body(ls_state):
+            xl, _, _, _, ls_it, _ = ls_state
+            rho_try, fl_try, err_try = eval_residual(gl + xl)
+            improved = err_try <= err
+            xl_next = jnp.where(improved, xl, 0.5 * xl)
+            return (xl_next, rho_try, fl_try, err_try, ls_it + 1, improved)
+
+        init_ls = (xl0, rho, fl, err, jnp.int32(0), jnp.bool_(False))
+        xl_acc, rho_new, fl_new, err_new, _, improved = jax.lax.while_loop(ls_cond, ls_body, init_ls)
+        gl_new = jnp.where(improved, gl + xl_acc, gl)
+        rho_new = jnp.where(improved, rho_new, rho)
+        fl_new = jnp.where(improved, fl_new, fl)
+        err_new = jnp.where(improved, err_new, err)
+        step_small = lognormal._scale_relerr(xl_acc, gl_new) <= cltol
+        return (gl_new, rho_new, fl_new, err_new, it + 1, (~improved) | step_small)
+
+    init_state = (gl0, rho0, fl0, err0, jnp.int32(0), jnp.bool_(False))
+    gl_star, _, _, _, _, _ = jax.lax.while_loop(outer_cond, outer_body, init_state)
+    return gl_star
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(2, 3, 4, 5, 6))
+def _solve_gptg_auto_core(
+    cl: jax.Array,
+    p_hat: jax.Array,
+    pad: int,
+    cltol: float,
+    maxiter: int,
+    fix_monopole: bool,
+    nthreads: int,
+) -> tuple[jax.Array, jax.Array]:
+    """Jointly solve for `(gl, u)` with `P_n L^-1(u * mehler(L gl, p_hat)) = cl` and `cl2var(gl) = 1`.
+
+    Compensates for the variance leaked above `lmax` by the nonlinear transform so the
+    unit-variance band-limited Gaussian map realises `cl` across all `ell <= lmax`.
+    """
+    n = cl.shape[0]
+    dtype = cl.dtype
+    mask = jnp.ones(n, dtype=dtype)
+    if fix_monopole:
+        mask = mask.at[0].set(0.0)
+
+    sigma_bl2 = lognormal.cl2var(cl * mask)
+    nonzero = sigma_bl2 > jnp.asarray(0.0, dtype=dtype)
+    sigma_safe = jnp.where(nonzero, sigma_bl2, jnp.asarray(1.0, dtype=dtype))
+
+    # Initial unit-variance Gaussian spectrum and band-leakage-compensated total variance u0.
+    gl_init = (cl * mask) / sigma_safe
+    rho_init = lognormal.cl2corr(jnp.pad(gl_init, (0, pad)), nthreads=nthreads)
+    v_bl0 = lognormal.cl2var(lognormal.corr2cl(_mehler_poly(rho_init, p_hat), nthreads=nthreads)[:n] * mask)
+    u0 = sigma_safe / jnp.maximum(v_bl0, jnp.asarray(1e-30, dtype=dtype))
+
+    def cond(state):
+        _, _, v_err, it = state
+        return nonzero & (it < 12) & (v_err > cltol)
+
+    def body(state):
+        gl_prev, u, _, it = state
+        gl = _solve_gptg_cl_from_init(cl, u * p_hat, gl_prev, pad, cltol, maxiter, fix_monopole, nthreads)
+        v = lognormal.cl2var(gl * mask)
+        v_safe = jnp.maximum(v, jnp.asarray(1e-30, dtype=dtype))
+        gl_u = gl / v_safe
+        rho_u = lognormal.cl2corr(jnp.pad(gl_u, (0, pad)), nthreads=nthreads)
+        v_bl = lognormal.cl2var(lognormal.corr2cl(_mehler_poly(rho_u, p_hat), nthreads=nthreads)[:n] * mask)
+        u_next = sigma_safe / jnp.maximum(v_bl, jnp.asarray(1e-30, dtype=dtype))
+        v_err = jnp.abs(v - jnp.asarray(1.0, dtype=dtype))
+        return (gl_u, jnp.where(v_err <= cltol, u, u_next), v_err, it + 1)
+
+    init_state = (gl_init, u0, jnp.asarray(1.0, dtype=dtype), jnp.int32(0))
+    gl_fin, u_fin, _, _ = jax.lax.while_loop(cond, body, init_state)
+    # Final polish at converged u_fin so residual <= cltol
+    gl_star = jnp.where(
+        nonzero,
+        _solve_gptg_cl_from_init(cl, u_fin * p_hat, gl_fin, pad, cltol, maxiter, fix_monopole, nthreads),
+        jnp.zeros_like(cl),
+    )
+    u_star = jnp.where(nonzero, u_fin, jnp.asarray(0.0, dtype=dtype))
+    return gl_star, u_star
+
+
+@_solve_gptg_auto_core.defjvp
+def _solve_gptg_auto_jvp(pad, cltol, maxiter, fix_monopole, nthreads, primals, tangents):
+    cl, p_hat = primals
+    cl_dot, p_hat_dot = tangents
+    gl_star, u_star = _solve_gptg_auto_core(cl, p_hat, pad, cltol, maxiter, fix_monopole, nthreads)
+
+    n = cl.shape[0]
+    dtype = cl.dtype
+    mask = jnp.ones(n, dtype=dtype)
+    if fix_monopole:
+        mask = mask.at[0].set(0.0)
+
+    ell_n = jnp.arange(n, dtype=dtype)
+    sqrt_d = jnp.sqrt((2.0 * ell_n + 1.0) / (4.0 * math.pi))
+    w_gl = jnp.asarray(lognormal._gl_weights(n + pad), dtype=dtype)
+
+    rho = lognormal.cl2corr(jnp.pad(gl_star, (0, pad)), nthreads=nthreads)
+    pk = u_star * p_hat
+    fprime = _mehler_poly_deriv(rho, pk)
+    fp_floor = jnp.maximum(jnp.max(jnp.abs(fprime)) * jnp.asarray(1e-12, dtype=dtype), jnp.asarray(1e-30, dtype=dtype))
+    fp_safe = jnp.where(fprime >= 0.0, jnp.maximum(fprime, fp_floor), jnp.minimum(fprime, -fp_floor))
+
+    cl_unit = lognormal.corr2cl(_mehler_poly(rho, p_hat), nthreads=nthreads)[:n] * mask
+    df_dp = lognormal.corr2cl(_mehler_poly(rho, u_star * p_hat_dot), nthreads=nthreads)[:n]
+
+    def s_matvec(y):
+        z = lognormal._gl_syn(jnp.pad(y * mask, (0, pad)), nthreads=nthreads)
+        out = lognormal._gl_adj(w_gl * fp_safe * z, nthreads=nthreads)[:n]
+        return out * mask + y * (1.0 - mask)
+
+    def s_precond(r):
+        z = lognormal._gl_syn(jnp.pad(r * mask, (0, pad)), nthreads=nthreads)
+        out = lognormal._gl_adj((w_gl / fp_safe) * z, nthreads=nthreads)[:n]
+        return out * mask + r * (1.0 - mask)
+
+    rhs_a = sqrt_d * mask * (cl_dot - df_dp)
+    y_a = jax.lax.custom_linear_solve(
+        s_matvec, rhs_a, solve=lambda mv, b: lognormal._pcg_spd(mv, s_precond, b), symmetric=True
+    )
+    y_b = lognormal._pcg_spd(s_matvec, s_precond, sqrt_d * cl_unit)
+
+    w_y = sqrt_d * mask
+    denom = jnp.dot(w_y, y_b)
+    denom_safe = jnp.where(jnp.abs(denom) > 1e-30, denom, jnp.asarray(1.0, dtype=dtype))
+    u_dot = jnp.dot(w_y, y_a) / denom_safe
+    gl_dot = (y_a - u_dot * y_b) / sqrt_d
+    nonzero = u_star > jnp.asarray(0.0, dtype=dtype)
+    return (gl_star, u_star), (jnp.where(nonzero, gl_dot, jnp.zeros_like(gl_dot)), jnp.where(nonzero, u_dot, jnp.asarray(0.0, dtype=dtype)))

@@ -200,6 +200,7 @@ def _sample_indices(scores: np.ndarray, size: int, rng: np.random.Generator) -> 
     return np.clip(idx, 0, len(scores) - 1)
 
 
+# @sc [decision:images_and_psf.balrog_sampling_scheme]
 def sample_tile_balrog(
     tile: TileGeometry,
     galaxies: GalaxyParentPool,

@@ -1,7 +1,10 @@
-"""Tests for `narcissus.fields.baryonify` (S25 profiles, kSZ, and linear-theory velocity)."""
+"""Tests for `narcissus.fields.baryonify` (S19, S25, Battaglia, baryonification, painting, kSZ, velocities)."""
 
 from __future__ import annotations
 
+import math
+
+import healpy as hp
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,27 +14,275 @@ from narcissus.cosmology import theory
 from narcissus.fields import baryonify as bfy
 from narcissus.fields import lognormal, sht
 
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.baryonic_feedback")
+
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(omega_m=0.3175, omega_b=0.049, h=0.6711, n_s=0.9649, sigma_8=0.834, A_s=None, m_nu=0.0)
 
 
-def test_halo_table_s25_shapes_and_unknown_model():
+def test_r200c_and_duffy08_concentration():
+    z = jnp.array([0.0, 0.5, 1.2])
+    M = jnp.array([1e13, 1e14, 5e14])
+    R_com = np.asarray(bfy.r200c(COSMO, M, z))
+    R_phys = R_com / (1.0 + np.asarray(z))
+    rho_c = bfy._RHO_CRIT0_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, z)) ** 2
+    M_back = (4.0 / 3.0) * math.pi * R_phys**3 * 200.0 * rho_c
+    np.testing.assert_allclose(M_back, np.asarray(M), rtol=1e-12)
+
+    c = np.asarray(bfy.duffy08_concentration(M, z, COSMO.h))
+    c_ref = 5.71 * (np.asarray(M) * COSMO.h / 2e12) ** -0.084 * (1.0 + np.asarray(z)) ** -0.47
+    np.testing.assert_allclose(c, c_ref, rtol=1e-12)
+
+
+def test_halo_table_s19_s25_and_battaglia():
     z = jnp.array([0.2, 0.5])
     M = jnp.array([1e14, 5e14])
     c = jnp.array([3.5, 4.5])
     r = np.geomspace(1e-2, 50.0, 64)
-    tab = bfy.halo_table(bfy.S25_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="s25", r=r, n_grid=1024)
-    assert tab.displacement.shape == (2, 2, 2, 64)
-    assert tab.y.shape == (2, 2, 2, 64)
-    assert tab.tau.shape == (2, 2, 2, 64)
-    assert np.all(np.isfinite(np.asarray(tab.displacement)))
-    assert np.all(np.asarray(tab.y) >= 0)
-    assert np.all(np.asarray(tab.tau) >= 0)
-    # Hot gas pushed outward: displacement is positive inside R200c
-    assert float(tab.displacement[0, 0, 0, 20]) > 0.0
+
+    tab_s19 = bfy.halo_table(bfy.S19_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="s19", r=r, n_grid=1024)
+    tab_tsz = bfy.halo_table(bfy.S19_TSZ_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="s19", r=r, n_grid=1024)
+    tab_s25 = bfy.halo_table(bfy.S25_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="s25", r=r, n_grid=1024)
+    tab_bat = bfy.halo_table(bfy.BATTAGLIA_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="battaglia", r=r, n_grid=1024)
+
+    for tab in (tab_s19, tab_tsz, tab_s25, tab_bat):
+        assert tab.displacement.shape == (2, 2, 2, 64)
+        assert tab.y.shape == (2, 2, 2, 64)
+        assert tab.tau.shape == (2, 2, 2, 64)
+        assert np.all(np.isfinite(np.asarray(tab.displacement)))
+        assert np.all(np.asarray(tab.y) >= 0)
+        assert np.all(np.asarray(tab.tau) >= 0)
+
+    # S19 and S25 push hot gas outward inside R200c; Battaglia has zero displacement and no c dependence
+    assert float(tab_s19.displacement[0, 0, 0, 20]) > 0.0
+    assert float(tab_s25.displacement[0, 0, 0, 20]) > 0.0
+    np.testing.assert_array_equal(np.asarray(tab_bat.displacement), 0.0)
+    np.testing.assert_allclose(np.asarray(tab_bat.y[:, :, 0, :]), np.asarray(tab_bat.y[:, :, 1, :]), rtol=0, atol=0)
+    np.testing.assert_allclose(np.asarray(tab_bat.tau[:, :, 0, :]), np.asarray(tab_bat.tau[:, :, 1, :]), rtol=0, atol=0)
+
+    # Calibrated S19_TSZ_PARAMS has substantially higher cluster core pressure than default S19_PARAMS
+    assert float(tab_tsz.y[0, 1, 0, 15]) > 2.0 * float(tab_s19.y[0, 1, 0, 15])
+
+    # Independent analytic projection check for Battaglia (2012) y and Battaglia (2016) tau at (z=0.5, M=5e14, R=0.5 Mpc)
+    zi, Mi = 0.5, 5e14
+    R_com = float(bfy.r200c(COSMO, jnp.asarray(Mi), jnp.asarray(zi)))
+    R_phys = R_com / (1.0 + zi)
+    rho_c = bfy._RHO_CRIT0_H2 * COSMO.h**2 * float(theory.hubble_e(COSMO, jnp.asarray(zi))) ** 2
+    f_b = COSMO.omega_b / COSMO.omega_m
+    idx_r = int(np.argmin(np.abs(r - 0.5)))
+    R_proj = float(r[idx_r])
+    ll = np.geomspace(1e-5, 50.0, 2000)
+    rr = np.sqrt(R_proj**2 + ll**2)
+    x = rr / R_com
+    m14, zp = Mi / 1e14, 1.0 + zi
+    xc_p = 0.497 * m14**-0.00865 * zp**0.731
+    beta_p = 4.35 * m14**0.0393 * zp**0.415
+    P200 = bfy._G * Mi * 200.0 * rho_c * f_b / (2.0 * R_phys)
+    P_th = P200 * (18.1 * m14**0.154 * zp**-0.758) * (x / xc_p) ** -0.3 * (1.0 + x / xc_p) ** (-beta_p) * (x <= 10.0)
+    y_ref = (bfy._SIGMA_T / (bfy._M_E * bfy._C**2) * bfy._MSUN_KG * bfy._PTH_TO_PE) * (
+        2.0 * np.trapezoid(P_th * ll, np.log(ll)) / zp
+    )
+    alpha_g = 0.88 * m14**-0.03 * zp**0.19
+    beta_g = 3.83 * m14**0.04 * zp**-0.025
+    rho_g = (
+        f_b * rho_c * (4000.0 * m14**0.29 * zp**-0.66)
+        * (x / 0.5) ** -0.2 * (1.0 + (x / 0.5) ** alpha_g) ** (-(beta_g - 0.2) / alpha_g)
+        * (x <= 10.0)
+    )
+    tau_ref = (bfy._SIGMA_T / bfy._MPC_M**2 / (bfy._MU_E * bfy._M_P / bfy._MSUN_KG)) * (
+        2.0 * np.trapezoid(rho_g * ll, np.log(ll)) / zp
+    )
+    np.testing.assert_allclose(float(tab_bat.y[1, 1, 0, idx_r]), y_ref, rtol=5e-3)
+    np.testing.assert_allclose(float(tab_bat.tau[1, 1, 0, idx_r]), tau_ref, rtol=5e-3)
+
     with pytest.raises(ValueError, match="Unknown profile model"):
         bfy.halo_table(bfy.S25_PARAMS, COSMO, z, M, c, proj_cutoff=50.0, model="bogus", r=r, n_grid=256)
+
+
+def test_halo_pairs_matches_healpy_and_chunk_invariance():
+    nside = 64
+    theta = np.array([0.04, 1.3, 2.9, 1.5])  # includes near-pole and phi=0 wrap
+    phi = np.array([0.01, 6.27, 2.1, 3.8])
+    z = np.array([0.2, 0.25, 0.3, 0.22])
+    M = np.array([4e14, 3e14, 5e14, 2e14])
+    eps = 8.0
+    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, z, M, epsilon_max=eps, min_pixels=0, chunk=64)
+    assert pairs.pix.dtype == jnp.int32
+    chi = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z)))
+    R = np.asarray(bfy.r200c(COSMO, jnp.asarray(M), jnp.asarray(z)))
+    valid = np.asarray(pairs.valid).ravel()
+    pix_flat = np.asarray(pairs.pix)[np.asarray(pairs.slot).ravel()[valid]]
+    halo_flat = np.asarray(pairs.halo).ravel()[valid]
+    for i in range(theta.size):
+        vec = hp.ang2vec(theta[i], phi[i])
+        ref = np.sort(hp.query_disc(nside, vec, eps * R[i] / chi[i]))
+        got = np.sort(pix_flat[halo_flat == i])
+        np.testing.assert_array_equal(got, ref)
+
+    # Tiny halo triggers min_pixels=4 fallback
+    pairs_small = bfy.halo_pairs(
+        COSMO, 16, np.array([1.2]), np.array([0.7]), np.array([0.8]), np.array([1e12]), epsilon_max=1.0, min_pixels=4
+    )
+    assert int(np.asarray(pairs_small.valid).sum()) == 4
+
+    # Different pair chunk sizes produce identical painted maps
+    r = np.geomspace(1e-2, 50.0, 64)
+    tab = bfy.halo_table(
+        bfy.BATTAGLIA_PARAMS, COSMO, jnp.array([0.15, 0.35]), jnp.array([1e14, 6e14]), jnp.array([4.0]),
+        proj_cutoff=40.0, model="battaglia", r=r, n_grid=512,
+    )
+    pairs_tiny = bfy.halo_pairs(COSMO, nside, theta, phi, z, M, epsilon_max=eps, min_pixels=0, chunk=13)
+    y1 = bfy.paint_shell(pairs, tab, jnp.asarray(z), jnp.asarray(M), jnp.full(4, 4.0), field="y")
+    y2 = bfy.paint_shell(pairs_tiny, tab, jnp.asarray(z), jnp.asarray(M), jnp.full(4, 4.0), field="y")
+    np.testing.assert_allclose(np.asarray(y1), np.asarray(y2), rtol=1e-13, atol=1e-15)
+
+
+def test_baryonify_shell_conservation_chunking_and_gradients():
+    nside = 32
+    rng = np.random.default_rng(42)
+    theta = np.array([1.1, 1.9, 2.3])
+    phi = np.array([0.6, 2.4, 4.7])
+    z = jnp.array([0.22, 0.25, 0.28])
+    M = jnp.array([3e14, 5e14, 2.5e14])
+    c = jnp.array([4.0, 3.6, 4.2])
+    r = np.geomspace(1e-2, 60.0, 96)
+    params = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.S19_PARAMS.items()}
+    tab = bfy.halo_table(
+        params, COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([3.5, 4.5]),
+        proj_cutoff=40.0, model="s19", r=r, n_grid=512,
+    )
+    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, np.asarray(z), np.asarray(M), epsilon_max=10.0)
+
+    # Construct non-uniform mass shell peaking at the halo centers
+    shell = jnp.asarray(1.0 + rng.uniform(0.0, 0.5, 12 * nside**2))
+    center_pix = hp.ang2pix(nside, theta, phi)
+    shell = shell.at[jnp.asarray(center_pix)].add(10.0)
+
+    # Zero-displacement table leaves the shell untouched
+    tab_zero = bfy.HaloTable(tab.z, tab.M, tab.c, tab.r, jnp.zeros_like(tab.displacement), tab.y, tab.tau)
+    out_id = bfy.baryonify_shell(shell, pairs, tab_zero, z, M, c)
+    np.testing.assert_allclose(np.asarray(out_id), np.asarray(shell), rtol=1e-13, atol=1e-13)
+
+    # Exact mass conservation and outward mass movement around halo peaks
+    out_full = bfy.baryonify_shell(shell, pairs, tab, z, M, c, pix_chunk=1 << 20)
+    np.testing.assert_allclose(float(jnp.sum(out_full)), float(jnp.sum(shell)), rtol=1e-13)
+    assert float(out_full[center_pix[1]]) < float(shell[center_pix[1]])
+
+    # Chunked redistribution matches unchunked bit-for-bit in value and gradient
+    out_chunked = bfy.baryonify_shell(shell, pairs, tab, z, M, c, pix_chunk=17)
+    np.testing.assert_allclose(np.asarray(out_chunked), np.asarray(out_full), rtol=1e-13, atol=1e-13)
+
+    w = jnp.asarray(rng.normal(size=12 * nside**2))
+
+    def loss_shell(sh, pchunk):
+        return jnp.sum(bfy.baryonify_shell(sh, pairs, tab, z, M, c, pix_chunk=pchunk) * w)
+
+    g_full = jax.grad(lambda sh: loss_shell(sh, 1 << 20))(shell)
+    g_chunk = jax.grad(lambda sh: loss_shell(sh, 17))(shell)
+    np.testing.assert_allclose(np.asarray(g_chunk), np.asarray(g_full), rtol=1e-12, atol=1e-12)
+
+    # Reverse-mode gradient wrt S19 feedback parameter theta_ej matches central finite difference
+    def loss_tej(tej):
+        p = dict(params, theta_ej=tej)
+        t = bfy.halo_table(
+            p, COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([3.5, 4.5]),
+            proj_cutoff=40.0, model="s19", r=r, n_grid=512,
+        )
+        return jnp.sum(bfy.baryonify_shell(shell, pairs, t, z, M, c, pix_chunk=17) * w)
+
+    g_tej = float(jax.grad(loss_tej)(params["theta_ej"]))
+    eps = 1e-4
+    fd_tej = float((loss_tej(params["theta_ej"] + eps) - loss_tej(params["theta_ej"] - eps)) / (2.0 * eps))
+    np.testing.assert_allclose(g_tej, fd_tej, rtol=1e-4)
+
+
+def test_paint_shell_battaglia_and_s19_tsz_gradients():
+    nside = 64
+    theta = np.array([1.2, 1.9])
+    phi = np.array([0.5, 3.2])
+    z = jnp.array([0.25, 0.25])
+    M = jnp.array([3e14, 5e14])
+    c = jnp.array([4.0, 3.8])
+    r = np.geomspace(1e-2, 50.0, 96)
+    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, np.asarray(z), np.asarray(M), epsilon_max=8.0, min_pixels=0)
+
+    # Battaglia gradients wrt P0 (y) and rho0 (tau)
+    bparams = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.BATTAGLIA_PARAMS.items()}
+
+    def loss_bat_y(p0):
+        t = bfy.halo_table(
+            dict(bparams, P0=p0), COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([4.0]),
+            proj_cutoff=40.0, model="battaglia", r=r, n_grid=512,
+        )
+        return jnp.sum(bfy.paint_shell(pairs, t, z, M, c, field="y") ** 2)
+
+    g_p0 = float(jax.grad(loss_bat_y)(bparams["P0"]))
+    eps = 1e-3
+    fd_p0 = float((loss_bat_y(bparams["P0"] + eps) - loss_bat_y(bparams["P0"] - eps)) / (2.0 * eps))
+    np.testing.assert_allclose(g_p0, fd_p0, rtol=1e-5)
+
+    def loss_bat_tau(rho0):
+        t = bfy.halo_table(
+            dict(bparams, rho0=rho0), COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([4.0]),
+            proj_cutoff=40.0, model="battaglia", r=r, n_grid=512,
+        )
+        return jnp.sum(bfy.paint_shell(pairs, t, z, M, c, field="tau") ** 2)
+
+    g_r0 = float(jax.grad(loss_bat_tau)(bparams["rho0"]))
+    eps_r = 1e-1
+    fd_r0 = float((loss_bat_tau(bparams["rho0"] + eps_r) - loss_bat_tau(bparams["rho0"] - eps_r)) / (2.0 * eps_r))
+    np.testing.assert_allclose(g_r0, fd_r0, rtol=1e-5)
+
+    # S19_TSZ_PARAMS gradient wrt M_c
+    sparams = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.S19_TSZ_PARAMS.items()}
+
+    def loss_s19_y(log_mc):
+        t = bfy.halo_table(
+            dict(sparams, M_c=jnp.exp(log_mc)), COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([3.5, 4.5]),
+            proj_cutoff=40.0, model="s19", r=r, n_grid=512,
+        )
+        return jnp.sum(bfy.paint_shell(pairs, t, z, M, c, field="y") ** 2)
+
+    lmc0 = jnp.log(sparams["M_c"])
+    g_mc = float(jax.grad(loss_s19_y)(lmc0))
+    fd_mc = float((loss_s19_y(lmc0 + 1e-4) - loss_s19_y(lmc0 - 1e-4)) / 2e-4)
+    np.testing.assert_allclose(g_mc, fd_mc, rtol=1e-4)
+
+
+def test_linear_velocity_rms_lagrangian_filter_and_grads():
+    z = 0.5
+    sig_unfilt = float(bfy.linear_velocity_rms(COSMO, z))
+    masses = jnp.array([1e10, 1e13, 1e14, 3e14, 1e15])
+    sigs = np.asarray(bfy.linear_velocity_rms(COSMO, z, M=masses))
+    # Strictly decreasing with halo mass; tiny mass matches unfiltered linear RMS
+    assert np.all(np.diff(sigs) < 0.0)
+    np.testing.assert_allclose(sigs[0], sig_unfilt, rtol=2e-3)
+    # 3e14 Msun halo is ~0.89x unfiltered linear RMS (explaining the ~0.80x kSZ variance ratio)
+    assert 0.86 < sigs[3] / sig_unfilt < 0.92
+
+    # Check exact agreement with direct top-hat W_TH^2(k R_L) integral
+    k = np.geomspace(2e-5, 40.0, 2048)
+    pk0 = np.asarray(theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.array([0.0]))[0])
+    rho_m0 = COSMO.omega_m * bfy._RHO_CRIT0_H2 * COSMO.h**2
+    R_L = (3.0 * 3e14 / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
+    x = k * R_L
+    w_th = np.where(x < 1e-3, 1.0 - 0.1 * x**2, 3.0 * (np.sin(x) - x * np.cos(x)) / np.maximum(x, 1e-12) ** 3)
+    disp_direct = math.sqrt(np.trapezoid(k * pk0 * w_th**2, np.log(k)) / (6.0 * math.pi**2))
+    disp_unfilt = math.sqrt(np.trapezoid(k * pk0, np.log(k)) / (6.0 * math.pi**2))
+    np.testing.assert_allclose(sigs[3] / sig_unfilt, disp_direct / disp_unfilt, rtol=1e-4)
+
+    # Differentiability wrt log M and z
+    def f(lm, zi):
+        return bfy.linear_velocity_rms(COSMO, zi, M=jnp.exp(lm))
+
+    lm0, z0 = jnp.asarray(math.log(2e14)), jnp.asarray(0.4)
+    gm, gz = jax.grad(f, argnums=(0, 1))(lm0, z0)
+    eps = 1e-4
+    fd_m = float((f(lm0 + eps, z0) - f(lm0 - eps, z0)) / (2.0 * eps))
+    fd_z = float((f(lm0, z0 + eps) - f(lm0, z0 - eps)) / (2.0 * eps))
+    np.testing.assert_allclose(float(gm), fd_m, rtol=1e-3)
+    np.testing.assert_allclose(float(gz), fd_z, rtol=1e-4)
 
 
 def test_paint_ksz_sign_linearity_and_gradients():
@@ -192,3 +443,12 @@ def test_halo_velocities_full_linear_variance_and_grads():
     eps = 1e-5
     fds8 = float((loss_s8(COSMO.sigma_8 + eps) - loss_s8(COSMO.sigma_8 - eps)) / (2 * eps))
     np.testing.assert_allclose(gs8, fds8, rtol=1e-6)
+
+    # Mass-filtered halo_velocities matches Lagrangian-filtered linear_velocity_rms(COSMO, z, M)
+    M_h = np.full(n_h, 3e14)
+    v_zero = jnp.zeros(12 * nside**2)
+    eta_m = jax.random.normal(jax.random.key(99), (n_h,))
+    vf_m = np.asarray(bfy.halo_velocities(v_zero, theta, phi, cosmo=COSMO, z=z_h, M=M_h, cl_vv=jnp.zeros_like(cl_vv[0, 0]), latents=eta_m))
+    expected_m = float(np.sqrt(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_h, M=M_h)) ** 2)))
+    assert abs(np.std(vf_m) / expected_m - 1.0) < 0.03
+    assert expected_m < 0.92 * float(np.sqrt(expected_var))

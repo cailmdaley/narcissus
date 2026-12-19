@@ -375,7 +375,8 @@ def lognormal_za_fields(
         xi_lin = jnp.fft.irfftn(pk_grid / cell_vol, s=latents.shape)
         xi_g = jnp.log1p(jnp.maximum(xi_lin, -0.99))
         pk_g = jnp.maximum(jnp.fft.rfftn(xi_g).real * cell_vol, 0.0)
-        amp_g = jnp.where(kk > 0, jnp.sqrt(pk_g / cell_vol), 0.0)
+        pos = (kk > 0) & (pk_g > 0.0)
+        amp_g = jnp.where(pos, jnp.sqrt(jnp.where(pos, pk_g / cell_vol, 1.0)), 0.0)
         delta_g = jnp.fft.irfftn(jnp.fft.rfftn(latents) * amp_g.astype(dtype), s=latents.shape)
     else:
         delta_g = d1 * delta_0

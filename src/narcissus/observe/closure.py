@@ -18,6 +18,7 @@ import ducc0
 import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
+from scipy.stats import rankdata
 
 from narcissus.fields import sht
 
@@ -63,8 +64,7 @@ def _calibration(p_ora: np.ndarray, p_emu: np.ndarray, n_bins: int) -> dict[str,
     yb = y > 0.5
     n1, n0 = int(yb.sum()), len(yb) - int(yb.sum())
     if n1 > 0 and n0 > 0:
-        ranks = np.empty(len(p), dtype=np.float64)
-        ranks[np.argsort(p, kind="mergesort")] = np.arange(1, len(p) + 1, dtype=np.float64)
+        ranks = rankdata(p, method="average")
         auc = float((ranks[yb].sum() - n1 * (n1 + 1) / 2.0) / (n1 * n0))
     else:
         auc = float("nan")
@@ -123,16 +123,22 @@ def _paired_arm_response(arms: Mapping[str, Mapping[str, ArrayLike]], step: floa
         wp0, wm0 = np.where(ok_p, wp, 0.0), np.where(ok_m, wm, 0.0)
         ep0, em0 = np.where(ok_p, ep, 0.0), np.where(ok_m, em, 0.0)
         sp, sm = float(wp0.sum()), float(wm0.sum())
-        mp, mm = float(np.sum(wp0 * ep0) / sp), float(np.sum(wm0 * em0) / sm)
-        r_t.append((mp - mm) / (2.0 * step))
-        psi_t += 0.5 * (wp0 * (ep0 - mp) / sp - wm0 * (em0 - mm) / sm) / (2.0 * step)
+        if sp <= 0.0 or sm <= 0.0:
+            r_t.append(float("nan"))
+        else:
+            mp, mm = float(np.sum(wp0 * ep0) / sp), float(np.sum(wm0 * em0) / sm)
+            r_t.append((mp - mm) / (2.0 * step))
+            psi_t += 0.5 * (wp0 * (ep0 - mp) / sp - wm0 * (em0 - mm) / sm) / (2.0 * step)
         both = ok_p & ok_m
         wb0 = np.where(both, 0.5 * (wp0 + wm0), 0.0)
         sb = float(wb0.sum())
         ri = np.where(both, (ep0 - em0) / (2.0 * step), 0.0)
-        rg = float(np.sum(wb0 * ri) / sb)
-        r_g.append(rg)
-        psi_g += 0.5 * wb0 * (ri - rg) / sb
+        if sb <= 0.0:
+            r_g.append(float("nan"))
+        else:
+            rg = float(np.sum(wb0 * ri) / sb)
+            r_g.append(rg)
+            psi_g += 0.5 * wb0 * (ri - rg) / sb
         all_ri.append(ri[both])
         n_both += int(both.sum())
     rg_m, rt_m = 0.5 * (r_g[0] + r_g[1]), 0.5 * (r_t[0] + r_t[1])

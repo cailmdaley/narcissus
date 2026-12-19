@@ -12,6 +12,8 @@ from scipy.special import erf, j1
 
 from narcissus.fullshape import window as fsw
 
+pytestmark = pytest.mark.decision("fullshape_clustering.fullshape_window_and_cov")
+
 jax.config.update("jax_enable_x64", True)
 
 

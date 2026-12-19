@@ -122,6 +122,8 @@ def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
     return latents
 
 
+# @sc [decision:spin2_convention,decision:recipe_observation_contract,label:coupling] threextwopt-ggl-sign-flip
+# d['gs'] = -alm2cl(g_alm, E_alm) compensates the HEALPix spin-2 E-mode sign so positive C_l^{g kappa} produces positive galaxy-galaxy lensing.
 def simulate(
     theta: Mapping[str, Float[ArrayLike, "..."]],
     latents: Mapping[str, Any],
@@ -169,20 +171,24 @@ def log_density(
     """Field-level log posterior of `theta` and `latents['matter']` given lens counts and shear maps.
 
     Expects `data = {"lens": counts, "shear": shear_maps}` matching `trace["i_hat"]` and
-    `trace["f_hat"]["shear"]`. Evaluates `Normal(lambda, sqrt(lambda))` on observed lens
-    pixels (`lambda > 0`) and the pixel-space Gaussian shear likelihood from `recipes.shear`.
+    `trace["f_hat"]["shear"]`. Evaluates a Gaussian lens-count likelihood on observed footprint
+    pixels (`mean_counts > 0`) with variance floored at `0.01 * mean_counts` so negative
+    `1 + delta_g` proposals remain penalized and differentiable, plus the pixel-space Gaussian
+    shear likelihood from `recipes.shear`.
     """
     z_matter = jnp.asarray(latents["matter"])
     log_latents = -0.5 * jnp.sum(z_matter * z_matter)
     cosmo, delta = _forward_matter(theta, latents, cond)
     _, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
-    _, _, lam, _ = _lens_fields(cosmo, delta, theta, cond)
+    delta_g, _, lam, mean_counts = _lens_fields(cosmo, delta, theta, cond)
 
-    obs_lens = lam > 0.0
-    sigma_lens = jnp.sqrt(jnp.where(obs_lens, lam, 1.0))
+    obs_lens = mean_counts > 0.0
+    mu_lens = mean_counts * (1.0 + delta_g)
+    var_lens = jnp.maximum(lam, 1e-2 * mean_counts)
+    sigma_lens = jnp.sqrt(jnp.where(obs_lens, var_lens, 1.0))
     log_like_lens = jnp.where(
         obs_lens,
-        dist.Normal(lam, sigma_lens).log_prob(jnp.asarray(data["lens"], dtype=delta.dtype)),
+        dist.Normal(mu_lens, sigma_lens).log_prob(jnp.asarray(data["lens"], dtype=delta.dtype)),
         0.0,
     ).sum()
     log_like_shear = shear._source_log_like(theta, tuple(alms), delta.dtype, data["shear"], cond, latents)

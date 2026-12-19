@@ -54,6 +54,7 @@ _F99_C4 = 0.41
 _F99_KNOTS = 1.0e4 / np.array([np.inf, 26500.0, 12200.0, 6000.0, 5470.0, 4670.0, 4110.0, 2700.0, 2600.0])
 
 
+# @sc [decision:galaxies_and_survey.galactic_extinction_law]
 def fitzpatrick99(wavelength: np.ndarray | jax.Array, *, r_v: float | jax.Array = 3.1) -> jax.Array:
     """Fitzpatrick (1999) extinction curve `A(lambda) / E(B-V)`.
 
@@ -105,6 +106,7 @@ def fitzpatrick99(wavelength: np.ndarray | jax.Array, *, r_v: float | jax.Array 
     return jnp.where(x >= knots[7], uv(x), optical)
 
 
+# @sc [decision:galaxies_and_survey.galactic_extinction_law]
 def extinction_coefficient(
     wavelength: np.ndarray | jax.Array,
     throughput: np.ndarray | jax.Array,

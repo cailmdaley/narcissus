@@ -53,6 +53,7 @@ __all__ = [
 ]
 
 # Smallest eigenvalue allowed in the shells' Gaussian correlation matrix.
+# @sc [decision:lightcone_engine.matter_field_model]
 CORRELATION_FLOOR = 0.01
 
 
@@ -211,6 +212,7 @@ def white_noise_latents(
     return jnp.stack(rows).reshape(shape + (n_real,))
 
 
+# @sc [decision:lightcone_engine.matter_field_model]
 def solve_gaussian_spectra(
     shell_cls: jax.Array,
     shifts: float | jax.Array = 1.0,
@@ -597,6 +599,8 @@ def iternorm_weights(gls: jax.Array, ncorr: int) -> list[jax.Array]:
     return weights
 
 
+# @sc [decision:lightcone_engine.lognormal_oversampling,label:invariant] lognormal-gl-oversampling-bandlimit
+# When gen_lmax > lmax, exponentiation runs on a GL grid with 2*ntheta - 1 >= 2*gen_lmax + lmax before band-limiting back to lmax.
 def gaussian_alms_to_lognormal_shells(
     alms: jax.Array,
     variances: jax.Array,

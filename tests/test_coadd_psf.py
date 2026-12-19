@@ -7,6 +7,8 @@ import pytest
 
 from narcissus.images import coadd_psf_stamps
 
+pytestmark = pytest.mark.decision("images_and_psf.coadd_resampling")
+
 
 def _unweighted_moments(stamp: np.ndarray) -> tuple[float, float, float, float, float]:
     """Return `(cx, cy, T, g1, g2)` in pixel units from a 2D unit-sum stamp."""

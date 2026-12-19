@@ -11,6 +11,8 @@ from scipy import integrate
 from narcissus.contracts.truth import ObjectType, TruthCatalog
 from narcissus.galaxies import population as pop
 
+pytestmark = pytest.mark.decision("galaxies_and_survey.galaxy_population_morphology")
+
 jax.config.update("jax_enable_x64", True)
 
 BANDS = ("cfht_megacam-u", "hsc2017-g", "cfht_megacam-r", "panstarrs-i", "hsc2017-z", "bessell-B")

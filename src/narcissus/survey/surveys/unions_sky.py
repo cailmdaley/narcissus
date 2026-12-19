@@ -1,7 +1,7 @@
 """UNIONS HEALPix sky-condition map loaders.
 
 Loads UNIONS ShapePipe survey-property `.npz` map bundles and sparse HEALPix
-Parquet property tables into `narcissus.contracts.HealpixSkyConditions`.
+Parquet property tables into `HealpixSkyConditions`.
 """
 
 from __future__ import annotations

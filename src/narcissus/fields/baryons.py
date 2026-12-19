@@ -156,6 +156,7 @@ def _interp_weights(grid: jax.Array, x: jax.Array) -> tuple[jax.Array, jax.Array
     return i, t
 
 
+# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 def bcemu_suppression(
     emu: BCemu,
     params: jax.Array,

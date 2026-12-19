@@ -110,10 +110,19 @@ def _smooth(x: np.ndarray, width: int = 101) -> np.ndarray:
     return np.convolve(np.pad(x, width // 2, mode="edge"), np.ones(width) / width, mode="valid")
 
 
-def painting_transfer(nside: int = NSIDE) -> np.ndarray:
-    """Harmonic transfer of bilinear painting at `nside` relative to the reference pixelisation."""
-    w = np.load(WORK / "diag" / f"window{nside}.npz")
-    ratio = w["bilinear"] / w["ngp4096"]
+def painting_transfer(nside: int = NSIDE, nside_paint: int | None = None) -> np.ndarray:
+    """Harmonic transfer of bilinear painting at `nside_paint` (default `nside`) relative to the reference pixelisation."""
+    npaint = nside if nside_paint is None else nside_paint
+    f_exact = WORK / "diag" / f"window{npaint}.npz"
+    if npaint == 2048 and nside == 1024 and (WORK / "diag" / "window.npz").exists():
+        w = np.load(WORK / "diag" / "window.npz")
+        ratio = w["bilinear2048"] / w["ngp4096"]
+    elif f_exact.exists():
+        w = np.load(f_exact)
+        ratio = w["bilinear"] / w["ngp4096"]
+    else:
+        w = np.load(WORK / "diag" / "window.npz")
+        ratio = w["bilinear2048"] / w["ngp4096"]
     ratio[:2] = 1.0
     return np.sqrt(_smooth(ratio)[: 2 * nside + 1])
 
@@ -163,7 +172,8 @@ def stage_simulate(args) -> None:
     import jax.numpy as jnp
     import healpy as hp
 
-    shells_fn = _setup(args)
+    nside_paint = args.nside_paint
+    shells_fn = _setup(args, nside=nside_paint)
     pgd = load_pgd(args.fit_name) if args.model == "pgd" else None
     run = jax.jit(lambda lat: shells_fn(lat, pgd))
     out = WORK / "models"
@@ -171,19 +181,30 @@ def stage_simulate(args) -> None:
     timings = []
     for seed in range(args.seed, args.seed + args.n_seeds):
         latents = jax.random.normal(jax.random.key(seed), (args.n,) * 3, dtype=jnp.float32)
+        jax.block_until_ready(latents)
         t0 = time.perf_counter()
         shells = np.asarray(jax.block_until_ready(run(latents)))
-        shells = np.concatenate([shells, np.zeros((N_SHELLS - len(shells), shells.shape[1]), shells.dtype)])
         timings.append(time.perf_counter() - t0)
-        print(f"{args.name} seed {seed}: {timings[-1]:.0f} s, peak RSS {_peak_gb():.1f} GB; means {shells.mean(axis=1).round(4)}", flush=True)
+        if nside_paint != NSIDE:
+            shells = np.stack([hp.ud_grade(s, NSIDE) for s in shells]).astype(np.float32)
+        shells = np.concatenate([shells, np.zeros((N_SHELLS - len(shells), shells.shape[1]), shells.dtype)])
+        stats = jax.devices()[0].memory_stats() or {}
+        peak_gpu = stats.get("peak_bytes_in_use", 0) / 1e9
+        print(f"{args.name} seed {seed}: {timings[-1]:.1f} s, peak RSS {_peak_gb():.1f} GB, peak GPU {peak_gpu:.2f} GB; "
+              f"means {shells[:args.n_shells].mean(axis=1).round(4)}", flush=True)
         np.save(out / f"{args.name}_seed{seed}_nside{NSIDE}.npy", shells.astype(np.float32))
+    stats = jax.devices()[0].memory_stats() or {}
+    dev = jax.devices()[0]
     record = dict(
-        name=args.name, model=args.model, n=args.n, box_mpc_h=args.box, nside_paint=NSIDE,
-        steps_init=args.steps_init, shells_per_step=args.shells_per_step, mesh_factor=args.mesh_factor,
-        tile=args.tile, wall_s=timings, peak_rss_gb=_peak_gb(), cores=len(os.sched_getaffinity(0)),
-        device="CPU " + os.uname().nodename,
+        name=args.name, model=args.model, n=args.n, box_mpc_h=args.box, nside_paint=nside_paint,
+        n_shells=args.n_shells, steps_init=args.steps_init, shells_per_step=args.shells_per_step,
+        mesh_factor=args.mesh_factor, tile=args.tile, wall_s=timings,
+        first_call_s=timings[0], steady_s=float(np.median(timings[1:])) if len(timings) > 1 else timings[0],
+        peak_rss_gb=_peak_gb(), peak_gpu_gb=stats.get("peak_bytes_in_use", 0) / 1e9,
+        cores=len(os.sched_getaffinity(0)), device=f"{dev.platform.upper()} {dev.device_kind}",
     )
     (out / f"{args.name}_timing.json").write_text(json.dumps(record, indent=1))
+    print(json.dumps(record, indent=1), flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -206,18 +227,17 @@ def _reference_targets(realisation: str, n_shells: int, nside: int) -> dict:
     return dict(cl=np.array(cls), s3=np.array(s3))
 
 
-def _ell_bins():
-    edges = np.unique(np.geomspace(FIT_ELL[0], FIT_ELL[1], 13).astype(int))
+def _ell_bins(lmax_fit: int = FIT_ELL[1]):
+    edges = np.unique(np.geomspace(FIT_ELL[0], lmax_fit, 15).astype(int))
     return edges
 
 
 def stage_fit(args) -> None:
     """Fit `log alpha`, `mu`, `log k_l`, `log k_s` by L-BFGS with gradients through the lightcone.
 
-    The lightcone is painted at nside 512. Loss: per shell, mean over 12 log-spaced bins in
-    100 <= ell < 1000 of the squared log ratio
+    Loss: per shell, mean over log-spaced bins in `100 <= ell < fit_lmax` of the squared log ratio
     of shot-noise-subtracted model power to the reference power, plus the squared relative
-    error of the pixel skewness at nside 256, summed over shells 2 to 5 (to z = 0.27).
+    error of the pixel skewness at nside 256, summed over shells 2 to `fit_shells`.
     """
     import healpy as hp
     import jax
@@ -225,11 +245,12 @@ def stage_fit(args) -> None:
     import scipy.optimize
     from narcissus.fields import nbody, sht
 
-    n_shells, nside = FIT_SHELLS, FIT_NSIDE
+    n_shells, nside = args.fit_shells, args.fit_nside
     lmax = 2 * nside
+    lmax_fit = min(args.fit_lmax, lmax)
     shells_fn = _setup(args, n_shells, nside)
     ref = _reference_targets(args.realisation, n_shells, nside)
-    edges = _ell_bins()
+    edges = _ell_bins(lmax_fit)
     ell = np.arange(lmax + 1)
     bin_matrix = np.stack([((ell >= lo) & (ell < hi)) / np.sum((ell >= lo) & (ell < hi)) for lo, hi in zip(edges[:-1], edges[1:])])
     ref_binned = ref["cl"] @ bin_matrix.T
@@ -243,39 +264,58 @@ def stage_fit(args) -> None:
     bins = jnp.asarray(bin_matrix)
     use = slice(1, n_shells)  # the nearest shell (0 to 150 Mpc/h) has too few modes and particles
 
-    def statistics(shells):
-        alm = jax.lax.map(lambda m: sht.map2alm(m, lmax, niter=0, nthreads=args.threads), shells.astype(jnp.float64))
-        cl = sht.alm2cl(alm) - jnp.asarray(shot)
-        low = shells[:, ring2nest_low].reshape(n_shells, -1, (nside // SKEW_NSIDE) ** 2).mean(axis=-1)
-        s3 = jnp.mean(low**3, axis=-1) / jnp.mean(low**2, axis=-1) ** 1.5
-        return cl @ bins.T, s3
+    cpu_dev = jax.devices("cpu")[0]
+    run_dev = jax.devices()[0]
+    shot_cpu = jax.device_put(jnp.asarray(shot), cpu_dev)
+    bins_cpu = jax.device_put(bins, cpu_dev)
+    ref_binned_cpu = jax.device_put(jnp.asarray(ref_binned), cpu_dev)
+    ref_s3_cpu = jax.device_put(jnp.asarray(ref["s3"]), cpu_dev)
+    ring2nest_cpu = jax.device_put(ring2nest_low, cpu_dev)
 
-    def loss_of(theta):
-        pgd = nbody.Pgd(alpha=jnp.exp(theta[0]), mu=theta[1], k_l=jnp.exp(theta[2]), k_s=jnp.exp(theta[3]))
-        cl, s3 = statistics(shells_fn(latents, pgd))
-        l_cl = jnp.mean(jnp.log(cl[use] / ref_binned[use]) ** 2, axis=-1)
-        l_s3 = (s3[use] / ref["s3"][use] - 1.0) ** 2
+    def stat_loss(shells_cpu):
+        alm = jax.lax.map(lambda m: sht.map2alm(m, lmax, niter=0, nthreads=args.threads), shells_cpu.astype(jnp.float64))
+        cl = jnp.maximum(sht.alm2cl(alm) - shot_cpu, 1e-18) @ bins_cpu.T
+        low = shells_cpu[:, ring2nest_cpu].reshape(n_shells, -1, (nside // SKEW_NSIDE) ** 2).mean(axis=-1)
+        s3 = jnp.mean(low**3, axis=-1) / jnp.mean(low**2, axis=-1) ** 1.5
+        l_cl = jnp.mean(jnp.log(cl[use] / ref_binned_cpu[use]) ** 2, axis=-1)
+        l_s3 = (s3[use] / ref_s3_cpu[use] - 1.0) ** 2
         return jnp.sum(l_cl + l_s3), (cl, s3)
 
-    print(f"reference targets ready, peak RSS {_peak_gb():.1f} GB", flush=True)
-    value_and_grad = jax.jit(jax.value_and_grad(loss_of, has_aux=True)).lower(jnp.zeros(4)).compile()
-    print(f"compiled, peak RSS {_peak_gb():.1f} GB; {value_and_grad.memory_analysis()}", flush=True)
+    stat_val_and_grad = jax.jit(jax.value_and_grad(stat_loss, has_aux=True), backend="cpu")
+
+    @jax.jit
+    def run_shells(theta):
+        pgd = nbody.Pgd(alpha=jnp.exp(theta[0]), mu=theta[1], k_l=jnp.exp(theta[2]), k_s=jnp.exp(theta[3]))
+        return shells_fn(latents, pgd)
+
+    @jax.jit
+    def grad_shells(theta, g_shells):
+        def f(th):
+            pgd = nbody.Pgd(alpha=jnp.exp(th[0]), mu=th[1], k_l=jnp.exp(th[2]), k_s=jnp.exp(th[3]))
+            return shells_fn(latents, pgd)
+        _, vjp_f = jax.vjp(f, theta)
+        return vjp_f(g_shells)[0]
+
+    print(f"reference targets ready (nside={nside}, lmax_fit={lmax_fit}, dev={run_dev.platform}), peak RSS {_peak_gb():.1f} GB", flush=True)
     history = []
 
     def fun(theta):
         t0 = time.perf_counter()
-        (val, (cl, s3)), g = value_and_grad(jnp.asarray(theta))
+        th_j = jnp.asarray(theta, dtype=jnp.float64)
+        shells = jax.block_until_ready(run_shells(th_j))
+        shells_cpu = jax.device_put(shells, cpu_dev)
+        del shells
+        (val, (cl, s3)), g_shells = stat_val_and_grad(shells_cpu)
+        g = jax.block_until_ready(grad_shells(th_j, jax.device_put(g_shells.astype(jnp.float32), run_dev)))
         history.append(dict(theta=list(map(float, theta)), loss=float(val), grad=np.asarray(g).tolist(),
                             cl_ratio=(np.asarray(cl) / ref_binned).tolist(), s3_ratio=(np.asarray(s3) / ref["s3"]).tolist(),
                             seconds=time.perf_counter() - t0))
         print(f"loss {float(val):.5f} theta {np.round(theta, 4).tolist()} grad {np.round(np.asarray(g), 4).tolist()} "
-              f"({history[-1]['seconds']:.0f} s, peak RSS {_peak_gb():.1f} GB)", flush=True)
+              f"({history[-1]['seconds']:.1f} s, peak RSS {_peak_gb():.1f} GB)", flush=True)
         (WORK / "fit").mkdir(exist_ok=True)
         (WORK / "fit" / f"{args.fit_name}-history.json").write_text(json.dumps(history))
         return float(val), np.asarray(g, dtype=np.float64)
 
-    # Start from alpha = 0 in effect (log alpha = -6) would stall on a flat loss; start from a
-    # visible correction with the band between the box scale and the particle Nyquist scale.
     k_l0 = max(0.3, 1.3 * args.k_l_min)
     theta0 = np.array([np.log(args.alpha0), 0.0, np.log(k_l0 * H), np.log(max(1.0, 2 * k_l0) * H)])
     bounds = [(np.log(1e-3), np.log(5.0)), (-3.0, 5.0), (np.log(args.k_l_min * H), np.log(1.5 * H)), (np.log(0.2 * H), np.log(6.0 * H))]
@@ -285,6 +325,7 @@ def stage_fit(args) -> None:
     pgd = dict(alpha=float(np.exp(t[0])), mu=float(t[1]), k_l=float(np.exp(t[2])), k_s=float(np.exp(t[3])))
     record = dict(pgd=pgd, pgd_h_units=dict(k_l_h_mpc=pgd["k_l"] / H, k_s_h_mpc=pgd["k_s"] / H), loss=best["loss"],
                   loss_without_pgd=None, n_evaluations=len(history), message=str(res.message), n=args.n, box_mpc_h=args.box,
+                  fit_nside=nside, fit_shells=n_shells, fit_lmax=lmax_fit,
                   mesh_factor=args.mesh_factor, shells_per_step=args.shells_per_step, realisation=args.realisation, seed=args.seed)
     (WORK / "fit" / f"{args.fit_name}.json").write_text(json.dumps(record, indent=1))
     print(json.dumps(record, indent=1))
@@ -401,6 +442,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--chunk", type=int, default=2**21, help="particle images painted per chunk")
     parser.add_argument("--nside", type=int, default=NSIDE, help="painting resolution in window")
+    parser.add_argument("--nside-paint", type=int, default=NSIDE, help="painting resolution in simulate")
+    parser.add_argument("--fit-nside", type=int, default=FIT_NSIDE, help="painting resolution in fit")
+    parser.add_argument("--fit-shells", type=int, default=FIT_SHELLS, help="number of shells in fit")
+    parser.add_argument("--fit-lmax", type=int, default=FIT_ELL[1], help="max multipole in fit")
     parser.add_argument("--n-seeds", type=int, default=1)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--fit-name", default="pgd", help="PGD fit written by fit and read by simulate --model pgd")

@@ -102,6 +102,14 @@ def test_lognormal_za_fields_kaiser_and_positive():
     v_rms = float(jnp.sqrt(jnp.mean(jnp.sum(gf.vel**2, axis=-1))))
     assert 50.0 < v_rms < 2000.0
 
+    # Reverse-mode gradients through exact_pk_transform must be finite even at kk == 0 / clamped modes.
+    g_pk = jax.grad(
+        lambda p: jnp.sum(
+            mocks.lognormal_za_fields(COSMO, latents, k, p, box_size=box, z=z, exact_pk_transform=True).delta ** 2
+        )
+    )(pk0)
+    assert bool(jnp.all(jnp.isfinite(g_pk))) and float(jnp.max(jnp.abs(g_pk))) > 0.0
+
 
 def test_kaiser_photoz_smearing_and_outlier_dilution():
     """Verify Kaiser multipoles under sigma_NMAD = 0.01 and f_cat = 0.02 photo-z damping."""

@@ -12,6 +12,8 @@ from scipy.integrate import quad
 from narcissus.cosmology import theory
 from narcissus.fields import nbody
 
+pytestmark = [pytest.mark.decision("lightcone_engine.matter_field_model"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(omega_m=0.3, omega_b=0.045, h=0.7, n_s=0.96, sigma_8=0.8, A_s=None, m_nu=0.0)

@@ -859,6 +859,8 @@ def masked_convergence_neg_log_posterior(
     return data_term + prior_term
 
 
+# @sc [decision:lightcone_engine.constrained_realization_solver,label:invariant] map-rto-lognormal-not-posterior
+# model='lognormal' MAP/RTO omits the lognormal Jacobian volume term; valid posterior sampling requires model='gaussian' or HMC/NUTS.
 def solve_map_latents(
     data_map: jax.Array,
     inv_var_map: jax.Array,

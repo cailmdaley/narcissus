@@ -9,6 +9,9 @@ import numpy as np
 from narcissus.cosmology import theory
 from narcissus.fields import alignments, lensing, sht
 from narcissus.galaxies import catalog
+import pytest
+
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.ia_field_model")
 
 jax.config.update("jax_enable_x64", True)
 

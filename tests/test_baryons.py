@@ -13,6 +13,8 @@ import pytest
 from narcissus.cosmology import theory
 from narcissus.fields import baryons, sht
 
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.baryonic_feedback")
+
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.81, A_s=None)

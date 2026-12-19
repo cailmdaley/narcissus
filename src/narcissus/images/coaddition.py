@@ -123,12 +123,64 @@ def _resolve_workdir(workdir: str | Path | None) -> Path:
     return Path(tempfile.mkdtemp(prefix="narcissus_swarp_", dir=str(base)))
 
 
+_STRUCTURAL_CARDS: tuple[str, ...] = (
+    "SIMPLE",
+    "BITPIX",
+    "NAXIS",
+    "NAXIS1",
+    "NAXIS2",
+    "EXTEND",
+    "XTENSION",
+    "PCOUNT",
+    "GCOUNT",
+    "BZERO",
+    "BSCALE",
+)
+
+
+def _strip_structural_cards(hdr: fits.Header) -> fits.Header:
+    out = hdr.copy()
+    for key in _STRUCTURAL_CARDS:
+        out.remove(key, ignore_missing=True, remove_all=True)
+    return out
+
+
+def _exposure_phot_meta(cond: SurveyConditions) -> dict[tuple[int, int], tuple[float, float, float]]:
+    """Map `(exp_id, ccd_id)` to `(zeropoint, gain, saturation_adu)` from `cond.exposures`."""
+    meta: dict[tuple[int, int], tuple[float, float, float]] = {}
+    if cond.exposures is None:
+        return meta
+    t = cond.exposures.table
+    names = set(t.column_names)
+    for i in range(len(cond.exposures)):
+        eid = int(t["exp_id"][i].as_py())
+        cid = int(t["ccd_id"][i].as_py())
+        zp = float(t["zeropoint"][i].as_py()) if "zeropoint" in names else 30.0
+        gain = float(t["gain"][i].as_py()) if "gain" in names else 1.6
+        sat = float(t["saturation_adu"][i].as_py()) if "saturation_adu" in names else 50000.0
+        meta[(eid, cid)] = (zp, gain, sat)
+    return meta
+
+
+def _infer_output_zeropoint(
+    items: list[InjectedExposure], phot_meta: dict[tuple[int, int], tuple[float, float, float]]
+) -> float:
+    """Determine the common coadd zeropoint consistent with `PHOTZP` and `FSCALE`."""
+    first = items[0]
+    hdr0 = _parse_header(first.header)
+    zp0 = float(hdr0["PHOTZP"]) if "PHOTZP" in hdr0 else phot_meta.get((first.exp_id, first.ccd_id), (30.0, 1.6, 50000.0))[0]
+    if "FSCALE" in hdr0 and float(hdr0["FSCALE"]) > 0.0:
+        return float(zp0 + 2.5 * np.log10(float(hdr0["FSCALE"])))
+    return float(zp0)
+
+
 def _write_exposure_mefs(
     image_set: ImageSet,
     cond: SurveyConditions,
     exp_dir: Path,
     *,
     band: str,
+    zp_out: float = 30.0,
     prefix: str = "inj",
     write_flags: bool = False,
 ) -> tuple[list[int], list[Path], list[Path]]:
@@ -143,7 +195,7 @@ def _write_exposure_mefs(
     if not by_exp:
         raise ValueError(f"ImageSet contains no exposures for band {band!r}.")
 
-    # Lookup raw primary headers from cond.exposures if files exist on disk.
+    # Lookup raw primary headers and photometric metadata from cond.exposures.
     exp_image_paths: dict[int, str] = {}
     if cond.exposures is not None:
         for i in range(len(cond.exposures)):
@@ -151,6 +203,7 @@ def _write_exposure_mefs(
             ip = str(cond.exposures.table["image_path"][i].as_py())
             if ip and eid not in exp_image_paths:
                 exp_image_paths[eid] = ip
+    phot_meta = _exposure_phot_meta(cond)
 
     ordered_exps = sorted(by_exp.keys())
     sci_paths: list[Path] = []
@@ -163,7 +216,7 @@ def _write_exposure_mefs(
             primary_hdr = fits.Header()
             src_path = exp_image_paths.get(exp_id, "")
             if src_path and Path(src_path).exists():
-                primary_hdr = fits.getheader(src_path, 0)
+                primary_hdr = _strip_structural_cards(fits.getheader(src_path, 0))
 
             sci_hdus: list[fits.hdu.base.ExtensionHDU | fits.PrimaryHDU] = [
                 fits.PrimaryHDU(header=primary_hdr)
@@ -175,7 +228,20 @@ def _write_exposure_mefs(
                 fits.PrimaryHDU(header=primary_hdr)
             ]
             for ccd in ccds:
-                hdr = fits.Header.fromstring(ccd.header, sep="\n")
+                hdr = _strip_structural_cards(_parse_header(ccd.header))
+                zp_e, gain_e, sat_e = phot_meta.get((ccd.exp_id, ccd.ccd_id), (zp_out, 1.6, 50000.0))
+                if "PHOTZP" not in hdr:
+                    hdr["PHOTZP"] = float(zp_e)
+                if "FSCALE" not in hdr:
+                    hdr["FSCALE"] = float(10.0 ** (-0.4 * (float(hdr["PHOTZP"]) - zp_out)))
+                if "GAIN" not in hdr:
+                    hdr["GAIN"] = float(gain_e)
+                if "SATURATE" not in hdr:
+                    hdr["SATURATE"] = float(sat_e)
+                if "CUNIT1" not in hdr:
+                    hdr["CUNIT1"] = "deg"
+                if "CUNIT2" not in hdr:
+                    hdr["CUNIT2"] = "deg"
                 sci_hdus.append(
                     fits.ImageHDU(data=np.ascontiguousarray(ccd.science, dtype=np.float32), header=hdr)
                 )
@@ -192,11 +258,11 @@ def _write_exposure_mefs(
 
             sci_file = exp_dir / f"{prefix}_image-{exp_id}.fits"
             wht_file = exp_dir / f"{prefix}_weight-{exp_id}.fits"
-            fits.HDUList(sci_hdus).writeto(sci_file, overwrite=True)
-            fits.HDUList(wht_hdus).writeto(wht_file, overwrite=True)
+            fits.HDUList(sci_hdus).writeto(sci_file, overwrite=True, output_verify="silentfix")
+            fits.HDUList(wht_hdus).writeto(wht_file, overwrite=True, output_verify="silentfix")
             if write_flags:
                 flg_file = exp_dir / f"{prefix}_flag-{exp_id}.fits"
-                fits.HDUList(flg_hdus).writeto(flg_file, overwrite=True)
+                fits.HDUList(flg_hdus).writeto(flg_file, overwrite=True, output_verify="silentfix")
             sci_paths.append(sci_file)
             wht_paths.append(wht_file)
 
@@ -218,11 +284,9 @@ def _build_tile_swarp_head(tile_header: str | fits.Header) -> str:
 
 
 def _parse_header(hdr: str | fits.Header) -> fits.Header:
-    if isinstance(hdr, fits.Header):
-        return hdr.copy()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return fits.Header.fromstring(str(hdr), sep="\n")
+        return hdr.copy() if isinstance(hdr, fits.Header) else fits.Header.fromstring(str(hdr), sep="\n")
 
 
 def _same_wcs(h1: fits.Header, h2: fits.Header) -> bool:
@@ -272,6 +336,7 @@ def _union_tan_header(items: list[InjectedExposure], zp_out: float) -> fits.Head
 
 def _coadd_python(
     image_set: ImageSet,
+    cond: SurveyConditions,
     band: str,
     resolved_tile_id: str,
     resolved_tile_hdr: str | fits.Header | None,
@@ -282,7 +347,8 @@ def _coadd_python(
     if not items:
         raise ValueError(f"ImageSet contains no exposures for band {band!r}.")
     ordered_exps = sorted({item.exp_id for item in items})
-    zp_out = float(_parse_header(items[0].header).get("PHOTZP", 30.0))
+    phot_meta = _exposure_phot_meta(cond)
+    zp_out = _infer_output_zeropoint(items, phot_meta)
     parsed = _parse_header(resolved_tile_hdr) if resolved_tile_hdr else None
     out_hdr = parsed if (parsed is not None and "NAXIS1" in parsed and "NAXIS2" in parsed) else _union_tan_header(items, zp_out)
     out_hdr["PHOTZP"] = zp_out
@@ -295,7 +361,8 @@ def _coadd_python(
         wcs_out = WCS(out_hdr)
         for item in items:
             ehdr = _parse_header(item.header)
-            fscale = 10.0 ** (-0.4 * (float(ehdr.get("PHOTZP", zp_out)) - zp_out))
+            zp_e = float(ehdr["PHOTZP"]) if "PHOTZP" in ehdr else phot_meta.get((item.exp_id, item.ccd_id), (zp_out, 1.6, 50000.0))[0]
+            fscale = float(ehdr["FSCALE"]) if "FSCALE" in ehdr else 10.0 ** (-0.4 * (zp_e - zp_out))
             sci_e = np.asarray(item.science, dtype=np.float64) * fscale
             wht_e = np.asarray(item.weight, dtype=np.float64) / (fscale * fscale)
             if _same_wcs(ehdr, out_hdr):
@@ -329,8 +396,8 @@ def _coadd_python(
     arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
     sci_out_path = dest_dir / f"coadd_image-{tile_tag}{arm_tag}.fits"
     wht_out_path = dest_dir / f"coadd_weight-{tile_tag}{arm_tag}.fits"
-    fits.PrimaryHDU(data=sci_out, header=out_hdr).writeto(sci_out_path, overwrite=True)
-    fits.PrimaryHDU(data=den.astype(np.float32), header=out_hdr).writeto(wht_out_path, overwrite=True)
+    fits.PrimaryHDU(data=sci_out, header=out_hdr).writeto(sci_out_path, overwrite=True, output_verify="silentfix")
+    fits.PrimaryHDU(data=den.astype(np.float32), header=out_hdr).writeto(wht_out_path, overwrite=True, output_verify="silentfix")
     return CoaddSet(
         tile_id=str(resolved_tile_id),
         band=band,
@@ -343,6 +410,7 @@ def _coadd_python(
     )
 
 
+# @sc [decision:images_and_psf.coadd_resampling]
 def coadd(
     image_set: ImageSet,
     cond: SurveyConditions,
@@ -413,10 +481,15 @@ def coadd(
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     if backend_norm == "python":
-        return _coadd_python(image_set, band, resolved_tile_id, resolved_tile_hdr, work_path, dest_dir)
+        return _coadd_python(image_set, cond, band, resolved_tile_id, resolved_tile_hdr, work_path, dest_dir)
 
+    items = [v for (_, _, b), v in image_set.exposures.items() if b == band]
+    if not items:
+        raise ValueError(f"ImageSet contains no exposures for band {band!r}.")
+    phot_meta = _exposure_phot_meta(cond)
+    zp_out = _infer_output_zeropoint(items, phot_meta)
     if resolved_tile_hdr is None:
-        raise ValueError("tile_header is required on cond or as an explicit argument to coadd().")
+        resolved_tile_hdr = _union_tan_header(items, zp_out)
 
     stage_dir = work_path / "swarp_stage"
     exp_dir = stage_dir / "exp"
@@ -432,6 +505,7 @@ def coadd(
         cond,
         mef_dir,
         band=band,
+        zp_out=zp_out,
         prefix=mef_prefix,
         write_flags=bool(shapepipe_naming or exp_outdir is not None),
     )
@@ -501,11 +575,18 @@ def coadd(
     env.pop("OMP_NUM_THREADS", None)
     env["SP_CACHE_DIR"] = str(sp_cache_dir)
 
-    subprocess.run(cmd, check=True, cwd=str(stage_dir), env=env)
+    proc = subprocess.run(cmd, cwd=str(stage_dir), env=env, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"SWarp failed (rc={proc.returncode}):\n"
+            f"CMD: {' '.join(cmd)}\n"
+            f"STDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}"
+        )
 
-    # Record exposure provenance in the coadd primary header.
+    # Record coadd zeropoint and exposure provenance in the coadd primary header.
     with fits.open(sci_tmp, mode="update") as hdul:
         h = hdul[0].header
+        h["PHOTZP"] = float(zp_out)
         h.remove("HISTORY", ignore_missing=True, remove_all=True)
         for eid in ordered_exps:
             n_ext = sum(1 for (e, _, b) in image_set.exposures if e == eid and b == band)
@@ -537,6 +618,7 @@ def coadd(
     )
 
 
+# @sc [decision:images_and_psf.coadd_resampling]
 def coadd_psf_stamps(
     stamps: Sequence[np.ndarray] | np.ndarray,
     weights: np.ndarray,

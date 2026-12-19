@@ -35,6 +35,8 @@ from narcissus.survey.surveys.unions_tiles import (
     TileGeometry,
 )
 
+pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
+
 
 def _make_synthetic_tile(naxis: int = 4000, tile_id: str = "253.246") -> TileGeometry:
     scale_deg = 0.185768447408928 / 3600.0

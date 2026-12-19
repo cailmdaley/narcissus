@@ -52,6 +52,7 @@ RHO_CRIT_0_H2_PC2 = RHO_CRIT_0_H2 * 1e-12
 # 4 pi G / c^2 in Mpc / Msun
 FOUR_PI_G_OVER_C2_MPC_PER_MSUN = 6.0135376e-19
 # Standard NLA normalization C_1 * rho_crit (Bridle & King 2007; Krause+2017)
+# @sc [decision:fullshape_clustering.eft_loop_and_ir_resummation]
 C1_RHO_CRIT_NLA = 0.0134
 
 

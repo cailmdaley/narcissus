@@ -28,6 +28,8 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
 )
 
+pytestmark = [pytest.mark.decision("recipe_observation_contract"), pytest.mark.decision("observe_and_transfer.observation_layer"), pytest.mark.decision("magnification_ownership")]
+
 jax.config.update("jax_enable_x64", True)
 
 
@@ -383,6 +385,17 @@ def test_pixels_observe_recovers_flux_and_shape_sign():
     assert float(np.corrcoef(c["e_int"][ok_e, 0], c_hat["e"][ok_e, 0])[0, 1]) > 0.85
     assert float(np.corrcoef(c["e_int"][ok_e, 1], c_hat["e"][ok_e, 1])[0, 1]) > 0.85
 
+    # Input catalogue weights propagate cleanly through pixels.observe (with and without selection cuts).
+    in_w = rng.uniform(0.2, 2.5, 36)
+    c_w = {**c, "weight": in_w}
+    c_hat_w = pixels.observe(
+        c_w,
+        {"survey": survey, "band": BAND_R, "coadd": "python", "measure": "sep", "selection": {"mag": (None, 22.0)}},
+        seed=42,
+    )
+    keep_w = (c_hat_w["p_det"] > 0.5) & np.isfinite(c_hat_w["mag"]) & (c_hat_w["mag"] <= 22.0)
+    assert np.allclose(c_hat_w["weight"], np.where(keep_w, in_w, 0.0))
+
 
 def test_closure_metrics_and_clustered_power_spectrum():
     """`closure` recovers completeness, calibration, residuals, shear response, trends, and HEALPix C_ell ratio."""
@@ -541,3 +554,77 @@ def test_autodiff_shear_and_selection_response_moves_with_cut():
 
     # Selection response moves across cuts without refitting.
     assert r_sels[0] != r_sels[1] and r_sels[1] != r_sels[2]
+
+
+def test_emulated_observe_preserves_input_weight_and_prelensed_e():
+    """`emulated.observe` and `observe_sampled` multiply by `c['weight']` and use `c['e']` without double-(1-kappa)."""
+    model = _synthetic_transfer_model(seed=11)
+    n = 12
+    rng = np.random.default_rng(77)
+    w_in = jnp.asarray([0.0, 0.25, 0.5, 1.0, 2.0, 0.0, 1.5, 0.75, 0.0, 3.0, 0.1, 1.0], dtype=jnp.float64)
+    c_base = {
+        "mag": jnp.asarray(rng.uniform(21.0, 23.5, n), dtype=jnp.float64),
+        "hlr": jnp.asarray(rng.uniform(0.3, 0.8, n), dtype=jnp.float64),
+        "kappa": jnp.full(n, 0.2, dtype=jnp.float64),
+        "gamma": jnp.tile(jnp.array([0.05, -0.03], dtype=jnp.float64), (n, 1)),
+        "e_int": jnp.asarray(rng.normal(0.0, 0.2, (n, 2)), dtype=jnp.float64),
+    }
+    cond = {
+        "transfer": model,
+        "depth": jnp.asarray(24.5, dtype=jnp.float64),
+        "e_psf": jnp.asarray([0.02, -0.01], dtype=jnp.float64),
+        "selection": {"mag": (None, jnp.asarray(23.5, dtype=jnp.float64))},
+    }
+    latents = emulated.draw_latents(jax.random.key(11), cond, n, dtype=jnp.float64)
+
+    for fn in (emulated.observe, emulated.observe_sampled):
+        out_unit = fn(c_base, cond, latents)
+        out_weighted = fn({**c_base, "weight": w_in}, cond, latents)
+        np.testing.assert_allclose(np.asarray(out_weighted["weight"]), np.asarray(w_in * out_unit["weight"]), rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(np.asarray(out_weighted["weight"])[np.asarray(w_in) == 0.0], 0.0)
+
+    # When `c` already carries pre-lensed `c['e']` (e.g. from `paint_catalog(..., reduced_shear=True)` where
+    # `c['gamma']` is reduced shear g = gamma / (1 - kappa)), `_build_inputs` must use `c['e']` directly.
+    det_e = transfer.Detection(
+        params=transfer._init_mlp(jax.random.key(12), (4, 8, 1)),
+        mean=jnp.array([22.5, 0.5, 0.1, 0.0], dtype=jnp.float64),
+        scale=jnp.array([1.5, 0.25, 0.1, 0.05], dtype=jnp.float64),
+        calibration=jnp.array([1.0, 0.0], dtype=jnp.float64),
+        input_names=("mag", "hlr", "e_sq", "e_dot_psf"),
+    )
+    m_e = transfer.TransferModel(detection=det_e)
+    e_prelensed = transfer.lensed_ellipticity(c_base["e_int"], c_base["gamma"], kappa=None)
+    c_painted = {**c_base, "e": e_prelensed}
+    inp = emulated._build_inputs(m_e, c_painted, cond, n)
+    np.testing.assert_allclose(np.asarray(inp["e_sq"]), np.asarray(jnp.sum(e_prelensed**2, axis=-1)), rtol=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(inp["e_dot_psf"]),
+        np.asarray(jnp.sum(e_prelensed * cond["e_psf"][None, :], axis=-1)),
+        rtol=1e-12,
+    )
+
+
+def test_closure_calibration_auc_ties_and_empty_arm():
+    """ROC-AUC in `closure` uses average ranks on ties (invariant to row order) and empty arms return NaN."""
+    p_const = np.full(40, 0.5, dtype=np.float64)
+    y_pos_first = np.concatenate([np.ones(20), np.zeros(20)])
+    y_neg_first = np.concatenate([np.zeros(20), np.ones(20)])
+
+    auc1 = closure._calibration(y_pos_first, p_const, 5)["auc"]
+    auc2 = closure._calibration(y_neg_first, p_const, 5)["auc"]
+    assert np.isclose(auc1, 0.5, atol=1e-12)
+    assert np.isclose(auc2, 0.5, atol=1e-12)
+
+    # Binary scores (e.g. from `observe_sampled`) must be invariant under row permutation.
+    p_bin = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+    y_bin = np.array([1.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    perm = np.array([3, 0, 5, 1, 4, 2])
+    auc_a = closure._calibration(y_bin, p_bin, 5)["auc"]
+    auc_b = closure._calibration(y_bin[perm], p_bin[perm], 5)["auc"]
+    assert np.isclose(auc_a, auc_b, atol=1e-12)
+    assert np.isclose(auc_a, 2.0 / 3.0, atol=1e-12)
+
+    # Empty arm weights return NaN cleanly instead of raising ZeroDivisionError.
+    empty = {k: {"e": np.zeros((4, 2)), "weight": np.zeros(4)} for k in ("1p", "1m", "2p", "2m")}
+    res = closure._paired_arm_response(empty, 0.01)
+    assert math.isnan(res["R_gamma"]) and math.isnan(res["R_total"])

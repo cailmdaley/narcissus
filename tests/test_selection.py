@@ -13,6 +13,9 @@ from scipy.special import ndtr
 from narcissus.cosmology import theory
 from narcissus.fields import sht
 from narcissus.observe import selection
+import pytest
+
+pytestmark = pytest.mark.decision("observe_and_transfer.variable_depth_mode_coupling")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -64,6 +67,13 @@ def test_standardize_and_obscuration():
     assert np.allclose(ts[:, on].mean(1), 0, atol=1e-12)
     assert np.allclose(ts[:, on].std(1), 1, atol=1e-12)
     assert np.all(ts[:, ~on] == 0)
+
+    # Constant template on the footprint must return zeros with finite gradients (no sqrt(0) NaN).
+    t_const = jnp.vstack([jnp.full((1, 400), 5.0), t[:1]])
+    ts_c = selection.standardize_templates(t_const, mask)
+    assert np.all(np.asarray(ts_c[0]) == 0.0)
+    g_c = jax.grad(lambda x: jnp.sum(selection.standardize_templates(x, mask) ** 2))(t_const)
+    assert bool(jnp.all(jnp.isfinite(g_c)))
 
     # Poisson discs: the uncovered fraction of a unit square matches exp(-n A).
     n_star, radius = 4000.0, 0.01

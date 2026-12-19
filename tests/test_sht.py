@@ -13,6 +13,8 @@ import pytest
 
 from narcissus.fields import sht
 
+pytestmark = [pytest.mark.decision("lightcone_engine.sht_grid_mode"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 

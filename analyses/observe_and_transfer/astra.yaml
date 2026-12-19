@@ -1,0 +1,226 @@
+spec_version: "0.1.0"
+label: Observation layer, neural transfer emulator, clustering systematics, and selection optimization
+description: >-
+  Oracle-emulator closure between `observe.pixels` and `observe.emulated`, DES
+  Y6 Balrog transfer-function validation and survey-property trends, DESI DR9
+  selection and mitigation closure, and gradient-based selection optimization.
+
+analyses:
+  root:
+    path: ../..
+  images_and_psf:
+    path: ../images_and_psf
+
+outputs:
+  observe_synthetic_closure:
+    label: Synthetic pixel-oracle versus neural transfer emulator closure
+    type: metric
+    format: json
+    description: >-
+      End-to-end synthetic check comparing `observe.pixels` against
+      `observe.emulated` on identical truth catalogues.
+    decisions:
+      - root.recipe_observation_contract
+      - observation_layer
+      - transfer_emulator_architecture
+    recipe:
+      command: >-
+        narcissus-validate validate_observe_closure.py --artifact validation/results/observe_closure_synthetic.json --out {output}
+
+  transfer_validation:
+    label: DES Y6 Balrog transfer-function emulator validation (20M train / 5M test)
+    type: metric
+    format: json
+    tags:
+      - overview
+    description: >-
+      Validates detection calibration (AUC, ECE, Brier), 10-output MDN PIT
+      uniformity, and shear/selection response against metadetect
+      (`validation/results/transfer_validation.json`).
+    inputs:
+      - root.desy6_balrog
+    decisions:
+      - root.magnification_ownership
+      - observation_layer
+      - transfer_emulator_architecture
+    recipe:
+      command: >-
+        narcissus-validate validate_transfer.py --artifact validation/results/transfer_validation.json --out {output} -- check
+
+  transfer_sp_trends:
+    label: DES Y6 Balrog MagLim++ survey-property trends validation
+    type: metric
+    format: json
+    description: >-
+      Measures MagLim++ survey-property trends comparing Balrog vs emulator
+      (chi2/dof = 85.7/110) and data vs emulator (208.1/110 vs data-vs-Balrog
+      187.0/110) (`validation/results/transfer_sp_trends.json`).
+    inputs:
+      - root.desy6_balrog
+      - transfer_validation
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+    recipe:
+      command: >-
+        narcissus-validate validate_transfer.py --artifact validation/results/transfer_sp_trends.json --out {output} -- sp
+
+  transfer_sp_trends_fig:
+    label: DES Y6 Balrog survey-property trends validation figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline figure for `docs/tools/transfer.md` showing MagLim++ survey-
+      property trends (Balrog-vs-emulator chi2/dof = 85.7/110)
+      (`docs/figures/transfer_sp_trends.png`).
+    inputs:
+      - root.plot_style
+      - transfer_sp_trends
+    recipe:
+      command: >-
+        narcissus-validate plot_transfer.py --artifact docs/figures/transfer_sp_trends.png --out {output}
+
+  selection_vs_cardiac:
+    label: Variable-depth expected spectra validation against NaMaster and CARDiAC
+    type: metric
+    format: json
+    description: >-
+      Validates exact Wigner-d mode-coupled expected spectra against NaMaster
+      (2e-5) and CARDiAC (21.6x speedup) (`validation/results/selection_vs_cardiac.json`).
+    inputs:
+      - root.dr9_legacy_survey
+    decisions:
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_selection.py --artifact validation/results/selection_vs_cardiac.json --out {output} -- cardiac
+
+  selection_mitigation:
+    label: DESI DR9 clustering-systematics mitigation closure study
+    type: metric
+    format: json
+    description: >-
+      Quantifies large-scale clustering removal (4-18%) by flexible regression
+      mitigation codes on forward-modelled DR9 mocks
+      (`validation/results/selection_mitigation.json`).
+    inputs:
+      - root.dr9_legacy_survey
+      - selection_vs_cardiac
+    decisions:
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_selection_mitigation.py --artifact validation/results/selection_mitigation.json --out {output} -- collect
+
+  selection_optimisation:
+    label: Gradient-based cosmic-shear selection optimization and Balrog oracle closure
+    type: metric
+    format: json
+    description: >-
+      Optimizes smooth cosmic-shear cuts and 9-parameter per-object weights
+      through the DES Y6 transfer emulator and validates against held-out
+      Balrog oracle (`validation/results/selection_optimisation.json`).
+    inputs:
+      - root.desy6_balrog
+      - transfer_validation
+    decisions:
+      - observation_layer
+      - transfer_emulator_architecture
+      - variable_depth_mode_coupling
+    recipe:
+      command: >-
+        narcissus-validate validate_selection_optimise.py --artifact validation/results/selection_optimisation.json --out {output} -- all
+
+  selection_optimise_closure_fig:
+    label: Selection optimization Balrog oracle closure figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline figure for `docs/studies/selection-optimisation.md`
+      (`docs/figures/selection_optimise_closure.png`).
+    inputs:
+      - root.plot_style
+      - selection_optimisation
+    recipe:
+      command: >-
+        narcissus-validate validate_selection_optimise.py --artifact docs/figures/selection_optimise_closure.png --out {output} -- plot
+
+decisions:
+  observation_layer:
+    label: True-catalog to measured-catalog observation backend
+    rationale: >-
+      Differentiable observation backends (`observe.emulated`, default in
+      production inference, and `observe.analytic`) share
+      `observe(c, cond, latents) -> c_hat`, while the C/C++ single-exposure
+      pixel oracle (`observe.pixels`) takes an integer `seed` (`observe(c,
+      cond, seed=0) -> c_hat`); all three return aligned length-`n` `c_hat`
+      dicts with static shapes via `weight`.
+      Values: emulated.py#observe::latents = None; pixels.py#observe::seed = 0.
+    options:
+      neural_transfer_emulated:
+        label: Differentiable Balrog-trained neural transfer emulator
+      pixel_oracle:
+        label: Full single-exposure pixel injection, coaddition, and measurement oracle
+      analytic_linear:
+        label: Analytic linear shear response with Gaussian measurement noise
+
+  transfer_emulator_architecture:
+    label: Neural transfer emulator parameterization and paired-arm response weighting
+    rationale: >-
+      `observe.transfer` factors the survey transfer function into a Platt-
+      recalibrated SiLU detection MLP (`fit_detection`, `calibration_fraction
+      = 0.1`), an 8-component full-precision-Cholesky Gaussian measurement MDN
+      (`fit_measurement`, `n_components = 8`), rotation-equivariant spin-2
+      shape regression (`fit_shapes`), an unbiased shear-response MLP weighted
+      0.5 on 1-pair rows and 1.0 on 2-pair rows to avoid 4-arm intersection
+      selection bias, and local blending features (`neighbour_features`,
+      `radius_arcsec = 5.0`).
+      Values: fit_detection::calibration_fraction = 0.1;
+      fit_measurement::n_components = 8;
+      neighbour_features::radius_arcsec = 5.0.
+    options:
+      platt_det_mdn_equivariant_shape:
+        label: Platt-calibrated detection MLP + 8-component MDN + equivariant shapes
+      lookup_table:
+        label: Binned empirical lookup table in magnitude and seeing
+
+  variable_depth_mode_coupling:
+    label: Curved-sky variable-depth mode coupling and selection response
+    rationale: >-
+      `observe.selection.expected_cls` computes exact O(lmax^2) curved-sky
+      mode coupling via Wigner-d Gauss-Legendre correlation-space transforms
+      for spin-(0,0), (0,2), and (2,2) spectra (matching NaMaster to 2e-5 and
+      outperforming CARDiAC by 21.6x). Extended-source flux errors use
+      `_FWHM_TO_HLR = 0.5` and `snr = 5.0` depth definitions.
+      Values: _FWHM_TO_HLR = 0.5; flux_error::snr = 5.0;
+      expected_cls::spins = (0, 0).
+    options:
+      exact_wigner_gl:
+        label: Exact curved-sky Wigner-d Gauss-Legendre mode coupling
+      flat_sky_approx:
+        label: Flat-sky mode-coupling approximation
+
+findings:
+  desy6_balrog_transfer_fidelity:
+    claim: >-
+      On 5M held-out DES Y6 Balrog injections, the neural transfer emulator
+      reaches detection AUC = 0.970 (ECE = 0.00105, Brier = 0.0622), PIT KS
+      0.0035-0.0114 across 10 outputs, shear response 0.8435 vs metadetect
+      0.8431 +/- 0.0008, and Balrog-vs-emulator MagLim++ SP-trend chi2/dof =
+      85.7/110 (data-vs-emulator 208.1/110 vs data-vs-Balrog 187.0/110).
+    evidence:
+      - artifact: transfer_validation#committed
+      - artifact: transfer_sp_trends#committed
+      - artifact: transfer_sp_trends_fig#committed
+  selection_optimisation_gain:
+    claim: >-
+      Gradient-based optimization of 9 smooth per-object weights through the
+      DES Y6 transfer emulator lowers sigma(S_8) from 0.00904 to 0.00786
+      (validated at 0.00770 +/- 0.00008 on the held-out Balrog oracle, -15%).
+    evidence:
+      - artifact: selection_optimisation#committed
+      - artifact: selection_optimise_closure_fig#committed

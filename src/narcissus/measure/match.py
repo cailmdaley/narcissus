@@ -691,6 +691,7 @@ def _compute_baseline_real_flags(
     return has_real, match_flag
 
 
+# @sc [decision:images_and_psf.measurement_matching_and_response]
 def match(
     truth: TruthCatalog,
     measured: MeasuredCatalog,

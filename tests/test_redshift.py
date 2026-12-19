@@ -12,6 +12,8 @@ jax.config.update("jax_enable_x64", True)
 from narcissus.cosmology import theory
 from narcissus.redshift import calibration as rz
 
+pytestmark = pytest.mark.decision("redshift_calibration.photometric_nz_method")
+
 
 # ---------------------------------------------------------------------------
 # Helpers

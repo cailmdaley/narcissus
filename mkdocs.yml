@@ -94,6 +94,7 @@ nav:
           - extend: tools/extend.md
           - nbody: tools/nbody.md
           - nbody beyond the mesh: tools/nbody-subgrid.md
+          - halos: tools/halos.md
           - condition: tools/condition.md
           - lensing: tools/lensing.md
           - raytrace: tools/raytrace.md

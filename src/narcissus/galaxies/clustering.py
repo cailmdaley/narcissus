@@ -59,6 +59,7 @@ __all__ = [
     "observed_redshifts",
     "lens_galaxies",
     "HaloGalaxyCatalog",
+    "populate_halos_hod",
     "sample_halo_galaxies",
 ]
 
@@ -69,6 +70,7 @@ BiasModel = Literal["linear", "loglinear", "quadratic"] | Callable[..., np.ndarr
 ShellParam = float | Callable[[np.ndarray], np.ndarray] | np.ndarray | jax.Array
 
 _CHUNK = 1 << 18
+# @sc [decision:galaxies_and_survey.galaxy_position_sampling]
 _ENVELOPE_MARGIN = 1.25
 _JRLL = np.array([2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], dtype=np.int64)
 _JPLL = np.array([1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7], dtype=np.int64)
@@ -259,6 +261,8 @@ def _shell_densities(
     return jnp.asarray(ngal) * w / jnp.sum(w)
 
 
+# @sc [decision:galaxies_and_survey.galaxy_bias_model,label:ordering] project-before-linear-bias
+# Shell overdensities project onto n(z) before applying linear bias to avoid per-shell max(1 + b*delta, 0) rectification bias.
 def project_shells(
     fields: np.ndarray | jax.Array,
     shells: Sequence[RadialWindow],
@@ -901,6 +905,7 @@ def _healpix_values(maps: np.ndarray | None, s: int) -> np.ndarray | None:
     return maps[s] if maps.ndim == 2 else maps
 
 
+# @sc [decision:galaxies_and_survey.galaxy_bias_model,decision:galaxies_and_survey.galaxy_position_sampling]
 def sample_galaxies(
     deltas: np.ndarray | jax.Array,
     shells: Sequence[RadialWindow],
@@ -1659,13 +1664,120 @@ def lens_galaxies(
 # Halo occupation on the shells
 # ---------------------------------------------------------------------------
 
+# @sc [decision:galaxies_and_survey.galaxy_bias_model]
 _RHO_CRIT_H2 = 2.77536627e11  # critical density today in Msun / Mpc^3 / h^2
+# @sc [decision:galaxies_and_survey.galaxy_bias_model]
 _G_MPC_KMS2 = 4.30091727e-9  # Newton's constant in Mpc (km/s)^2 / Msun
 
 
 def _duffy_concentration(mass: np.ndarray, z: np.ndarray, h: float) -> np.ndarray:
     """Duffy et al. (2008) full-sample `c_200m(M, z)`."""
     return 10.14 * (mass / (2e12 / h)) ** -0.081 * (1.0 + z) ** -1.01
+
+
+def populate_halos_hod(
+    ra: np.ndarray,
+    dec: np.ndarray,
+    z: np.ndarray,
+    halo_mass: np.ndarray,
+    cosmo: Cosmology,
+    key: jax.Array,
+    *,
+    log10_m_min: float,
+    sigma_log10_m: float,
+    log10_m0: float,
+    log10_m1: float,
+    alpha_sat: float,
+    shell: np.ndarray | None = None,
+    n_shells: int = 1,
+    v_rad: np.ndarray | None = None,
+    concentration: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
+) -> HaloGalaxyCatalog:
+    """Populate a discrete halo catalog with central and satellite galaxies (Zheng et al. 2007).
+
+    Each halo of mass `M` (`M_200m` in solar masses) hosts a central galaxy with
+    probability `[1 + erf((log10 M - log10_m_min) / sigma_log10_m)] / 2` and, if it
+    has one, a Poisson number of satellites with mean `((M - M_0) / M_1)^alpha_sat`.
+    Satellites follow an NFW profile truncated at `r_200m` (Duffy et al. 2008
+    concentration by default) in three dimensions, and receive a Gaussian
+    line-of-sight virial velocity of dispersion `sqrt(G M / (2 r_200m))` added to
+    any host radial velocity `v_rad` (in units of `c`).
+
+    Not differentiable (discrete draws).
+    """
+    from scipy.special import erf, lambertw
+
+    ra = np.asarray(ra, dtype=np.float64)
+    dec = np.asarray(dec, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    mass = np.asarray(halo_mass, dtype=np.float64)
+    nh = ra.size
+    sh_arr = np.zeros(nh, dtype=np.int32) if shell is None else np.asarray(shell, dtype=np.int32)
+    n_sh = max(int(n_shells), int(sh_arr.max()) + 1 if nh else 1)
+    if nh == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return HaloGalaxyCatalog(
+            ra=empty, dec=empty, z=empty, shell=np.empty(0, dtype=np.int32),
+            shell_counts=np.zeros(n_sh, dtype=np.int64),
+            central=np.empty(0, dtype=bool), halo=np.empty(0, dtype=np.int64),
+            halo_mass=empty, v_los=empty, host_ra=empty, host_dec=empty,
+        )
+
+    words = _seed_words(key)
+    rng = _generator(words, 2)
+    lgm = np.log10(np.maximum(mass, 1.0))
+    p_cen = 0.5 * (1.0 + erf((lgm - log10_m_min) / sigma_log10_m))
+    has_cen = rng.random(nh) < p_cen
+    m0 = 10.0**log10_m0
+    m1 = 10.0**log10_m1
+    lam_sat = np.where(mass > m0, np.maximum(mass - m0, 0.0) / m1, 0.0) ** alpha_sat
+    n_sat = np.where(has_cen, rng.poisson(lam_sat), 0)
+
+    cen = np.flatnonzero(has_cen)
+    host = np.repeat(np.arange(nh, dtype=np.int64), n_sat)
+    v_host = np.zeros(nh, dtype=np.float64) if v_rad is None else np.asarray(v_rad, dtype=np.float64)
+
+    if host.size:
+        z_min = max(0.0, float(z[host].min()) - 0.01)
+        z_max = float(z[host].max()) + 0.01
+        z_tab = np.linspace(z_min, z_max, 512)
+        chi_tab, _, _, hc_tab = _background(cosmo, z_tab)
+        zh = z[host]
+        mh = mass[host]
+        chi_h = np.interp(zh, z_tab, chi_tab)
+        hc_h = np.interp(zh, z_tab, hc_tab)
+        rho_m = float(cosmo.omega_m) * _RHO_CRIT_H2 * float(cosmo.h) ** 2
+        conc = concentration or (lambda m, zz: _duffy_concentration(m, zz, float(cosmo.h)))
+        r200 = (3.0 * mh / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
+        c = np.asarray(conc(mh, zh), dtype=np.float64)
+        m_c = np.log1p(c) - c / (1.0 + c)
+        q = rng.random(host.size) * m_c
+        x = -1.0 / np.real(lambertw(-np.exp(-q - 1.0))) - 1.0
+        r = x * r200 / c
+        mu = rng.uniform(-1.0, 1.0, host.size)
+        phi = rng.uniform(0.0, 2.0 * math.pi, host.size)
+        r_perp = r * np.sqrt(1.0 - mu * mu) / np.maximum(chi_h, 1e-6)
+        ra_s, dec_s = _displace(ra[host], dec[host], r_perp * np.cos(phi), r_perp * np.sin(phi))
+        z_s = zh + r * mu * hc_h
+        sigma = np.sqrt(_G_MPC_KMS2 * mh / (2.0 * r200)) * np.sqrt(1.0 + zh) / C_KMS
+        v_s = v_host[host] + sigma * rng.standard_normal(host.size)
+    else:
+        ra_s = dec_s = z_s = v_s = np.empty(0, dtype=np.float64)
+
+    sh_out = np.concatenate([sh_arr[cen], sh_arr[host]])
+    return HaloGalaxyCatalog(
+        ra=np.concatenate([ra[cen], ra_s]),
+        dec=np.concatenate([dec[cen], dec_s]),
+        z=np.concatenate([z[cen], z_s]),
+        shell=sh_out,
+        shell_counts=np.bincount(sh_out, minlength=n_sh).astype(np.int64),
+        central=np.concatenate([np.ones(cen.size, dtype=bool), np.zeros(host.size, dtype=bool)]),
+        halo=np.concatenate([cen.astype(np.int64), host]),
+        halo_mass=np.concatenate([mass[cen], mass[host]]),
+        v_los=np.concatenate([v_host[cen], v_s]),
+        host_ra=np.concatenate([ra[cen], ra[host]]),
+        host_dec=np.concatenate([dec[cen], dec[host]]),
+    )
 
 
 def sample_halo_galaxies(

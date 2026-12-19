@@ -52,6 +52,8 @@ from narcissus.survey.surveys.unions_conditions import (
 )
 from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
+pytestmark = [pytest.mark.decision("spin2_convention"), pytest.mark.decision("magnification_ownership"), pytest.mark.decision("images_and_psf.psf_model")]
+
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "one_tile"
 BAND_R = "cfis_megacam_r"
 

@@ -1,0 +1,133 @@
+{
+ "dkappa": 0.01,
+ "n_pairs": 4266954,
+ "n_pairs_tier0": 1385068,
+ "samples": {
+  "metadetect": {
+   "all": {
+    "balrog_N": 2104867.0,
+    "balrog_C": 0.8207169384098852,
+    "balrog_C_err": 0.009322532467354181,
+    "emulator_N": 2108891.1762396367,
+    "emulator_C_autodiff": 0.8300364904571774,
+    "emulator_C_finite": 0.8194474063281154
+   },
+   "tier0": {
+    "balrog_N": 245468.0,
+    "balrog_C": 1.8980070722049311,
+    "balrog_C_err": 0.04249125948877717,
+    "emulator_N": 246837.86015423297,
+    "emulator_C_autodiff": 1.8778528110528743,
+    "emulator_C_finite": 1.8715910635654205
+   }
+  },
+  "maglim_bin0": {
+   "all": {
+    "balrog_N": 121643.0,
+    "balrog_C": 2.1308254482378763,
+    "balrog_C_err": 0.10685113079117728,
+    "emulator_N": 120030.02412033097,
+    "emulator_C_autodiff": 1.7533934998364533,
+    "emulator_C_finite": 1.7133577158663236
+   },
+   "tier0": {
+    "balrog_N": 4142.0,
+    "balrog_C": 2.4625784645098987,
+    "balrog_C_err": 0.5864296379281081,
+    "emulator_N": 4083.0581411301628,
+    "emulator_C_autodiff": 2.059463018340321,
+    "emulator_C_finite": 2.0431927097121503
+   }
+  },
+  "maglim_bin1": {
+   "all": {
+    "balrog_N": 58515.0,
+    "balrog_C": 2.8471332137058876,
+    "balrog_C_err": 0.200043650981777,
+    "emulator_N": 57772.953504396166,
+    "emulator_C_autodiff": 2.349601268453889,
+    "emulator_C_finite": 2.3218494445579454
+   },
+   "tier0": {
+    "balrog_N": 2245.0,
+    "balrog_C": 3.6525612472160356,
+    "balrog_C_err": 1.0782822660944504,
+    "emulator_N": 2177.861718721507,
+    "emulator_C_autodiff": 2.4713649794915358,
+    "emulator_C_finite": 2.4476834833112666
+   }
+  },
+  "maglim_bin2": {
+   "all": {
+    "balrog_N": 66074.0,
+    "balrog_C": 3.3432212367951086,
+    "balrog_C_err": 0.16688539470432337,
+    "emulator_N": 65603.6700032445,
+    "emulator_C_autodiff": 3.4232610383871216,
+    "emulator_C_finite": 3.4218331817682714
+   },
+   "tier0": {
+    "balrog_N": 2391.0,
+    "balrog_C": 3.931409452112087,
+    "balrog_C_err": 0.9086391042409214,
+    "emulator_N": 2386.4996533854805,
+    "emulator_C_autodiff": 3.758270396737995,
+    "emulator_C_finite": 3.7624382572764072
+   }
+  },
+  "maglim_bin3": {
+   "all": {
+    "balrog_N": 84571.0,
+    "balrog_C": 3.430253869529744,
+    "balrog_C_err": 0.14836186424794617,
+    "emulator_N": 83817.2774068481,
+    "emulator_C_autodiff": 3.3062685278022816,
+    "emulator_C_finite": 3.2749847737770095
+   },
+   "tier0": {
+    "balrog_N": 3370.0,
+    "balrog_C": 3.560830860534124,
+    "balrog_C_err": 0.7817174998409193,
+    "emulator_N": 3351.23047816069,
+    "emulator_C_autodiff": 4.267667631256287,
+    "emulator_C_finite": 4.282083088473803
+   }
+  },
+  "maglim_bin4": {
+   "all": {
+    "balrog_N": 58325.0,
+    "balrog_C": 2.959279897128161,
+    "balrog_C_err": 0.19984397417345437,
+    "emulator_N": 57125.660040786956,
+    "emulator_C_autodiff": 2.699003521684044,
+    "emulator_C_finite": 2.664525726718246
+   },
+   "tier0": {
+    "balrog_N": 3004.0,
+    "balrog_C": 5.126498002663116,
+    "balrog_C_err": 0.973950655015166,
+    "emulator_N": 2995.3949465603305,
+    "emulator_C_autodiff": 4.494819759049403,
+    "emulator_C_finite": 4.514151480462417
+   }
+  },
+  "maglim_bin5": {
+   "all": {
+    "balrog_N": 33479.0,
+    "balrog_C": 2.153588816870277,
+    "balrog_C_err": 0.2942559765878393,
+    "emulator_N": 33327.77681938633,
+    "emulator_C_autodiff": 2.238297520515871,
+    "emulator_C_finite": 2.2227829762711147
+   },
+   "tier0": {
+    "balrog_N": 2816.0,
+    "balrog_C": 4.261363636363637,
+    "balrog_C_err": 1.1071347491562427,
+    "emulator_N": 2832.090645237397,
+    "emulator_C_autodiff": 4.520384430460654,
+    "emulator_C_finite": 4.557293223714723
+   }
+  }
+ }
+}

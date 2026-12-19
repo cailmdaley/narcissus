@@ -129,7 +129,15 @@ def _source_log_like(
 ) -> Float[Array, ""]:
     n_gal = int(np.shape(cond["ra"])[0])
     zeros_gal = jnp.zeros(n_gal, dtype=rdtype)
-    zero_obs = jax.tree.map(jnp.zeros_like, latents["observe"]) if "observe" in latents else {"z_shape": jnp.zeros((n_gal, 2), dtype=rdtype)}
+    if "observe" in latents:
+        zero_obs = jax.tree.map(jnp.zeros_like, latents["observe"])
+    elif "draw_observe_latents" in cond:
+        obs_shapes = jax.eval_shape(
+            lambda: cond["draw_observe_latents"](jax.random.key(0), cond, n_gal, dtype=rdtype)
+        )
+        zero_obs = jax.tree.map(lambda s: jnp.zeros(s.shape, dtype=s.dtype), obs_shapes)
+    else:
+        zero_obs = {"z_shape": jnp.zeros((n_gal, 2), dtype=rdtype)}
     _, c_hat_sig, model_f_hat, norms = _paint_and_observe(theta, alms, zeros_gal, zeros_gal, zero_obs, cond)
 
     sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)

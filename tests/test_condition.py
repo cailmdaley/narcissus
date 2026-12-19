@@ -9,6 +9,8 @@ import pytest
 
 from narcissus.fields import condition, lognormal, sht
 
+pytestmark = pytest.mark.decision("lightcone_engine.constrained_realization_solver")
+
 jax.config.update("jax_enable_x64", True)
 
 

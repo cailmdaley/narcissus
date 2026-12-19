@@ -9,6 +9,8 @@ import pytest
 
 from narcissus.fields import cmb, sht
 
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.cmb_lensing_estimator")
+
 jax.config.update("jax_enable_x64", True)
 
 

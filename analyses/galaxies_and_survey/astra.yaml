@@ -1,0 +1,206 @@
+spec_version: "0.1.0"
+label: Galaxy populations, clustered positions, catalog painting, and survey sky maps
+description: >-
+  Clustered galaxy position sampling (sub-pixel vs uniform), galaxy bias and
+  HOD models, synthetic SED population tuning, off-grid reduced-shear catalog
+  painting, and survey-property and extinction maps for DR9 and UNIONS.
+
+analyses:
+  root:
+    path: ../..
+  lightcone_engine:
+    path: ../lightcone_engine
+
+outputs:
+  galaxies_validation:
+    label: Clustered galaxy sampling, bias, HOD, RSD, and magnification validation
+    type: metric
+    format: json
+    description: >-
+      Validates exact sub-pixel positions, quadratic/tidal bias, HOD 1-halo
+      power, RSD, and lensing magnification responses
+      (`validation/results/galaxies_clustering.json`).
+    decisions:
+      - galaxy_position_sampling
+      - galaxy_bias_model
+    recipe:
+      command: >-
+        narcissus-validate validate_galaxies.py --artifact validation/results/galaxies_clustering.json --out {output}
+
+  galaxies_wtheta_fig:
+    label: Exact sub-pixel versus uniform galaxy clustering w(theta) figure
+    type: figure
+    format: png
+    description: >-
+      Figure for `docs/tools/clustering.md` demonstrating removal of the
+      HEALPix pixel-window suppression below pixel scale
+      (`docs/figures/galaxies_wtheta.png`).
+    inputs:
+      - root.plot_style
+      - galaxies_validation
+    decisions:
+      - galaxy_position_sampling
+    recipe:
+      command: >-
+        narcissus-validate validate_galaxies.py --artifact docs/figures/galaxies_wtheta.png --out {output} -- --section wtheta --plot-only
+
+  population_tuning_fig:
+    label: Synthetic galaxy population SED tuning against UNIONS DR6 figure
+    type: figure
+    format: png
+    description: >-
+      Validates gradient-tuned galaxy/star/quasar SEDs against UNIONS DR6 ugriz
+      and DES deep fields (`docs/figures/population_tuning.png`).
+    inputs:
+      - root.population_seds
+      - root.unions_dr6_zensus
+      - root.plot_style
+    decisions:
+      - galaxy_population_morphology
+      - galactic_extinction_law
+    recipe:
+      command: >-
+        narcissus-validate validate_population.py --artifact docs/figures/population_tuning.png --out {output}
+
+  catalog_validation:
+    label: Off-grid catalog shear painting parity and autodiff check
+    type: metric
+    format: json
+    description: >-
+      Checks `galaxies.catalog.paint_sources` against healpy, GLASS, and
+      sp_validation and verifies JVP/VJP transpose to 8.65e-14
+      (`validation/results/catalog_validation.json`).
+    decisions:
+      - root.spin2_convention
+      - shear_composition
+    recipe:
+      command: >-
+        narcissus-validate validate_catalog.py --artifact validation/results/catalog_validation.json --out {output}
+
+  skymaps_validation:
+    label: Survey-property and foreground map validation against decasu and dustmaps
+    type: metric
+    format: json
+    description: >-
+      Validates DR9 sky-map making against decasu and SFD/Fitzpatrick99
+      extinction against dustmaps (`validation/results/skymaps_validation.json`).
+    inputs:
+      - root.dr9_legacy_survey
+    decisions:
+      - galactic_extinction_law
+    recipe:
+      command: >-
+        narcissus-validate validate_skymaps.py --artifact validation/results/skymaps_validation.json --out {output}
+
+  unions_exposures_validation:
+    label: UNIONS CADC exposure coverage and site metadata validation
+    type: metric
+    format: json
+    description: >-
+      Verifies UNIONS r-band (5,761 deg^2, 22,616 exposures) and u-band
+      (6,685 deg^2, 24,047 exposures) coverage against DR6 tiles
+      (`validation/results/unions_exposures_validation.json`).
+    inputs:
+      - root.unions_real_exposures
+    recipe:
+      command: >-
+        narcissus-validate validate_unions_exposures.py --artifact validation/results/unions_exposures_validation.json --out {output}
+
+decisions:
+  galaxy_position_sampling:
+    label: Exact sub-pixel rejection sampling versus uniform in-pixel positions
+    rationale: >-
+      `galaxies.clustering.sample_galaxies` supports uniform in-pixel placement
+      (imprinting the HEALPix pixel window, w/w_th = 0.936 below pixel scale)
+      and exact band-limited sub-pixel rejection sampling against an 8-neighbor
+      envelope (`_ENVELOPE_MARGIN = 1.25`), restoring w/w_th = 1.009.
+      Values: _ENVELOPE_MARGIN = 1.25.
+    options:
+      subpixel_rejection:
+        label: Exact band-limited sub-pixel rejection sampling (delta_alm supplied)
+      uniform_in_pixel:
+        label: Uniform random positions within each HEALPix pixel
+
+  galaxy_bias_model:
+    label: Galaxy overdensity bias model (hybrid Lagrangian, linear, or HOD)
+    rationale: >-
+      `galaxies.clustering` projects shells onto n(z) before applying bias
+      (`project_shells`) to avoid per-shell rectification bias, and provides
+      hybrid Lagrangian bias (`hybrid_bias`, anzu/aemulus_heft basis) alongside
+      a 3D NFW Zheng+2007 HOD oracle (`sample_halo_galaxies`, `_RHO_CRIT_H2 =
+      2.77536627e11`, `_G_MPC_KMS2 = 4.30091727e-9`).
+      Values: _RHO_CRIT_H2 = 277536627000.0; _G_MPC_KMS2 = 4.30091727e-09;
+      sample_galaxies::bias_model = "linear".
+    options:
+      hybrid_lagrangian:
+        label: 4-parameter hybrid Lagrangian bias (b1, b2, bs, bnabla)
+      linear_projected:
+        label: Linear bias applied after n(z) shell projection
+      hod_halos:
+        label: 3D NFW halo occupation distribution (Zheng+2007 oracle)
+
+  shear_composition:
+    label: Reduced-shear Seitz-Schneider composition versus linear shear addition
+    rationale: >-
+      `paint_sources` and `paint_catalog` default to exact reduced shear
+      (`reduced_shear = True`, g = gamma / (1 - kappa)) combined with intrinsic
+      ellipticity via the exact Mobius Seitz-Schneider composition
+      (`composition = "seitz_schneider"`). Values: paint_sources::reduced_shear
+      = True; paint_sources::composition = "seitz_schneider";
+      paint_catalog::reduced_shear = True; paint_catalog::composition =
+      "seitz_schneider".
+    options:
+      seitz_schneider_reduced:
+        label: Exact reduced shear with Seitz-Schneider Mobius composition
+      linear_additive:
+        label: Weak-field linear shear addition (e_int + gamma)
+
+  galactic_extinction_law:
+    label: Fitzpatrick-99 Galactic extinction with Schlafly & Finkbeiner (2011) scaling
+    rationale: >-
+      `survey.skymaps.foregrounds` evaluates the Fitzpatrick (1999) curve at
+      `r_v = 3.1` with Schlafly & Finkbeiner (2011) `normalization = 0.78`
+      recalibration of SFD E(B-V), matching `dustmaps` to 7.0e-6 mag and
+      `extinction` to 4.7e-15. Values: fitzpatrick99::r_v = 3.1;
+      extinction_coefficient::r_v = 3.1;
+      extinction_coefficient::normalization = 0.78.
+    options:
+      schlafly_finkbeiner_f99:
+        label: Fitzpatrick-99 (R_V = 3.1) with 0.78 SFD recalibration
+      unscaled_sfd:
+        label: Fitzpatrick-99 without 0.78 recalibration (normalization = 1.0)
+
+  galaxy_population_morphology:
+    label: Circularised half-light radius and reduced-shear ellipticity bounds
+    rationale: >-
+      Synthetic galaxy populations (`galaxies.population`) parameterize sizes
+      as area-preserving circularised `hlr = r_maj * sqrt(q)` and ellipticities
+      as reduced-shear `|e| = (1 - q) / (1 + q)` capped at `_ELLIPTICITY_MAX =
+      0.98`, with Sersic index bounded to `_SERSIC_RANGE = (0.3, 6.0)`.
+      Values: _ELLIPTICITY_MAX = 0.98; _SERSIC_RANGE = (0.3, 6.0).
+    options:
+      circularised_hlr_reduced_e:
+        label: Circularised HLR = r_maj sqrt(q) and |e| = (1 - q) / (1 + q)
+      major_axis_distortion:
+        label: Semi-major radius and distortion ellipticity (1 - q^2)/(1 + q^2)
+        excluded: >-
+          Disagrees with GalSim `hlr` and ShapePipe/metadetect shear-type
+          ellipticity contracts enforced by `contracts.truth`.
+
+findings:
+  subpixel_clustering_closure:
+    claim: >-
+      Exact sub-pixel rejection sampling restores small-scale w(theta) to
+      w_exact / w_th = 1.009 (versus 0.936 uniform in-pixel), HOD 1-halo power
+      matches prediction to 0.2-0.35%, and magnification response recovers
+      3.002 +/- 0.008 against exact 3.
+    evidence:
+      - artifact: galaxies_validation#committed
+      - artifact: galaxies_wtheta_fig#committed
+  skymaps_decasu_parity:
+    claim: >-
+      Survey-property map making produces identical maps to decasu at 9.8x
+      speedup on full DR9 north BASS r (104x on a 990-CCD patch), and matches
+      dustmaps SFD extinction to 7.0e-6 mag.
+    evidence:
+      - artifact: skymaps_validation#committed

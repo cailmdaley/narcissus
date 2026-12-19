@@ -16,6 +16,8 @@ from scipy.optimize import brentq
 from narcissus.cosmology import theory
 from narcissus.fields import extragalactic as eg
 
+pytestmark = pytest.mark.decision("astrophysics_and_cmb.mm_foreground_model")
+
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)

@@ -115,10 +115,14 @@ from narcissus.survey.surveys.unions_conditions import (
     trim_megacam_array,
 )
 
+# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_FOLDING_THRESHOLD = 1e-4
+# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_MAX_FFT_SIZE = 32768
+# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
+# @sc [decision:magnification_ownership]
 NANOMAGGY_ZP = 22.5
 
 _FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
@@ -522,6 +526,8 @@ def _evaluate_ccd_psfs(
     return out, draw_method
 
 
+# @sc [decision:images_and_psf.injection_domain_and_noise,decision:magnification_ownership,label:ordering] single-exposure-real-bg-noise-order
+# Render synthetic flux to zero buffer -> add CRN Poisson residual -> add real CCD image last -> clip saturation; reuse unsheared stamp_n across all paired arms.
 def inject_arms(
     arms: Mapping[str, TruthCatalog],
     cond: SurveyConditions,
@@ -784,7 +790,7 @@ def inject_arms(
                     x_interpolant=psfex_interp,
                     gsparams=gs_params,
                 )
-                if (is_psfex and not psf_field.vary)
+                if (type(psf_field) is PsfExField and not psf_field.vary)
                 else None
             )
             draw_method = "no_pixel" if psf_field.includes_pixel else "auto"

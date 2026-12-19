@@ -102,6 +102,7 @@ def lens_plane_weights(
     )
 
 
+# @sc [decision:lightcone_engine.lensing_transport]
 def raytrace(
     delta_shells,
     z_eff: ArrayLike,
@@ -278,6 +279,7 @@ def deflect(
     return jnp.rad2deg(phi_s), 90.0 - jnp.rad2deg(theta_s)
 
 
+# @sc [decision:lightcone_engine.lensing_transport]
 def lens_positions(
     ra: ArrayLike,
     dec: ArrayLike,
@@ -380,6 +382,8 @@ def _transverse(x1, x2, ok0):
     return lensing._transverse_distance_between(x1, x2, ok0)
 
 
+# @sc [decision:spin2_convention,decision:lightcone_engine.lensing_transport,label:coupling] raytrace-tidal-hessian-sign
+# Tidal Hessian Psi uses +sqrt(...) inverted by A = I - Psi so raytraced (gamma1, gamma2) match lensing.kappa_to_shear in the Born limit.
 def _plane_fields(alm, n, lmax, epsilon, nthreads, with_deflection=True):
     """Deflection `(2, N)` (or `None`) and `(kappa, gamma1, gamma2)` of a plane's tidal field at unit vectors `n`.
 

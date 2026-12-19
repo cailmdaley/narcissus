@@ -268,6 +268,7 @@ def sigma_b_sq_sphere(
     return jnp.trapezoid(integrand, k_arr)
 
 
+# @sc [decision:fullshape_clustering.fullshape_window_and_cov]
 def ssc_pk_covariance(
     k: ArrayLike,
     poles: ArrayLike,

@@ -1,0 +1,234 @@
+spec_version: "0.1.0"
+label: Astrophysics, baryons, intrinsic alignments, CMB lensing QE, and millimeter foregrounds
+description: >-
+  Intrinsic alignments (NLA, TATT, Lagrangian IA, halo IA), baryonic feedback
+  (BCemu, A_mod, Schneider-19/25 halo baryonification and kSZ), full-sky CMB
+  lensing quadratic estimators with bias hardening, and WebSky CIB/radio/tSZ
+  foreground bias studies.
+
+analyses:
+  root:
+    path: ../..
+  lightcone_engine:
+    path: ../lightcone_engine
+
+outputs:
+  alignments_validation:
+    label: NLA and TATT intrinsic alignment validation against CCL and GLASS
+    type: metric
+    format: json
+    description: >-
+      Validates NLA and TATT alignment amplitudes and spectra against CCL 3.3.6
+      and FAST-PT (`validation/results/alignments_validation.json`).
+    decisions:
+      - root.spin2_convention
+      - ia_field_model
+    recipe:
+      command: >-
+        narcissus-validate validate_alignments.py --artifact validation/results/alignments_validation.json --out {output}
+
+  ia_higher_order_fig:
+    label: Higher-order intrinsic alignment statistics study figure
+    type: figure
+    format: png
+    description: >-
+      Compares peak counts and higher-order statistics across NLA, delta-NLA,
+      halo IA, and shell-product TT (`docs/figures/ia_higher_order.png`).
+    inputs:
+      - root.plot_style
+    decisions:
+      - ia_field_model
+    recipe:
+      command: >-
+        narcissus-validate plot_ia_higher_order.py --artifact docs/figures/ia_higher_order.png --out {output}
+
+  baryons_validation:
+    label: BCemu2025, HMcode, and A_mod baryonic feedback validation
+    type: metric
+    format: json
+    description: >-
+      Checks JAX BCemu2025 parity against NumPy BCemu 2.0.6 and shell
+      suppression against CCL (`validation/results/baryons_validation.json`).
+    decisions:
+      - baryonic_feedback
+    recipe:
+      command: >-
+        narcissus-validate validate_baryons.py --artifact validation/results/baryons_validation.json --out {output}
+
+  baryonify_ksz_validation:
+    label: Halo baryonification and kSZ linear velocity variance validation
+    type: metric
+    format: json
+    description: >-
+      Checks Schneider-19/25 baryonification against BaryonForge and verifies
+      full-variance linear halo velocities against 3D theory and WebSky
+      (`validation/results/ksz_velocity_variance.json`).
+    inputs:
+      - root.baryonforge_example
+    decisions:
+      - baryonic_feedback
+    recipe:
+      command: >-
+        narcissus-validate validate_ksz_velocity_variance.py --artifact validation/results/ksz_velocity_variance.json --out {output} -- --data-dir {inputs.root.baryonforge_example}
+
+  cmb_qe_hardening_fig:
+    label: Full-sky CMB lensing QE and bias-hardening validation figure
+    type: figure
+    format: png
+    description: >-
+      Validates full-sky GMV, gradient-cleaned, and point-source/profile
+      bias-hardened CMB lensing quadratic estimators against plancklens
+      (`docs/figures/cmb_qe_hardening.png`).
+    inputs:
+      - root.plot_style
+    decisions:
+      - cmb_lensing_estimator
+    recipe:
+      command: >-
+        narcissus-validate validate_cmb_qe_hardening.py --artifact docs/figures/cmb_qe_hardening.png --out {output}
+
+  extragalactic_parity:
+    label: CIB and radio foreground parity against XGPaint.jl
+    type: metric
+    format: json
+    description: >-
+      Verifies CIB and radio fluxes and maps against XGPaint.jl 0.4.0 on 2.16M
+      WebSky halos (`validation/results/extragalactic_xgpaint.json`).
+    inputs:
+      - root.xgpaint_reference
+      - root.websky_catalog
+    decisions:
+      - mm_foreground_model
+    recipe:
+      command: >-
+        narcissus-validate validate_extragalactic.py --artifact validation/results/extragalactic_xgpaint.json --out {output} -- xgpaint
+
+  mm_foreground_bias:
+    label: Millimeter foreground bias on CMB lensing cross galaxy clustering
+    type: metric
+    format: json
+    description: >-
+      Quantifies 150 GHz CIB, tSZ, and radio foreground bias on kappa_TT x g
+      and its reduction under point-source bias hardening
+      (`validation/results/extragalactic_bias.json`).
+    inputs:
+      - root.websky_catalog
+      - extragalactic_parity
+    decisions:
+      - cmb_lensing_estimator
+      - mm_foreground_model
+    recipe:
+      command: >-
+        narcissus-validate study_mm_foreground_bias.py --artifact validation/results/extragalactic_bias.json --out {output} -- plot
+
+  mm_foreground_bias_fig:
+    label: Millimeter foreground bias study figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline figure for `docs/studies/mm-foreground-bias.md`
+      (`docs/figures/extragalactic_bias.png`).
+    inputs:
+      - root.plot_style
+      - mm_foreground_bias
+    recipe:
+      command: >-
+        narcissus-validate study_mm_foreground_bias.py --artifact docs/figures/extragalactic_bias.png --out {output} -- plot
+
+decisions:
+  ia_field_model:
+    label: Intrinsic alignment field model and CCL/DES amplitude normalization
+    rationale: >-
+      `fields.alignments` normalizes NLA and TATT using the CCL/DES convention
+      (`C1_RHO_CRIT = 5e-14 * 2.77536627e11`, `z_pivot = 0.62`), while
+      `galaxies.halo_alignments` implements Gatti (2026) halo IA with
+      `z_pivot = 0.67` and `minimum_axis_ratio = 0.15` for elliptical NFW
+      satellite orbits. Values: alignments.py#nla_amplitude::z_pivot = 0.62;
+      tatt_amplitudes::z_pivot = 0.62; halo_intrinsic_shear::z_pivot = 0.67;
+      place_satellites::minimum_axis_ratio = 0.15.
+    options:
+      nla:
+        label: Nonlinear alignment (NLA) field model
+      tatt_basis:
+        label: Tidal alignment and tidal torquing (TATT) basis model
+      lagrangian_ia:
+        label: Lagrangian tensor operator basis IA (density-weighted)
+      halo_ia:
+        label: Halo-level central and satellite intrinsic alignments (Gatti 2026)
+
+  baryonic_feedback:
+    label: Baryonic feedback suppression and halo gas painting model
+    rationale: >-
+      Spectral feedback defaults to JAX `BCemu2025` (`q2 = 0.7`, matching NumPy
+      BCemu 2.0.6 to 4.4e-16) or `A_mod` nonlinear mixing. Map-level halo
+      baryonification (`fields.baryonify`) conserves total shell mass via
+      4-pixel HEALPix bilinear displacement and supports Schneider-2019
+      (`model = "s19"`, `_N_RELAX = 30`) and Schneider-2025 (`model = "s25"`)
+      profiles with `_Y_HE = 0.24`, `_DELTA_C = 1.686`, and `T_CMB_UK =
+      2.7255e6` uK for kSZ (`Delta T = -T_cmb * tau * v_los / c`).
+      Values: bcemu_suppression::q2 = 0.7; _Y_HE = 0.24; T_CMB_UK = 2725500.0;
+      _DELTA_C = 1.686; _N_RELAX = 30; halo_table::model = "s19".
+    options:
+      bcemu_spectral:
+        label: BCemu2025 harmonic shell suppression
+      amod_mixing:
+        label: Single-parameter A_mod nonlinear power mixing
+      halo_baryonify_s19:
+        label: Schneider-2019 map-level halo baryonification
+      halo_baryonify_s25:
+        label: Schneider-2025 halo baryonification with cold gas and 2-halo exclusion
+
+  cmb_lensing_estimator:
+    label: Full-sky CMB lensing quadratic estimator and foreground hardening
+    rationale: >-
+      `reconstruct_cmb_lensing` defaults to the full-sky minimum-variance GMV
+      estimator (`estimator = "gmv"`, `lmin_cmb = 2`) evaluated on an exact
+      quadratic Gauss-Legendre grid (`2 * lmax_cmb + lmax_out`). Point-source
+      and profile bias hardening (`reconstruct_cmb_lensing_hardened`) nulls
+      point-source foreground bias on kappa_TT x g from -1.9% to -0.3%.
+      Values: reconstruct_cmb_lensing::estimator = "gmv";
+      reconstruct_cmb_lensing::lmin_cmb = 2;
+      reconstruct_cmb_lensing_hardened::lmin_cmb = 2.
+    options:
+      gmv_gl_exact:
+        label: Full-sky GMV quadratic estimator on exact Gauss-Legendre grid
+      bias_hardened_point_source:
+        label: Point-source / profile bias-hardened TT quadratic estimator
+      gradient_cleaned_tt:
+        label: Two-map gradient-cleaned TT quadratic estimator
+
+  mm_foreground_model:
+    label: Extragalactic millimeter foreground halo model (CIB, radio, tSZ)
+    rationale: >-
+      `fields.extragalactic` implements WebSky/Shang+2012 CIB (`CIB_PARAMS`
+      with `T0 = 20.7`, `alpha = 0.2`, `beta = 1.6`, `eta = 2.4`),
+      WebSky/Sehgal+2010 radio sources (`RADIO_PARAMS` `min_mass = 1e13`), and
+      non-relativistic tSZ (`T_CMB = 2.7255` K), matching XGPaint.jl 0.4.0 to
+      2.5e-7 (CIB) and 4.0e-8 (radio). Values: T_CMB = 2.7255;
+      CIB_PARAMS[T0] = 20.7; CIB_PARAMS[beta] = 1.6;
+      RADIO_PARAMS[min_mass] = 10000000000000.0.
+    options:
+      websky_cib_radio_tsz:
+        label: Combined WebSky CIB, radio, and tSZ foregrounds
+      cib_only:
+        label: CIB-only foreground model
+
+findings:
+  bcemu_exact_parity:
+    claim: >-
+      JAX BCemu2025 matches NumPy BCemu 2.0.6 to 4.4e-16 at 47x speedup, and
+      NLA intrinsic alignments match CCL 3.3.6 to 1.7e-4 at 4.4-6.3x speedup
+      over GLASS/BornRaytrace/UFalcon.
+    evidence:
+      - artifact: baryons_validation#committed
+      - artifact: alignments_validation#committed
+  mm_foreground_bias_hardening:
+    claim: >-
+      At 150 GHz, combined WebSky CIB, tSZ, and radio foregrounds bias
+      kappa_TT x g by -1.9 +/- 0.4% across 100 <= L < 1000, and point-source
+      bias hardening reduces the bias to -0.3 +/- 0.4%.
+    evidence:
+      - artifact: mm_foreground_bias#committed
+      - artifact: mm_foreground_bias_fig#committed

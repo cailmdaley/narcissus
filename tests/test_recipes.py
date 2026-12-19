@@ -1,4 +1,4 @@
-"""End-to-end and property tests for `narcissus.recipes` (`cmb_lensing` and `shear`)."""
+"""End-to-end and property tests for `narcissus.recipes` (`cmb_lensing`, `shear`, and `threextwopt`)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from narcissus.fields import alignments, lensing, lognormal, sht
 from narcissus.galaxies import catalog, clustering
 from narcissus.observe import analytic, emulated, selection, transfer
 from narcissus.recipes import cmb_lensing, shear, threextwopt
+
+pytestmark = [pytest.mark.decision("recipe_observation_contract"), pytest.mark.decision("spin2_convention")]
 
 jax.config.update("jax_enable_x64", True)
 
@@ -841,3 +843,88 @@ def test_bias_closure_exact_recovery():
     np.testing.assert_allclose(res["ratio_gm"], 1.0, rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(res["r_cc"], 1.0, rtol=1e-10, atol=1e-10)
     assert abs(res["c_shot"]) < 1e-18
+
+
+def test_threextwopt_log_density_penalizes_negative_overdensity():
+    """Observed footprint pixels must stay penalized (never drop out or diverge) when 1 + delta_g <= 0."""
+    cond = _threextwopt_cond(nside=8, lmax=10, n_shells=3, n_lens=2, n_src=2, ngal_lens=2.0)
+    cond_flat = {**cond, "priors": {}}
+    theta_ok = _threextwopt_theta(2, 2, nonlinear_bias=False)
+    latents = threextwopt.draw_latents(jax.random.key(31), cond_flat)
+
+    # Drive 1 + delta_g <= 0 on a substantial fraction of observed pixels.
+    z_big = 8.0 * latents["matter"]
+    theta_big = {**theta_ok, "b1": jnp.array([25.0, 25.0])}
+    tr_big = threextwopt.simulate(theta_big, {**latents, "matter": z_big}, cond_flat)
+    clamped_obs = (tr_big["f"]["delta_g"] <= -1.0) & (cond_flat["lens_weight"] > 0.0)
+    assert int(jnp.sum(clamped_obs)) > 20
+
+    # Changing observed counts on clamped footprint pixels must penalize log_density (never silently drop out).
+    data_a = {"lens": jnp.where(clamped_obs, 10.0, tr_big["i"]), "shear": tr_big["f_hat"]["shear"]}
+    data_b = {"lens": jnp.where(clamped_obs, 100.0, tr_big["i"]), "shear": tr_big["f_hat"]["shear"]}
+    lp_a = float(threextwopt.log_density(theta_big, {"matter": z_big}, data_a, cond_flat))
+    lp_b, grad_b = jax.value_and_grad(
+        lambda b1: threextwopt.log_density({**theta_ok, "b1": b1}, {"matter": z_big}, data_b, cond_flat)
+    )(theta_big["b1"])
+    assert math.isfinite(lp_a) and math.isfinite(float(lp_b))
+    assert float(lp_b) < lp_a - 100.0
+    assert bool(jnp.all(jnp.isfinite(grad_b)))
+
+    # Zero-count pixels with tiny lambda must stay finite (no +inf singularity as lam -> 0+).
+    data_zero = {"lens": jnp.zeros_like(tr_big["i_hat"]), "shear": tr_big["f_hat"]["shear"]}
+    lp_zero = float(threextwopt.log_density(theta_big, {"matter": z_big}, data_zero, cond_flat))
+    assert math.isfinite(lp_zero)
+
+
+def test_shear_log_density_emulated_observer_without_observe_latents():
+    """`shear.log_density` with an emulated observer containing a measurement layer works with only `latents['matter']`."""
+    cond_base = _shear_cond(nside=8, lmax=10, n_shells=3, n_bins=2)
+    n_gal = cond_base["ra"].size
+    base_model = _fit_synthetic_transfer_model(seed=4)
+    # Attach a lightweight Measurement layer so `emulated.observe` requires `u_meas` and `z_meas`.
+    n_comp, d, k_out = 2, 3, 1
+    n_head = n_comp * (1 + k_out + k_out * (k_out + 1) // 2)
+    meas = transfer.Measurement(
+        params=transfer._init_mlp(jax.random.key(99), (d, 8, n_head)),
+        mean=base_model.detection.mean,
+        scale=base_model.detection.scale,
+        out_mean=jnp.array([22.5], dtype=jnp.float64),
+        out_scale=jnp.array([1.5], dtype=jnp.float64),
+        out_min=jnp.array([15.0], dtype=jnp.float64),
+        out_max=jnp.array([30.0], dtype=jnp.float64),
+        n_components=n_comp,
+        input_names=base_model.detection.input_names,
+        output_names=("mag",),
+    )
+    model = transfer.TransferModel(
+        detection=base_model.detection,
+        measurement=meas,
+        shapes=base_model.shapes,
+        response=base_model.response,
+    )
+    cond = {
+        **cond_base,
+        "observe": emulated.observe,
+        "draw_observe_latents": emulated.draw_latents,
+        "transfer": model,
+        "mag": np.full(n_gal, 22.5),
+        "hlr": np.full(n_gal, 0.5),
+        "depth": np.full(n_gal, 24.5),
+        "e_psf": np.array([0.01, -0.01]),
+    }
+    theta = {
+        "omega_m": jnp.asarray(0.315),
+        "sigma_8": jnp.asarray(0.811),
+        "a_ia": jnp.asarray(0.5),
+        "m": jnp.zeros(2),
+        "dz": jnp.zeros(2),
+    }
+    latents = shear.draw_latents(jax.random.key(5), cond)
+    data = jax.jit(lambda th, z: shear.simulate(th, z, cond)["f_hat"])(theta, latents)
+
+    # Call log_density with only `{"matter": ...}` (no `"observe"` key), matching the documented interface.
+    lp, g_s8 = jax.jit(
+        jax.value_and_grad(lambda s8: shear.log_density({**theta, "sigma_8": s8}, {"matter": latents["matter"]}, data, cond))
+    )(theta["sigma_8"])
+    assert math.isfinite(float(lp))
+    assert math.isfinite(float(g_s8)) and float(g_s8) != 0.0

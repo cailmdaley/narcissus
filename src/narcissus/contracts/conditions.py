@@ -32,6 +32,8 @@ class RenderMode(StrEnum):
     CENTRED = "centred"
 
 
+# @sc [decision:images_and_psf.psf_model,label:invariant] psf-stamp-true-center-only
+# PsfStamp accepts only StampOrigin.TRUE_CENTER (((n-1)/2, (n-1)/2)); includes_pixel=True pairs with draw_method='no_pixel'.
 class StampOrigin(StrEnum):
     """PSF postage-stamp center convention (`((n - 1) / 2, (n - 1) / 2)` only)."""
 
@@ -45,6 +47,7 @@ class BackgroundMode(StrEnum):
     SYNTHETIC = "synthetic"
 
 
+# @sc [decision:images_and_psf.psf_model]
 @dataclass(frozen=True)
 class PsfStamp:
     """Evaluated 2D PSF postage stamp with pixel-convolution and centering conventions."""
@@ -91,6 +94,7 @@ class PsfField(Protocol):
     ) -> PsfStamp | Any: ...
 
 
+# @sc [decision:spin2_convention]
 @dataclass(frozen=True)
 class ExposureMetadata:
     """Convention and CRN seed metadata embedded on every `ExposureTable` Parquet file."""

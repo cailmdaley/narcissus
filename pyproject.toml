@@ -101,6 +101,9 @@ docs = [
     "pymdown-extensions",
 ]
 
+[project.scripts]
+narcissus-validate = "narcissus._validate_cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -110,6 +113,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--jaxtyping-packages=narcissus,beartype.beartype"]
+markers = [
+    "decision(id): link a test to a scientific decision in astra.yaml",
+]
 filterwarnings = [
     "ignore::beartype.roar.BeartypeDecorHintPep585DeprecationWarning",
 ]

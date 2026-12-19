@@ -78,6 +78,7 @@ def _redshift_scaling(z: jax.Array, eta: float | jax.Array, z_pivot: float) -> j
     return ((1.0 + z) / (1.0 + z_pivot)) ** eta
 
 
+# @sc [decision:astrophysics_and_cmb.ia_field_model]
 def nla_amplitude(
     cosmo: theory.Cosmology,
     z: jax.Array,
@@ -116,6 +117,7 @@ def nla_amplitude(
     return -jnp.asarray(a_ia) * scale * C1_RHO_CRIT * jnp.asarray(cosmo.omega_m) / growth
 
 
+# @sc [decision:astrophysics_and_cmb.ia_field_model]
 def tatt_amplitudes(
     cosmo: theory.Cosmology,
     z: jax.Array,

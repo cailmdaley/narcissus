@@ -1,20 +1,25 @@
 # `baryonify`: baryonification and gas painting of shells around halos
 
 `baryonify` corrects an N-body shell for baryons at the map level, halo by halo, and paints the hot gas of the same halos onto maps.
-It reimplements in JAX the map-level algorithm of BaryonForge (Anbajagane, Pandey & Chang 2024), with two halo profile sets: Schneider et al. (2019) (`model="s19"`, `S19_PARAMS`) and the component-wise model of Schneider et al. (2025, [arXiv:2507.07892](https://arxiv.org/abs/2507.07892); `model="s25"`, `S25_PARAMS`, used for map-level SZ painting in Kovač et al. 2026, [arXiv:2611.21733](https://arxiv.org/abs/2611.21733)).
+It reimplements in JAX the map-level algorithm of BaryonForge (Anbajagane, Pandey & Chang 2024), with three halo profile sets:
+
+- Schneider et al. (2019) (`model="s19"`, `S19_PARAMS`, and the Battaglia-calibrated tSZ preset `S19_TSZ_PARAMS`);
+- Schneider et al. (2025, [arXiv:2507.07892](https://arxiv.org/abs/2507.07892); `model="s25"`, `S25_PARAMS`, used for map-level SZ painting in Kovač et al. 2026, [arXiv:2611.21733](https://arxiv.org/abs/2611.21733));
+- Battaglia et al. (2012, 2016) AGN gas profiles (`model="battaglia"`, `BATTAGLIA_PARAMS`), matching Websky and XGPaint for Compton-$y$ and optical depth $\tau$ with zero matter displacement.
+
 `halo_table` tabulates three quantities on a grid of redshift, $M_{200c}$, and concentration from one parameter set:
 
 - the radial displacement that turns the projected mass of a dark-matter-only halo into the baryonified one,
-- the projected Compton-$y$ from hydrostatic pressure,
+- the projected Compton-$y$ from hydrostatic or Battaglia thermal pressure,
 - the projected Thomson optical depth $\tau$.
 
 In `model="s25"`, total matter includes relaxed collisionless matter (non-iterative relaxation), central and satellite stars, hot gas, and cold inner gas, while $y$ and $\tau$ use only the ionized hot-gas phase.
 
-`baryonify_shell` moves the content of each pixel by the summed displacements of the halos around it, and conserves mass exactly.
+`baryonify_shell` moves the content of each pixel by the summed displacements of the halos around it (redistributing in checkpointed pixel chunks so `nside = 4096` stays within GPU memory), and conserves mass exactly.
 `paint_shell` sums projected profiles at pixel centers (with optional signed per-halo `weights`).
 `paint_ksz` paints the kinetic Sunyaev-Zel'dovich (kSZ) temperature shift $\Delta T_{\rm kSZ} = -T_{\rm CMB} \sum_h \tau_h(\theta) v_{{\rm los}, h} / c$ (default output in $\mu\text{K}$, positive $v_{\rm los}$ receding).
-For lightcones without particle velocities, `linear_velocity_cls` computes exact non-Limber linear-theory angular spectra $(C_\ell^{\delta\delta}, C_\ell^{v\delta}, C_\ell^{vv})$ from the linear continuity equation, `linear_velocity_shells` draws constrained Gaussian line-of-sight velocity maps (in $\text{km}\,\text{s}^{-1}$) correlated with the matter shells, `linear_velocity_rms` returns the 3D linear-theory one-dimensional velocity RMS $\sigma_{v,\mathrm{lin}}(z)$, and `halo_velocities` interpolates a velocity map at halo positions.
-Because radial shell averaging and the multipole cut remove part of the variance, pass `cosmo`, `z`, `cl_vv[i, i]`, and standard-normal per-halo `latents` to `halo_velocities` to add an independent residual of variance $\max(\sigma_{v,\mathrm{lin}}(z)^2 - \sum_\ell \frac{2\ell+1}{4\pi} C_\ell^{vv}, 0)$, restoring the full linear-theory variance without altering the cross-correlation with the density shells.
+For lightcones without particle velocities, `linear_velocity_cls` computes exact non-Limber linear-theory angular spectra $(C_\ell^{\delta\delta}, C_\ell^{v\delta}, C_\ell^{vv})$ from the linear continuity equation, `linear_velocity_shells` draws constrained Gaussian line-of-sight velocity maps (in $\text{km}\,\text{s}^{-1}$) correlated with the matter shells, `linear_velocity_rms` returns the 3D linear-theory one-dimensional velocity RMS $\sigma_{v,\mathrm{lin}}(z)$ (optionally filtered with a spherical top hat at the halo Lagrangian radius $R_L(M)$ when you pass `M`), and `halo_velocities` interpolates a velocity map at halo positions.
+Because radial shell averaging and the multipole cut remove part of the variance, pass `cosmo`, `z`, `M`, `cl_vv[i, i]`, and standard-normal per-halo `latents` to `halo_velocities` to add an independent residual of variance $\max(\sigma_{v,\mathrm{lin}}(z, M)^2 - \sum_\ell \frac{2\ell+1}{4\pi} C_\ell^{vv}, 0)$, restoring the finite-size halo linear-theory variance without altering the cross-correlation with the density shells.
 This velocity field is strictly a linear-theory approximation; it omits correlations of the unresolved residual between neighboring halos, nonlinear bulk-flow damping, and small-scale nonlinear velocity dispersion.
 Everything from the profile parameters (and `v_los`) to the maps is differentiable, and the reverse pass doesn't store per-pair intermediates.
 [`baryons`](baryons.md) suppresses the power spectrum; `baryonify` also changes the peaks and the one-point probability density function (PDF), but it needs halos.
@@ -35,7 +40,7 @@ from narcissus.fields import baryonify as bfy
 pairs = bfy.halo_pairs(cosmo, nside, theta, phi, z, M)               # host, once per catalog
 paint_pairs = bfy.halo_pairs(cosmo, nside, theta, phi, z, M, min_pixels=0)
 table = bfy.halo_table(bfy.S25_PARAMS, cosmo, z_nodes, M_nodes, c_nodes,
-                       proj_cutoff=(chi_hi - chi_lo) / 2, model="s25")  # or S19_PARAMS, model="s19"
+                       proj_cutoff=(chi_hi - chi_lo) / 2, model="s25")  # or S19_PARAMS, S19_TSZ_PARAMS, BATTAGLIA_PARAMS
 shell_bary = bfy.baryonify_shell(shell, pairs, table, z, M, c)
 y = bfy.paint_shell(paint_pairs, table, z, M, c, field="y")
 ksz = bfy.paint_ksz(paint_pairs, table, z, M, c, v_los)              # microkelvin; v_los in km/s
@@ -44,7 +49,7 @@ ksz = bfy.paint_ksz(paint_pairs, table, z, M, c, v_los)              # microkelv
 cl_dd, cl_vd, cl_vv = bfy.linear_velocity_cls(cosmo, windows, lmax=192)
 v_maps = bfy.linear_velocity_shells(delta_shells, cl_dd, cl_vd, cl_vv, latents, lmax=192)
 eta = jax.random.normal(key, theta.shape)
-v_los_lin = bfy.halo_velocities(v_maps[i], theta, phi, cosmo=cosmo, z=z, cl_vv=cl_vv[i, i], latents=eta)
+v_los_lin = bfy.halo_velocities(v_maps[i], theta, phi, cosmo=cosmo, z=z, M=M, cl_vv=cl_vv[i, i], latents=eta)
 ```
 
 Units are comoving Mpc and $M_\odot$ without $h$.
@@ -92,8 +97,31 @@ We validated `model="s25"`, `paint_ksz`, and the linear-theory velocity field on
   The painted cap agrees with the analytic one-halo Hankel integral for the same catalog to $0.2\%\text{–}4.5\%$ over $1000 \le \ell \le 3000$ ($\mathcal{D}_{1000} = 0.210$ vs $0.220\,\mu\text{K}^2$, $\mathcal{D}_{2000} = 0.268$ vs $0.266\,\mu\text{K}^2$, $\mathcal{D}_{3000} = 0.244$ vs $0.239\,\mu\text{K}^2$).
   Against WebSky Halo (Stein et al. 2020, [arXiv:2001.08787](https://arxiv.org/abs/2001.08787), Fig. 6: $\mathcal{D}_{1000} = 0.195\,\mu\text{K}^2$, $\mathcal{D}_{2000} = 0.382\,\mu\text{K}^2$, $\mathcal{D}_{3000} = 0.507\,\mu\text{K}^2$), the painted spectrum agrees within $7\%$ at $\ell = 1000$ and turns over to $0.70\times$ at $\ell = 2000$ and $0.48\times$ at $\ell = 3000$.
   The profile shape accounts for the turnover.
-  With the Battaglia et al. (2016) AGN density that WebSky painted (XGPaint's `BattagliaTauProfile`, times the baryon fraction it leaves out) and WebSky's compensation (an overdensity-3 sphere carrying the same optical depth, subtracted), the same one-halo calculation gives 1.22, 1.30, 1.26, 1.23, and 1.19 times WebSky Halo at $\ell =$ 500, 1000, 1500, 2000, and 3000: flat to 5% in shape, 20–30% high in amplitude.
-  The compensated `S25_PARAMS` one-halo curve falls from 0.57 to 0.32 times WebSky over the same range, because the S25 gas is more extended than the B16 gas (`validation/battaglia_websky.py`, `validation/results/battaglia_websky.json`).
+  With the Battaglia et al. (2016) AGN density that WebSky painted (`model="battaglia"`, times $f_b$) and WebSky's compensation (an overdensity-3 sphere carrying the same optical depth, subtracted), the unfiltered point-particle `linear_velocity_rms(cosmo, z)` gives 1.24, 1.32, 1.28, 1.25, and 1.20 times WebSky Halo at $\ell =$ 500, 1000, 1500, 2000, and 3000 (mean 1.26×; `validation/diagnose_ksz_tsz.py` and `validation/plot_ksz_tsz_calibration.py`).
+  Measuring halo velocities directly from WebSky's Peak Patch catalog (`halos.pksc`) reveals the exact cause: the $M^2$-weighted (kSZ-weighted) halo velocity variance is $0.80\text{–}0.82\times$ the unfiltered linear point-particle variance at $z < 1$ because halos move with the velocity field smoothed on their Lagrangian radius $R_L(M) = (3M/(4\pi\bar\rho_m))^{1/3}$.
+  Passing `M` to `linear_velocity_rms(cosmo, z, M=M)` applies the spherical top-hat filter $W_{\rm TH}^2(k R_L(M))$, matching WebSky's catalog velocities to $0.5\%$ and bringing the compensated Battaglia 2016 one-halo kSZ spectrum to 0.995, 1.083, 1.066, 1.052, and 1.032 times WebSky Halo (mean $1.046\times$, and $1.028\times$ with WebSky's `nside = 4096` pixel window; `validation/results/ksz_tsz_calibration.json`).
+  For tSZ, default `S19_PARAMS` ejects gas to $4 R_{200c}$ with a shallow inner slope $\beta \approx 1.5\text{–}1.6$, giving only $0.11\text{–}0.22\times$ Battaglia (2012) one-halo $C_\ell^{yy}$.
+  `S19_TSZ_PARAMS` (`M_c = 1.6783e13`, `mu_beta = 0.6545`, `theta_ej = 4.0163`, `theta_co = 0.1327`, `gamma = 1.8314`, `alpha_nt = 0.23`) matches `model="battaglia"` one-halo $C_\ell^{yy}$ to $0.2\text{–}2.1\%$ across $\ell = 300\text{–}3000$ ($0.998, 0.994, 0.993, 0.991, 0.987, 0.979\times$).
+  `model="battaglia"` matches direct analytic Battaglia (2012/2016) projections to better than $0.5\%$ and passes reverse-mode finite-difference gradient checks (`tests/test_baryonify.py`).
+
+![tSZ power spectrum calibration and kSZ Lagrangian velocity-filter resolution against WebSky](../figures/ksz_tsz_calibration.png)
+
+*Left: one-halo tSZ power from `baryonify` (`S19_PARAMS`, `S25_PARAMS`, `S19_TSZ_PARAMS`, and `model="battaglia"`) against WebSky `tsz_2048.fits` (which rolls off above $\ell \approx 1500$ from its `nside = 2048` pixel window). Middle: WebSky Peak Patch halo velocity variance over unfiltered linear theory versus the Lagrangian top-hat filter $W_{\rm TH}^2(k R_L)$. Right: compensated Battaglia 2016 kSZ over WebSky Halo before and after Lagrangian velocity filtering.*
+
+- **High-resolution GPU scaling to `nside = 4096`** (`validation/bench_baryonify_4096.py`, `validation/results/baryonify_4096_gpu.json`, NVIDIA H100 80 GB HBM3, 18,512 halos within $20 R_{200c}$, `float64`):
+
+| `nside` | Pairs | Pair arrays | `halo_pairs` (CPU) | `baryonify_shell` (GPU) | `paint_shell` / `paint_ksz` (GPU) | Peak GPU VRAM | Mass rel. err |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1024 | 50.4 M | 0.72 GiB | 8.4 s | 0.007 s | 0.002 s | 2.07 GiB | $0$ |
+| 2048 | 201.8 M | 2.87 GiB | 29.2 s | 0.029 s | 0.006 s | 6.81 GiB | $0$ |
+| 4096 | 807.2 M | 11.47 GiB | 136.2 s | 0.163 s | 0.022 s | 26.39 GiB | $-1.1\times 10^{-16}$ |
+
+On the H100, `halo_table` runs in 0.084 s (`s19`), 0.051 s (`s25`), and 0.001 s (`battaglia`) steady-state (0.45 GiB VRAM).
+Chunked pixel redistribution (`pix_chunk = 4_194_304`) and `int32` pixel indices keep `nside = 4096` (201.3 M pixels, 180.3 M touched) within 26.4 GiB peak VRAM and preserve exact mass conservation and identical power/peak suppression to `nside = 1024`.
+
+![GPU scaling and power/peak suppression consistency from nside 1024 to 4096 on NVIDIA H100](../figures/baryonify_4096_gpu.png)
+
+*Left: H100 steady-state GPU wall time and CPU host `halo_pairs` time from `nside = 1024` to `4096`. Middle: S19 and S25 power suppression at `nside = 1024` and `4096` (extending to $\ell = 3500$). Right: 10 arcmin peak-count ratio at `nside = 1024` and `4096`.*
   Raising the mass cut to $M_{200c} > 10^{14}\,M_\odot$ cuts the S25 one-halo $\mathcal{D}_{3000}$ to $0.065\,\mu\text{K}^2$; lowering it to $M_{200c} > 10^{12}\,M_\odot$ (without the angular cut) raises it to $0.373\,\mu\text{K}^2$.
 - Velocity-weighted stacking around 1,500 halos ($2\text{–}5\times10^{14}\,M_\odot$) recovers the mean input $\tau(R)$ to $2.2\%$ median relative difference over $1.5\text{–}6\,\text{Mpc}$ with uncorrelated velocities; with correlated shell-map velocities it matches the core and sits above the one-halo profile beyond $3\,\text{Mpc}$ due to the coherent two-halo bulk flow ($30.9\%$ median difference).
   With residual variance added, that coherent two-halo excess is attenuated by $\sigma_{v,\mathrm{shell}}^2 / \sigma_{v,\mathrm{lin}}^2 \approx 0.43$ ($15.7\%$ median difference), because the residual is uncorrelated between neighboring halos.
@@ -115,8 +143,8 @@ We validated `model="s25"`, `paint_ksz`, and the linear-theory velocity field on
 
 ## Limitations
 
-- We validated `baryonify` at `nside` 1024 on one shell at $z \approx 0.23$, with halos above $10^{14}\,M_\odot$.
-  We haven't validated it on GPU or at `nside` 4096, where the pair indices alone take about 7 GB.
+- We validated `baryonify` end-to-end against BaryonForge at `nside` 1024 on one shell at $z \approx 0.23$ with halos above $10^{14}\,M_\odot$, and benchmarked scaling on an NVIDIA H100 GPU to `nside = 4096` (807 M pairs, 26.4 GiB peak VRAM, 34.8 GiB host RSS for `halo_pairs`).
+  `halo_pairs` still runs on the CPU host and dominates one-time setup (136 s at `nside = 4096`).
 - Both codes use the linear correlation function from `narcissus`, so the comparison doesn't check the two-halo term independently.
 - `baryonify` evaluates profiles at pixel centers, without a pixel window.
   For halos smaller than four pixels, it baryonifies the four pixels around the halo center.

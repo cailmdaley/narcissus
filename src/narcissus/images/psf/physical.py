@@ -77,7 +77,9 @@ __all__ = [
 
 # Calibrated anisotropic/isotropic guiding jitter amplitudes [arcsec] bringing simulated
 # per-exposure ellipticity RMS from 0.0151 to the real UNIONS value of 0.0264.
+# @sc [decision:images_and_psf.psf_model]
 DEFAULT_JITTER_SIGMA_ANISO_ARCSEC: float = 0.0857
+# @sc [decision:images_and_psf.psf_model]
 DEFAULT_JITTER_SIGMA_ISO_ARCSEC: float = 0.030
 # Chip-scale non-flatness peak-to-trough depth along the 4612-px axis (0.5% of T ~ 0.30 arcsec^2).
 DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2: float = 0.0015

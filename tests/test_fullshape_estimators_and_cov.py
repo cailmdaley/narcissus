@@ -37,6 +37,8 @@ from narcissus.fullshape.estimators import (
     window_compensation,
 )
 
+pytestmark = pytest.mark.decision("fullshape_clustering.fullshape_window_and_cov")
+
 
 # ---------------------------------------------------------------------------
 # Spherical harmonics & mesh painting

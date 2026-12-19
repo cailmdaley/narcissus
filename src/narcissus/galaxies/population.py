@@ -80,7 +80,9 @@ _QUASAR_ABS_MAG_RANGE = (-30.0, -20.0)
 _STAR_MAG_BRIGHT = 14.0
 _SED_PIVOT_REDSHIFT = 3.0
 _QUASAR_PIVOT_REDSHIFT = 2.2
+# @sc [decision:galaxies_and_survey.galaxy_population_morphology]
 _ELLIPTICITY_MAX = 0.98
+# @sc [decision:galaxies_and_survey.galaxy_population_morphology]
 _SERSIC_RANGE = (0.3, 6.0)
 _GALAXY_REFERENCE_BAND = "bessell-B"
 _STAR_REFERENCE_BAND = "bessell-V"

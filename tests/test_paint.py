@@ -13,6 +13,8 @@ import pytest
 from narcissus.fields import lensing, sht
 from narcissus.galaxies import catalog
 
+pytestmark = [pytest.mark.decision("galaxies_and_survey.shear_composition"), pytest.mark.decision("spin2_convention")]
+
 jax.config.update("jax_enable_x64", True)
 
 

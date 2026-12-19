@@ -8,6 +8,9 @@ import numpy as np
 
 from narcissus.cosmology import theory
 from narcissus.fields import nbody
+import pytest
+
+pytestmark = pytest.mark.decision("lightcone_engine.nbody_neutrino_response")
 
 jax.config.update("jax_enable_x64", True)
 

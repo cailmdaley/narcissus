@@ -303,6 +303,7 @@ def projected_nfw_radius(concentration: jax.Array, u: jax.Array) -> jax.Array:
     return jnp.clip(r0 - (_nfw_enclosed(c * r0) / total - u) / pdf, 0.0, 1.0)
 
 
+# @sc [decision:astrophysics_and_cmb.ia_field_model]
 @jax.jit
 def place_satellites(
     host_ra: jax.Array,
@@ -576,6 +577,7 @@ def tidal_central_unit(
     return u.real, u.imag
 
 
+# @sc [decision:astrophysics_and_cmb.ia_field_model]
 @jax.jit
 def halo_intrinsic_shear(
     z: jax.Array,

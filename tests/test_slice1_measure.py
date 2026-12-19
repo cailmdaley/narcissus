@@ -30,6 +30,8 @@ from narcissus.measure import (
 from narcissus.measure.match import BaselineMatchFlag, BlendFlag, match
 from narcissus.measure.shapepipe import _format_sp_run_yaml
 
+pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
+
 BAND_R = "cfis_megacam_r"
 BAND_G = "hsc_g"
 

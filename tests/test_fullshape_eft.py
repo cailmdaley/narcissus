@@ -30,6 +30,8 @@ from narcissus.fullshape.eft import (
 from narcissus.cosmology.spectra import coevolution_bias
 from narcissus.cosmology.theory import Cosmology, linear_matter_power
 
+pytestmark = pytest.mark.decision("fullshape_clustering.eft_loop_and_ir_resummation")
+
 
 @pytest.fixture(scope="module")
 def fiducial_setup():

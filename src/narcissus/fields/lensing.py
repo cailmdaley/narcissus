@@ -258,6 +258,7 @@ def shell_cells(chi: jax.Array) -> jax.Array:
     return jnp.concatenate([jnp.zeros((1,), dtype=chi.dtype), mid, top])
 
 
+# @sc [decision:lightcone_engine.born_integration]
 def born_quadrature_weights(
     chi_sources: ArrayLike,
     z_eff: ArrayLike,
@@ -460,6 +461,7 @@ class BornLensingResult(NamedTuple):
     kappa_cmb: jax.Array | None = None
 
 
+# @sc [decision:lightcone_engine.born_integration]
 def born_lensing(
     delta_shells: ArrayLike,
     z_eff: ArrayLike,
@@ -596,6 +598,7 @@ def born_tomographic_convergence(
     ).kappa_sources
 
 
+# @sc [decision:lightcone_engine.born_integration]
 def born_cmb_lensing(
     cosmo: theory.Cosmology,
     shells: Sequence[Any],
@@ -1132,6 +1135,8 @@ def stream_born_lensing_from_key(
     return BornLensingResult(kappa_shells=None, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 
 
+# @sc [decision:spin2_convention,label:coupling] ks-healpix-negative-sign
+# E_lm = -sqrt((l+2)(l-1)/(l(l+1))) * kappa_lm (negative sign matches HEALPix/GLASS and couples to raytrace._plane_fields and nbody._operator_channels).
 def kappa_to_shear_factor(
     lmax: int,
     *,
@@ -1342,6 +1347,7 @@ def shear_to_kappa(
     return jnp.stack([sht.alm2map(a, nside, lmax=lmax, nthreads=nthreads) for a in kappa_alm])
 
 
+# @sc [decision:theory_and_spectra.camb_matter_species]
 def camb_matter_shell_cls(
     pars,
     lmax: int,

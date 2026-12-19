@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Decision record and import-boundary tests
+        env:
+          PYTHONPATH: src
+        run: >
+          uv run --no-project --with pyyaml --with pytest
+          pytest -o addopts="" -v tests/test_decisions.py
+      - name: Validate ASTRA 0.1 record
+        run: uvx --prerelease allow astra-tools@0.3.0rc5 validate
+      - name: Build documentation (strict)
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: >
+          uvx --with "mkdocs<2" --with mkdocs-material
+          --with "mkdocstrings[python]" --with pymdown-extensions --with ruff
+          mkdocs build --strict -d /tmp/narcissus-site

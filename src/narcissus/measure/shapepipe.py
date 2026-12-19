@@ -35,8 +35,10 @@ from .sextractor import (
 
 
 # ShapePipe metacal shear step (ngmix_package/ngmix.py: metacal_pars['step'] = 0.01).
+# @sc [decision:images_and_psf.measurement_matching_and_response]
 SHAPEPIPE_METACAL_STEP = 0.01
 # Standard UNIONS intrinsic shape-noise dispersion per component for inverse-variance weights.
+# @sc [decision:images_and_psf.measurement_matching_and_response]
 DEFAULT_SHAPE_NOISE_SIGMA = 0.26
 
 

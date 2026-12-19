@@ -608,6 +608,7 @@ def convolve_pk_multipoles(
     return jnp.stack(p_out_list, axis=0)
 
 
+# @sc [decision:fullshape_clustering.fullshape_window_and_cov]
 def build_window_matrix(
     k_out: jax.Array,
     k_in: jax.Array,
@@ -1772,6 +1773,8 @@ def los_photoz_multipole_matrix(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:fullshape_clustering.fullshape_window_and_cov,label:ordering] fullshape-observational-operator-order
+# Observational operators apply strictly in order: (1) photo-z radial smearing -> (2) Yamamoto wide-angle -> (3) 3D window/IC/theta-cut -> (4) additive fiber collision.
 def observe_pk_multipoles(
     pk_in: jax.Array,
     window: WindowMatrix,

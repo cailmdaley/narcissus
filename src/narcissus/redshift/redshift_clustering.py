@@ -396,6 +396,7 @@ def _measure_slice_pair(
     return w_full, w_jk
 
 
+# @sc [decision:redshift_calibration.clustering_redshift_likelihood]
 def measure_clustering_redshifts(
     ra_unk: np.ndarray,
     dec_unk: np.ndarray,
@@ -1116,6 +1117,7 @@ def _adaptive_1d_log_marginal(
     )
 
 
+# @sc [decision:redshift_calibration.clustering_redshift_likelihood]
 def wz_log_likelihood_nz(
     nz_u: ArrayLike,
     data: ArrayLike,

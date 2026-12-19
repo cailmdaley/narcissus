@@ -715,6 +715,7 @@ def _integrate_slices(
     return out
 
 
+# @sc [decision:images_and_psf.measurement_matching_and_response]
 def fit_blending_kernel(
     z_grid: np.ndarray,
     nz_phot: np.ndarray,

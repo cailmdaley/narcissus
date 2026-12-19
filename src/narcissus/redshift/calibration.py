@@ -37,6 +37,7 @@ from scipy.special import eval_legendre
 from ..cosmology import theory
 
 # Bridle & King (2007) NLA intrinsic-alignment normalisation C_1 * rho_crit
+# @sc [decision:redshift_calibration.photometric_nz_method]
 _C1_RHOCRIT = 0.0134
 
 
@@ -807,6 +808,7 @@ def group_som_cells(som_or_code: SOM | jax.Array | np.ndarray, n_groups: int, *,
     return fcluster(linkage(code, method=method), int(n_groups), criterion="maxclust").astype(np.int32) - 1
 
 
+# @sc [decision:redshift_calibration.photometric_nz_method]
 def gold_threshold(
     cal_z: jax.Array | np.ndarray,
     cal_photoz: jax.Array | np.ndarray,
@@ -1649,6 +1651,7 @@ class NzModes:
         return cls(*children)
 
 
+# @sc [decision:redshift_calibration.photometric_nz_method]
 def fit_nz_modes(
     z: ArrayLike,
     realisations: ArrayLike,

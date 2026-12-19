@@ -1,0 +1,390 @@
+spec_version: "0.1.0"
+label: Lightcone engine — SHTs, matter shells, Born lensing, ray tracing, and conditioning
+description: >-
+  Spherical harmonic transforms (ducc0/SHTns), shifted lognormal and GPTG
+  shells, high-z harmonic extension, particle-mesh/2LPT/PGD/emulator lightcones,
+  Born lensing vs multi-plane ray tracing, constrained realizations, and GLASS
+  parity and scaling benchmarks.
+
+analyses:
+  root:
+    path: ../..
+  theory_and_spectra:
+    path: ../theory_and_spectra
+
+outputs:
+  glass_parity:
+    label: Map-for-map and ensemble parity against GLASS
+    type: metric
+    format: json
+    tags:
+      - overview
+    description: >-
+      Compares lognormal matter shells, Born convergence, shear maps, and
+      end-to-end gradients against GLASS at nside 256 and 1024.
+    decisions:
+      - root.spin2_convention
+      - sht_grid_mode
+      - matter_field_model
+      - born_integration
+    recipe:
+      command: >-
+        narcissus-validate validate_glass.py --artifact validation/results/glass_validation.json --out {output}
+
+  speed_validation:
+    label: Fast-mode accuracy (Gauss-Legendre, float32, thin shells)
+    type: metric
+    format: json
+    description: >-
+      Validates float32 accuracy, Gauss-Legendre aliasing, and thin-shell
+      fidelity up to lmax = 8192 (`validation/results/speed_validation.json`).
+    inputs:
+      - glass_parity
+    decisions:
+      - sht_grid_mode
+      - lognormal_oversampling
+      - born_integration
+    recipe:
+      command: >-
+        narcissus-validate validate_speed.py --artifact validation/results/speed_validation.json --out {output}
+
+  bench_speed_glass:
+    label: Seed-to-shear wall time and memory benchmark against GLASS
+    type: table
+    format: jsonl
+    description: >-
+      32-core EPYC timing and peak RSS benchmark of Narcissus versus GLASS,
+      healpy, FLASK, CoLoRe, and jax-fli at nside 1024, 2048, and 4096
+      (`validation/results/bench_main_32core.jsonl`).
+    decisions:
+      - sht_grid_mode
+      - matter_field_model
+      - born_integration
+    recipe:
+      command: >-
+        narcissus-validate bench_speed.sh --artifact validation/results/bench_main_32core.jsonl --out {output} -- main
+
+  benchmark_time_fig:
+    label: Wall time per realization versus GLASS figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline wall-time benchmark figure on `docs/benchmarks.md`
+      (`docs/figures/benchmark_time.png`).
+    inputs:
+      - root.plot_style
+      - bench_speed_glass
+    recipe:
+      command: >-
+        narcissus-validate plot_benchmarks.py --artifact docs/figures/benchmark_time.png --out {output}
+
+  benchmark_memory_fig:
+    label: Peak memory per realization versus GLASS figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline peak-RSS benchmark figure on `docs/benchmarks.md`
+      (`docs/figures/benchmark_memory.png`).
+    inputs:
+      - root.plot_style
+      - bench_speed_glass
+    recipe:
+      command: >-
+        narcissus-validate plot_benchmarks.py --artifact docs/figures/benchmark_memory.png --out {output}
+
+  gptg_validation:
+    label: GPTG DoubleLog exact lognormal limit and gradient validation
+    type: metric
+    format: json
+    description: >-
+      Verifies GPTG's exact lognormal limit (7.67e-12 in C_ell, 1.68e-12 in map
+      RMS) and autodiff gradients (`validation/results/gptg_validation.json`).
+    decisions:
+      - matter_field_model
+    recipe:
+      command: >-
+        narcissus-validate validate_gptg.py --artifact validation/results/gptg_validation.json --out {output}
+
+  gptg_takahashi:
+    label: GPTG 5-arcmin convergence PDF, moments, peaks, and minima against Takahashi zs16
+    type: metric
+    format: json
+    description: >-
+      Compares 4- and 5-parameter GPTG convergence maps against Takahashi et
+      al. (2017) zs16 (`validation/results/gptg_takahashi.json`).
+    inputs:
+      - root.takahashi_lightcones
+    decisions:
+      - matter_field_model
+    recipe:
+      command: >-
+        narcissus-validate validate_gptg_takahashi.py --artifact validation/results/gptg_takahashi.json --out {output} -- --data-dir {inputs.root.takahashi_lightcones}
+
+  nbody_validation:
+    label: PM, 2LPT, PGD, and N-body emulator validation against Takahashi lightcones
+    type: metric
+    format: json
+    description: >-
+      Aggregates particle-mesh, 2LPT, PGD, and `jax_nbody_emulator` shell
+      comparisons against Takahashi et al. (2017) full-sky N-body lightcones
+      (`validation/results/nbody_validation.json`).
+    inputs:
+      - root.takahashi_lightcones
+    decisions:
+      - matter_field_model
+      - nbody_neutrino_response
+    recipe:
+      command: >-
+        narcissus-validate plot_nbody.py --env TAKAHASHI_DATA={inputs.root.takahashi_lightcones} --artifact validation/results/nbody_validation.json --out {output}
+
+  nbody_neutrinos_validation:
+    label: SuperEasy massive-neutrino PM linear response validation against CAMB
+    type: metric
+    format: json
+    description: >-
+      Verifies SuperEasy PM massive-neutrino suppression and gradients against
+      CAMB (`validation/results/nbody_neutrinos_validation.json`).
+    decisions:
+      - theory_and_spectra.background_neutrino_model
+      - nbody_neutrino_response
+    recipe:
+      command: >-
+        narcissus-validate validate_nbody_neutrinos.py --artifact validation/results/nbody_neutrinos_validation.json --out {output}
+
+  lagrangian_operators_validation:
+    label: Painted Lagrangian bias and IA operator basis validation
+    type: metric
+    format: json
+    description: >-
+      Checks painted scalar and spin-2 Lagrangian operators against Aemulus-nu,
+      Spinosaurus, and Limber expectations
+      (`validation/results/lagrangian_operators.json`).
+    decisions:
+      - root.spin2_convention
+      - matter_field_model
+    recipe:
+      command: >-
+        narcissus-validate validate_lagrangian_operators.py --artifact validation/results/lagrangian_operators.json --out {output} -- limber
+
+  raytrace_validation:
+    label: Born versus multi-plane spherical ray tracing study
+    type: metric
+    format: json
+    description: >-
+      Compares Born approximation against multi-plane spherical ray tracing on
+      PM shells and Takahashi image-frame shells
+      (`validation/results/raytrace_trueframe.json`).
+    inputs:
+      - root.takahashi_lightcones
+    decisions:
+      - root.spin2_convention
+      - born_integration
+      - lensing_transport
+    recipe:
+      command: >-
+        narcissus-validate validate_raytrace.py --env TAKAHASHI_DATA={inputs.root.takahashi_lightcones} --artifact validation/results/raytrace_trueframe.json --out {output} -- trueframe
+
+  raytrace_trueframe_fig:
+    label: Born versus multi-plane ray tracing figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Summary figure for `docs/studies/born-vs-raytrace.md`
+      (`docs/figures/raytrace_trueframe.png`).
+    inputs:
+      - root.plot_style
+      - raytrace_validation
+    recipe:
+      command: >-
+        narcissus-validate plot_raytrace.py --artifact docs/figures/raytrace_trueframe.png --out {output}
+
+  condition_validation:
+    label: Constrained realizations validation (Hoffman-Ribak and RTO)
+    type: metric
+    format: json
+    description: >-
+      Checks harmonic Hoffman-Ribak against analytic conditional posteriors and
+      `dcsbi`/`dr1_cmbx`, and masked RTO convergence.
+    decisions:
+      - constrained_realization_solver
+    recipe:
+      command: >-
+        narcissus-validate validate_condition.py --artifact validation/results/condition_metrics.json --out {output}
+
+decisions:
+  sht_grid_mode:
+    label: Spherical harmonic transform grid and analysis scheme
+    rationale: >-
+      `fields.sht` wraps `ducc0` (and optional GPU `SHTns`) with exact complex-
+      transpose VJP adjoints. Synthesizing shells on a Gauss-Legendre grid
+      (`gl_shape(lmax, oversample=1.0)`) gives an exact single-pass analysis,
+      while HEALPix RING `map2alm` uses `niter = 3` Richardson iterations (or
+      1 pass with full pixel weights). Values: map2alm::niter = 3;
+      gl_shape::oversample = 1.0.
+    options:
+      gauss_legendre_exact:
+        label: Gauss-Legendre grid with exact single-pass analysis
+      healpix_iterative:
+        label: HEALPix RING grid with iterative Richardson analysis
+
+  matter_field_model:
+    label: Forward model for lightcone matter density shells
+    rationale: >-
+      Default fast differentiable shells use shifted lognormal transforms
+      (`fields.lognormal`, `CORRELATION_FLOOR = 0.01`, `cltol = 1e-10`,
+      `maxiter = 30`). Non-Gaussian alternatives share the shell interface:
+      5-parameter DoubleLog GPTG (`fields.gptg`, Hermite `order = 32`),
+      FastPM particle-mesh + PGD (`fields.nbody.pm_shells`, `a_init = 0.1`,
+      `mesh_factor = 2`), and the pretrained 3D V-Net N-body emulator
+      (`emulator_shells`, `tile = 64`). Values: CORRELATION_FLOOR = 0.01;
+      solve_gaussian_spectra::cltol = 1e-10;
+      solve_gaussian_spectra::maxiter = 30; solve_gptg_spectra::order = 32;
+      pm_shells::a_init = 0.1; pm_shells::mesh_factor = 2;
+      emulator_shells::tile = 64.
+    options:
+      shifted_lognormal:
+        label: Shifted lognormal shells (GLASS-compatible)
+        insights:
+          - tessore23_glass_local
+      gptg_doublelog:
+        label: Generalized point-transformed Gaussian (DoubleLog) shells
+      particle_mesh_pgd:
+        label: Particle-mesh N-body lightcone with PGD sub-grid displacement
+        insights:
+          - takahashi17_raytracing
+      nbody_emulator:
+        label: Pretrained 3D V-Net N-body displacement emulator
+
+  lognormal_oversampling:
+    label: Harmonic band-limit oversampling for lognormal exponentiation
+    rationale: >-
+      Exponentiating a band-limited Gaussian shell generates power up to
+      `2 * lmax` that aliases back onto `<= lmax` on an un-oversampled grid.
+      Passing `gen_lmax > lmax` evaluates the point transform on an oversampled
+      Gauss-Legendre grid satisfying `2 * ntheta - 1 >= 2 * gen_lmax + lmax`,
+      band-limits to `lmax`, and resynthesizes without aliasing.
+      Values: gaussian_alms_to_lognormal_shells::gl_oversample = 1.0.
+    options:
+      oversampled_gen_lmax:
+        label: Oversampled Gauss-Legendre exponentiation with harmonic band-limit
+      native_lmax:
+        label: Native-grid exponentiation at target lmax (GLASS default)
+
+  born_integration:
+    label: Born convergence radial shell weighting scheme
+    rationale: >-
+      `born_lensing` defaults to `quadrature = True`: 16-node Gauss-Legendre
+      integration (`born_quadrature_weights`, `n_quad = 16`) across each shell
+      interval `[chi_lo, min(chi_hi, chi_s)]`, eliminating radial
+      discretisation bias for sources inside a shell. `quadrature = False`
+      reproduces GLASS point-plane weights. CMB lensing defaults to
+      `z_cmb = 1089.9`. Values: born_quadrature_weights::n_quad = 16;
+      born_lensing::quadrature = True; born_cmb_lensing::z_cmb = 1089.9.
+    options:
+      cell_quadrature_16:
+        label: 16-node cell-integrated Born quadrature weights
+      point_planes:
+        label: Thin point-plane Born weights (GLASS default)
+
+  lensing_transport:
+    label: Born approximation versus multi-plane spherical ray tracing
+    rationale: >-
+      Standard production lightcones use Born integration (`fields.lensing`),
+      which matches multi-plane ray tracing to 7e-4 in 2-point C_ell (ell <=
+      3000). `fields.raytrace.raytrace` propagates rays on the sphere in
+      float64 (`deflect_rays = True`) carrying the distortion matrix A = I - Psi
+      in a parallel-transported tangent frame, with `lens_positions` inverting
+      deflections in `n_iter = 4` fixed-point iterations.
+      Values: raytrace::deflect_rays = True; lens_positions::n_iter = 4.
+    options:
+      born:
+        label: Born lensing along unperturbed lines of sight
+      multiplane_raytrace:
+        label: Full multi-plane spherical ray tracing with lens-lens coupling
+        insights:
+          - takahashi17_raytracing
+
+  nbody_neutrino_response:
+    label: Massive-neutrino linear response inside particle-mesh N-body shells
+    rationale: >-
+      `pm_shells` enables the SuperEasy massive-neutrino linear response
+      (`neutrinos = True`, `num_massive_neutrinos = 1`) by default, rescaling
+      the PM Poisson force kernel by `S(k, a)` and 1LPT initial momenta
+      consistently so PM shells recover CAMB neutrino suppression to 3.4e-4
+      at 1.13x runtime cost. Values: pm_shells::neutrinos = True;
+      supereasy_factor::num_massive_neutrinos = 1.
+    options:
+      supereasy_linear_response:
+        label: SuperEasy massive-neutrino force-kernel response (1 massive species)
+      massless_pm:
+        label: Standard massless-neutrino PM force kernel
+
+  constrained_realization_solver:
+    label: Constrained realization solver for masked convergence fields
+    rationale: >-
+      Harmonic Hoffman-Ribak (`condition_hr`) solves exact Gaussian constrained
+      realizations analytically, and on contiguous masks 1-step masked-residual
+      HR matches gradient conditioning within ~1% at ~30x lower cost. For
+      gradient-based MAP/RTO (`solve_map_latents`, `maxiter = 80`,
+      `gtol = 1e-5`), valid posterior samples require `model = "gaussian"`
+      (or external HMC/NUTS); `model = "lognormal"` omits the lognormal
+      Jacobian volume factor and biases power and skewness.
+      Values: solve_map_latents::maxiter = 80; solve_map_latents::gtol = 1e-5.
+    options:
+      harmonic_wiener_hr:
+        label: Harmonic Hoffman-Ribak / masked-residual Wiener conditioning
+      gaussian_rto_map:
+        label: Gaussian randomize-then-optimize MAP solver
+      lognormal_map_rto:
+        label: Lognormal MAP/RTO used as a posterior sampler
+        excluded: >-
+          Omits the lognormal Jacobian volume term and biases recovered power
+          and skewness; use Gaussian RTO or HMC/NUTS for posterior sampling.
+
+prior_insights:
+  tessore23_glass_local:
+    claim: >-
+      GLASS generates correlated lognormal matter shells and serves as the
+      map-for-map and ensemble parity reference for Narcissus's shifted
+      lognormal shells.
+    evidence:
+      - doi: "10.21105/astro.2302.01942"
+  takahashi17_raytracing:
+    claim: >-
+      Full-sky ray-traced N-body lightcones provide the non-Gaussian matter and
+      convergence benchmark for beyond-lognormal shells (GPTG, PM, PGD, N-body
+      emulator) and post-Born multi-plane ray tracing.
+    evidence:
+      - doi: "10.3847/1538-4357/aa943d"
+
+findings:
+  raytrace_vs_born_closure:
+    claim: >-
+      Born convergence power agrees with multi-plane spherical ray tracing to
+      7e-4 up to ell = 3000 (Delta chi2 <= 0.007), while 2 arcmin z = 2 Born
+      skewness is high by 1.9-2.7 sigma and painting shear at un-deflected
+      positions incurs Delta chi2 = 10-15.
+    evidence:
+      - artifact: raytrace_validation#committed
+      - artifact: raytrace_trueframe_fig#committed
+  nbody_neutrino_precision:
+    claim: >-
+      SuperEasy massive-neutrino PM shells match CAMB suppression to
+      2.3-3.4e-4 (sum m_nu = 0.06 eV) with autodiff gradient error 3.2e-8.
+    evidence:
+      - artifact: nbody_neutrinos_validation#committed
+  gptg_lognormal_limit:
+    claim: >-
+      GPTG shells recover the shifted lognormal limit to 7.67e-12 in C_ell and
+      1.68e-12 in map RMS; on 5 arcmin Takahashi zs16 maps (truth skew = 1.24,
+      kurt = 4.25), 4-param GPTG gives skew = 1.212 +/- 0.009 and kurt =
+      4.29 +/- 0.15 (5-param GPTG kurt = 4.48 +/- 0.16).
+    evidence:
+      - artifact: gptg_validation#committed
+      - artifact: gptg_takahashi#committed

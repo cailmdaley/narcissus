@@ -1,0 +1,183 @@
+spec_version: "0.1.0"
+label: End-to-end closure studies, hybrid bias closure, and automated autodiff gate
+description: >-
+  Cross-stage validation studies proving end-to-end recovery: 64-mock UNIONS
+  3x2pt closure to cosmology, 16-sky hybrid Lagrangian bias vs HOD closure,
+  96-case float64 JVP/VJP/FD gradient gate, and field-level CMB lensing
+  posterior coverage.
+
+analyses:
+  root:
+    path: ../..
+  theory_and_spectra:
+    path: ../theory_and_spectra
+  lightcone_engine:
+    path: ../lightcone_engine
+  galaxies_and_survey:
+    path: ../galaxies_and_survey
+  observe_and_transfer:
+    path: ../observe_and_transfer
+
+outputs:
+  closure_summary:
+    label: 64-mock UNIONS-scale 3x2pt closure to cosmology summary
+    type: metric
+    format: json
+    tags:
+      - overview
+    description: >-
+      End-to-end 3x2pt closure over 64 UNIONS-scale mocks (3,626 deg^2, 94
+      shells, NaMaster bandpowers, NUTS inference, and two mis-specified
+      controls) (`validation/results/closure/summary.json`).
+    decisions:
+      - root.spin2_convention
+      - root.recipe_observation_contract
+      - theory_and_spectra.tomographic_spectra_projection
+      - lightcone_engine.born_integration
+      - galaxies_and_survey.shear_composition
+      - inference_sampler
+    recipe:
+      command: >-
+        narcissus-validate validate_closure_3x2pt.py --artifact validation/results/closure/summary.json --out {output} -- summarize
+
+  closure_recovery_fig:
+    label: 64-mock 3x2pt parameter recovery and mis-specified controls figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline figure for `docs/studies/closure.md` showing all 7 parameters
+      recovered within 0.13 sigma alongside magnification-omitted and bad-mask
+      controls (`docs/figures/closure_recovery.png`).
+    inputs:
+      - root.plot_style
+      - closure_summary
+    recipe:
+      command: >-
+        narcissus-validate plot_closure_3x2pt.py --artifact docs/figures/closure_recovery.png --out {output}
+
+  bias_closure_summary:
+    label: 16-realization PM N-body hybrid Lagrangian bias versus HOD closure
+    type: metric
+    format: json
+    description: >-
+      16 full-sky PM lightcones (0.3 <= z <= 0.5, 31.9M gal/sky) verifying
+      4-parameter `hybrid_bias` closes on the HOD oracle to 0.6-1.0% across
+      12 <= ell <= 456 (`validation/results/bias_closure.json`).
+    decisions:
+      - lightcone_engine.matter_field_model
+      - galaxies_and_survey.galaxy_bias_model
+    recipe:
+      command: >-
+        narcissus-validate validate_bias_closure.py --out {output} -- --out-json {output}
+
+  bias_closure_fig:
+    label: Hybrid Lagrangian bias versus HOD oracle closure figure
+    type: figure
+    format: png
+    tags:
+      - overview
+    description: >-
+      Headline figure for `docs/studies/bias-closure.md`
+      (`docs/figures/bias_closure.png`).
+    inputs:
+      - root.plot_style
+      - bias_closure_summary
+    recipe:
+      command: >-
+        narcissus-validate validate_bias_closure.py --out {output} -- --plot-only --out-json {inputs.bias_closure_summary} --out-fig {output}
+
+  gradient_gate:
+    label: 96-case float64 JVP/VJP transpose and central FD autodiff gate
+    type: metric
+    format: xml
+    tags:
+      - overview
+    description: >-
+      Automated float64 autodiff verification gate across all differentiable
+      Narcissus primitives (`tests/test_gradients.py`: JVP/VJP transpose to
+      1e-12, central FD to 1e-10), emitting JUnit XML.
+    decisions:
+      - root.spin2_convention
+      - autodiff_verification_gate
+    recipe:
+      command: >-
+        narcissus-validate test_gradients.py --pytest --out {output}
+
+  cmb_lensing_coverage:
+    label: Field-level CMB lensing posterior empirical coverage check
+    type: metric
+    format: txt
+    description: >-
+      Empirical posterior coverage test for `recipes.cmb_lensing` under MCLMC
+      and NUTS (`validation/validate_cmb_lensing_coverage.py`).
+    decisions:
+      - root.recipe_observation_contract
+      - lightcone_engine.born_integration
+      - inference_sampler
+    recipe:
+      command: >-
+        narcissus-validate validate_cmb_lensing_coverage.py --stdout --out {output}
+
+decisions:
+  inference_sampler:
+    label: Posterior inference sampler and SBI flow defaults
+    rationale: >-
+      `inference.sample.sample` exposes BlackJAX NUTS (`method = "nuts"`,
+      `num_warmup = 500`, `num_samples = 1000`, `num_chains = 4`), field-level
+      MCLMC, and gradient-free Nautilus nested sampling under one signature,
+      paired with FlowJAX conditional MAF NPE (`fit_posterior`,
+      `flow_layers = 4`, `nn_width = 64`). Values: sample::method = "nuts";
+      sample::num_warmup = 500; sample::num_samples = 1000;
+      sample::num_chains = 4; fit_posterior::flow_layers = 4;
+      fit_posterior::nn_width = 64.
+    options:
+      nuts_blackjax:
+        label: BlackJAX window-adapted NUTS sampler
+      mclmc_field_level:
+        label: BlackJAX diagonally preconditioned MCLMC for high-dimensional fields
+      nautilus_nested:
+        label: Gradient-free Nautilus nested sampling (log Z + posterior)
+      flowjax_npe:
+        label: Amortized FlowJAX conditional MAF neural posterior estimation
+
+  autodiff_verification_gate:
+    label: Float64 JVP/VJP transpose and central finite-difference tolerance gate
+    rationale: >-
+      Every differentiable primitive in `narcissus` is gated in float64 by
+      `tests/test_gradients.py` (`GradCase`): exact JVP/VJP adjoint transpose
+      `<JVP(f)(x, dx), dy> == <dx, VJP(f)(x, dy)>` to `rtol_transpose = 1e-12`,
+      `atol_transpose = 1e-14`; scalar VJP vs central finite difference to
+      `rtol_fd = 1e-10`, `atol_fd = 1e-12`; and per-leaf normalized L2 JVP vs
+      FD to `rtol_l2 = 1e-9`. Values: GradCase.rtol_transpose = 1e-12;
+      GradCase.atol_transpose = 1e-14; GradCase.rtol_fd = 1e-10;
+      GradCase.atol_fd = 1e-12; GradCase.rtol_l2 = 1e-09.
+    options:
+      float64_jvp_vjp_fd_gate:
+        label: Float64 exact JVP/VJP transpose (1e-12) and central FD (1e-10) gate
+      finite_diff_only:
+        label: Coarse finite-difference check without transpose identity
+        excluded: >-
+          Misses subtle custom_vjp adjoint factor-of-2 and conjugation bugs in
+          complex SHT and implicit-solver primitives.
+
+findings:
+  hybrid_bias_hod_closure:
+    claim: >-
+      Across 16 full-sky PM N-body lightcones (31.9M galaxies/sky), 4-parameter
+      hybrid Lagrangian bias closes on the HOD halo oracle within 0.6-1.0% over
+      12 <= ell <= 456 (k <= 0.41 h/Mpc), versus linear bias tilting -2.4% to
+      +10.5%.
+    evidence:
+      - artifact: bias_closure_summary#committed
+      - artifact: bias_closure_fig#committed
+  unions_3x2pt_closure_and_controls:
+    claim: >-
+      On 64 UNIONS-scale 3x2pt mocks, all 7 parameters recover truth within
+      0.13 sigma (ensemble chi2 = 186.7/190, PTE = 0.554, analytic/empirical
+      cov ratio 0.998), while omitting magnification biases A_IA by -1.41 sigma
+      and a bad mask drives chi2 = 19,889.
+    evidence:
+      - artifact: closure_summary#committed
+      - artifact: closure_recovery_fig#committed

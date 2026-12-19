@@ -46,7 +46,8 @@ We then painted the full Websky catalog (863 million halos, 3.9 billion satellit
   The fit is XGPaint's normalization `XGPAINT_L0` divided by 1.18; Stein et al. (2020) fit `L0` freely to Planck's 545 GHz spectrum, and XGPaint's `shang_I0 = 92` reproduces it only roughly.
   Bandpower ratios fall from 1.02 to 0.96 over $100 \le \ell < 6000$ at 143 GHz and from 0.95 to 0.88 at 545 GHz; since the port matches XGPaint, this residual lies between XGPaint's model and the Websky maps.
 - The radio mean at 143 GHz agrees to 0.6%, and the spectrum below 5 mJy to $1.00 \pm 0.01$; a few Jy sources set the unmasked spectrum.
-- The tSZ map with `S19_PARAMS` has 0.20 to 0.30 of Websky's $C_\ell$, all of it from the gas model: Websky matches the one-halo spectrum of its Battaglia et al. (2012) pressure to 13%, and S19 has 0.24 to 0.13 of that power for the same halos (`validation/battaglia_websky.py`).
+- The tSZ map with default `S19_PARAMS` has 0.18 to 0.22 of Websky's $C_\ell$ ($0.11\text{–}0.22\times$ Battaglia 2012 one-halo power) because default S19 pushes gas out to $4 R_{200c}$ with a shallow inner slope $\beta \approx 1.5\text{–}1.6$.
+  For survey-realistic tSZ amplitude matching Websky and Battaglia (2012), pass `baryonify.BATTAGLIA_PARAMS` with `model="battaglia"` or `baryonify.S19_TSZ_PARAMS` with `model="s19"` (both agree with Battaglia 2012 one-halo $C_\ell^{yy}$ to $0.2\text{–}2.1\%$ across $\ell = 300\text{–}3000$; see [`baryonify`](baryonify.md)).
 
 `validation/validate_extragalactic.py` and `validation/xgpaint_reference.jl` produce these numbers.
 

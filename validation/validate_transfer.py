@@ -370,6 +370,108 @@ def _columns(d, names, rows=slice(None)):
     return {k: np.asarray(d[k][rows], np.float32) for k in names}
 
 
+def _inv_ninj_weights(ra: np.ndarray, dec: np.ndarray, cache_path: Path | None = None) -> np.ndarray:
+    """Inverse injection count ``1 / N_inj`` per row, matching Balrog's unweighted sky population."""
+    if cache_path is not None and cache_path.exists():
+        w = np.load(cache_path)
+        if len(w) == len(ra):
+            return np.asarray(w, dtype=np.float32)
+    inj = _mm("fiducial_injections")
+    inj_id = np.asarray(inj["id"]).astype(np.int64)
+    uid, cnt = np.unique(inj_id, return_counts=True)
+    inj_idx = _index(_key(np.asarray(inj["ra"]), np.asarray(inj["dec"])))
+    out = np.empty(len(ra), dtype=np.float32)
+    for s in range(0, len(ra), 2_000_000):
+        e = min(s + 2_000_000, len(ra))
+        j = _join(_key(ra[s:e], dec[s:e]), inj_idx)
+        ids = np.where(j >= 0, inj_id[np.maximum(j, 0)], -1)
+        pu = np.clip(np.searchsorted(uid, ids), 0, len(uid) - 1)
+        ninj = np.where(uid[pu] == ids, cnt[pu], 1).astype(np.float64)
+        out[s:e] = (1.0 / ninj).astype(np.float32)
+    if cache_path is not None:
+        np.save(cache_path, out)
+    return out
+
+
+def _match_arm_observables(ra: np.ndarray, dec: np.ndarray) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Match ``log_s2n`` and ``log_T_ratio`` from the four metadetect sheared arms."""
+    kt = _key(ra, dec)
+    n = len(kt)
+    s2n_arms = np.full((n, 4), np.nan, dtype=np.float32)
+    tr_arms = np.full((n, 4), np.nan, dtype=np.float32)
+    for c, arm in enumerate(("1p", "1m", "2p", "2m")):
+        ad = _mm(f"fiducial_arm_{arm}")
+        j = _join(kt, _index(_key(np.asarray(ad["ra"]), np.asarray(ad["dec"]))))
+        ok = j >= 0
+        idx = j[ok]
+        s2n_arms[ok, c] = np.log10(np.maximum(_gather(ad["s2n"], idx).astype(np.float64) - 10.0, 1e-3)).astype(np.float32)
+        tr_arms[ok, c] = np.log10(np.maximum(_gather(ad["T_ratio"], idx).astype(np.float64) - 0.5, 1e-4)).astype(np.float32)
+    y_plus = {"log_s2n": s2n_arms[:, [0, 2]], "log_T_ratio": tr_arms[:, [0, 2]]}
+    y_minus = {"log_s2n": s2n_arms[:, [1, 3]], "log_T_ratio": tr_arms[:, [1, 3]]}
+    return y_plus, y_minus
+
+
+def _fit_response_and_coupling(
+    d,
+    det: np.ndarray,
+    inp_det: dict[str, np.ndarray],
+    measurement,
+    shapes,
+    r_sel: float,
+    key_resp,
+    key_coup,
+    steps: int,
+    n_coupling: int = 2_000_000,
+):
+    """Fit ``1 / N_inj``-weighted `ShearResponse` and `ShearCoupling` on training-sky detections."""
+    from narcissus.observe import transfer
+
+    w_det = _inv_ninj_weights(d["ra"][det], d["dec"][det], WORK / "train_det_pop_weight.npy")
+    arms = d["e_arms"]
+    has_pair = (np.isfinite(arms[:, 0]) & np.isfinite(arms[:, 1])) | (np.isfinite(arms[:, 2]) & np.isfinite(arms[:, 3]))
+    response = transfer.fit_shear_response(
+        {k: v[has_pair] for k, v in inp_det.items()},
+        arms[has_pair][:, [0, 2]],
+        arms[has_pair][:, [1, 3]],
+        step=STEP,
+        selection=r_sel,
+        weight=w_det[has_pair],
+        hidden=(64, 64),
+        weight_decay=3e-4,
+        key=key_resp,
+        steps=steps,
+    )
+
+    # Fit residual observable-shear shift delta_xi(x) and response-residual slopes c_R(x) on training-sky paired arms.
+    rng = np.random.default_rng(17)
+    pair_idx = np.flatnonzero(has_pair)
+    if len(pair_idx) > n_coupling:
+        sub = np.sort(rng.choice(pair_idx, n_coupling, replace=False))
+    else:
+        sub = pair_idx
+    det_rows = np.flatnonzero(det)[sub]
+    y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
+    coupling = transfer.fit_shear_coupling(
+        measurement,
+        shapes,
+        response,
+        {k: v[sub] for k, v in inp_det.items()},
+        e_plus=arms[sub][:, [0, 2]],
+        e_minus=arms[sub][:, [1, 3]],
+        y_plus=y_plus,
+        y_minus=y_minus,
+        y_obs=None,
+        step=STEP,
+        weight=w_det[sub],
+        hidden=(32, 32),
+        steps=min(steps, 25_000),
+        obs_weight_decay=3e-5,
+        huber_delta=2.0,
+        key=key_coup,
+    )
+    return response, coupling, int(has_pair.sum())
+
+
 def fit(steps: int, blend: bool) -> None:
     jax = _jax()
     from narcissus.observe import transfer
@@ -377,7 +479,7 @@ def fit(steps: int, blend: bool) -> None:
     d = np.load(WORK / "train.npz")
     inputs = _columns(d, input_names(blend))
     det = d["detected"]
-    keys = jax.random.split(jax.random.key(0), 4 + N_MAGLIM_BINS)
+    keys = jax.random.split(jax.random.key(0), 5 + N_MAGLIM_BINS)
     timing = {}
 
     t = time.time()
@@ -399,29 +501,58 @@ def fit(steps: int, blend: bool) -> None:
     shapes = transfer.fit_shapes(inp_det, d["e_int"], d["e_psf"], d["e_obs"], key=keys[2], steps=steps)
     timing["shapes_s"] = time.time() - t
 
-    arms = d["e_arms"]
-    ok = np.all(np.isfinite(arms), axis=1)
     summary = json.loads((WORK / "response_summary.json").read_text())
     r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
     t = time.time()
-    response = transfer.fit_shear_response({k: v[ok] for k, v in inp_det.items()}, arms[ok][:, [0, 2]],
-                                           arms[ok][:, [1, 3]], step=STEP, selection=r_sel, key=keys[3],
-                                           steps=steps)
-    timing["response_s"] = time.time() - t
-    transfer.save(transfer.TransferModel(detection, measurement, shapes, response), model_path(blend))
+    response, coupling, n_resp = _fit_response_and_coupling(
+        d, det, inp_det, measurement, shapes, r_sel, keys[3], keys[4], steps
+    )
+    jax.block_until_ready(response.params)
+    timing["response_and_coupling_s"] = time.time() - t
+    transfer.save(transfer.TransferModel(detection, measurement, shapes, response, coupling), model_path(blend))
     suffix = "" if blend else "_noblend"
 
     for b in range(N_MAGLIM_BINS if blend else 0):
         t = time.time()
-        sel = transfer.fit_detection(inputs, d["maglim_bin"] == b, key=keys[4 + b], steps=steps)
+        sel = transfer.fit_detection(inputs, d["maglim_bin"] == b, key=keys[5 + b], steps=steps)
         transfer.save(transfer.TransferModel(sel), str(MAGLIM_PATH).format(b))
         timing[f"maglim_bin{b}_s"] = time.time() - t
 
-    timing.update(n_train=int(len(det)), n_train_detected=int(det.sum()), n_response=int(ok.sum()),
+    timing.update(n_train=int(len(det)), n_train_detected=int(det.sum()), n_response=n_resp,
                   steps=steps,
                   devices=str(jax.devices()))
     (WORK / f"fit_summary{suffix}.json").write_text(json.dumps(timing, indent=2))
     print(json.dumps(timing, indent=2), flush=True)
+
+
+def fit_response(steps: int, blend: bool) -> None:
+    """Refit only ``response`` and ``coupling`` with ``1 / N_inj`` weights onto the existing emulator."""
+    jax = _jax()
+    from narcissus.observe import transfer
+
+    mpath = model_path(blend)
+    backup = mpath.with_name(mpath.stem + "_unweighted_backup.npz")
+    if mpath.exists() and not backup.exists():
+        import shutil
+
+        shutil.copy2(mpath, backup)
+        print(f"Backed up existing model to {backup}", flush=True)
+
+    model = transfer.load(mpath)
+    d = np.load(WORK / "train.npz")
+    det = d["detected"]
+    inp_det = _columns(d, input_names(blend), rows=det)
+    summary = json.loads((WORK / "response_summary.json").read_text())
+    r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
+    k_resp, k_coup = jax.random.split(jax.random.key(3), 2)
+    t0 = time.time()
+    response, coupling, n_resp = _fit_response_and_coupling(
+        d, det, inp_det, model.measurement, model.shapes, r_sel, k_resp, k_coup, steps
+    )
+    jax.block_until_ready(response.params)
+    updated = transfer.TransferModel(model.detection, model.measurement, model.shapes, response, coupling)
+    transfer.save(updated, mpath)
+    print(f"Refitted response + coupling on {n_resp:,} paired detections in {time.time() - t0:.1f}s -> {mpath}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -589,12 +720,44 @@ def check(blend: bool) -> None:
     r_emu = _chunked(lambda s: np.asarray(r_fn({k: v[s] for k, v in inp_ok.items()})), int(ok.sum()))
     s2n_edges = np.array([10, 15, 20, 30, 50, 100, 300, 1e5])
     sb = np.digitize(d["meas_s2n"][ok], s2n_edges) - 1
+
+    # Also evaluate 1/N_inj-weighted 2-arm paired response (matching the unweighted sky population).
+    w_test_det = _inv_ninj_weights(d["ra"][y], d["dec"][y], WORK / "test_det_pop_weight.npy").astype(np.float64)
+    ok1 = np.isfinite(arms[:, 0]) & np.isfinite(arms[:, 1])
+    ok2 = np.isfinite(arms[:, 2]) & np.isfinite(arms[:, 3])
+    cnt_p = ok1.astype(np.float64) + ok2.astype(np.float64)
+    has_p = cnt_p > 0
+    r_pair = (
+        np.where(ok1, (arms[:, 0] - arms[:, 1]) / (2 * STEP), 0.0)
+        + np.where(ok2, (arms[:, 2] - arms[:, 3]) / (2 * STEP), 0.0)
+    )[has_p] / cnt_p[has_p]
+    w_pair = w_test_det[has_p] * (0.5 * cnt_p[has_p])
+    inp_hp = {k: v[has_p] for k, v in inp_det.items()}
+    r_emu_hp = _chunked(lambda s: np.asarray(r_fn({k: v[s] for k, v in inp_hp.items()})), int(has_p.sum()))
+    sb_hp = np.digitize(d["meas_s2n"][has_p], s2n_edges) - 1
+    w_obs_mean = float(np.average(r_pair, weights=w_pair))
+    w_obs_err = float(np.sqrt(np.sum((w_pair * (r_pair - w_obs_mean)) ** 2)) / np.sum(w_pair))
+    w_emu_mean = float(np.average(r_emu_hp, weights=w_pair))
+    w_by_s2n_obs, w_by_s2n_err, w_by_s2n_emu = [], [], []
+    for i in range(len(s2n_edges) - 1):
+        mi = sb_hp == i
+        wi = w_pair[mi]
+        m_o = float(np.average(r_pair[mi], weights=wi))
+        w_by_s2n_obs.append(m_o)
+        w_by_s2n_err.append(float(np.sqrt(np.sum((wi * (r_pair[mi] - m_o)) ** 2)) / np.sum(wi)))
+        w_by_s2n_emu.append(float(np.average(r_emu_hp[mi], weights=wi)))
+
     res["response"] = {
         "mean_observed": float(r_obj.mean()), "mean_observed_err": float(r_obj.std() / np.sqrt(len(r_obj))),
         "mean_emulated": float(r_emu.mean()), "s2n_edges": s2n_edges.tolist(),
         "by_s2n_observed": [float(r_obj[sb == i].mean()) for i in range(len(s2n_edges) - 1)],
         "by_s2n_observed_err": [float(r_obj[sb == i].std() / np.sqrt(max((sb == i).sum(), 1))) for i in range(len(s2n_edges) - 1)],
         "by_s2n_emulated": [float(r_emu[sb == i].mean()) for i in range(len(s2n_edges) - 1)],
+        "weighted_mean_observed": w_obs_mean, "weighted_mean_observed_err": w_obs_err,
+        "weighted_mean_emulated": w_emu_mean,
+        "weighted_by_s2n_observed": w_by_s2n_obs, "weighted_by_s2n_observed_err": w_by_s2n_err,
+        "weighted_by_s2n_emulated": w_by_s2n_emu,
+        "has_coupling": model.coupling is not None,
         "selection": float(model.response.selection),
     }
 
@@ -1203,6 +1366,9 @@ if __name__ == "__main__":
     s = sub.add_parser("fit")
     s.add_argument("--steps", type=int, default=40_000)
     s.add_argument("--no-blend", dest="blend", action="store_false", help="ablation without blending inputs")
+    s = sub.add_parser("fit-response")
+    s.add_argument("--steps", type=int, default=40_000)
+    s.add_argument("--no-blend", dest="blend", action="store_false", help="ablation without blending inputs")
     s = sub.add_parser("check")
     s.add_argument("--no-blend", dest="blend", action="store_false")
     sub.add_parser("magnification")
@@ -1223,6 +1389,8 @@ if __name__ == "__main__":
         prepare(a.n_train, a.n_test)
     elif a.cmd == "fit":
         fit(a.steps, a.blend)
+    elif a.cmd == "fit-response":
+        fit_response(a.steps, a.blend)
     elif a.cmd == "check":
         check(a.blend)
     elif a.cmd == "magnification":
