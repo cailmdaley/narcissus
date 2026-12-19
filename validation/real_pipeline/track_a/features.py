@@ -74,6 +74,7 @@ ALL_OBS_NAMES: tuple[str, ...] = ALL_OBS_NONEIGH_NAMES + _NEIGH_NAMES
 
 FEATURE_SETS: dict[str, tuple[str, ...]] = {
     "snr_size": ("log_snr", "log_size"),
+    "ngmix_no_err": ("log_snr", "log_size", "log_T", "log_T_psf", "log_flux"),
     "ngmix_3d": NGMIX_3D_NAMES,
     "ngmix_branch": NGMIX_BRANCH_NAMES,
     "all_obs_noneigh": ALL_OBS_NONEIGH_NAMES,
@@ -136,7 +137,7 @@ _NEIGH_REQ_KEYS: tuple[str, ...] = (
 
 def required_columns_for(feature_set: str) -> tuple[str, ...]:
     """Return BranchObs keys required to compute ``feature_set``."""
-    if feature_set in ("snr_size", "ngmix_3d", "ngmix_branch"):
+    if feature_set in ("snr_size", "ngmix_no_err", "ngmix_3d", "ngmix_branch"):
         return _NGMIX_REQ_KEYS
     if feature_set == "all_obs_noneigh":
         return _NGMIX_REQ_KEYS + _STATIC_NONEIGH_REQ_KEYS
