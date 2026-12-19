@@ -21,11 +21,11 @@ merging shard JSON files via `--merge`.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import json
 import math
-from pathlib import Path
 import time
+from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import ducc0

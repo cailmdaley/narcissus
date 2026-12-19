@@ -18,9 +18,9 @@ coadd tiles on the shared ``0.1857"/px`` TAN grid:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
-import math
 from pathlib import Path
 from typing import Any
 
@@ -36,10 +36,10 @@ from narcissus.contracts import BackgroundMode, MorphType, ObjectType
 from narcissus.images.fast_jax import SERSIC_N_MAX, SERSIC_N_MIN
 from narcissus.images.sampling import (
     CHROM_V_DCR_REF_ARCSEC2,
-    MultibandTruthCatalog,
     UNIONS_BANDS,
     UNIONS_EXTINCTION_RATIOS,
     UNIONS_ZEROPOINTS,
+    MultibandTruthCatalog,
     nmgy_to_adu,
 )
 
@@ -338,13 +338,16 @@ def apply_chromatic_psf_shift(
     if dt.ndim == 0:
         out = p0 + dt * l_dil + e1 * l_g1 + e2 * l_g2
         return out / jnp.maximum(jnp.sum(out), jnp.asarray(1e-30, dtype=dtype))
+    # Batched shifts are combined on the host: as eager device ops, every new batch length
+    # would compile a fresh program per primitive.
+    p0, l_dil, l_g1, l_g2, dt, e1, e2 = (np.asarray(a) for a in (p0, l_dil, l_g1, l_g2, dt, e1, e2))
     out = (
         p0[None, :, :]
         + dt[:, None, None] * l_dil[None, :, :]
         + e1[:, None, None] * l_g1[None, :, :]
         + e2[:, None, None] * l_g2[None, :, :]
     )
-    return out / jnp.maximum(jnp.sum(out, axis=(-2, -1), keepdims=True), jnp.asarray(1e-30, dtype=dtype))
+    return jnp.asarray(out / np.maximum(np.sum(out, axis=(-2, -1), keepdims=True), 1e-30), dtype=dtype)
 
 
 def _profile_k_response(

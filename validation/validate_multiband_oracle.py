@@ -24,14 +24,16 @@ Usage (on Rorqual H100 inside Slurm allocation):
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import Executor, ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+import fcntl
 import json
 import math
 import multiprocessing as mp
 import os
-from pathlib import Path
 import time
+from concurrent.futures import Executor, ProcessPoolExecutor
+from dataclasses import asdict, dataclass
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -55,10 +57,12 @@ from narcissus.images.sampling import (
     sample_multiband_tile,
 )
 from narcissus.observe.shapepipe_oracle import (
+    PairedTileJob,
     SelfContainedConfig,
     match_oracle_to_truth,
     run_five_stage_oracle,
     run_paired_arms_oracle,
+    stream_paired_arms_oracle,
 )
 
 DEFAULT_ORACLE_DIR = Path("/scratch/cdaley/narcissus-multiband/oracle_data")
@@ -384,6 +388,13 @@ def _pack_paired_tile_table(
 
 def _update_manifest(oracle_dir: Path, entry: dict[str, Any]) -> None:
     manifest_path = oracle_dir / "manifest.json"
+    # Shards of one dataset run as separate processes; serialize their manifest updates
+    with open(oracle_dir / "manifest.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _update_manifest_locked(manifest_path, entry)
+
+
+def _update_manifest_locked(manifest_path: Path, entry: dict[str, Any]) -> None:
     if manifest_path.exists():
         data = json.loads(manifest_path.read_text())
     else:
@@ -417,57 +428,64 @@ def run_synthetic_oracle_tiles(
 ) -> None:
     """Run paired 5-arm (+rot90) 6-band 5-stage oracle tiles and stream each Parquet + manifest."""
     oracle_dir.mkdir(parents=True, exist_ok=True)
-    for idx, sp in enumerate(specs):
-        out_path = oracle_dir / f"tile_{sp.tile_id}.parquet"
-        if out_path.exists() and not overwrite:
-            print(f"[{idx+1}/{len(specs)}] Skipping existing {out_path.name}")
-            continue
-        t0 = time.perf_counter()
-        # Use synthetic numeric tile ID "187.XXX" for contract OBJECT_ID formatting
-        num_tid = f"187.{sp.seed % 1000:03d}"
-        cat = sample_multiband_tile(
-            tile_id=num_tid,
-            nx=nx,
-            ny=ny,
-            seed=sp.seed,
-            gal_density_arcmin2=22.0,
-            star_density_arcmin2=1.8,
-            cluster_pair_fraction=sp.cluster_pair_fraction,
-            include_faint_bg=(sp.faint_bg_density > 0.0),
-            faint_bg_density_arcmin2=sp.faint_bg_density,
-            bulge_disc=True,
-        )
-        cond = default_unions_band_conditions(
-            tile_id=num_tid,
-            seeing_r=sp.seeing_r,
-            psf_g1_r=sp.psf_g1_r,
-            psf_g2_r=sp.psf_g2_r,
-            depth_shift_mag=sp.depth_shift_mag,
-            zenith_deg=sp.zenith_deg,
-            parallactic_rad=sp.parallactic_rad,
-            cirrus_rms_r_ujy_arcsec2=sp.cirrus_rms,
-            stray_light_amp_ujy_arcsec2=sp.stray_light_amp,
-            psf_fit_noise_var=sp.psf_fit_noise_var,
-            use_chromatic_psf=True,
-        )
-        cfg = SelfContainedConfig(
-            detection_mode=sp.detection_mode,  # type: ignore[arg-type]
-            counter_psf_strength=sp.counter_psf_strength,
-            mit_chromatic_psf=sp.mit_chromatic_psf,
-            mit_star_split=sp.mit_star_split,
-            mit_matched_snr=sp.mit_matched_snr,
-            mit_fixnoise=sp.mit_fixnoise,
-            mit_homog_psf=sp.mit_homog_psf,
-            mit_tractor_sky=sp.mit_tractor_sky,
-        )
-        arms = make_multiband_paired_arms(
-            cat, dg=SHEAR_STEP, include_g2=True, include_rot90=True, shear_positions=False
-        )
-        arms_matched, tile_img_ns = run_paired_arms_oracle(
-            arms,
-            lambda aname, cat_a: render_multiband_tile(cat_a, cond, arm_name=aname),  # noqa: B023
-            cond=cond, ebv=float(np.mean(cat.ebv)), seed=sp.seed, cfg=cfg, executor=executor,
-        )
+
+    def jobs():
+        for idx, sp in enumerate(specs):
+            out_path = oracle_dir / f"tile_{sp.tile_id}.parquet"
+            if out_path.exists() and not overwrite:
+                print(f"[{idx+1}/{len(specs)}] Skipping existing {out_path.name}")
+                continue
+            # Use synthetic numeric tile ID "187.XXX" for contract OBJECT_ID formatting
+            num_tid = f"187.{sp.seed % 1000:03d}"
+            cat = sample_multiband_tile(
+                tile_id=num_tid,
+                nx=nx,
+                ny=ny,
+                seed=sp.seed,
+                gal_density_arcmin2=22.0,
+                star_density_arcmin2=1.8,
+                cluster_pair_fraction=sp.cluster_pair_fraction,
+                include_faint_bg=(sp.faint_bg_density > 0.0),
+                faint_bg_density_arcmin2=sp.faint_bg_density,
+                bulge_disc=True,
+            )
+            cond = default_unions_band_conditions(
+                tile_id=num_tid,
+                seeing_r=sp.seeing_r,
+                psf_g1_r=sp.psf_g1_r,
+                psf_g2_r=sp.psf_g2_r,
+                depth_shift_mag=sp.depth_shift_mag,
+                zenith_deg=sp.zenith_deg,
+                parallactic_rad=sp.parallactic_rad,
+                cirrus_rms_r_ujy_arcsec2=sp.cirrus_rms,
+                stray_light_amp_ujy_arcsec2=sp.stray_light_amp,
+                psf_fit_noise_var=sp.psf_fit_noise_var,
+                use_chromatic_psf=True,
+            )
+            cfg = SelfContainedConfig(
+                detection_mode=sp.detection_mode,  # type: ignore[arg-type]
+                counter_psf_strength=sp.counter_psf_strength,
+                mit_chromatic_psf=sp.mit_chromatic_psf,
+                mit_star_split=sp.mit_star_split,
+                mit_matched_snr=sp.mit_matched_snr,
+                mit_fixnoise=sp.mit_fixnoise,
+                mit_homog_psf=sp.mit_homog_psf,
+                mit_tractor_sky=sp.mit_tractor_sky,
+            )
+            arms = make_multiband_paired_arms(
+                cat, dg=SHEAR_STEP, include_g2=True, include_rot90=True, shear_positions=False
+            )
+            yield PairedTileJob(
+                arms,
+                partial(_render_arm, cond=cond),
+                cond=cond, ebv=float(np.mean(cat.ebv)), seed=sp.seed, cfg=cfg,
+                tag=(idx, sp, out_path),
+            )
+
+    t0 = time.perf_counter()
+    for job, arms_matched, tile_img_ns in stream_paired_arms_oracle(jobs(), executor):
+        idx, sp, out_path = job.tag
+        cond = job.cond
         cond_meta = {
             "fwhm": {b: cond.bands[b].seeing_fwhm for b in UNIONS_BANDS},
             "depth": {b: cond.bands[b].mag5_depth for b in UNIONS_BANDS},
@@ -482,13 +500,15 @@ def run_synthetic_oracle_tiles(
             arms_matched=arms_matched,
             tile_img_ns=tile_img_ns,
             cond_meta=cond_meta,
-            cfg=cfg,
+            cfg=job.cfg,
             mit_matched_psf=sp.mit_matched_psf,
             zenith_deg=sp.zenith_deg,
             parallactic_rad=sp.parallactic_rad,
         )
         pq.write_table(tbl, out_path, compression="zstd")
+        # Tiles are pipelined, so a tile's wall time is the interval since the previous tile landed
         dt = time.perf_counter() - t0
+        t0 = time.perf_counter()
 
         ns_m = arms_matched["noshear"]
         wl = (
@@ -510,8 +530,23 @@ def run_synthetic_oracle_tiles(
         print(
             f"[{idx+1}/{len(specs)}] {sp.tile_id} ({sp.split:8s}) -> {tbl.num_rows:4d} rows "
             f"(WL={int(np.sum(wl)):3d}/arm), see={sp.seeing_r:.2f}\", c_psf={sp.counter_psf_strength:.2f}, "
-            f"fix={sp.mit_fixnoise:.1f}, fbg={sp.faint_bg_density:.0f} [{dt:.1f}s]"
+            f"fix={sp.mit_fixnoise:.1f}, fbg={sp.faint_bg_density:.0f} [{dt:.1f}s; summed over arms: "
+            + ", ".join(
+                f"{k.split('_')[0]}={sum(a['timings_sec'][k] for a in arms_matched.values()):.1f}"
+                for k in ("stage2_det", "stage3_tractor", "stage4_frostz", "stage5_shapes")
+            )
+            + "]"
         )
+
+
+def _render_arm(aname: str, cat_a: Any, *, cond: MultibandTileConditions) -> MultibandTileImage:
+    return render_multiband_tile(cat_a, cond, arm_name=aname)
+
+
+def _inject_arm(aname: str, cat_a: Any, *, real_bg: MultibandTileImage, psf_mismatch_dT_over_T: float) -> MultibandTileImage:
+    return inject_real_sky_balrog_6band(
+        cat_a, real_bg, arm_name=aname, use_chromatic_psf=True, psf_mismatch_dT_over_T=psf_mismatch_dT_over_T
+    )
 
 
 def run_real_sky_balrog_tiles(
@@ -578,14 +613,13 @@ def run_real_sky_balrog_tiles(
         )
         arms_matched, tile_img_ns = run_paired_arms_oracle(
             arms,
-            lambda aname, cat_a: inject_real_sky_balrog_6band(  # noqa: B023
-                cat_a, real_bg, arm_name=aname, use_chromatic_psf=True, psf_mismatch_dT_over_T=dT_mis
-            ),
+            partial(_inject_arm, real_bg=real_bg, psf_mismatch_dT_over_T=dT_mis),
             ebv=float(np.mean(cat.ebv)), seed=seed, cfg=cfg, executor=executor,
         )
         # Also record real-sky baseline neighbour separation for each injected galaxy!
-        from narcissus.observe.shapepipe_oracle import run_stage2_detection
         from scipy.spatial import cKDTree
+
+        from narcissus.observe.shapepipe_oracle import run_stage2_detection
 
         det_real = run_stage2_detection(real_bg, cfg=cfg)
         if len(det_real.object_id) > 0:
@@ -972,7 +1006,10 @@ def run_science_ab_suite(science_dir: Path, *, which: tuple[str, ...] = ("exp1",
         exp3_recs: dict[str, list[dict[str, np.ndarray]]] = {k: [] for k in mit_configs}
         exp3_seeing: list[float] = []
 
-        from narcissus.observe.shapepipe_oracle import FiveStageResult, run_stage5_shapes
+        from narcissus.observe.shapepipe_oracle import (
+            FiveStageResult,
+            run_stage5_shapes,
+        )
 
         for ti_idx in range(8):
             sd = 6000 + ti_idx
@@ -1171,6 +1208,10 @@ def main() -> None:
     parser.add_argument("--real-tile-dir", type=Path, default=DEFAULT_REAL_TILE_DIR)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument(
+        "--shard", default="0/1",
+        help="run synthetic tiles i::k as 'i/k'; run k shards as separate processes to share one GPU",
+    )
+    parser.add_argument(
         "--workers", type=int, default=len(os.sched_getaffinity(0)) - 1,
         help="Stage 2 detection processes (one per spare core; 0 = one background thread)",
     )
@@ -1180,11 +1221,9 @@ def main() -> None:
         if args.workers > 0 else None
     )
 
-    if args.mode == "pilot":
-        specs = build_synthetic_tile_specs(40)[:8]
-        run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite, executor=executor)
-    elif args.mode == "full":
-        specs = build_synthetic_tile_specs(40)
+    i_shard, n_shard = (int(v) for v in args.shard.split("/"))
+    if args.mode in ("pilot", "full"):
+        specs = build_synthetic_tile_specs(40)[: 8 if args.mode == "pilot" else 40][i_shard::n_shard]
         run_synthetic_oracle_tiles(specs, args.oracle_dir, overwrite=args.overwrite, executor=executor)
     elif args.mode == "real_balrog":
         run_real_sky_balrog_tiles(

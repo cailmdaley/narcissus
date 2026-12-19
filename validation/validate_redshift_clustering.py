@@ -15,9 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from pathlib import Path
 import tempfile
 import time
+from pathlib import Path
 
 import ducc0
 import jax
@@ -65,9 +65,9 @@ def make_cap_visibility(nside: int, area_deg2: float) -> np.ndarray:
 
 def run_yaw_comparison(num_threads: int = 8) -> dict:
     """Part A: Head-to-head check against jlvdb/yet_another_wizz on identical catalogues."""
-    from astropy.cosmology import FlatLambdaCDM
     import treecorr
     import yaw
+    from astropy.cosmology import FlatLambdaCDM
 
     print("=== Part A: Head-to-head against yet_another_wizz ===")
     # Use m_nu=0 so astropy FlatLambdaCDM and narcissus.cosmology.theory share identical chi(z)

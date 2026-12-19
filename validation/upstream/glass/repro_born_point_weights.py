@@ -16,9 +16,9 @@ error on 150 Mpc shells (both `tophat_windows` and `linear_windows`).
 from __future__ import annotations
 
 import camb
-from cosmology.compat.camb import Cosmology as CambCosmology
 import glass
 import numpy as np
+from cosmology.compat.camb import Cosmology as CambCosmology
 
 
 def gl16_born_weights(

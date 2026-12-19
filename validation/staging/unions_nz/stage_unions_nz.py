@@ -18,17 +18,17 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import ssl
 import time
 import urllib.request
+from pathlib import Path
 
-from astropy.io import fits
 import healpy as hp
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from astropy.io import fits
 
 RA_MIN, RA_MAX = 202.0, 226.0
 DEC_MIN, DEC_MAX = 42.0, 54.5

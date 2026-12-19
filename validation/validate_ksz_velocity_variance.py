@@ -36,7 +36,7 @@ import matplotlib
 import numpy as np
 from astropy.io import fits
 from scipy.spatial import cKDTree
-from scipy.special import j0, eval_legendre, spherical_jn
+from scipy.special import eval_legendre, j0, spherical_jn
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

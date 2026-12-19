@@ -53,6 +53,7 @@ def bench_narcissus():
 
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
+
     from narcissus.cosmology import theory
     from narcissus.fields import alignments, lensing
 
@@ -161,6 +162,7 @@ def bench_stream_marginal():
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
     import numpy as np
+
     from narcissus.fields import lensing, sht
 
     rng = np.random.default_rng(1)
@@ -186,6 +188,7 @@ def bench_tatt():
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
     import numpy as np
+
     from narcissus.fields import alignments, sht
 
     rng = np.random.default_rng(2)

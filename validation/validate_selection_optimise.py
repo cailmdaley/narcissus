@@ -37,8 +37,8 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -123,8 +123,9 @@ def _assign_des_w_grid(s2n, t_ratio, w_grid):
 
 
 def _load_wide_som():
-    from narcissus.redshift import calibration as rz
     import jax.numpy as jnp
+
+    from narcissus.redshift import calibration as rz
 
     wsom_code = np.load(DESY6_SOM / "wide_som_des_rec.npy")
     rwg = np.load(DESY6_STAGED / "wide" / "response_and_weight_grids.npz")
@@ -162,6 +163,7 @@ def _assign_som_bins(som, cell_to_bin, flux, flux_err):
 def _emulate_bin_probs(model, inputs_np, som, cell_to_bin, n_draws=N_SOM_DRAWS, seed=100):
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import transfer
 
     n = len(inputs_np["mag_i"])
@@ -359,6 +361,7 @@ def prepare() -> None:
 
     # Calibrate density_scale so DES Y6 fiducial cuts match DES Y6's 9.624 arcmin^-2 total density.
     import jax.numpy as jnp
+
     from narcissus.observe import selection
 
     pop_tr = {**inp_tr, "z": z_tr[pick].astype(np.float32), "pop_weight": w_tr[pick], "bin_prob": bp_tr}
@@ -399,13 +402,14 @@ def calibrate_budget() -> None:
     Never touches ``test.npz``. Stores the measured tables in ``WORK / calibration_budget.npz``
     and records a full diagnostic breakdown in ``validation/results/selection_optimisation.json``.
     """
-    from scipy.special import eval_legendre
     import healpy as hp
+    from scipy.special import eval_legendre
 
     t0 = time.perf_counter()
     WORK.mkdir(parents=True, exist_ok=True)
     _jax()
     import jax.numpy as jnp
+
     from narcissus.cosmology import theory
     from narcissus.redshift import calibration as rz
 
@@ -1062,6 +1066,7 @@ def _make_fisher_fn():
     """Return `fisher_sigma_s8(nz, n_eff, sigma_e, R_total, sig_dz, sig_m) -> scalar`."""
     import jax
     import jax.numpy as jnp
+
     from narcissus.cosmology import spectra, theory
 
     z_mid = jnp.asarray(0.5 * (Z_EDGES[:-1] + Z_EDGES[1:]), dtype=jnp.float64)
@@ -1149,6 +1154,7 @@ def _save_results(res: dict) -> None:
 
 def _ensure_density_scale(model, pop, density_scale):
     import jax.numpy as jnp
+
     from narcissus.observe import selection
 
     if density_scale is not None and math.isfinite(density_scale) and density_scale > 0.0:
@@ -1165,6 +1171,7 @@ def gradcheck() -> None:
     t0 = time.perf_counter()
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import selection, transfer
 
     model = transfer.load(TRANSFER_WORK / "des_y6_metadetect.npz")
@@ -1392,6 +1399,7 @@ def optimise() -> None:
     t0 = time.perf_counter()
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import selection, transfer
 
     model = transfer.load(TRANSFER_WORK / "des_y6_metadetect.npz")
@@ -1780,6 +1788,7 @@ def closure() -> None:
     t0 = time.perf_counter()
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import selection, transfer
 
     res = _load_results()

@@ -11,16 +11,16 @@ Produces:
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 
 import camb
-from cosmology.compat.camb import Cosmology as CambCosmology
 import glass
 import glass.ext.camb
 import jax
 import jax.numpy as jnp
 import matplotlib
+from cosmology.compat.camb import Cosmology as CambCosmology
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

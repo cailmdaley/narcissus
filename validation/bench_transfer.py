@@ -21,16 +21,24 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import resource
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 from validate_transfer import (  # noqa: E402
-    BANDS, INPUTS, OUTPUTS, SOFT_MEAS, SOFT_TRUE, WORK, detection_metrics, flux_from_luptitude, luptitude,
+    BANDS,
+    INPUTS,
+    OUTPUTS,
+    SOFT_MEAS,
+    SOFT_TRUE,
+    WORK,
+    detection_metrics,
+    flux_from_luptitude,
+    luptitude,
 )
 
 BENCH = WORK / "bench"
@@ -108,9 +116,9 @@ def apply_memory(model_file: str, chunk_size: int) -> None:
 
 def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
     import jax
+    from validate_transfer import model_path
 
     from narcissus.observe import transfer
-    from validate_transfer import model_path
 
     code = "narcissus-full" if full else ("narcissus-gpu" if gpu else "narcissus")
     _, xtr, ytr, otr = _load("train")
@@ -166,9 +174,9 @@ def run_narcissus(gpu: bool, full: bool, steps: int, chunk_size: int) -> None:
 
 def run_edelweiss(epochs: int) -> None:
     import edelweiss
+    import pzflow
     from edelweiss.classifier import Classifier
     from edelweiss.nflow import Nflow
-    import pzflow
 
     _, xtr, ytr, otr = _load("train")
     _, xte, yte, _ = _load("test")
@@ -341,7 +349,6 @@ def _energy_distance(a, b, rng, n=20_000):
 
 def merge() -> None:
     import matplotlib.pyplot as plt
-
     from validate_transfer import conditional_quantiles
 
     d, xte, yte, obs = _load("test")

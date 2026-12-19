@@ -372,9 +372,8 @@ def run_skypy(area: float, out: Path) -> dict:
     """
     import astropy.units as u
     import skypy
-    from skypy.pipeline import Pipeline
-
     from skypy.galaxies.spectrum import kcorrect
+    from skypy.pipeline import Pipeline
     from skypy.pipeline._config import SkyPyLoader
 
     # The kcorrect templates start at ~91 A; below that the filter convolution is

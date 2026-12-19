@@ -17,9 +17,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 import matplotlib
 
@@ -27,7 +27,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from narcissus.measure import blending
 from narcissus.contracts import (
     CatalogMetadata,
     EllipticityType,
@@ -41,6 +40,7 @@ from narcissus.images.sampling import (
     make_zslice_arms,
     sample_tile_balrog,
 )
+from narcissus.measure import blending
 from narcissus.survey.surveys.unions_tiles import (
     Q_MAX,
     Q_MIN,

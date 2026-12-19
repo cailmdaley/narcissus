@@ -24,9 +24,9 @@ import argparse
 import gc
 import json
 import os
-from pathlib import Path
 import resource
 import time
+from pathlib import Path
 
 import healpy as hp
 import jax

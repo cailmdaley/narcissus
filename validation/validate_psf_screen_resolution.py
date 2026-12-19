@@ -25,12 +25,11 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from validate_psf_physical import BASE, at_airmass
 
 from narcissus.contracts import RenderMode
 from narcissus.images.psf import PhysicalPsfField, SiteConfig
 from narcissus.images.psf.physical import cn2_from_seeing, r0_from_cn2
-
-from validate_psf_physical import BASE, at_airmass
 
 SEEDS = range(16)
 FINE = replace(BASE, site=SiteConfig(pixel_scale_arcsec=0.08), stamp_size=65,

@@ -18,6 +18,7 @@ import sys
 import time
 
 import jax
+
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
@@ -27,6 +28,8 @@ import scipy.integrate
 if not hasattr(scipy.integrate, "simps"):
     scipy.integrate.simps = scipy.integrate.simpson
 
+from narcissus.cosmology.spectra import coevolution_bias
+from narcissus.cosmology.theory import Cosmology, linear_matter_power
 from narcissus.fullshape.eft import (
     EFTParams,
     ap_parameters,
@@ -39,8 +42,6 @@ from narcissus.fullshape.eft import (
     split_wiggle_nowiggle,
     xi_to_wp,
 )
-from narcissus.cosmology.spectra import coevolution_bias
-from narcissus.cosmology.theory import Cosmology, linear_matter_power
 
 
 def run_folps_parity(folps_dir: str) -> dict:

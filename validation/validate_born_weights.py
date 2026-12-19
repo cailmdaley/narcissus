@@ -31,11 +31,11 @@ import json
 from pathlib import Path
 
 import camb
-from cosmology.compat.camb import Cosmology
 import glass
 import jax
 import jax.numpy as jnp
 import matplotlib
+from cosmology.compat.camb import Cosmology
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

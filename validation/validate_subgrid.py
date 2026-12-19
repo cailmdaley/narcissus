@@ -161,6 +161,7 @@ def _setup(args, n_shells: int | None = None, nside: int = NSIDE):
 
 def load_pgd(fit_name: str = "pgd"):
     import jax.numpy as jnp
+
     from narcissus.fields import nbody
 
     p = json.loads((WORK / "fit" / f"{fit_name}.json").read_text())["pgd"]
@@ -168,9 +169,9 @@ def load_pgd(fit_name: str = "pgd"):
 
 
 def stage_simulate(args) -> None:
+    import healpy as hp
     import jax
     import jax.numpy as jnp
-    import healpy as hp
 
     nside_paint = args.nside_paint
     shells_fn = _setup(args, nside=nside_paint)
@@ -243,6 +244,7 @@ def stage_fit(args) -> None:
     import jax
     import jax.numpy as jnp
     import scipy.optimize
+
     from narcissus.fields import nbody, sht
 
     n_shells, nside = args.fit_shells, args.fit_nside
@@ -342,6 +344,7 @@ QUIJOTE = dict(omega_m=0.3175, omega_b=0.049, h=0.6711, n_s=0.9624, sigma_8=0.83
 def _box_power(x: np.ndarray, box: float, n_mesh: int, k_edges: np.ndarray) -> np.ndarray:
     """Power spectrum (Mpc^3) of CIC-painted particles, deconvolved, shot noise subtracted."""
     import jax.numpy as jnp
+
     from narcissus.fields import nbody
 
     delta_k = np.asarray(nbody._density_k(jnp.asarray(x), n_mesh, box))

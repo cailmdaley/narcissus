@@ -23,17 +23,17 @@ import argparse
 import gc
 import json
 import math
-from pathlib import Path
 import time
+from pathlib import Path
 
 import jax
 
 jax.config.update("jax_enable_x64", True)
 
-from astropy.io import fits
 import healpy as hp
 import jax.numpy as jnp
 import matplotlib
+from astropy.io import fits
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

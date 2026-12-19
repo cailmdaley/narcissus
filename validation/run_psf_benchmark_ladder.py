@@ -22,13 +22,13 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 import math
 import multiprocessing
 import os
-from pathlib import Path
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 import jax
 import numpy as np

@@ -26,16 +26,17 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.special import ndtr
 
 from narcissus.contracts import Spin2Convention
-from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 from narcissus.galaxies import population as pop
-from narcissus.redshift import frostz
 from narcissus.observe import selection
+from narcissus.redshift import frostz
+from narcissus.survey.surveys.unions_sky import HealpixSkyConditions
 
 jax.config.update("jax_enable_x64", True)
 

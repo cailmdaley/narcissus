@@ -35,11 +35,17 @@ import numpy as np
 
 from narcissus.cosmology import theory
 from narcissus.fields import baryonify as bfy
-from narcissus.fields import cmb, extragalactic as eg, lensing, lognormal, sht
+from narcissus.fields import cmb, lensing, lognormal, sht
+from narcissus.fields import extragalactic as eg
 from narcissus.galaxies import clustering
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_extragalactic import _rss_mb, halo_table_by_z, m200m_to_m200c, paint_bucketed  # noqa: E402
+from validate_extragalactic import (  # noqa: E402
+    _rss_mb,
+    halo_table_by_z,
+    m200m_to_m200c,
+    paint_bucketed,
+)
 
 DATA = Path(os.environ.get("DATA", "/mnt/cail/tmp/narcissus-builds/mm-foregrounds")) / "bias"
 ROOT = Path(__file__).resolve().parents[1]

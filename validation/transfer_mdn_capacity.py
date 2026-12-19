@@ -1,9 +1,17 @@
 """Faint-end fidelity of the mixture density network against its size and training length (validation/results/transfer_mdn_capacity.json)."""
-import sys, time, json, numpy as np, jax
+import json
+import sys
+import time
+
+import jax
+import numpy as np
+
 sys.path.insert(0, "validation")
 from validate_transfer import *
-from validate_transfer import _columns, _chunked, conditional_quantiles
+from validate_transfer import _chunked, _columns, conditional_quantiles
+
 from narcissus.observe import transfer
+
 tr = np.load(WORK / "train.npz"); te = np.load(WORK / "test.npz")
 det, ydet = tr["detected"], te["detected"]
 xin = {k: v[det] for k, v in _columns(tr, INPUTS).items()}

@@ -31,19 +31,19 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sys
 import time
 import types
+from pathlib import Path
 
 import camb
-from cosmology.compat.camb import Cosmology
 import glass
 import glass.ext.camb
 import healpy as hp
 import jax
 import jax.numpy as jnp
 import matplotlib
+from cosmology.compat.camb import Cosmology
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

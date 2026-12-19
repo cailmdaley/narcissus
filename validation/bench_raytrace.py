@@ -29,17 +29,26 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import platform
 import resource
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "validation"))
-from validate_raytrace import D_H, DCHI, OMEGA_M, WORK, geometry, read_raytraced, shell_redshifts, shells_memmap  # noqa: E402
+from validate_raytrace import (  # noqa: E402
+    D_H,
+    DCHI,
+    OMEGA_M,
+    WORK,
+    geometry,
+    read_raytraced,
+    shell_redshifts,
+    shells_memmap,
+)
 
 H = 0.7  # Takahashi et al. (2017) WMAP9 cosmology
 
@@ -143,9 +152,9 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
         return np.asarray(kappa), time.perf_counter() - t0, f"jax-fli (git HEAD 2026-12) _born_core_impl, quadrature={quadrature!r}; steady state after one warm-up call"
 
     if code.startswith("dorian"):
-        import dorian.constants as dc
         from functools import partial
 
+        import dorian.constants as dc
         import dorian.raytracing
         from dorian.raytracing import raytrace as dorian_raytrace
 
@@ -173,8 +182,8 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
 
     if code == "glass_born":
         import camb
-        from cosmology.compat.camb import Cosmology
         import glass
+        from cosmology.compat.camb import Cosmology
 
         pars = camb.set_params(H0=100 * H, ombh2=0.046 * H**2, omch2=(OMEGA_M - 0.046) * H**2, mnu=0.0,
                                num_massive_neutrinos=0, omk=0.0, ns=0.97, As=2.1e-9)
@@ -194,8 +203,8 @@ def run(code: str, nside: int, zs: int, nthreads: int) -> tuple[np.ndarray, floa
         return conv.kappa, time.perf_counter() - t0, f"glass {glass.__version__}; windows uniform in comoving distance over each cell (point weights at z_eff)"
 
     if code == "bornraytrace":
-        from astropy import units as u
         import scipy.integrate
+        from astropy import units as u
 
         # BornRaytrace imports `trapz` and `simps`, which SciPy 1.14 removed; alias the replacements.
         scipy.integrate.trapz, scipy.integrate.simps = scipy.integrate.trapezoid, scipy.integrate.simpson

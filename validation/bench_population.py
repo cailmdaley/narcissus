@@ -20,11 +20,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import resource
 import socket
 import sys
 import time
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp

@@ -20,21 +20,26 @@ Run inside the SWarp + SExtractor container on Nibi:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import json
 import math
-from pathlib import Path
 import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 from typing import Any
 
-from astropy.io import fits
-from astropy.wcs import WCS
 import galsim
 import jax
 import jax.numpy as jnp
 import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
 
-from narcissus.contracts import ExposureMetadata, ExposureTable, Spin2Convention, TruthCatalog
+from narcissus.contracts import (
+    ExposureMetadata,
+    ExposureTable,
+    Spin2Convention,
+    TruthCatalog,
+)
 from narcissus.observe import closure, emulated, pixels, transfer
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,

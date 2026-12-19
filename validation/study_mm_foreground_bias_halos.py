@@ -33,12 +33,13 @@ import numpy as np
 
 from narcissus.cosmology import theory
 from narcissus.fields import baryonify as bfy
-from narcissus.fields import cmb, extragalactic as eg, halos, lensing, nbody
+from narcissus.fields import cmb, halos, lensing, nbody
+from narcissus.fields import extragalactic as eg
 from narcissus.galaxies import clustering
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_extragalactic import halo_table_by_z, paint_bucketed  # noqa: E402
 import study_mm_foreground_bias as smm  # noqa: E402
+from validate_extragalactic import halo_table_by_z, paint_bucketed  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "validation" / "results"

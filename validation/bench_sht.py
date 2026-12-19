@@ -170,6 +170,7 @@ class Narcissus(_Backend):
 
         jax.config.update("jax_enable_x64", True)
         import jax.numpy as jnp
+
         from narcissus.fields import sht
 
         self.jnp = jnp

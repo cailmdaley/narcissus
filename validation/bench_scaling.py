@@ -542,11 +542,11 @@ def cmd_stages(args: argparse.Namespace) -> dict:
 
     if args.code == "glass":
         import camb
-        from cosmology.compat.camb import Cosmology
         import glass
         import glass.fields
         import glass.harmonics
         import healpy as hp
+        from cosmology.compat.camb import Cosmology
 
         pars = camb.set_params(
             H0=67.36, ombh2=0.02237, omch2=0.1200, mnu=0.06, omk=0.0, ns=0.9649, As=2.1e-9

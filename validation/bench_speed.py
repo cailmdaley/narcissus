@@ -11,10 +11,10 @@ import gc
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import resource
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -83,8 +83,8 @@ def _load_or_build_inputs(nside: int, lmax: int, n_shells: int = 5, ncorr: int =
 def run_glass(nside: int, lmax: int, nruns: int, nthreads: int, skip_solve: bool, backend: str = "numpy") -> dict:
     """GLASS from a seed to the shear map; `backend="jax"` passes JAX arrays and GLASS's JAX generator."""
     import camb
-    from cosmology.compat.camb import Cosmology
     import glass
+    from cosmology.compat.camb import Cosmology
 
     data = _load_or_build_inputs(nside, lmax)
     pars = camb.set_params(
@@ -116,8 +116,8 @@ def run_glass(nside: int, lmax: int, nruns: int, nthreads: int, skip_solve: bool
         import jax
 
         jax.config.update("jax_enable_x64", True)
-        import jax.numpy as jnp
         import glass.jax
+        import jax.numpy as jnp
 
         gls = [jnp.asarray(g) for g in gls]
 

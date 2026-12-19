@@ -16,16 +16,16 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 import time
+from pathlib import Path
 
-from astropy.io import fits
-from astropy.wcs import WCS
 import ducc0
 import galsim
 import jax
 import jax.numpy as jnp
 import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
 
 from narcissus.contracts import ExposureMetadata, ExposureTable, Spin2Convention
 from narcissus.fields import sht

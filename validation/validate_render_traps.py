@@ -6,13 +6,12 @@ import json
 from pathlib import Path
 
 import galsim
+import jax
 import numpy as np
 
-import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import jax_galsim as jgs
-
 from validate_render import (
     BENCH_STAMP_N,
     MEGAMCAM_SCALE,

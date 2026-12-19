@@ -14,25 +14,38 @@ branches; `--cprofile` writes a cProfile of the last repeat.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import cProfile
 import json
 import multiprocessing as mp
-from pathlib import Path
 import resource
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from validate_multiband_oracle import SHEAR_STEP, _cpu_only_worker, _pack_paired_tile_table, build_synthetic_tile_specs  # noqa: E402
+from validate_multiband_oracle import (
+    SHEAR_STEP,
+    _cpu_only_worker,
+    _pack_paired_tile_table,
+    build_synthetic_tile_specs,
+    run_synthetic_oracle_tiles,
+)
 
-from narcissus.images.multiband import default_unions_band_conditions, render_multiband_tile  # noqa: E402
-from narcissus.images.sampling import UNIONS_BANDS, make_multiband_paired_arms, sample_multiband_tile  # noqa: E402
-from narcissus.observe import shapepipe_oracle as so  # noqa: E402
+from narcissus.images.multiband import (
+    default_unions_band_conditions,
+    render_multiband_tile,
+)
+from narcissus.images.sampling import (
+    UNIONS_BANDS,
+    make_multiband_paired_arms,
+    sample_multiband_tile,
+)
+from narcissus.observe import shapepipe_oracle as so
 
 
 def run_tile(sp, nx: int, out_dir: Path, executor) -> tuple[dict[str, float], dict[str, dict[str, np.ndarray]]]:
@@ -101,6 +114,31 @@ def run_tile(sp, nx: int, out_dir: Path, executor) -> tuple[dict[str, float], di
     return t, matched
 
 
+def stream_bench(args, executor) -> None:
+    """Throughput of the production tile runner (tiles pipelined one deep) over the first N specs."""
+    import jax
+
+    i_shard, n_shard = (int(v) for v in args.shard.split("/"))
+    specs = build_synthetic_tile_specs(40)[: args.stream][i_shard::n_shard]
+    ru0 = resource.getrusage(resource.RUSAGE_SELF)
+    t0 = time.perf_counter()
+    run_synthetic_oracle_tiles(specs, args.workdir, nx=args.nx, ny=args.nx, overwrite=True, executor=executor)
+    wall = time.perf_counter() - t0
+    ru1 = resource.getrusage(resource.RUSAGE_SELF)
+    done = {t["tile_id"]: t["wall_sec"] for t in json.loads((args.workdir / "manifest.json").read_text())["tiles"]}
+    walls = [done[sp.tile_id] for sp in specs]
+    st = jax.devices()[0].memory_stats() or {}
+    out = {
+        "device": str(jax.devices()[0]), "workers": args.workers, "n_tiles": len(specs), "wall": wall,
+        "tile_walls": walls, "steady_s_per_tile": float(np.median(walls[1:])) if len(walls) > 1 else walls[0],
+        "main_cpu_s": (ru1.ru_utime + ru1.ru_stime) - (ru0.ru_utime + ru0.ru_stime),
+        "peak_rss_gb": ru1.ru_maxrss / 1e6, "peak_vram_gb": st.get("peak_bytes_in_use", 0) / 1e9,
+    }
+    print(json.dumps(out))
+    if args.out:
+        args.out.write_text(json.dumps(out, indent=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tile", type=int, default=0, help="index into build_synthetic_tile_specs()")
@@ -111,6 +149,8 @@ def main() -> None:
     ap.add_argument("--cprofile", type=Path, default=None)
     ap.add_argument("--workdir", type=Path, default=Path("."))
     ap.add_argument("--workers", type=int, default=0, help="Stage 2 processes (0 = one background thread)")
+    ap.add_argument("--shard", default="0/1", help="with --stream: run tiles i::k as 'i/k'")
+    ap.add_argument("--stream", type=int, default=0, help="stream the first N oracle tiles through the production runner")
     args = ap.parse_args()
     executor = (
         ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn"), initializer=_cpu_only_worker)
@@ -119,6 +159,9 @@ def main() -> None:
 
     import jax
 
+    if args.stream:
+        stream_bench(args, executor)
+        return
     sp = build_synthetic_tile_specs(40)[args.tile]
     rows = []
     for r in range(args.repeat):

@@ -21,8 +21,8 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -319,6 +319,7 @@ def simulate_draws(params, tables, key, area: float = SIM_AREA) -> dict[str, np.
     """Draw a proposal population at broadened ``params``, observe it, and keep what the histograms need."""
     import jax
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     model = json.loads((WORK / "noise_model.json").read_text())
@@ -362,6 +363,7 @@ def simulate_draws(params, tables, key, area: float = SIM_AREA) -> dict[str, np.
 def initial_population_params():
     """GalSBI-based starting parameters before UNIONS tuning."""
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     base = pop.default_params()
@@ -397,6 +399,7 @@ def initial_population_params():
 
 def initial_tuning_params(params):
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     selection = pop.SpectroscopicSelection(
@@ -438,6 +441,7 @@ def _constrained(theta):
 def tuning_loss(theta, draws, tables, observed, n_bins, area_ratio):
     import jax
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     theta = _constrained(theta)
@@ -477,6 +481,7 @@ def _draw_arrays(draws):
 def run_tune(rounds: int = 6, steps: int = 200, learning_rate: float = 0.01) -> dict:
     import jax
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)
@@ -521,6 +526,7 @@ def expected_histograms(theta, arrays, tables, n_bins, area_ratio) -> np.ndarray
     """Concatenated expected histograms at ``theta`` (same estimator as the loss)."""
     import jax
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     theta = _constrained(theta)
@@ -554,6 +560,7 @@ COLOUR_HISTOGRAMS = ("ext_gr_ug", "ext_gr_ri", "ext_ri_iz", "ext_r_gr")
 def _observe_catalogue(mag_true: np.ndarray, hlr: np.ndarray | None, key) -> tuple[np.ndarray, np.ndarray]:
     """Push intrinsic magnitudes through the fitted UNIONS noise model; returns observed magnitudes and radii."""
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     model = json.loads((WORK / "noise_model.json").read_text())
@@ -573,6 +580,7 @@ def _observe_catalogue(mag_true: np.ndarray, hlr: np.ndarray | None, key) -> tup
 def run_compare() -> dict:
     """Distances between UNIONS and each code's galaxies after the same noise and selection."""
     import jax
+
     from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)
@@ -621,6 +629,7 @@ def run_desy6() -> dict:
     """Zero-refit cross-survey check of UNIONS-tuned parameters on DES Y3/Y6 deep fields (DECam griz)."""
     import jax
     import jax.numpy as jnp
+
     from narcissus.galaxies import population as pop
 
     jax.config.update("jax_enable_x64", True)

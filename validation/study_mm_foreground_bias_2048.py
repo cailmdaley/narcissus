@@ -21,9 +21,9 @@ import argparse
 import gc
 import json
 import math
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 import jax
 
@@ -39,7 +39,8 @@ import numpy as np
 
 from narcissus.cosmology import theory
 from narcissus.fields import baryonify as bfy
-from narcissus.fields import cmb, extragalactic as eg, lensing, lognormal
+from narcissus.fields import cmb, lensing, lognormal
+from narcissus.fields import extragalactic as eg
 from narcissus.galaxies import clustering
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

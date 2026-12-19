@@ -18,11 +18,11 @@ import json
 import time
 
 import astropy.units as u
-from astropy.coordinates import SkyCoord, search_around_sky
 import galsim
 import matplotlib.pyplot as plt
 import numpy as np
 import sep
+from astropy.coordinates import SkyCoord, search_around_sky
 
 from narcissus.contracts import (
     CatalogMetadata,

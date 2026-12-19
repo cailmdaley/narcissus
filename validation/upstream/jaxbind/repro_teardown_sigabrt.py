@@ -20,15 +20,15 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from functools import partial
 import importlib.metadata
 import pickle
 import sys
+from functools import partial
 
 import jax
 import jax.numpy as jnp
-from jaxbind import get_linear_call
 import numpy as np
+from jaxbind import get_linear_call
 
 
 def _callback(out, args, kwargs_dump):
@@ -40,9 +40,9 @@ def _abstract(x):
 
 
 def _apply_fix() -> None:
+    import jaxbind.jaxbind as jb
     from jax._src import ffi as jax_ffi
     from jax.interpreters import mlir
-    import jaxbind.jaxbind as jb
 
     def _exec_abstract_eff(*args, _func, **kwargs):
         return jb._exec_abstract(*args, _func=_func, **kwargs), {jax_ffi._FfiEffect}

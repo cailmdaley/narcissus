@@ -15,8 +15,8 @@ Needs `galsim` and `sep`.
 from __future__ import annotations
 
 import json
-from multiprocessing import Pool
 import os
+from multiprocessing import Pool
 
 import galsim
 import matplotlib.pyplot as plt

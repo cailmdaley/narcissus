@@ -15,9 +15,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import time
 import urllib.request
+from pathlib import Path
 
 import fsspec
 import h5py

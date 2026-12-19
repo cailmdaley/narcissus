@@ -34,7 +34,6 @@ jax.config.update("jax_enable_x64", True)
 from narcissus.cosmology.theory import Cosmology, comoving_distance
 from narcissus.fullshape import joint
 
-
 # ---------------------------------------------------------------------------
 # Joint 3D x 2D degeneracy-breaking forecast across 3 regimes
 # ---------------------------------------------------------------------------

@@ -16,10 +16,10 @@ from __future__ import annotations
 import importlib.metadata
 
 import camb
-from camb import model
 import glass
 import glass.ext.camb
 import numpy as np
+from camb import model
 
 
 def limber_shell_cl(pk_interp, cosmo_res, za: np.ndarray, wa: np.ndarray, ells: np.ndarray) -> np.ndarray:

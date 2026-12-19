@@ -3,11 +3,25 @@
 Run (validation/results/transfer_sp_extinction_diagnostic.json) with a model whose inputs still included the per-band
 extinction ext_g..ext_z, which the validation script's inputs exclude.
 """
-import sys, json, numpy as np
+import json
+import sys
+
+import numpy as np
+
 sys.path.insert(0, "validation")
-from validate_transfer import *
-from validate_transfer import _uniform_randoms, _reddening_coefficients, _blend, _gold_index, _mm, _trend, _chunked, _jax
 import healpy as hp
+from validate_transfer import *
+from validate_transfer import (
+    _blend,
+    _chunked,
+    _gold_index,
+    _jax,
+    _mm,
+    _reddening_coefficients,
+    _trend,
+    _uniform_randoms,
+)
+
 rng = np.random.default_rng(3)
 ra, dec, mask = _uniform_randoms(6_000_000, rng)
 maps = load_sp_maps(); cond = conditions(ra, dec, maps)
@@ -42,6 +56,7 @@ blend = _blend(ra, dec, variants[("tier0", "csfd")]["mag_i"], gold)
 blend_all = _blend(ra, dec, variants[("all", "csfd")]["mag_i"], gold)
 jax = _jax()
 from narcissus.observe import transfer
+
 pixT = hp.ang2pix(NSIDE_TREND, ra, dec, lonlat=True); nT = hp.nside2npix(NSIDE_TREND)
 n_rand = np.bincount(pixT, minlength=nT).astype(float)
 theta, phi = hp.pix2ang(NSIDE_TREND, np.arange(nT)); regions = hp.ang2pix(NSIDE_JK, theta, phi)

@@ -47,7 +47,14 @@ from narcissus.galaxies import clustering
 from narcissus.observe import selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from validate_selection import RESULTS, _galaxy_cl, dr9_conditions, dr9_south, dr9_templates, population  # noqa: E402
+from validate_selection import (  # noqa: E402
+    RESULTS,
+    _galaxy_cl,
+    dr9_conditions,
+    dr9_south,
+    dr9_templates,
+    population,
+)
 
 jax.config.update("jax_enable_x64", True)
 NCPU = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))

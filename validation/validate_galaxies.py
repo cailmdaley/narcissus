@@ -33,9 +33,9 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import time
 import warnings
+from pathlib import Path
 
 import ducc0
 import healpy as hp

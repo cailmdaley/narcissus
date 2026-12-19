@@ -61,6 +61,7 @@ def make_generator(code: str, cl: np.ndarray, nside: int, lmax: int, nthreads: i
 
         jax.config.update("jax_enable_x64", True)
         import jax.numpy as jnp
+
         from narcissus.fields import cmb, sht
 
         cl_j = jnp.asarray(cl)

@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 import tempfile
 import time
+from pathlib import Path
 
 import healpy as hp
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np

@@ -285,8 +285,13 @@ def cmd_metadetect(workdir: Path) -> None:
 def cmd_genshear(workdir: Path) -> None:
     """Validate narcissus.measure.genshear (`psf_matched_detect` + `run_genshear`) on the real MegaCam cutout."""
     from genshear.interface import StampBatch
+
     from narcissus.contracts import MeasuredCatalog
-    from narcissus.measure.genshear import GenshearConfig, psf_matched_detect, run_genshear
+    from narcissus.measure.genshear import (
+        GenshearConfig,
+        psf_matched_detect,
+        run_genshear,
+    )
 
     t0 = time.time()
     d = np.load(workdir / "cutout_181_308.npz")
@@ -418,7 +423,12 @@ def cmd_genshear(workdir: Path) -> None:
 def cmd_tractor(workdir: Path) -> None:
     """Validate narcissus.measure.tractor (`fit_tractor_stamp`) on a 128x128 real MegaCam sub-cutout."""
     from tractor import PixelizedPSF
-    from narcissus.measure.tractor import TractorConfig, TractorExposure, fit_tractor_stamp
+
+    from narcissus.measure.tractor import (
+        TractorConfig,
+        TractorExposure,
+        fit_tractor_stamp,
+    )
 
     t0 = time.time()
     d = np.load(workdir / "cutout_181_308.npz")

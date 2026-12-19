@@ -24,6 +24,7 @@ if not hasattr(galsim.errors, "GalSimFFTSizeWarning"):
     galsim.errors.GalSimFFTSizeWarning = _GalSimFFTSizeWarning
 
 import jax
+
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import jax_galsim as jgs

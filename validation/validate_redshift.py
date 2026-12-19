@@ -26,9 +26,9 @@ import importlib.util
 import json
 import math
 import os
-from pathlib import Path
 import sys
 import time
+from pathlib import Path
 
 import camb
 import healpy as hp

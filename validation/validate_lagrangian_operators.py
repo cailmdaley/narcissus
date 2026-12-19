@@ -31,10 +31,10 @@ Subcommands (scratch files go to `$LAGOPS_WORK`, default `/mnt/cail/tmp/narcissu
 from __future__ import annotations
 
 import json
-from functools import partial
 import os
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np

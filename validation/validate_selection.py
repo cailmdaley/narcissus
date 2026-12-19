@@ -892,6 +892,7 @@ def cardiac() -> None:
         cls = np.load(path)
     else:
         import camb
+
         from narcissus.fields import lensing
 
         pars = camb.CAMBparams()
@@ -949,6 +950,7 @@ def shear() -> None:
     observed field. Its expectation is `sum_s lambda_p qbar_s(p) gamma_s(p)`.
     """
     import pymaster as nmt
+
     from narcissus.fields import lensing
 
     plt = _plt()

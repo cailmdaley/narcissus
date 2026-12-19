@@ -21,8 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -95,8 +95,8 @@ def _join(key_left, index):
 
 
 def load_sp_maps():
-    from astropy.io import fits
     import healpy as hp
+    from astropy.io import fits
 
     maps = {}
     for name, fn in SP_NAMES.items():
@@ -1029,6 +1029,7 @@ def magnification() -> None:
 
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import transfer
 
     base = {k: jnp.asarray(np.asarray(cols[k], np.float32)) for k in INPUTS}
@@ -1192,6 +1193,7 @@ def selection_run() -> None:
     """Per-pixel selected fraction and n(z) of the six MagLim++ bins and the metadetect source sample."""
     jax = _jax()
     import jax.numpy as jnp
+
     from narcissus.observe import selection, transfer
 
     d = np.load(SEL_PATH)

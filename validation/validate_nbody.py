@@ -28,8 +28,8 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import numpy as np
 

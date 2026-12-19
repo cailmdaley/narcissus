@@ -24,16 +24,16 @@ import argparse
 import gc
 import json
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import camb
-from cosmology.compat.camb import Cosmology
 import glass
 import glass.ext.camb
 import jax
 import jax.numpy as jnp
 import matplotlib
+from cosmology.compat.camb import Cosmology
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

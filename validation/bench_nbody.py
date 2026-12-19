@@ -19,8 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -66,7 +66,13 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
 
     if code == "jaxpm":
         import jax_cosmo as jc
-        from diffrax import ConstantStepSize, ODETerm, SaveAt, SemiImplicitEuler, diffeqsolve
+        from diffrax import (
+            ConstantStepSize,
+            ODETerm,
+            SaveAt,
+            SemiImplicitEuler,
+            diffeqsolve,
+        )
         from jaxpm.ode import symplectic_fpm_ode
         from jaxpm.pm import lpt
 
@@ -101,7 +107,8 @@ def build(code: str, n: int, mesh: int, steps: int, box_mpc_h: float):
         return simulate
 
     if code == "pmwd":
-        from pmwd import Configuration, Cosmology, boltzmann, growth, lpt, nbody as pmwd_nbody
+        from pmwd import Configuration, Cosmology, boltzmann, growth, lpt
+        from pmwd import nbody as pmwd_nbody
 
         conf = Configuration(
             box_mpc_h / n,

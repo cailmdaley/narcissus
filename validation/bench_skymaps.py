@@ -265,9 +265,9 @@ def bench_randoms():
 
 
 def bench_dust():
+    import hpgeom as hpg
     from astropy.coordinates import SkyCoord
     from dustmaps.sfd import SFDQuery
-    import hpgeom as hpg
 
     from narcissus.survey import skymaps
 

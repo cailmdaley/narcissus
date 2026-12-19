@@ -41,14 +41,15 @@ import resource
 import time
 from pathlib import Path
 
+import astropy.units as u
 import healpy as hp
 import jax
 import jax.numpy as jnp
 import numpy as np
 from astropy.coordinates import SkyCoord
-import astropy.units as u
 from scipy.optimize import minimize
-from scipy.stats import chi2 as chi2_dist, kstest
+from scipy.stats import chi2 as chi2_dist
+from scipy.stats import kstest
 
 jax.config.update("jax_enable_x64", True)
 

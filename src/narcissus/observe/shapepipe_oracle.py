@@ -26,40 +26,41 @@ UNIONS systematic + mitigation pairs:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import math
+import time
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
-import math
-import time
 from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.ndimage import distance_transform_edt, label as cc_label, maximum_filter
+import sep
+from scipy.ndimage import distance_transform_edt, maximum_filter
+from scipy.ndimage import label as cc_label
 from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
-import sep
 
 from narcissus.images.multiband import (
     MultibandTileConditions,
     MultibandTileImage,
-    crn_sky_noise,
+    _stamp_second_moments,
     apply_chromatic_psf_shift,
     compute_chromatic_psf_shifts,
+    crn_sky_noise,
     default_unions_band_conditions,
     psf_stamp_to_rfft,
     render_fft_batched,
-    _stamp_second_moments,
 )
 from narcissus.images.sampling import (
     CHROM_V_DCR_REF_ARCSEC2,
-    MultibandTruthCatalog,
     UNIONS_BANDS,
     UNIONS_EXTINCTION_RATIOS,
     UNIONS_TOMO_BIN_EDGES,
     UNIONS_ZEROPOINTS,
+    MultibandTruthCatalog,
     _load_unions_sed_tables_np,
     adu_to_ujy,
     compute_galaxy_chromatic_moments,
@@ -91,6 +92,8 @@ __all__ = [
     "run_stage5_shapes",
     "run_five_stage_oracle",
     "run_paired_arms_oracle",
+    "stream_paired_arms_oracle",
+    "PairedTileJob",
     "match_oracle_to_truth",
 ]
 
@@ -683,7 +686,10 @@ def _compute_gaap_6band_jax(
     hom_sci = np.empty_like(sci, dtype=np.float32)
     for st in range(0, m, 512):
         en = min(st + 512, m)
-        hom_sci[st:en] = np.asarray(hom_fn(jnp.asarray(sci[st:en], dtype=jnp.float32), hk_j))
+        # Fixed 512-row batches (zero padding) so every arm reuses one compiled program
+        batch = np.zeros((512, *sci.shape[1:]), dtype=np.float32)
+        batch[: en - st] = sci[st:en]
+        hom_sci[st:en] = np.asarray(hom_fn(jnp.asarray(batch), hk_j))[: en - st]
 
     flux_gaap = np.full((m, n_b), np.nan, dtype=np.float32)
     err_gaap = np.full((m, n_b), np.nan, dtype=np.float32)
@@ -732,7 +738,11 @@ def _make_tractor_batch_solver(
         return hlr, sersic_n, g1, g2
 
     def _render_target_6band(theta, dx, dy, psf_rffts):
-        from narcissus.images.fast_jax import SERSIC_N_MAX, SERSIC_N_MIN, sersic_kspace_table
+        from narcissus.images.fast_jax import (
+            SERSIC_N_MAX,
+            SERSIC_N_MIN,
+            sersic_kspace_table,
+        )
 
         hlr, sn, g1, g2 = _unpack_shape(theta)
         tab = jnp.asarray(sersic_kspace_table(), dtype=jnp.float32)
@@ -2571,53 +2581,91 @@ def _stage2_timed(tile_img: MultibandTileImage, cfg: SelfContainedConfig) -> tup
     return det, time.perf_counter() - t0
 
 
+@dataclass
+class PairedTileJob:
+    """One tile's paired shear arms and how to render them, for :func:`stream_paired_arms_oracle`.
+
+    ``render(arm_name, cat)`` produces each arm's image on the device (a synthetic render
+    or a real-sky Balrog injection). With ``detect_on_sheared_arms=False``, sheared arms
+    reuse the detection of their ``noshear`` twin. ``tag`` is passed back untouched.
+    """
+
+    arms: dict[str, MultibandTruthCatalog]
+    render: Callable[[str, MultibandTruthCatalog], MultibandTileImage]
+    cond: MultibandTileConditions | None = None
+    ebv: float = 0.025
+    seed: int = 0
+    cfg: SelfContainedConfig = SelfContainedConfig()
+    detect_on_sheared_arms: bool = True
+    tag: Any = None
+
+
+def _submit_tile(job: PairedTileJob, ex: Executor) -> tuple[list[str], dict[str, MultibandTileImage], dict[str, Future]]:
+    order = [k for k in job.arms if k.startswith("noshear")] + [k for k in job.arms if not k.startswith("noshear")]
+    images: dict[str, MultibandTileImage] = {}
+    futures: dict[str, Future] = {}
+    for name in order:
+        ti = job.render(name, job.arms[name])
+        images[name] = ti
+        if job.detect_on_sheared_arms or name.startswith("noshear"):
+            r_only = replace(ti, images={"r": ti.images["r"]}, weights={"r": ti.weights["r"]})
+            futures[name] = ex.submit(_stage2_timed, r_only, job.cfg)
+    return order, images, futures
+
+
+def _finish_tile(
+    job: PairedTileJob, order: list[str], images: dict[str, MultibandTileImage], futures: dict[str, Future]
+) -> tuple[dict[str, dict[str, np.ndarray]], MultibandTileImage]:
+    matched: dict[str, dict[str, np.ndarray]] = {}
+    for name in order:
+        ref = name if name in futures else ("noshear_rot90" if name.endswith("_rot90") else "noshear")
+        det, t_det = futures[ref].result()
+        res = run_five_stage_oracle(images[name], cond=job.cond, ebv=job.ebv, fixed_det=det, seed=job.seed, cfg=job.cfg)
+        res.timings_sec["stage2_det"] = t_det if ref == name else 0.0
+        res.timings_sec["total"] = sum(v for k, v in res.timings_sec.items() if k != "total")
+        matched[name] = match_oracle_to_truth(job.arms[name], res, match_radius_arcsec=job.cfg.match_radius_arcsec)
+        matched[name]["timings_sec"] = res.timings_sec  # type: ignore[assignment]
+        if name != "noshear":
+            images.pop(name)
+    return matched, images["noshear"]
+
+
+def stream_paired_arms_oracle(
+    jobs: Iterable[PairedTileJob],
+    executor: Executor | None = None,
+) -> Iterator[tuple[PairedTileJob, dict[str, dict[str, np.ndarray]], MultibandTileImage]]:
+    """Run the 5-stage pixel oracle on every paired shear arm of a stream of tiles.
+
+    The stream is software-pipelined one tile deep: tile ``t+1`` is rendered on the device
+    and its arms' CPU Stage 2 detections are submitted to ``executor`` before the GPU
+    Stages 3-5 of tile ``t`` run, so detection overlaps the GPU work of the previous tile
+    (and whatever the caller does with each yielded result). Pass a ``ProcessPoolExecutor``
+    (spawn context) with one worker per spare core to detect arms in parallel; the default
+    is one background thread. Yields ``(job, matched_columns_per_arm, noshear_image)``.
+    """
+    own = executor is None
+    ex = ThreadPoolExecutor(max_workers=1) if own else executor
+    try:
+        pending = None
+        for job in jobs:
+            nxt = (job, *_submit_tile(job, ex))
+            if pending is not None:
+                yield pending[0], *_finish_tile(*pending)
+            pending = nxt
+        if pending is not None:
+            yield pending[0], *_finish_tile(*pending)
+    finally:
+        if own:
+            ex.shutdown()
+
+
 def run_paired_arms_oracle(
     arms: dict[str, MultibandTruthCatalog],
     render: Callable[[str, MultibandTruthCatalog], MultibandTileImage],
     *,
-    cond: MultibandTileConditions | None = None,
-    ebv: float = 0.025,
-    detect_on_sheared_arms: bool = True,
-    cfg: SelfContainedConfig = SelfContainedConfig(),
-    seed: int = 0,
     executor: Executor | None = None,
+    **job_kwargs: Any,
 ) -> tuple[dict[str, dict[str, np.ndarray]], MultibandTileImage]:
-    """Run the 5-stage pixel oracle on every paired shear arm of one tile.
-
-    ``render(arm_name, cat)`` produces each arm's image on the device (a synthetic render
-    or a real-sky Balrog injection). Every arm is rendered up front and its CPU Stage 2
-    detection is submitted to ``executor``, so detection of later arms overlaps the GPU
-    Stages 3-5 of earlier ones. Pass a ``ProcessPoolExecutor`` (spawn context) with one
-    worker per spare core to run the arms' detections in parallel; the default is one
-    background thread. With ``detect_on_sheared_arms=False``, sheared arms reuse the
-    detection of their ``noshear`` twin. Returns the truth-matched columns per arm and the
-    ``noshear`` image.
-    """
-    order = [k for k in arms if k.startswith("noshear")] + [k for k in arms if not k.startswith("noshear")]
-    own = executor is None
-    ex = ThreadPoolExecutor(max_workers=1) if own else executor
-    images: dict[str, MultibandTileImage] = {}
-    futures: dict[str, Future] = {}
-    try:
-        for name in order:
-            ti = render(name, arms[name])
-            images[name] = ti
-            if detect_on_sheared_arms or name.startswith("noshear"):
-                r_only = replace(ti, images={"r": ti.images["r"]}, weights={"r": ti.weights["r"]})
-                futures[name] = ex.submit(_stage2_timed, r_only, cfg)
-
-        matched: dict[str, dict[str, np.ndarray]] = {}
-        for name in order:
-            ref = name if name in futures else ("noshear_rot90" if name.endswith("_rot90") else "noshear")
-            det, t_det = futures[ref].result()
-            res = run_five_stage_oracle(images[name], cond=cond, ebv=ebv, fixed_det=det, seed=seed, cfg=cfg)
-            res.timings_sec["stage2_det"] = t_det if ref == name else 0.0
-            res.timings_sec["total"] = sum(v for k, v in res.timings_sec.items() if k != "total")
-            matched[name] = match_oracle_to_truth(arms[name], res, match_radius_arcsec=cfg.match_radius_arcsec)
-            matched[name]["timings_sec"] = res.timings_sec  # type: ignore[assignment]
-            if name != "noshear":
-                images.pop(name)
-    finally:
-        if own:
-            ex.shutdown()
-    return matched, images["noshear"]
+    """Run the paired-arm oracle on one tile; see :class:`PairedTileJob` for ``job_kwargs``."""
+    _, matched, ns_image = next(stream_paired_arms_oracle([PairedTileJob(arms, render, **job_kwargs)], executor))
+    return matched, ns_image

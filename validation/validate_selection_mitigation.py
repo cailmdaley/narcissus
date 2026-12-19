@@ -43,7 +43,14 @@ from narcissus.observe import selection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from validate_selection import (  # noqa: E402
-    FIGURES, RESULTS, SCRATCH, _counts_from_mock, _galaxy_cl, _plt, dr9_south, dr9_templates,
+    FIGURES,
+    RESULTS,
+    SCRATCH,
+    _counts_from_mock,
+    _galaxy_cl,
+    _plt,
+    dr9_south,
+    dr9_templates,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -159,7 +166,10 @@ def _sysnet_weight(counts, t, pix):
 
 def run(scenario: str, first: int, count: int, methods: list[str]) -> None:
     import pymaster as nmt
-    from sys_mapping import elasticnet_contamination_fit, iterative_systematics_decontamination
+    from sys_mapping import (
+        elasticnet_contamination_fit,
+        iterative_systematics_decontamination,
+    )
 
     geo = dr9_south(NSIDE)
     geo["mask"] = geo["mask"] * (hp.ud_grade(dr9_south(128)["mask"], NSIDE) > 0)

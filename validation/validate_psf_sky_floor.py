@@ -24,12 +24,12 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing
 import os
-from pathlib import Path
 import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import jax
 import numpy as np

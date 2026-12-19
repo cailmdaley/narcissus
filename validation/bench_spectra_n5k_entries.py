@@ -49,9 +49,8 @@ def main() -> None:
     n5k_dir = Path(os.environ.get("N5K_ENTRIES", os.environ["N5K_DIR"])).resolve()
     os.chdir(n5k_dir)  # the entries read input/ relative to the repository root
     sys.path[:0] = [str(n5k_dir), str(n5k_dir / "fftlogx")]
-    import yaml
-
     import n5k
+    import yaml
 
     config = yaml.safe_load(open(args.config))
     config["output_prefix"] = tempfile.mkdtemp() + "/out"
@@ -82,7 +81,6 @@ def main() -> None:
     sys.argv[0] = str(Path(sys.argv[0]).relative_to(ROOT) if Path(sys.argv[0]).is_absolute() else sys.argv[0])
     sys.path.insert(0, str(ROOT / "validation"))
     import pyccl
-
     from bench_spectra import OUT, rows_for
 
     label = args.label or Path(args.config).stem
