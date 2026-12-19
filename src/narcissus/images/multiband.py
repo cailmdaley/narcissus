@@ -19,7 +19,7 @@ coadd tiles on the shared ``0.1857"/px`` TAN grid:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 import math
 from pathlib import Path
 from typing import Any
@@ -65,6 +65,8 @@ __all__ = [
     "make_moffat_psf_stamp",
     "compute_chromatic_psf_shifts",
     "render_multiband_tile",
+    "crn_normal_plane",
+    "crn_sky_noise",
     "load_real_unions_6band_patch",
     "extract_empirical_band_psfs",
     "inject_real_sky_balrog_6band",
@@ -824,6 +826,27 @@ def compute_chromatic_psf_shifts(
     return dlnT, dg1, dg2
 
 
+def _correlated_kernel(rho: float) -> np.ndarray:
+    """Separable 3-tap ``[a, 1-2a, a]`` outer-product kernel with unit sum of squares (variance-preserving)."""
+    # Lag-1 autocorrelation is ~2a(1-2a)/((1-2a)^2 + 2a^2); rho ~ 0.15 -> a ~ 0.075
+    a = min(max(0.5 * float(rho), 0.0), 0.22)
+    k1 = np.array([a, 1.0 - 2.0 * a, a], dtype=np.float64)
+    k2 = np.outer(k1, k1)
+    return k2 / math.sqrt(float(np.sum(k2 * k2)))
+
+
+@jax.jit
+def _convolve3_same(white: jax.Array, k2: jax.Array) -> jax.Array:
+    """Zero-padded ``"same"`` 2D convolution of ``white`` with a 3x3 kernel (matches ``fftconvolve``)."""
+    ny, nx = white.shape
+    p = jnp.pad(white, 1)
+    out = jnp.zeros_like(white)
+    for i in range(3):
+        for j in range(3):
+            out = out + k2[i, j] * p[2 - i : 2 - i + ny, 2 - j : 2 - j + nx]
+    return out
+
+
 def _make_correlated_sky_noise(
     ny: int,
     nx: int,
@@ -835,14 +858,27 @@ def _make_correlated_sky_noise(
     white = rng.standard_normal((ny, nx)).astype(np.float64)
     if rho <= 0.0:
         return (white * sigma_pix).astype(np.float32)
-    # Separable 3-tap symmetric kernel [a, 1-2a, a] whose lag-1 autocorrelation is ~2a(1-2a)/((1-2a)^2 + 2a^2)
-    # Solve roughly for a giving target lag-1 correlation rho (rho ~ 0.15 -> a ~ 0.075)
-    a = min(max(0.5 * float(rho), 0.0), 0.22)
-    k1 = np.array([a, 1.0 - 2.0 * a, a], dtype=np.float64)
-    k2 = np.outer(k1, k1)
-    k2 /= math.sqrt(float(np.sum(k2 * k2)))  # exact variance preservation!
-    corr = fftconvolve(white, k2, mode="same")
+    corr = fftconvolve(white, _correlated_kernel(rho), mode="same")
     return (corr * sigma_pix).astype(np.float32)
+
+
+@lru_cache(maxsize=8)
+def crn_normal_plane(seed: int, ny: int, nx: int) -> jax.Array:
+    """Device-resident unit-normal plane drawn from ``np.random.default_rng(seed)``.
+
+    Every shear arm of a tile draws its CRN noise from the same seeds, so the plane is
+    drawn once on the host and reused from this cache for the remaining arms.
+    """
+    return jnp.asarray(np.random.default_rng(seed).standard_normal((ny, nx)), dtype=jnp.float64)
+
+
+@lru_cache(maxsize=8)
+def crn_sky_noise(seed: int, ny: int, nx: int, sigma_pix: float, rho: float) -> jax.Array:
+    """Device-resident ``float32`` correlated sky noise; same draws as ``_make_correlated_sky_noise``."""
+    white = crn_normal_plane.__wrapped__(seed, ny, nx)
+    if rho > 0.0:
+        white = _convolve3_same(white, jnp.asarray(_correlated_kernel(rho), dtype=white.dtype))
+    return (white * sigma_pix).astype(jnp.float32)
 
 
 def _make_cirrus_field(
@@ -869,12 +905,103 @@ def _make_cirrus_field(
     return field.astype(np.float32)
 
 
+@lru_cache(maxsize=2)
+def _cirrus_unit_plane(seed: int, ny: int, nx: int) -> jax.Array:
+    """Device-resident unit-RMS cirrus field for one tile, shared by all bands and shear arms."""
+    return jnp.asarray(_make_cirrus_field(ny, nx, 1.0, np.random.default_rng(seed)))
+
+
+def _stray_light_plane(ny: int, nx: int, sl_adu_px: float, band: str, rng: np.random.Generator) -> jax.Array:
+    """Flat/ramp stray-light pedestal plus Pan-STARRS-like `i`-band scattered-light blobs [ADU/px]."""
+    yy_n = jnp.linspace(-1.0, 1.0, ny, dtype=jnp.float32)[:, None]
+    xx_n = jnp.linspace(-1.0, 1.0, nx, dtype=jnp.float32)[None, :]
+    theta_sl = float(rng.uniform(0.0, 2.0 * math.pi))
+    field = (0.5 + 0.5 * (math.cos(theta_sl) * xx_n + math.sin(theta_sl) * yy_n)) * sl_adu_px
+    if band == "i":
+        for _ in range(3):
+            cx_s = float(rng.uniform(0.15, 0.85)) * nx
+            cy_s = float(rng.uniform(0.15, 0.85)) * ny
+            sx_s = float(rng.uniform(70.0, 180.0))
+            sy_s = float(rng.uniform(20.0, 60.0))
+            dy_g = (jnp.arange(ny, dtype=jnp.float32) - cy_s)[:, None] / sy_s
+            dx_g = (jnp.arange(nx, dtype=jnp.float32) - cx_s)[None, :] / sx_s
+            field = field + (2.5 * sl_adu_px) * jnp.exp(-0.5 * (dx_g * dx_g + dy_g * dy_g))
+    return field.astype(jnp.float32)
+
+
+@jax.jit
+def _add_crn_noise(sig: jax.Array, z_shot: jax.Array, sky: jax.Array, gain: float) -> jax.Array:
+    """Add CRN Poisson shot noise (Gaussian limit, in electrons) and sky noise to a signal frame."""
+    s = sig.astype(z_shot.dtype)
+    lam_e = jnp.maximum(s, 0.0) * gain
+    shot = jnp.where(lam_e > 0.0, z_shot * jnp.sqrt(lam_e) / gain, 0.0)
+    return (s + shot + sky.astype(z_shot.dtype)).astype(jnp.float32)
+
+
+@jax.jit
+def _inject_with_shot_noise(syn: jax.Array, z_shot: jax.Array, real_sci: jax.Array, valid: jax.Array, gain: float) -> jax.Array:
+    """``RENDER_POISSON_THEN_ADD_BACKGROUND``: shot-noise the synthetic buffer, add real sky, zero masked pixels."""
+    s = syn.astype(z_shot.dtype)
+    lam_e = jnp.maximum(s, 0.0) * gain
+    shot = jnp.where(lam_e > 0.0, z_shot * jnp.sqrt(lam_e) / gain, 0.0)
+    return jnp.where(valid, real_sci.astype(z_shot.dtype) + s + shot, 0.0).astype(jnp.float32)
+
+
 def _compose_reduced_shear(e1: np.ndarray, e2: np.ndarray, g1: np.ndarray, g2: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Exact Seitz & Schneider (1997) nonlinear reduced shear composition ``(e + g) / (1 + g* e)``."""
     e_c = e1.astype(np.float64) + 1j * e2.astype(np.float64)
     g_c = g1.astype(np.float64) + 1j * g2.astype(np.float64)
     tot = (e_c + g_c) / (1.0 + np.conj(g_c) * e_c)
     return tot.real, tot.imag
+
+
+@partial(jax.jit, static_argnames=("kind", "stamp_size", "fft_size", "scale"), donate_argnums=(0,))
+def _add_rendered_chunk(
+    frame: jax.Array,
+    x: jax.Array,
+    y: jax.Array,
+    flux: jax.Array,
+    bulge_flux: jax.Array,
+    hlr: jax.Array,
+    bulge_hlr: jax.Array,
+    sersic_n: jax.Array,
+    g1: jax.Array,
+    g2: jax.Array,
+    mu: jax.Array,
+    chrom: jax.Array | None,
+    psf_k_base: jax.Array,
+    lie_k: jax.Array | None,
+    *,
+    kind: str,
+    stamp_size: int,
+    fft_size: int,
+    scale: float,
+) -> jax.Array:
+    """Render one chunk of same-kind objects and scatter-add it onto ``frame`` in a single XLA program."""
+    dtype = frame.dtype
+    ix0, iy0, dx, dy = stamp_origin_and_offset(x, y, stamp_size, stamp_size)
+    if chrom is None:
+        psf_k = psf_k_base
+    else:
+        psf_k = (
+            psf_k_base[None, :, :]
+            + chrom[:, 0, None, None] * lie_k[0][None, :, :]
+            + chrom[:, 1, None, None] * lie_k[1][None, :, :]
+            + chrom[:, 2, None, None] * lie_k[2][None, :, :]
+        )
+    common = dict(dx=dx, dy=dy, psf_rfft=psf_k, nx=stamp_size, ny=stamp_size, scale=scale, fft_size=fft_size, dtype=dtype)
+    if kind == "point":
+        ones = jnp.ones_like(flux)
+        st = render_fft_batched(profile="point", flux=flux, hlr=ones, g1=0.0 * ones, g2=0.0 * ones, mu=ones, validate=False, **common)
+    elif kind == "bdf":
+        st = render_bdf_fft_batched(
+            disc_flux=flux, bulge_flux=bulge_flux, disc_hlr=hlr, bulge_hlr=bulge_hlr, g1=g1, g2=g2, mu=mu, **common
+        )
+    else:
+        st = render_fft_batched(
+            profile="sersic", flux=flux, hlr=hlr, sersic_n=sersic_n, g1=g1, g2=g2, mu=mu, validate=False, **common
+        )
+    return frame + scatter_add_to_frame(st, x, y, frame.shape, origins=(ix0, iy0))
 
 
 def _render_band_noiseless_jax(
@@ -887,13 +1014,16 @@ def _render_band_noiseless_jax(
     fft_size: int = 128,
     chunk_size: int = 2048,
     dtype: Any = jnp.float32,
-) -> np.ndarray:
-    """GPU-batched rendering of all stars, Sérsic, and BDF galaxies onto one `(ny, nx)` band frame."""
+) -> jax.Array:
+    """GPU-batched rendering of all stars, Sérsic, and BDF galaxies onto one device-resident `(ny, nx)` band frame.
+
+    Objects are rendered in fixed power-of-two chunks (zero-flux padding, at least 256) so
+    every tile and arm reuses the same few compiled programs.
+    """
     t = cat.truth
-    n_obj = len(cat)
     frame = jnp.zeros((cat.ny, cat.nx), dtype=dtype)
-    if n_obj == 0:
-        return np.zeros((cat.ny, cat.nx), dtype=np.float32)
+    if len(cat) == 0:
+        return frame
 
     ib = UNIONS_BANDS.index(band)
     flux_adu = nmgy_to_adu(t[f"flux_{band}"], band)
@@ -910,116 +1040,59 @@ def _render_band_noiseless_jax(
     g2_tot = g2_tot * g_clip
     mu = t.magnification().astype(np.float64)
 
-    # Precompute base PSF FFT + chromatic Lie-derivative mode FFTs if chromatic mode is active
     psf_k_base = psf_stamp_to_rfft(psf_stamp, fft_size=fft_size, includes_pixel=True, dtype=dtype)
     if chromatic_shifts is not None:
-        p0, l_dil, l_g1, l_g2 = chromatic_psf_lie_modes(psf_stamp, dtype=jnp.float64)
-        # Keep exact zero-sum Lie FFTs without re-normalizing!
-        py, px = p0.shape
-        pcx, pcy = 0.5 * (px - 1), 0.5 * (py - 1)
-        ky = jnp.asarray(2.0 * np.pi * np.fft.fftfreq(fft_size), dtype=jnp.float64)
-        kx = jnp.asarray(2.0 * np.pi * np.fft.rfftfreq(fft_size), dtype=jnp.float64)
-        kxg, kyg = jnp.meshgrid(kx, ky)
-        phase = jnp.exp(1j * (kxg * pcx + kyg * pcy))
-
-        def _raw_rfft(arr):
-            pad = jnp.zeros((fft_size, fft_size), dtype=jnp.float64).at[:py, :px].set(arr)
-            return (jnp.fft.rfft2(pad) * phase).astype(jnp.complex64 if dtype == jnp.float32 else jnp.complex128)
-
-        l_dil_k = _raw_rfft(l_dil)
-        l_g1_k = _raw_rfft(l_g1)
-        l_g2_k = _raw_rfft(l_g2)
-        dlnT_all, dg1_all, dg2_all = chromatic_shifts
+        # Exact zero-sum Lie-derivative mode FFTs (not re-normalized)
+        _, l_dil, l_g1, l_g2 = chromatic_psf_lie_modes(psf_stamp, dtype=jnp.float64)
+        py, px = l_dil.shape
+        kxg, kyg = _rfft_kgrid(fft_size, dtype=jnp.float64)
+        phase = jnp.exp(1j * (kxg * (0.5 * (px - 1)) + kyg * (0.5 * (py - 1))))
+        cdtype = jnp.complex64 if dtype == jnp.float32 else jnp.complex128
+        lie_k = jnp.stack(
+            [(jnp.fft.rfft2(jnp.zeros((fft_size, fft_size)).at[:py, :px].set(lm)) * phase).astype(cdtype) for lm in (l_dil, l_g1, l_g2)]
+        )
+        chrom_all = np.stack(chromatic_shifts, axis=1)
     else:
-        l_dil_k = l_g1_k = l_g2_k = None
-        dlnT_all = dg1_all = dg2_all = None
-
-    # Helper to render a subset of indices in GPU chunks and scatter-add onto frame
-    def _render_group(indices: np.ndarray, kind: str) -> jax.Array:
-        nonlocal frame
-        if indices.size == 0:
-            return frame
-        for start in range(0, indices.size, chunk_size):
-            sl = indices[start : start + chunk_size]
-            xc = jnp.asarray(cat.x_px[sl], dtype=dtype)
-            yc = jnp.asarray(cat.y_px[sl], dtype=dtype)
-            ix0, iy0, dx, dy = stamp_origin_and_offset(xc, yc, stamp_size, stamp_size)
-
-            if chromatic_shifts is not None:
-                dt = jnp.asarray(dlnT_all[sl], dtype=dtype)[:, None, None]
-                e1c = jnp.asarray(dg1_all[sl], dtype=dtype)[:, None, None]
-                e2c = jnp.asarray(dg2_all[sl], dtype=dtype)[:, None, None]
-                psf_k = psf_k_base[None, :, :] + dt * l_dil_k[None, :, :] + e1c * l_g1_k[None, :, :] + e2c * l_g2_k[None, :, :]
-            else:
-                psf_k = psf_k_base
-
-            if kind == "point":
-                st = render_fft_batched(
-                    profile="point",
-                    flux=jnp.asarray(flux_adu[sl], dtype=dtype),
-                    hlr=jnp.ones((sl.size,), dtype=dtype),
-                    g1=jnp.zeros((sl.size,), dtype=dtype),
-                    g2=jnp.zeros((sl.size,), dtype=dtype),
-                    dx=dx,
-                    dy=dy,
-                    mu=jnp.ones((sl.size,), dtype=dtype),
-                    psf_rfft=psf_k,
-                    nx=stamp_size,
-                    ny=stamp_size,
-                    scale=cat.pixel_scale,
-                    fft_size=fft_size,
-                    dtype=dtype,
-                    validate=False,
-                )
-            elif kind == "bdf":
-                st = render_bdf_fft_batched(
-                    disc_flux=jnp.asarray(disc_adu[sl], dtype=dtype),
-                    bulge_flux=jnp.asarray(bulge_adu[sl], dtype=dtype),
-                    disc_hlr=jnp.asarray(t["hlr"][sl], dtype=dtype),
-                    bulge_hlr=jnp.asarray(t["bulge_hlr"][sl], dtype=dtype),
-                    g1=jnp.asarray(g1_tot[sl], dtype=dtype),
-                    g2=jnp.asarray(g2_tot[sl], dtype=dtype),
-                    dx=dx,
-                    dy=dy,
-                    mu=jnp.asarray(mu[sl], dtype=dtype),
-                    psf_rfft=psf_k,
-                    nx=stamp_size,
-                    ny=stamp_size,
-                    scale=cat.pixel_scale,
-                    fft_size=fft_size,
-                    dtype=dtype,
-                )
-            else:
-                st = render_fft_batched(
-                    profile="sersic",
-                    flux=jnp.asarray(flux_adu[sl], dtype=dtype),
-                    hlr=jnp.asarray(t["hlr"][sl], dtype=dtype),
-                    sersic_n=jnp.asarray(np.clip(t["sersic_n"][sl], 0.3, 6.2), dtype=dtype),
-                    g1=jnp.asarray(g1_tot[sl], dtype=dtype),
-                    g2=jnp.asarray(g2_tot[sl], dtype=dtype),
-                    dx=dx,
-                    dy=dy,
-                    mu=jnp.asarray(mu[sl], dtype=dtype),
-                    psf_rfft=psf_k,
-                    nx=stamp_size,
-                    ny=stamp_size,
-                    scale=cat.pixel_scale,
-                    fft_size=fft_size,
-                    dtype=dtype,
-                    validate=False,
-                )
-            frame = frame + scatter_add_to_frame(st, xc, yc, (cat.ny, cat.nx), origins=(ix0, iy0))
-        return frame
+        lie_k = None
+        chrom_all = None
 
     valid_flux = np.isfinite(flux_adu) & (flux_adu > 0.0)
     is_star = valid_flux & ((obj_type == int(ObjectType.STAR)) | (morph_type == int(MorphType.POINT)))
     is_bdf = valid_flux & (~is_star) & (morph_type == int(MorphType.BDF))
     is_ser = valid_flux & (~is_star) & (~is_bdf)
 
-    _render_group(np.flatnonzero(is_star), "point")
-    _render_group(np.flatnonzero(is_bdf), "bdf")
-    _render_group(np.flatnonzero(is_ser), "sersic")
-    return np.asarray(frame, dtype=np.float32)
+    cols = {
+        "x": cat.x_px, "y": cat.y_px, "hlr": t["hlr"], "bulge_hlr": t["bulge_hlr"],
+        "sersic_n": np.clip(t["sersic_n"], 0.3, 6.2), "g1": g1_tot, "g2": g2_tot, "mu": mu,
+    }
+    pad_vals = {"x": 0.0, "y": 0.0, "flux": 0.0, "bulge_flux": 0.0, "hlr": 1.0, "bulge_hlr": 1.0,
+                "sersic_n": 1.0, "g1": 0.0, "g2": 0.0, "mu": 1.0}
+    for kind, mask in (("point", is_star), ("bdf", is_bdf), ("sersic", is_ser)):
+        idx = np.flatnonzero(mask)
+        flux_k = disc_adu if kind == "bdf" else flux_adu
+        for start in range(0, idx.size, chunk_size):
+            sl = idx[start : start + chunk_size]
+            n_bucket = min(chunk_size, max(256, 1 << (sl.size - 1).bit_length()))
+
+            def _col(name, arr):
+                out = np.full(n_bucket, pad_vals[name], dtype=np.float32)
+                out[: sl.size] = arr[sl]
+                return jnp.asarray(out, dtype=dtype)
+
+            chrom = None
+            if chrom_all is not None:
+                c = np.zeros((n_bucket, 3), dtype=np.float32)
+                c[: sl.size] = chrom_all[sl]
+                chrom = jnp.asarray(c, dtype=dtype)
+            frame = _add_rendered_chunk(
+                frame,
+                _col("x", cols["x"]), _col("y", cols["y"]), _col("flux", flux_k), _col("bulge_flux", bulge_adu),
+                _col("hlr", cols["hlr"]), _col("bulge_hlr", cols["bulge_hlr"]), _col("sersic_n", cols["sersic_n"]),
+                _col("g1", cols["g1"]), _col("g2", cols["g2"]), _col("mu", cols["mu"]),
+                chrom, psf_k_base, lie_k,
+                kind=kind, stamp_size=stamp_size, fft_size=fft_size, scale=float(cat.pixel_scale),
+            )
+    return frame
 
 
 def render_multiband_tile(
@@ -1031,10 +1104,16 @@ def render_multiband_tile(
     seed_override: int | None = None,
     dtype: Any = jnp.float32,
 ) -> MultibandTileImage:
-    """Render a full synthetic 6-band UNIONS tile (`u, g, r, i, z, z2`) on GPU with CRN noise."""
+    """Render a full synthetic 6-band UNIONS tile (`u, g, r, i, z, z2`) on GPU with CRN noise.
+
+    Signal, cirrus, stray light and noise are composed on the device; only the final
+    `float32` images cross to the host. The CRN noise planes depend only on the tile's
+    seeds, so all shear arms of a tile share one cached draw.
+    """
     seed_manifest = dict(cat.truth.metadata.seed_manifest or {})
     shot_seed = int(seed_override if seed_override is not None else seed_manifest.get("shot_noise", 1001))
     bg_seed = int(seed_override if seed_override is not None else seed_manifest.get("background", 2002))
+    ny, nx = cat.ny, cat.nx
 
     images: dict[str, np.ndarray] = {}
     weights: dict[str, np.ndarray] = {}
@@ -1045,12 +1124,7 @@ def render_multiband_tile(
     zps: dict[str, float] = {}
 
     # Shared cirrus geometry across all 6 bands (scaled by extinction ratio A_b/A_r & optical albedo)
-    rng_cirrus = np.random.default_rng(bg_seed + 777)
-    cirrus_unit = (
-        _make_cirrus_field(cat.ny, cat.nx, 1.0, rng_cirrus)
-        if cond.cirrus_rms_r_ujy_arcsec2 > 0.0
-        else None
-    )
+    cirrus_unit = _cirrus_unit_plane(bg_seed + 777, ny, nx) if cond.cirrus_rms_r_ujy_arcsec2 > 0.0 else None
 
     for ib, band in enumerate(UNIONS_BANDS):
         bc = cond.bands[band]
@@ -1072,10 +1146,9 @@ def render_multiband_tile(
         psf_T_map[band] = T_p
         psf_g_map[band] = (pg1, pg2)
 
-        # Compute exact per-pixel sky RMS from 5-sigma optimal point-source depth
+        # Exact per-pixel sky RMS from 5-sigma optimal point-source depth
         f5_adu = 10.0 ** (-0.4 * (bc.mag5_depth - bc.zeropoint))
-        p2_sqrt = math.sqrt(float(np.sum(psf_s * psf_s)))
-        sigma_pix = float((f5_adu / 5.0) * p2_sqrt)
+        sigma_pix = float((f5_adu / 5.0) * math.sqrt(float(np.sum(psf_s * psf_s))))
         sky_rms_map[band] = sigma_pix
 
         chrom_shifts = None
@@ -1092,70 +1165,26 @@ def render_multiband_tile(
             )
 
         sig = _render_band_noiseless_jax(
-            cat,
-            band,
-            psf_s,
-            chromatic_shifts=chrom_shifts,
-            stamp_size=cond.stamp_size,
-            fft_size=cond.fft_size,
-            dtype=dtype,
+            cat, band, psf_s, chromatic_shifts=chrom_shifts, stamp_size=cond.stamp_size, fft_size=cond.fft_size, dtype=dtype
         )
-
+        flux_scale = (cond.pixel_scale ** 2) * (10.0 ** (0.4 * (bc.zeropoint - 23.9)))  # uJy/arcsec^2 -> ADU/px
         if cirrus_unit is not None:
-            # Convert r-band cirrus surface brightness [uJy/arcsec^2] -> ADU/px in band b
-            sb_r_adu_px = (
-                cond.cirrus_rms_r_ujy_arcsec2
-                * (cond.pixel_scale ** 2)
-                * (10.0 ** (0.4 * (bc.zeropoint - 23.9)))
-            )
             # Optical cirrus scales smoothly with band wavelength (redder cirrus scattering)
             band_cirrus_scale = (UNIONS_EXTINCTION_RATIOS["r"] / UNIONS_EXTINCTION_RATIOS[band]) ** 0.5
-            sig = sig + (cirrus_unit * (sb_r_adu_px * band_cirrus_scale)).astype(np.float32)
-
+            sig = sig + (cirrus_unit * (cond.cirrus_rms_r_ujy_arcsec2 * flux_scale * band_cirrus_scale)).astype(jnp.float32)
         if cond.stray_light_amp_ujy_arcsec2 > 0.0:
-            # Flat/ramp stray-light pedestal + localized Pan-STARRS i-band scattered-light spikes
-            rng_sl = np.random.default_rng(bg_seed + 911 + 37 * ib)
-            yy_n = np.linspace(-1.0, 1.0, cat.ny, dtype=np.float32)[:, None]
-            xx_n = np.linspace(-1.0, 1.0, cat.nx, dtype=np.float32)[None, :]
-            theta_sl = float(rng_sl.uniform(0.0, 2.0 * math.pi))
-            ramp = 0.5 + 0.5 * (math.cos(theta_sl) * xx_n + math.sin(theta_sl) * yy_n)
             band_sl_mult = 2.4 if band == "i" else (1.3 if band == "z2" else 0.7)
-            sl_adu_px = (
-                cond.stray_light_amp_ujy_arcsec2
-                * band_sl_mult
-                * (cond.pixel_scale ** 2)
-                * (10.0 ** (0.4 * (bc.zeropoint - 23.9)))
-            )
-            sl_field = ramp * sl_adu_px
-            if band == "i":
-                # Localized scattered-light streaks/blobs characteristic of Pan-STARRS i-band
-                for _ in range(3):
-                    cx_s = float(rng_sl.uniform(0.15, 0.85)) * cat.nx
-                    cy_s = float(rng_sl.uniform(0.15, 0.85)) * cat.ny
-                    sx_s = float(rng_sl.uniform(70.0, 180.0))
-                    sy_s = float(rng_sl.uniform(20.0, 60.0))
-                    dy_g = (np.arange(cat.ny, dtype=np.float32) - cy_s)[:, None] / sy_s
-                    dx_g = (np.arange(cat.nx, dtype=np.float32) - cx_s)[None, :] / sx_s
-                    sl_field = sl_field + (2.5 * sl_adu_px) * np.exp(-0.5 * (dx_g * dx_g + dy_g * dy_g))
-            sig = sig + sl_field.astype(np.float32)
+            sl_adu_px = cond.stray_light_amp_ujy_arcsec2 * band_sl_mult * flux_scale
+            sig = sig + _stray_light_plane(ny, nx, sl_adu_px, band, np.random.default_rng(bg_seed + 911 + 37 * ib))
 
         if add_noise:
-            # CRN per-pixel source Poisson shot noise locked across shear arms!
-            rng_shot = np.random.default_rng(shot_seed + 101 * (ib + 1))
-            z_shot = rng_shot.standard_normal((cat.ny, cat.nx))
-            lam_e = np.maximum(sig.astype(np.float64), 0.0) * float(bc.gain_eff)
-            shot_adu = np.where(lam_e > 0.0, z_shot * np.sqrt(lam_e) / float(bc.gain_eff), 0.0)
+            # CRN per-pixel source Poisson shot noise and sky noise, locked across shear arms
+            z_shot = crn_normal_plane(shot_seed + 101 * (ib + 1), ny, nx)
+            sky = crn_sky_noise(bg_seed + 211 * (ib + 1), ny, nx, sigma_pix, float(cond.correlated_noise_rho))
+            sig = _add_crn_noise(sig, z_shot, sky, float(bc.gain_eff))
 
-            rng_sky = np.random.default_rng(bg_seed + 211 * (ib + 1))
-            sky_noise = _make_correlated_sky_noise(
-                cat.ny, cat.nx, sigma_pix, cond.correlated_noise_rho, rng_sky
-            )
-            img = (sig.astype(np.float64) + shot_adu + sky_noise.astype(np.float64)).astype(np.float32)
-        else:
-            img = sig
-
-        images[band] = img
-        weights[band] = np.full((cat.ny, cat.nx), 1.0 / max(sigma_pix * sigma_pix, 1e-20), dtype=np.float32)
+        images[band] = np.asarray(sig, dtype=np.float32)
+        weights[band] = np.full((ny, nx), 1.0 / max(sigma_pix * sigma_pix, 1e-20), dtype=np.float32)
 
     return MultibandTileImage(
         tile_id=cond.tile_id,
@@ -1467,15 +1496,12 @@ def inject_real_sky_balrog_6band(
             fft_size=fft_size,
             dtype=dtype,
         )
-        # Strict NoiseOrder.RENDER_POISSON_THEN_ADD_BACKGROUND: Poisson shot noise on syn, then + real_bg!
-        rng_shot = np.random.default_rng(shot_seed + 101 * (ib + 1))
-        z_shot = rng_shot.standard_normal(syn.shape)
-        lam_e = np.maximum(syn.astype(np.float64), 0.0) * float(gain_eff)
-        shot_adu = np.where(lam_e > 0.0, z_shot * np.sqrt(lam_e) / float(gain_eff), 0.0)
-        real_sci = real_bg.images[band].astype(np.float64)
-        # Zero injected flux wherever real weight is zero (masked/chip-gap)
-        valid = real_bg.weights[band] > 0.0
-        out_images[band] = np.where(valid, real_sci + syn.astype(np.float64) + shot_adu, 0.0).astype(np.float32)
+        # Strict NoiseOrder.RENDER_POISSON_THEN_ADD_BACKGROUND: Poisson shot noise on syn, then + real_bg;
+        # injected flux is zeroed wherever the real weight is zero (masked/chip-gap)
+        z_shot = crn_normal_plane(shot_seed + 101 * (ib + 1), *syn.shape)
+        out_images[band] = np.asarray(
+            _inject_with_shot_noise(syn, z_shot, real_bg.images[band], real_bg.weights[band] > 0.0, float(gain_eff))
+        )
 
     return MultibandTileImage(
         tile_id=real_bg.tile_id,

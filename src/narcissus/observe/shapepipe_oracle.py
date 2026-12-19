@@ -42,7 +42,7 @@ import sep
 from narcissus.images.multiband import (
     MultibandTileConditions,
     MultibandTileImage,
-    _make_correlated_sky_noise,
+    crn_sky_noise,
     apply_chromatic_psf_shift,
     compute_chromatic_psf_shifts,
     default_unions_band_conditions,
@@ -2166,8 +2166,7 @@ def run_stage5_shapes(
         if cond is not None
         else tile_img.metadata.get("correlated_noise_rho", 0.0)
     )
-    rng_n = np.random.default_rng(seed + 505)
-    noise_tile = _make_correlated_sky_noise(ny, nx, r_sig, rho_sky, rng_n).astype(np.float64)
+    noise_tile = np.asarray(crn_sky_noise(seed + 505, ny, nx, r_sig, rho_sky), dtype=np.float64)
 
     imgs = np.zeros((m, s, s), dtype=np.float64)
     nois = np.zeros((m, s, s), dtype=np.float64)
