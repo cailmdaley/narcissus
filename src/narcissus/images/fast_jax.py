@@ -126,7 +126,7 @@ def render_sersic_batch(
     nx: int,
     ny: int,
     fft_size: int,
-    scale: float,
+    scale: float | jax.Array,
     convolve_pixel: bool = True,
 ) -> jax.Array:
     """Draw ``N`` PSF-convolved Sersic stamps, shape ``(N, ny, nx)``.
