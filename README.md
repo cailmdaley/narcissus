@@ -108,7 +108,7 @@ To replace the analytic observation step with a fitted transfer-function emulato
 
 ## Installation
 
-You need Python 3.11 or later.
+You need Python 3.12 or later.
 
 ```bash
 pip install -e .                 # core: JAX, ducc0, jaxbind, jaxtyping, numpyro, pyarrow, scipy
