@@ -2,7 +2,7 @@
 
 `narcissus.images` turns catalog rows into pixels.
 `render` draws postage stamps convolved with the point-spread function (PSF) and integrated over pixels.
-It uses C++ GalSim by default, or JAX-GalSim, which is differentiable and runs batched on a GPU but supports fewer profiles.
+It uses C++ GalSim by default, JAX-GalSim, or [`fast_jax`](fast_jax.md) for batched differentiable general-Sérsic rendering (`n` in `[0.3, 6.2]`) with any GalSim PSF.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
 `coadd` runs SWarp onto the UNIONS tile grid, and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from SWarp's resampling.

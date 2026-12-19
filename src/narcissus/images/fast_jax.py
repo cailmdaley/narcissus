@@ -9,7 +9,7 @@ so it is differentiable in them and batches on a GPU.
 
 The table is built in memory on first use (about 0.1 s): each row is the analytic
 transform of a 20-component Gaussian mixture fitted to the Sersic profile, so
-S_n(0) = 1 exactly and the accuracy is that of the fit. The index runs over
+S_n(0) = 1 analytically (clamped at q = 1e-4 in lookup, within ~3e-7 of 1). The index runs over
 [0.3, 6.2]. Lookups are bilinear in (n, log10 q), so gradients are exact for the
 table but not smooth: the n-gradient is constant between knots 0.05 apart, and
 gradients in size, shear and magnification jump by up to ~2e-4 (relative) where a
@@ -75,11 +75,12 @@ def sersic_kspace_table() -> np.ndarray:
     return table
 
 
-def check_columns(hlr, sersic_n, g1, g2, mu) -> None:
+def check_columns(hlr, sersic_n, g1, g2, mu, *, flux=None, dx=None, dy=None) -> None:
     """Raise on values the jitted renderer would draw wrongly without complaint:
     it clamps n to [0.3, 6.2] and regularises 1 - |g|^2."""
     hlr, n, g1, g2, mu = (np.asarray(v, dtype=np.float64) for v in (hlr, sersic_n, g1, g2, mu))
-    if not all(np.all(np.isfinite(v)) for v in (hlr, n, g1, g2, mu)):
+    extras = [np.asarray(v, dtype=np.float64) for v in (flux, dx, dy) if v is not None]
+    if not all(np.all(np.isfinite(v)) for v in (hlr, n, g1, g2, mu, *extras)):
         raise ValueError("fast_jax columns contain non-finite values.")
     if np.any(hlr <= 0.0) or np.any(mu <= 0.0):
         raise ValueError("fast_jax needs hlr > 0 and mu > 0.")
@@ -110,7 +111,7 @@ def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
     return psf_k
 
 
-@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "scale", "convolve_pixel"))
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "convolve_pixel"))
 def render_sersic_batch(
     flux: jax.Array,
     hlr: jax.Array,
@@ -148,9 +149,20 @@ def render_sersic_batch(
         Convolve with the square pixel, as GalSim's ``method="fft"``; ``False`` is
         ``method="no_pixel"``.
     """
+    if nx <= 0 or ny <= 0 or fft_size <= 0:
+        raise ValueError(f"nx, ny and fft_size must be positive; got ({nx}, {ny}, {fft_size}).")
     if max(nx, ny) > fft_size or max(psf_image.shape) > fft_size:
         raise ValueError(f"Stamp ({ny}, {nx}) and PSF {psf_image.shape} must fit in fft_size={fft_size}.")
-    dtype = flux.dtype
+    dtype = jnp.result_type(flux, hlr, sersic_n, g1, g2, mu, dx, dy, psf_image, jnp.float32)
+    flux = jnp.asarray(flux, dtype=dtype)
+    hlr = jnp.asarray(hlr, dtype=dtype)
+    sersic_n = jnp.asarray(sersic_n, dtype=dtype)
+    g1 = jnp.asarray(g1, dtype=dtype)
+    g2 = jnp.asarray(g2, dtype=dtype)
+    mu = jnp.asarray(mu, dtype=dtype)
+    dx = jnp.asarray(dx, dtype=dtype)
+    dy = jnp.asarray(dy, dtype=dtype)
+    scale = jnp.asarray(scale, dtype=dtype)
     kx, ky = _kgrid(fft_size, dtype)
     table = jnp.asarray(sersic_kspace_table(), dtype=dtype)
     dn = (SERSIC_N_MAX - SERSIC_N_MIN) / (_N_KNOTS - 1)

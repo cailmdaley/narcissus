@@ -94,62 +94,13 @@ def get_backend_module(backend: BackendName = "galsim"):
         import jax_galsim
 
         return jax_galsim
-    raise ValueError(f"Unknown render backend {backend!r}; expected 'galsim', 'jax' or 'fast_jax'.")
-
-
-def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, method, dtype):
-    import jax.numpy as jnp
-
-    from .fast_jax import check_columns, render_sersic_batch
-
-    kind = profile.lower()
-    if kind not in FAST_JAX_SERSIC_N:
-        raise NotImplementedError(
-            f"Profile {profile!r} is not implemented in fast_jax; use one of "
-            f"{sorted(FAST_JAX_SERSIC_N)} or backend='galsim'."
+    if backend == "fast_jax":
+        raise ValueError(
+            "backend='fast_jax' has no backend module; it is supported only in render_batch "
+            "(get_backend_module expects 'galsim' or 'jax')."
         )
-    if fft_size is None:
-        raise ValueError("render_batch(backend='fast_jax') requires an integer fft_size.")
-    if method in ("fft", "auto"):
-        convolve_pixel = True
-    elif method == "no_pixel":
-        convolve_pixel = False
-    else:
-        raise ValueError(f"fast_jax supports method 'fft', 'auto' or 'no_pixel', not {method!r}.")
-    draw_dtype = dtype if dtype is not None else jnp.result_type(float)
+    raise ValueError(f"Unknown render backend {backend!r}; expected 'galsim' or 'jax'.")
 
-    # The PSF on the stamp's own pixel grid, without the pixel response, large enough
-    # to hold its wings: odd side, so its true centre is a pixel centre.
-    psf_side = fft_size - 1 if fft_size % 2 == 0 else fft_size
-    psf_obj = build_psf(psf, backend="galsim")
-    psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, scale=scale, method="no_pixel").array
-    psf_image = jnp.asarray(psf_image / psf_image.sum(), dtype=draw_dtype)
-
-    col = {k: np.asarray(v, dtype=np.float64) for k, v in columns.items()}
-    n_obj = len(col["flux"])
-    if kind == "bdf":
-        bulge_frac = col.get("bulge_frac", np.zeros(n_obj))
-        parts = [
-            (col["flux"] * bulge_frac, col.get("bulge_hlr", np.full(n_obj, 0.25)), np.full(n_obj, 4.0)),
-            (col["flux"] * (1.0 - bulge_frac), col["hlr"], np.full(n_obj, 1.0)),
-        ]
-    else:
-        n_fixed = FAST_JAX_SERSIC_N[kind]
-        sersic_n = col["sersic_n"] if n_fixed is None else np.full(n_obj, n_fixed)
-        parts = [(col["flux"], col["hlr"], sersic_n)]
-
-    stamps = None
-    for flux, hlr, sersic_n in parts:
-        check_columns(hlr, sersic_n, col["g1"], col["g2"], col["mu"])
-        as_jax = lambda a: jnp.asarray(a, dtype=draw_dtype)
-        part = render_sersic_batch(
-            as_jax(flux), as_jax(hlr), as_jax(sersic_n), as_jax(col["g1"]), as_jax(col["g2"]),
-            as_jax(col["mu"]), as_jax(col["dx"]), as_jax(col["dy"]), psf_image,
-            nx=int(nx), ny=int(ny), fft_size=int(fft_size), scale=float(scale),
-            convolve_pixel=convolve_pixel,
-        )
-        stamps = part if stamps is None else stamps + part
-    return stamps
 
 
 def _make_gsparams(gs, backend: BackendName, fft_size: int | None):
@@ -406,7 +357,9 @@ def render_batch(
 
     ``backend="fast_jax"`` supports the profiles in ``FAST_JAX_SERSIC_N`` and any PSF
     C++ GalSim can draw. The PSF is drawn once onto the stamp's pixel grid and is
-    fixed; the stamps are a jitted function of the columns, differentiable in them.
+    fixed, and galaxy columns are validated on the host; call
+    :func:`narcissus.images.fast_jax.render_sersic_batch` directly on JAX arrays
+    for ``jax.jit`` or ``jax.grad`` through the renderer.
     ``fft_size`` must hold the stamp; use about four times the stamp side for
     extended galaxies with a high Sersic index, whose wings otherwise wrap around.
     """
@@ -497,8 +450,14 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
             f"Profile {profile!r} is not implemented in fast_jax; use one of "
             f"{sorted(FAST_JAX_SERSIC_N)} or backend='galsim'."
         )
-    if fft_size is None:
-        raise ValueError("render_batch(backend='fast_jax') requires an integer fft_size.")
+    if fft_size is None or isinstance(fft_size, bool) or int(fft_size) <= 0:
+        raise ValueError(f"render_batch(backend='fast_jax') requires a positive integer fft_size; got {fft_size!r}.")
+    fft_size = int(fft_size)
+    nx, ny = int(nx), int(ny)
+    if nx <= 0 or ny <= 0 or max(nx, ny) > fft_size:
+        raise ValueError(f"Stamp ({ny}, {nx}) must be positive and fit in fft_size={fft_size}.")
+    if scale <= 0 or not np.isfinite(scale):
+        raise ValueError(f"scale must be positive and finite; got {scale!r}.")
     if method in ("fft", "auto"):
         convolve_pixel = True
     elif method == "no_pixel":
@@ -507,17 +466,12 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
         raise ValueError(f"fast_jax supports method 'fft', 'auto' or 'no_pixel', not {method!r}.")
     draw_dtype = dtype if dtype is not None else jnp.result_type(float)
 
-    # The PSF on the stamp's own pixel grid, without the pixel response, large enough
-    # to hold its wings: odd side, so its true centre is a pixel centre.
-    psf_side = fft_size - 1 if fft_size % 2 == 0 else fft_size
-    psf_obj = build_psf(psf, backend="galsim")
-    psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, scale=scale, method="no_pixel").array
-    psf_image = jnp.asarray(psf_image / psf_image.sum(), dtype=draw_dtype)
-
     col = {k: np.asarray(v, dtype=np.float64) for k, v in columns.items()}
     n_obj = len(col["flux"])
     if kind == "bdf":
         bulge_frac = col.get("bulge_frac", np.zeros(n_obj))
+        if not np.all(np.isfinite(bulge_frac)):
+            raise ValueError("fast_jax bulge_frac contains non-finite values.")
         parts = [
             (col["flux"] * bulge_frac, col.get("bulge_hlr", np.full(n_obj, 0.25)), np.full(n_obj, 4.0)),
             (col["flux"] * (1.0 - bulge_frac), col["hlr"], np.full(n_obj, 1.0)),
@@ -527,14 +481,23 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
         sersic_n = col["sersic_n"] if n_fixed is None else np.full(n_obj, n_fixed)
         parts = [(col["flux"], col["hlr"], sersic_n)]
 
+    for flux, hlr, sersic_n in parts:
+        check_columns(hlr, sersic_n, col["g1"], col["g2"], col["mu"], flux=flux, dx=col["dx"], dy=col["dy"])
+
+    # The PSF on the stamp's own pixel grid, without the pixel response, large enough
+    # to hold its wings: odd side, so its true centre is a pixel centre.
+    psf_side = fft_size - 1 if fft_size % 2 == 0 else fft_size
+    psf_obj = build_psf(psf, backend="galsim")
+    psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, scale=scale, method="no_pixel").array
+    psf_image = jnp.asarray(psf_image / psf_image.sum(), dtype=draw_dtype)
+
     stamps = None
     for flux, hlr, sersic_n in parts:
-        check_columns(hlr, sersic_n, col["g1"], col["g2"], col["mu"])
         as_jax = lambda a: jnp.asarray(a, dtype=draw_dtype)
         part = render_sersic_batch(
             as_jax(flux), as_jax(hlr), as_jax(sersic_n), as_jax(col["g1"]), as_jax(col["g2"]),
             as_jax(col["mu"]), as_jax(col["dx"]), as_jax(col["dy"]), psf_image,
-            nx=int(nx), ny=int(ny), fft_size=int(fft_size), scale=float(scale),
+            nx=nx, ny=ny, fft_size=fft_size, scale=float(scale),
             convolve_pixel=convolve_pixel,
         )
         stamps = part if stamps is None else stamps + part

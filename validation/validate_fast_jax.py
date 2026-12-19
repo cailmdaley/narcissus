@@ -169,16 +169,18 @@ def throughput(psf: PsfSpec, device: str) -> dict:
         t0 = time.perf_counter()
         render_batch("sersic", cols, psf, nx=48, ny=48, scale=SCALE, backend="galsim", fft_size=None)
         out["galsim_default_gsparams_stamps_per_s"] = n_gs / (time.perf_counter() - t0)
-    psf_arr = galsim.InterpolatedImage(galsim.ImageD(psf.image, scale=psf.scale), x_interpolant=galsim.Lanczos(3)).drawImage(
-        nx=127, ny=127, scale=SCALE, method="no_pixel").array
+    psf_gs = galsim.InterpolatedImage(galsim.ImageD(psf.image, scale=psf.scale), x_interpolant=galsim.Lanczos(3))
     for dtype in (jnp.float32, jnp.float64):
         for fft_size in (96, 128):
+            psf_side = fft_size - 1 if fft_size % 2 == 0 else fft_size
+            psf_arr = psf_gs.drawImage(nx=psf_side, ny=psf_side, scale=SCALE, method="no_pixel").array
+            psf_arr = psf_arr / psf_arr.sum()
             n_batch = 4096 if device == "gpu" else 256
             with jax.default_device(jax.devices(device)[0]):
                 a = lambda x: jnp.asarray(x, dtype)
                 args = [a(rng.uniform(100, 1000, n_batch)), a(rng.uniform(0.2, 0.8, n_batch)), a(rng.uniform(0.5, 4.5, n_batch)),
                         a(rng.uniform(-0.3, 0.3, n_batch)), a(rng.uniform(-0.3, 0.3, n_batch)), a(np.ones(n_batch)),
-                        a(rng.uniform(-0.5, 0.5, n_batch)), a(rng.uniform(-0.5, 0.5, n_batch)), a(psf_arr[:fft_size - 1, :fft_size - 1])]
+                        a(rng.uniform(-0.5, 0.5, n_batch)), a(rng.uniform(-0.5, 0.5, n_batch)), a(psf_arr)]
                 f = lambda: render_sersic_batch(*args, nx=48, ny=48, fft_size=fft_size, scale=SCALE).block_until_ready()
                 f()
                 reps = 20 if device == "gpu" else 3

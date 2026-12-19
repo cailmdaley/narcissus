@@ -117,6 +117,7 @@ nav:
           - sampling: tools/sampling.md
           - psf: tools/psf.md
           - rendering, injection & coaddition: tools/images.md
+          - fast_jax Sérsic rendering: tools/fast_jax.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md

@@ -55,12 +55,15 @@ def _galsim_reference(profile, cols, i, psf_spec, nx, ny, method):
         nx=nx, ny=ny, scale=SCALE, offset=(cols["dx"][i], cols["dy"][i]), method=method).array
 
 
+_PROFILE_SEEDS = {"sersic": 10, "gaussian": 11, "exponential": 12, "devaucouleurs": 13, "bdf": 14}
+
+
 @pytest.mark.parametrize("profile", ["sersic", "gaussian", "exponential", "devaucouleurs", "bdf"])
 @pytest.mark.parametrize("method", ["fft", "no_pixel"])
 def test_fast_jax_matches_untruncated_galsim(profile, method, psf_spec):
     """Pixels, flux and adaptive moments agree with C++ GalSim at folding_threshold=1e-4."""
     nx, ny = 48, 40  # non-square, even and even
-    cols = _columns(4, seed=hash(profile) % 1000)
+    cols = _columns(4, seed=_PROFILE_SEEDS[profile])
     stamps = np.asarray(render_batch(profile, cols, psf_spec, nx=nx, ny=ny, scale=SCALE,
                                      backend="fast_jax", fft_size=256, method=method))
     assert stamps.shape == (4, ny, nx)
@@ -126,3 +129,83 @@ def test_unsupported_profile_and_method_raise(psf_spec):
         render_batch("sersic", cols, psf_spec, nx=32, ny=32, scale=SCALE, backend="fast_jax", fft_size=64, method="phot")
     with pytest.raises(ValueError, match="fft_size"):
         render_batch("sersic", cols, psf_spec, nx=96, ny=96, scale=SCALE, backend="fast_jax", fft_size=64)
+
+
+def test_odd_stamp_even_psf_float32_and_zero_flux():
+    """Exercises float32, odd (nx, ny), even-sided PSF shift branch, integer flux, and zero flux."""
+    psf_gs = galsim.Moffat(beta=3.5, fwhm=0.65).shear(g1=0.02, g2=-0.01)
+    # Even-sided PSF exercises the half-pixel shift branch in _psf_kspace
+    psf_even = psf_gs.drawImage(nx=48, ny=48, scale=SCALE, method="no_pixel").array
+    psf_even = jnp.asarray(psf_even / psf_even.sum(), dtype=jnp.float32)
+
+    nx, ny = 47, 39  # non-square odd x odd
+    flux = jnp.array([250.0, 0.0], dtype=jnp.float32)
+    hlr = jnp.array([0.45, 0.45], dtype=jnp.float32)
+    n = jnp.array([1.7, 1.7], dtype=jnp.float32)
+    g1 = jnp.array([0.12, 0.12], dtype=jnp.float32)
+    g2 = jnp.array([-0.08, -0.08], dtype=jnp.float32)
+    mu = jnp.array([1.03, 1.03], dtype=jnp.float32)
+    dx = jnp.array([0.23, 0.0], dtype=jnp.float32)
+    dy = jnp.array([-0.19, 0.0], dtype=jnp.float32)
+
+    stamps = np.asarray(
+        render_sersic_batch(flux, hlr, n, g1, g2, mu, dx, dy, psf_even, nx=nx, ny=ny, fft_size=128, scale=SCALE)
+    )
+    assert stamps.dtype == np.float32
+    assert stamps.shape == (2, ny, nx)
+    assert np.all(stamps[1] == 0.0)
+
+    gal = galsim.Sersic(n=1.7, half_light_radius=0.45, flux=250.0, gsparams=TIGHT).shear(g1=0.12, g2=-0.08).magnify(1.03)
+    ref = galsim.Convolve([gal, psf_gs], gsparams=TIGHT).drawImage(nx=nx, ny=ny, scale=SCALE, offset=(0.23, -0.19)).array
+    assert np.max(np.abs(stamps[0] - ref)) / ref.max() < 2e-3
+    m_ref = galsim.hsm.FindAdaptiveMom(galsim.ImageD(ref, scale=SCALE))
+    m_fj = galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.ascontiguousarray(stamps[0], dtype=np.float64), scale=SCALE))
+    assert abs(m_fj.moments_centroid.x - m_ref.moments_centroid.x) < 2e-3
+    assert abs(m_fj.moments_centroid.y - m_ref.moments_centroid.y) < 2e-3
+    assert abs(m_fj.observed_shape.g1 - m_ref.observed_shape.g1) < 5e-4
+    assert abs(m_fj.observed_shape.g2 - m_ref.observed_shape.g2) < 5e-4
+
+    # Integer flux promotes cleanly instead of truncating k-grid/table/PSF to zero
+    int_stamps = np.asarray(
+        render_sersic_batch(jnp.array([250, 0], dtype=jnp.int32), hlr, n, g1, g2, mu, dx, dy, psf_even, nx=nx, ny=ny, fft_size=128, scale=SCALE)
+    )
+    np.testing.assert_allclose(int_stamps, stamps, rtol=1e-6, atol=1e-6)
+
+
+def test_scale_is_traced_and_differentiable():
+    """scale is not a static_argname, so jax.grad works and varying scales do not recompile."""
+    psf_arr = galsim.Moffat(beta=3.5, fwhm=0.65).drawImage(nx=47, ny=47, scale=SCALE, method="no_pixel").array
+    psf_arr = jnp.asarray(psf_arr / psf_arr.sum(), dtype=jnp.float64)
+    w = jnp.asarray(np.random.default_rng(7).normal(size=(1, 32, 32)))
+    ones = jnp.ones(1, dtype=jnp.float64)
+    zeros = jnp.zeros(1, dtype=jnp.float64)
+
+    def f(s):
+        img = render_sersic_batch(100.0 * ones, 0.5 * ones, 1.5 * ones, zeros, zeros, ones, zeros, zeros,
+                                  psf_arr, nx=32, ny=32, fft_size=64, scale=s)
+        return jnp.sum(img * w)
+
+    g = float(jax.grad(f)(jnp.asarray(SCALE)))
+    eps = 1e-6
+    fd = float((f(SCALE + eps) - f(SCALE - eps)) / (2 * eps))
+    assert np.isfinite(g) and np.isclose(g, fd, rtol=2e-4)
+
+
+def test_extra_validation_guards(psf_spec):
+    from narcissus.images.rendering import get_backend_module
+
+    with pytest.raises(ValueError, match="render_batch"):
+        get_backend_module("fast_jax")
+
+    for bad in (
+        dict(flux=np.array([100.0, np.nan])),
+        dict(dx=np.array([0.0, np.inf])),
+        dict(dy=np.array([0.0, -np.inf])),
+    ):
+        cols = _columns(2, seed=1, **bad)
+        with pytest.raises(ValueError):
+            render_batch("sersic", cols, psf_spec, nx=32, ny=32, scale=SCALE, backend="fast_jax", fft_size=64)
+
+    cols = _columns(2, seed=1)
+    with pytest.raises(ValueError, match="fft_size"):
+        render_batch("sersic", cols, psf_spec, nx=32, ny=32, scale=SCALE, backend="fast_jax", fft_size=0)
