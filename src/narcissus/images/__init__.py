@@ -2,7 +2,8 @@
 
 - `psf`: point-spread-function models and physical PSF simulation.
 - `sampling`: paired truth catalogues of sources to inject into a tile.
-- `rendering`: galaxy and star stamps, with GalSim or the differentiable JAX-GalSim.
+- `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
+  batched Sersic stamps on a fixed FFT grid (`fast_jax`).
 - `injection`: sources added to single exposures.
 - `coaddition`: injected exposures coadded with SWarp.
 
@@ -18,6 +19,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
             "JAX_SUPPORTED_PSFS",
+            "FAST_JAX_SERSIC_N",
             "GalaxyParams",
             "PsfSpec",
             "get_backend_module",
