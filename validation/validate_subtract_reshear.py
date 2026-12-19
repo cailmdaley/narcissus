@@ -652,27 +652,30 @@ def _render_scenes_galsim(
     return np.concatenate(parts, axis=0)
 
 
-def _build_voronoi_uberseg_masks(
+def _build_noisefill_masks(
     stamp_n: int,
     x0_st: np.ndarray,
     y0_st: np.ndarray,
-    nbr_xy_st: list[tuple[np.ndarray, np.ndarray]],
+    nbr_xy_st: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
     *,
-    min_deblend_pix: float = 3.8,
+    min_deblend_pix: float = 8.1,
+    r_keep_pix: float = 6.5,
 ) -> np.ndarray:
-    """Build ``(N, S, S)`` boolean Voronoi uberseg masks (True = foreign neighbour pixel).
+    """Build ``(N, S, S)`` ShapePipe-style foreign-island noisefill masks.
 
-    Pixels closer to any detected neighbour at separation ``>= min_deblend_pix``
-    (~1 PSF FWHM, 0.70") than to the target are marked foreign for zero-weighting
-    and CRN sky-noise replacement before MetaCalibration, matching UNIONS/DES
-    uberseg behaviour while preserving close/unrecognized blends.
+    Masks compact circular footprints around distant detected neighbours at
+    separation ``>= min_deblend_pix`` (default 8.1 px = 1.50", matching UNIONS
+    v2.1.0-rc.2's blend cliff), while keeping the target's core and wings out to
+    ``r_keep_pix`` (6.5 px = 1.21") and all close blends (< 1.50") completely
+    unchopped so MetaCalibration has zero aperture-truncation bias on isolated
+    galaxies and sees the full close-blend response.
     """
     n_obj = len(x0_st)
     yy, xx = np.mgrid[:stamp_n, :stamp_n].astype(np.float32)
     masks = np.zeros((n_obj, stamp_n, stamp_n), dtype=bool)
     min_d2 = float(min_deblend_pix) ** 2
     for i in range(n_obj):
-        nx, ny = nbr_xy_st[i]
+        nx, ny, nre = nbr_xy_st[i]
         if len(nx) == 0:
             continue
         x0, y0 = float(x0_st[i]), float(y0_st[i])
@@ -682,10 +685,13 @@ def _build_voronoi_uberseg_masks(
             continue
         nx_k = nx[keep].astype(np.float32)
         ny_k = ny[keep].astype(np.float32)
-        d0_2 = (xx - x0) ** 2 + (yy - y0) ** 2
+        re_k = nre[keep].astype(np.float32)
+        sep_k = np.sqrt(sep2[keep]).astype(np.float32)
         m_i = np.zeros((stamp_n, stamp_n), dtype=bool)
         for j in range(len(nx_k)):
-            m_i |= ((xx - nx_k[j]) ** 2 + (yy - ny_k[j]) ** 2) < d0_2
+            r_mask = min(float(sep_k[j]) - r_keep_pix, max(4.5, 2.5 * float(re_k[j])))
+            if r_mask > 0.5:
+                m_i |= ((xx - nx_k[j]) ** 2 + (yy - ny_k[j]) ** 2) <= (r_mask * r_mask)
         masks[i] = m_i
     return masks
 
@@ -906,7 +912,8 @@ def _summarize_bias_splits(
     extra_sel_m: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute per-bin, all, close-blend (<1.5"), isolated (>=1.5"), and UNIONS-weighted m."""
-    patch = cat["pair_id"] % 20
+    # Stratify jackknife patches over groups of 4 pairs so every patch holds all 4 redshift shells equally!
+    patch = (cat["pair_id"] // 4) % 20
     sh = cat[shell_col][:, 0]
     close = cat["is_close_blend"]
     sp_base = mp["sel_ns"] if extra_sel_p is None else (mp["sel_ns"] & extra_sel_p)
@@ -986,8 +993,9 @@ def run_synthetic_benchmark(
     n_sc = cat["n_scenes"]
     sky_sigma = 1.0
     rng_noise = np.random.default_rng(77777)
-    # Fixed CRN sky noise per scene, CRN metacal fixnoise, and Voronoi uberseg masks + fill noise
+    # Fixed CRN sky noise per scene, CRN metacal fixnoise, and foreign-island noisefill masks
     sky_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, cat["scene_s"], cat["scene_s"])).astype(np.float32)
+    sky_noise_indep = rng_noise.normal(0.0, sky_sigma, size=(n_sc, cat["scene_s"], cat["scene_s"])).astype(np.float32)
     mcal_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, STAMP_N, STAMP_N)).astype(np.float64)
     fill_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, STAMP_N, STAMP_N)).astype(np.float32)
 
@@ -997,10 +1005,10 @@ def run_synthetic_benchmark(
     x0_st = cat["x"][:, 0] - (ix0 - half)
     y0_st = cat["y"][:, 0] - (iy0 - half)
     nbr_xy_st = [
-        (cat["x"][i, 1:] - (ix0[i] - half), cat["y"][i, 1:] - (iy0[i] - half))
+        (cat["x"][i, 1:] - (ix0[i] - half), cat["y"][i, 1:] - (iy0[i] - half), cat["re_pix"][i, 1:])
         for i in range(n_sc)
     ]
-    ub_mask = _build_voronoi_uberseg_masks(STAMP_N, x0_st, y0_st, nbr_xy_st, min_deblend_pix=3.8)
+    ub_mask = _build_noisefill_masks(STAMP_N, x0_st, y0_st, nbr_xy_st, min_deblend_pix=8.1, r_keep_pix=6.5)
     wts = np.where(ub_mask, 0.0, 1.0 / (sky_sigma * sky_sigma)).astype(np.float64)
     psfs_b = np.broadcast_to(psf_51[None], (n_sc, STAMP_N, STAMP_N)).copy()
 
@@ -1078,6 +1086,17 @@ def run_synthetic_benchmark(
     mp_sr1b, mm_sr1b = _measure_pair(sr1b_p, sr1b_m)
     results["ablations"]["rung1b_sersic_noisy_weak_prior"] = _summarize_bias_splits(
         mp_sr1b, mm_sr1b, gam_true_z[:, 0], cat
+    )
+
+    # Rung 1c: Independent-noise Tractor fit (isolates same-image noise-correlation overfitting!)
+    fit_ser_indep = _fit_scenes_batch_tractor(
+        s0_clean + sky_noise_indep, sky_sigma, cat, psf_31, prior_sig=(1.0, 1.0, 1.5, 1.5, 1.0, 1.0)
+    )
+    sr1c_p, _ = _reshear_scenes_batch(s0_noisy, fit_ser_indep, psf_31, gam_true_z)
+    sr1c_m, _ = _reshear_scenes_batch(s0_noisy, fit_ser_indep, psf_31, -gam_true_z)
+    mp_sr1c, mm_sr1c = _measure_pair(sr1c_p, sr1c_m)
+    results["ablations"]["rung1c_sersic_indep_noise_weak_prior"] = _summarize_bias_splits(
+        mp_sr1c, mm_sr1c, gam_true_z[:, 0], cat
     )
 
     # --- Rung 2: Non-Sersic Bulge + Disc (BDF) truth ---
@@ -1232,7 +1251,9 @@ def run_synthetic_benchmark(
     mat_gt_err = np.zeros((4, 4), dtype=np.float64)
     mat_sr = np.zeros((4, 4), dtype=np.float64)
     mat_sr_err = np.zeros((4, 4), dtype=np.float64)
-    patch = cat["pair_id"] % 20
+    mat_sr_zphot = np.zeros((4, 4), dtype=np.float64)
+    mat_sr_zphot_err = np.zeros((4, 4), dtype=np.float64)
+    patch = (cat["pair_id"] // 4) % 20
     for beta in range(4):
         g_sh_true = np.where(cat["shell"] == beta, GAMMA_TEST, 0.0)
         g_sh_phot = np.where(cat["shell_phot"] == beta, GAMMA_TEST, 0.0)
@@ -1246,6 +1267,7 @@ def run_synthetic_benchmark(
 
         for alpha in range(4):
             m_a = cat["shell"][:, 0] == alpha
+            m_ap = cat["shell_phot"][:, 0] == alpha
             rg = measure_paired_shear_bias(
                 mp_gb["e1"], mm_gb["e1"], mp_gb["R11"], mm_gb["R11"], GAMMA_TEST,
                 sel_plus=mp_gb["sel_ns"] & m_a, sel_minus=mm_gb["sel_ns"] & m_a,
@@ -1260,17 +1282,28 @@ def run_synthetic_benchmark(
                 sel_minus_1p=mm_sb["sel_1p"] & m_a, sel_minus_1m=mm_sb["sel_1m"] & m_a,
                 mcal_step=MCAL_STEP, patch=patch,
             )
-            # M_{alpha, beta} = g_hat / GAMMA_TEST = 1 + m
-            mat_gt[alpha, beta] = rg["g_hat"] / GAMMA_TEST
-            mat_gt_err[alpha, beta] = rg["m_err"]
-            mat_sr[alpha, beta] = rs["g_hat"] / GAMMA_TEST
-            mat_sr_err[alpha, beta] = rs["m_err"]
+            rs_p = measure_paired_shear_bias(
+                mp_sb["e1"], mm_sb["e1"], mp_sb["R11"], mm_sb["R11"], GAMMA_TEST,
+                sel_plus=mp_sb["sel_ns"] & m_ap, sel_minus=mm_sb["sel_ns"] & m_ap,
+                sel_plus_1p=mp_sb["sel_1p"] & m_ap, sel_plus_1m=mp_sb["sel_1m"] & m_ap,
+                sel_minus_1p=mm_sb["sel_1p"] & m_ap, sel_minus_1m=mm_sb["sel_1m"] & m_ap,
+                mcal_step=MCAL_STEP, patch=patch,
+            )
+            # M_{alpha, beta} = 1 + m_shear (exact CRN paired response)
+            mat_gt[alpha, beta] = 1.0 + rg["m_shear"]
+            mat_gt_err[alpha, beta] = rg["m_shear_err"]
+            mat_sr[alpha, beta] = 1.0 + rs["m_shear"]
+            mat_sr_err[alpha, beta] = rs["m_shear_err"]
+            mat_sr_zphot[alpha, beta] = 1.0 + rs_p["m_shear"]
+            mat_sr_zphot_err[alpha, beta] = rs_p["m_shear_err"]
 
     results["response_matrix_4x4"] = {
         "M_ground_truth": mat_gt.tolist(),
         "M_ground_truth_err": mat_gt_err.tolist(),
         "M_subtract_reshear": mat_sr.tolist(),
         "M_subtract_reshear_err": mat_sr_err.tolist(),
+        "M_subtract_reshear_zphot_binned": mat_sr_zphot.tolist(),
+        "M_subtract_reshear_zphot_binned_err": mat_sr_zphot_err.tolist(),
         "M_diff": (mat_sr - mat_gt).tolist(),
     }
 
@@ -1512,14 +1545,16 @@ def _run_one_real_tile(
     x0_wl_st = x_pix[wl_cand] - (ix_wl - half_st)
     y0_wl_st = y_pix[wl_cand] - (iy_wl - half_st)
     nbr_lists_wl = tree_all.query_ball_point(np.c_[x_pix[wl_cand], y_pix[wl_cand]], r=36.0)
+    fr_clean = np.clip(np.nan_to_num(flux_rad, nan=2.0), 1.0, 15.0)
     nbr_xy_wl = [
         (
             x_pix[[j for j in nlist if j != wl_cand[i]]] - (ix_wl[i] - half_st),
             y_pix[[j for j in nlist if j != wl_cand[i]]] - (iy_wl[i] - half_st),
+            fr_clean[[j for j in nlist if j != wl_cand[i]]],
         )
         for i, nlist in enumerate(nbr_lists_wl)
     ]
-    ub_wl = _build_voronoi_uberseg_masks(STAMP_N, x0_wl_st, y0_wl_st, nbr_xy_wl, min_deblend_pix=3.8)
+    ub_wl = _build_noisefill_masks(STAMP_N, x0_wl_st, y0_wl_st, nbr_xy_wl, min_deblend_pix=8.1, r_keep_pix=6.5)
     rng_fill_wl = np.random.default_rng(20000 + int(tile_name.replace(".", "")))
     med_iv_wl = np.maximum(np.median(wts_wl_raw, axis=(1, 2)), 1e-12)
     sig_wl_loc = np.where(
@@ -1588,6 +1623,8 @@ def _run_one_real_tile(
     def _split_summary(mp, mm, comp: str = "g1") -> dict[str, Any]:
         close = r_nbr_as < 1.5
         ff_bins = [(0.0, 0.05), (0.05, 0.20), (0.20, 0.50), (0.50, 1.01)]
+        snr_avg = 0.5 * (np.nan_to_num(mp["s2n"], nan=0.0) + np.nan_to_num(mm["s2n"], nan=0.0))
+        snr_bins = [(10.0, 20.0), (20.0, 40.0), (40.0, 80.0), (80.0, 1e6)]
         return {
             "all": _bias_dict_from_pair(mp, mm, comp),
             "close_lt_1p5": _bias_dict_from_pair(mp, mm, comp, close),
@@ -1595,6 +1632,12 @@ def _run_one_real_tile(
             "fracflux_bins": {
                 f"{a:.2f}-{b:.2f}": _bias_dict_from_pair(mp, mm, comp, (ff_wl >= a) & (ff_wl < b))
                 for a, b in ff_bins
+            },
+            "snr_bins_iso": {
+                f"{int(a)}-{int(b) if b < 1e5 else 'inf'}": _bias_dict_from_pair(
+                    mp, mm, comp, (~close) & (ff_wl < 0.05) & (snr_avg >= a) & (snr_avg < b)
+                )
+                for a, b in snr_bins
             },
             "tomo_bins": [
                 _bias_dict_from_pair(mp, mm, comp, (z_wl >= TOMO_EDGES[b]) & (z_wl < TOMO_EDGES[b + 1]))
@@ -1838,10 +1881,10 @@ def _run_one_real_tile(
     sy_b = (by - (b_iy - half)).astype(np.float32)
     nbr_lists_b = tree_all.query_ball_point(np.c_[bx, by], r=36.0)
     nbr_xy_b = [
-        (x_pix[nlist] - (b_ix[i] - half), y_pix[nlist] - (b_iy[i] - half))
+        (x_pix[nlist] - (b_ix[i] - half), y_pix[nlist] - (b_iy[i] - half), fr_clean[nlist])
         for i, nlist in enumerate(nbr_lists_b)
     ]
-    ub_b = _build_voronoi_uberseg_masks(STAMP_N, sx_b, sy_b, nbr_xy_b, min_deblend_pix=3.8)
+    ub_b = _build_noisefill_masks(STAMP_N, sx_b, sy_b, nbr_xy_b, min_deblend_pix=8.1, r_keep_pix=6.5)
     rng_fill_b = np.random.default_rng(95000 + int(tile_name.replace(".", "")))
     med_iv_b = np.maximum(np.median(wts_b_raw, axis=(1, 2)), 1e-12)
     sig_b_loc = np.where(
@@ -1879,6 +1922,7 @@ def _run_one_real_tile(
             mcal_step=MCAL_STEP, patch=b_patch,
         )
 
+    bal_snr = 0.5 * (np.nan_to_num(mp_bal["s2n"], nan=0.0) + np.nan_to_num(mm_bal["s2n"], nan=0.0))
     balrog_res = {
         "all": _bal_calc(np.ones(len(bx), dtype=bool)),
         "close_lt_1p5": _bal_calc(b_rnbr < 1.5),
@@ -1890,6 +1934,12 @@ def _run_one_real_tile(
         "fracflux_bins": {
             f"{a:.2f}-{b:.2f}": _bal_calc((b_freal >= a) & (b_freal < b))
             for a, b in ((0.0, 0.05), (0.05, 0.20), (0.20, 0.50), (0.50, 1.01))
+        },
+        "snr_bins_iso": {
+            f"{int(a)}-{int(b) if b < 1e5 else 'inf'}": _bal_calc(
+                (b_rnbr >= 1.5) & (b_freal < 0.05) & (bal_snr >= a) & (bal_snr < b)
+            )
+            for a, b in ((10.0, 20.0), (20.0, 40.0), (40.0, 80.0), (80.0, 1e6))
         },
         "close_frac": float(np.mean(b_rnbr < 1.5)),
     }
