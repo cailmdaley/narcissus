@@ -409,6 +409,7 @@ def render_sersic_stamps(
     stamp_s: int,
     point: np.ndarray | jax.Array | None = None,
     psf_idx: np.ndarray | jax.Array | None = None,
+    chunk: int = 1024,
 ) -> np.ndarray:
     """Render a batch of ``(N, S, S)`` PSF-convolved Sersic stamps in JAX.
 
@@ -426,41 +427,55 @@ def render_sersic_stamps(
     psf_arr = np.asarray(psf, dtype=np.float32)
     if psf_arr.ndim == 2:
         psf_k = precompute_psf_k(psf_arr[None], fft_n)
-        pidx = jnp.zeros(n_obj, dtype=jnp.int32)
+        pidx_np = np.zeros(n_obj, dtype=np.int32)
     else:
         psf_k = precompute_psf_k(psf_arr, fft_n)
-        pidx = (
-            jnp.zeros(n_obj, dtype=jnp.int32)
+        pidx_np = (
+            np.zeros(n_obj, dtype=np.int32)
             if psf_idx is None
-            else jnp.asarray(psf_idx, dtype=jnp.int32)
+            else np.asarray(psf_idx, dtype=np.int32)
         )
 
-    pt = (
-        jnp.zeros(n_obj, dtype=jnp.bool_)
+    pt_np = (
+        np.zeros(n_obj, dtype=bool)
         if point is None
-        else jnp.asarray(point, dtype=jnp.bool_)
+        else np.asarray(point, dtype=bool)
     )
-    logre = jnp.log(jnp.clip(jnp.asarray(re_pix, dtype=jnp.float32), RE_MIN_PIX, RE_MAX_PIX))
-    n_arr = jnp.clip(jnp.asarray(sersic_n, dtype=jnp.float32), HN_MIN, HN_MAX)
+    sx_np = np.asarray(sx, dtype=np.float32)
+    sy_np = np.asarray(sy, dtype=np.float32)
+    lr_np = np.log(np.clip(np.asarray(re_pix, dtype=np.float32), RE_MIN_PIX, RE_MAX_PIX))
+    n_np = np.clip(np.asarray(sersic_n, dtype=np.float32), HN_MIN, HN_MAX)
+    g1_np = np.asarray(g1, dtype=np.float32)
+    g2_np = np.asarray(g2, dtype=np.float32)
+    fl_np = np.asarray(flux, dtype=np.float32)
 
-    def _one(x_i, y_i, lr_i, n_i, g1_i, g2_i, pt_i, pi_i, f_i):
-        unit = _render_one_sersic(
-            x_i, y_i, lr_i, n_i, g1_i, g2_i, pt_i, psf_k[pi_i], kx, ky, tbl, stamp_s, fft_n
+    @jax.jit
+    def _batch(x_i, y_i, lr_i, n_i, g1_i, g2_i, pt_i, pi_i, f_i):
+        def _one(xa, ya, lra, na, g1a, g2a, pta, pia, fa):
+            return fa * _render_one_sersic(
+                xa, ya, lra, na, g1a, g2a, pta, psf_k[pia], kx, ky, tbl, stamp_s, fft_n
+            )
+
+        return jax.vmap(_one)(x_i, y_i, lr_i, n_i, g1_i, g2_i, pt_i, pi_i, f_i)
+
+    out = np.empty((n_obj, stamp_s, stamp_s), dtype=np.float32)
+    for st in range(0, n_obj, chunk):
+        sl = slice(st, min(st + chunk, n_obj))
+        out[sl] = np.asarray(
+            _batch(
+                jnp.asarray(sx_np[sl]),
+                jnp.asarray(sy_np[sl]),
+                jnp.asarray(lr_np[sl]),
+                jnp.asarray(n_np[sl]),
+                jnp.asarray(g1_np[sl]),
+                jnp.asarray(g2_np[sl]),
+                jnp.asarray(pt_np[sl]),
+                jnp.asarray(pidx_np[sl]),
+                jnp.asarray(fl_np[sl]),
+            ),
+            dtype=np.float32,
         )
-        return f_i * unit
-
-    stamps = jax.vmap(_one)(
-        jnp.asarray(sx, dtype=jnp.float32),
-        jnp.asarray(sy, dtype=jnp.float32),
-        logre,
-        n_arr,
-        jnp.asarray(g1, dtype=jnp.float32),
-        jnp.asarray(g2, dtype=jnp.float32),
-        pt,
-        pidx,
-        jnp.asarray(flux, dtype=jnp.float32),
-    )
-    return np.asarray(stamps, dtype=np.float32)
+    return out
 
 
 def _template_and_grad_one_1b(theta, x0, y0, point, psf_k, kx, ky, tbl, stamp_s, fft_n):
