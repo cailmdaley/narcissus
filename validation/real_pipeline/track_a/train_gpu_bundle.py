@@ -511,9 +511,10 @@ def run_gpu_stage(data_dir: Path, out_dir: Path) -> None:
 
 
 def run_emu_opt_stage(data_dir: Path, out_dir: Path) -> None:
-    """Optimize the 9-param quadratic ngmix_3d weight through ``selected_sample``."""
+    """Optimize the 9-param quadratic ngmix_3d weight through ``selected_sample`` in float64."""
+    jax.config.update("jax_enable_x64", True)
     t0 = time.time()
-    print(f"[emu-opt] JAX devices: {jax.devices()}", flush=True)
+    print(f"[emu-opt] JAX devices: {jax.devices()} (x64 enabled)", flush=True)
     tmodel = transfer.load(out_dir / "transfer_model.npz")
     d3 = DirectWeightModel.load(out_dir / "direct_ngmix_3d_quad.npz")
     mean_3d, scale_3d = d3.mean, d3.scale
@@ -524,8 +525,12 @@ def run_emu_opt_stage(data_dir: Path, out_dir: Path) -> None:
 
     rng = np.random.default_rng(123)
     n_tr_emu = len(emu_tr["detected"])
-    opt_idx = np.sort(rng.choice(n_tr_emu, size=min(120_000, n_tr_emu), replace=False))
+    opt_idx = np.sort(rng.choice(n_tr_emu, size=min(60_000, n_tr_emu), replace=False))
     emu_tr_opt = {k: v[opt_idx] for k, v in emu_tr.items()}
+    va_idx = np.sort(rng.choice(len(emu_va["detected"]), size=min(80_000, len(emu_va["detected"])), replace=False))
+    te_idx = np.sort(rng.choice(len(emu_te["detected"]), size=min(80_000, len(emu_te["detected"])), replace=False))
+    emu_va_sub = {k: v[va_idx] for k, v in emu_va.items()}
+    emu_te_sub = {k: v[te_idx] for k, v in emu_te.items()}
 
     emu_wmodel, emu_opt_info = optimize_weight_through_emulator(
         tmodel,
@@ -539,12 +544,12 @@ def run_emu_opt_stage(data_dir: Path, out_dir: Path) -> None:
     )
     emu_wmodel.save(out_dir / "emu_ngmix_3d_quad.npz")
 
-    phi_zero = np.zeros(9, dtype=np.float32)
-    phi_emu = np.asarray(emu_opt_info["phi_opt"], dtype=np.float32)
-    phi_dir = _pack_quad_phi(d3.params["alpha"], d3.params["B"]).astype(np.float32)
+    phi_zero = np.zeros(9, dtype=np.float64)
+    phi_emu = np.asarray(emu_opt_info["phi_opt"], dtype=np.float64)
+    phi_dir = _pack_quad_phi(d3.params["alpha"], d3.params["B"]).astype(np.float64)
 
     emu_preds = {}
-    for split_name, ds_s in (("val", emu_va), ("test", emu_te)):
+    for split_name, ds_s in (("val", emu_va_sub), ("test", emu_te_sub)):
         emu_preds[split_name] = {
             "uniform": predict_emulator_metrics(tmodel, ds_s, phi_zero, mean_3d, scale_3d),
             "emu_ngmix_3d_quad": predict_emulator_metrics(tmodel, ds_s, phi_emu, mean_3d, scale_3d),

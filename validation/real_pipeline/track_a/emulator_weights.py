@@ -433,20 +433,20 @@ def _unpack_quad_phi_jax(phi: jax.Array, d: int = 3) -> tuple[jax.Array, jax.Arr
 
 
 def _make_emu_population(ds: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Pack a dataset dict into the population mapping expected by ``selection.selected_sample``."""
-    z = np.asarray(ds["z_true"], dtype=np.float32)
-    edges = np.asarray(Z_EDGES, dtype=np.float32)
+    """Pack a dataset dict into the float64 population mapping for ``selection.selected_sample``."""
+    z = np.asarray(ds["z_true"], dtype=np.float64)
+    edges = np.asarray(Z_EDGES, dtype=np.float64)
     # 5-column bin_prob: overall (col 0) + 4 true-z bins (cols 1..4)
     n = len(z)
-    bin_prob = np.zeros((n, 5), dtype=np.float32)
+    bin_prob = np.zeros((n, 5), dtype=np.float64)
     bin_prob[:, 0] = 1.0
     for bi in range(4):
         in_b = (z >= edges[bi]) & (z < edges[bi + 1])
         bin_prob[in_b, bi + 1] = 1.0
-    pop: dict[str, np.ndarray] = {k: np.asarray(ds[k], dtype=np.float32) for k in EMU_INPUT_NAMES}
+    pop: dict[str, np.ndarray] = {k: np.asarray(ds[k], dtype=np.float64) for k in EMU_INPUT_NAMES}
     pop["z"] = z
     pop["bin_prob"] = bin_prob
-    pop["e_psf"] = np.asarray(ds["e_psf"], dtype=np.float32)
+    pop["e_psf"] = np.asarray(ds["e_psf"], dtype=np.float64)
     return pop
 
 
@@ -458,8 +458,8 @@ def _emu_cond_base(
     n_quad: int = 4,
     chunk_size: int = 8192,
 ) -> dict[str, Any]:
-    mean_j = jnp.asarray(mean, dtype=jnp.float32)
-    scale_j = jnp.asarray(scale, dtype=jnp.float32)
+    mean_j = jnp.asarray(mean, dtype=jnp.float64)
+    scale_j = jnp.asarray(scale, dtype=jnp.float64)
 
     def cuts_fn(phi, inp):
         return {
@@ -480,7 +480,7 @@ def _emu_cond_base(
 
     return {
         "outputs": EMU_OUTPUT_NAMES,
-        "z_edges": np.array([0.1, 0.38, 0.55, 0.75, 1.2], dtype=np.float32),
+        "z_edges": np.array([0.1, 0.38, 0.55, 0.75, 1.2], dtype=np.float64),
         "cuts_fn": cuts_fn,
         "weight_fn": weight_fn,
         "lensing_fn": _noop_lensing,
@@ -507,7 +507,7 @@ def predict_emulator_metrics(
     if cache is None:
         cache = selection.prepare_sample_cache(model, pop, cond)
     cond["cache"] = cache
-    out = selection.selected_sample(jnp.asarray(phi, dtype=jnp.float32), model, pop, cond)
+    out = selection.selected_sample(jnp.asarray(phi, dtype=jnp.float64), model, pop, cond)
     ne = np.asarray(out["n_eff"], dtype=np.float64)
     se = np.asarray(out["sigma_e"], dtype=np.float64)
     rg = np.asarray(out["R_gamma"], dtype=np.float64)
@@ -579,7 +579,7 @@ def optimize_weight_through_emulator(
     )
 
     def _scipy_fn(x_np: np.ndarray):
-        val, grad = loss_and_grad(jnp.asarray(x_np, dtype=jnp.float32))
+        val, grad = loss_and_grad(jnp.asarray(x_np, dtype=jnp.float64))
         return float(val), np.asarray(grad, dtype=np.float64)
 
     res = minimize(
