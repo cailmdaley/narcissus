@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -82,7 +83,7 @@ def _pad_psf_odd(psf: np.ndarray, target_n: int = STAMP_N) -> np.ndarray:
     return out / np.maximum(s, 1e-30)
 
 
-def _try_build_jax_engine(batch_size: int = 512):
+def _try_build_jax_engine(batch_size: int = 512, *, require: bool = False):
     """Return ShapePipe's exact JAX FusionFilter MetaCal engine if available."""
     try:
         from shapepipe.modules.ngmix_package.jax_backend import JaxEngine
@@ -94,6 +95,8 @@ def _try_build_jax_engine(batch_size: int = 512):
             fp32_metacal=False,
         )
     except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+        if require:
+            raise RuntimeError(f"Required ShapePipe JaxEngine unavailable: {exc}") from exc
         print(f"[warn] ShapePipe JaxEngine unavailable ({exc}); using GalSim HSM fallback.")
         return None
 
@@ -641,7 +644,10 @@ def _render_scenes_galsim(
         tasks.append(
             (s0, s1, sub, psf_arr, morph, gammas_det[s0:s1], gamma_bg, add_faint_bg, only_target_idx, shear_pos)
         )
-    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+    with ProcessPoolExecutor(
+        max_workers=n_workers,
+        mp_context=multiprocessing.get_context("spawn"),
+    ) as pool:
         parts = list(pool.map(_render_galsim_chunk, tasks))
     return np.concatenate(parts, axis=0)
 
@@ -917,6 +923,7 @@ def run_synthetic_benchmark(
     n_pairs: int = 800,
     n_workers: int = 4,
     batch_size: int = 512,
+    require_jax_engine: bool = False,
 ) -> dict[str, Any]:
     """Run the full 4-estimator synthetic multi-z benchmark and 7-rung ablation ladder."""
     t_start = time.perf_counter()
@@ -927,7 +934,7 @@ def run_synthetic_benchmark(
     psf_31 = (psf_31 / psf_31.sum()).astype(np.float32)
     psf_51 = _pad_psf_odd(psf_31, STAMP_N)
 
-    engine = _try_build_jax_engine(batch_size=batch_size)
+    engine = _try_build_jax_engine(batch_size=batch_size, require=require_jax_engine)
     null_res = _verify_metacal_sign_and_null(engine, psf_51)
 
     cat = _build_synthetic_catalog(n_pairs=n_pairs, seed=20261219)
@@ -1803,11 +1810,12 @@ def run_real_tiles(
     *,
     n_balrog_pairs: int = 2500,
     batch_size: int = 512,
+    require_jax_engine: bool = True,
 ) -> dict[str, Any]:
     """Run real-sky UNIONS subtract-and-reshear proof-of-concept across tiles."""
     t0 = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
-    engine = _try_build_jax_engine(batch_size=batch_size)
+    engine = _try_build_jax_engine(batch_size=batch_size, require=require_jax_engine)
     psf_test = _pad_psf_odd(
         galsim.Moffat(beta=3.5, fwhm=0.72 / PIX_SCALE).drawImage(nx=31, ny=31, scale=1.0, method="auto").array
     )
@@ -1884,6 +1892,7 @@ def main() -> None:
     parser.add_argument("--n-workers", type=int, default=4)
     parser.add_argument("--n-balrog-pairs", type=int, default=2500)
     parser.add_argument("--batch-size", type=int, default=512)
+    parser.add_argument("--require-jax-engine", action="store_true")
     parser.add_argument("--tiles", nargs="+", default=["187.257", "261.285"])
     args = parser.parse_args()
 
@@ -1893,6 +1902,7 @@ def main() -> None:
             n_pairs=args.n_pairs,
             n_workers=args.n_workers,
             batch_size=args.batch_size,
+            require_jax_engine=args.require_jax_engine,
         )
     if args.mode in ("real", "all"):
         run_real_tiles(
@@ -1901,6 +1911,7 @@ def main() -> None:
             tiles=tuple(args.tiles),
             n_balrog_pairs=args.n_balrog_pairs,
             batch_size=args.batch_size,
+            require_jax_engine=True,
         )
 
 
