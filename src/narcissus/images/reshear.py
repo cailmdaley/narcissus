@@ -1424,11 +1424,11 @@ def measure_paired_shear_bias(
         sm1p = np.asarray(sel_minus_1p, dtype=bool) & np.isfinite(em_1p)
         sm1m = np.asarray(sel_minus_1m, dtype=bool) & np.isfinite(em_1m)
 
-    def _eval(mask_keep: np.ndarray) -> tuple[float, float, float, float]:
+    def _eval(mask_keep: np.ndarray) -> tuple[float, float, float, float, float]:
         mp = sp & mask_keep
         mm = sm & mask_keep
         if not np.any(mp) or not np.any(mm):
-            return np.nan, np.nan, np.nan, np.nan
+            return np.nan, np.nan, np.nan, np.nan, np.nan
         de = float(np.mean(ep[mp]) - np.mean(em[mm]))
         rg = 0.5 * float(np.mean(rp[mp]) + np.mean(rm[mm]))
         rs = 0.0
@@ -1448,10 +1448,18 @@ def measure_paired_shear_bias(
         r_tot = rg + rs
         g_hat = de / (2.0 * r_tot)
         m_val = g_hat / float(gamma_true) - 1.0
-        return m_val, g_hat, rg, rs
+        # Fixed-sample CRN shape-response bias (cancels unpaired threshold-flip shape noise).
+        mb = mp & mm
+        if np.any(mb):
+            rg_b = 0.5 * float(np.mean(rp[mb] + rm[mb]))
+            g_sh = float(np.mean(ep[mb] - em[mb])) / (2.0 * rg_b)
+            m_sh = g_sh / float(gamma_true) - 1.0
+        else:
+            m_sh = np.nan
+        return m_val, g_hat, rg, rs, m_sh
 
     all_keep = np.ones(n, dtype=bool)
-    m_val, g_hat, rg, rs = _eval(all_keep)
+    m_val, g_hat, rg, rs, m_sh = _eval(all_keep)
 
     if patch is None:
         n_p = min(20, max(2, int(np.sum(sp & sm))))
@@ -1461,7 +1469,8 @@ def measure_paired_shear_bias(
 
     uniq = np.unique(patch_arr[sp | sm])
     if len(uniq) >= 2:
-        jk = np.array([_eval(patch_arr != p)[0] for p in uniq], dtype=np.float64)
+        jk_res = [_eval(patch_arr != p) for p in uniq]
+        jk = np.array([r[0] for r in jk_res], dtype=np.float64)
         jk = jk[np.isfinite(jk)]
         n_jk = len(jk)
         m_err = (
@@ -1469,16 +1478,28 @@ def measure_paired_shear_bias(
             if n_jk >= 2
             else np.nan
         )
+        jk_sh = np.array([r[4] for r in jk_res], dtype=np.float64)
+        jk_sh = jk_sh[np.isfinite(jk_sh)]
+        n_jks = len(jk_sh)
+        m_sh_err = (
+            float(np.sqrt((n_jks - 1.0) / n_jks * np.sum((jk_sh - np.mean(jk_sh)) ** 2)))
+            if n_jks >= 2
+            else np.nan
+        )
     else:
         m_err = np.nan
+        m_sh_err = np.nan
 
     return {
         "m": float(m_val),
         "m_err": float(m_err),
+        "m_shear": float(m_sh),
+        "m_shear_err": float(m_sh_err),
         "g_hat": float(g_hat),
         "R_gamma": float(rg),
         "R_S": float(rs),
         "R_tot": float(rg + rs),
         "n_plus": int(np.sum(sp)),
         "n_minus": int(np.sum(sm)),
+        "n_both": int(np.sum(sp & sm)),
     }

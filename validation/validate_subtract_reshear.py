@@ -51,7 +51,7 @@ STAMP_N = 51
 MCAL_STEP = 0.01
 GAMMA_TEST = 0.02
 TOMO_EDGES = (0.10, 0.38, 0.55, 0.75, 1.20)
-SHELL_GAMMAS = (0.010, 0.020, 0.030, 0.040)  # 4x gradient across bins 1..4
+SHELL_GAMMAS = (0.015, 0.025, 0.035, 0.045)  # 3x gradient across bins 1..4
 FAINT_BG_GAMMA = 0.050
 
 
@@ -250,7 +250,7 @@ def measure_stamps_metacal(
                 and np.isfinite(d["T"])
                 and d["s2n"] > snr_min
                 and (d["T"] / tp) > tratio_min
-                and d["T"] < 100.0
+                and d["T"] < 10.0
                 and np.hypot(g[0], g[1]) < 0.99
             )
 
@@ -652,11 +652,52 @@ def _render_scenes_galsim(
     return np.concatenate(parts, axis=0)
 
 
+def _build_voronoi_uberseg_masks(
+    stamp_n: int,
+    x0_st: np.ndarray,
+    y0_st: np.ndarray,
+    nbr_xy_st: list[tuple[np.ndarray, np.ndarray]],
+    *,
+    min_deblend_pix: float = 3.8,
+) -> np.ndarray:
+    """Build ``(N, S, S)`` boolean Voronoi uberseg masks (True = foreign neighbour pixel).
+
+    Pixels closer to any detected neighbour at separation ``>= min_deblend_pix``
+    (~1 PSF FWHM, 0.70") than to the target are marked foreign for zero-weighting
+    and CRN sky-noise replacement before MetaCalibration, matching UNIONS/DES
+    uberseg behaviour while preserving close/unrecognized blends.
+    """
+    n_obj = len(x0_st)
+    yy, xx = np.mgrid[:stamp_n, :stamp_n].astype(np.float32)
+    masks = np.zeros((n_obj, stamp_n, stamp_n), dtype=bool)
+    min_d2 = float(min_deblend_pix) ** 2
+    for i in range(n_obj):
+        nx, ny = nbr_xy_st[i]
+        if len(nx) == 0:
+            continue
+        x0, y0 = float(x0_st[i]), float(y0_st[i])
+        sep2 = (nx - x0) ** 2 + (ny - y0) ** 2
+        keep = sep2 >= min_d2
+        if not np.any(keep):
+            continue
+        nx_k = nx[keep].astype(np.float32)
+        ny_k = ny[keep].astype(np.float32)
+        d0_2 = (xx - x0) ** 2 + (yy - y0) ** 2
+        m_i = np.zeros((stamp_n, stamp_n), dtype=bool)
+        for j in range(len(nx_k)):
+            m_i |= ((xx - nx_k[j]) ** 2 + (yy - ny_k[j]) ** 2) < d0_2
+        masks[i] = m_i
+    return masks
+
+
 def _extract_target_stamps(
     scenes_img: np.ndarray,
     x_tgt: np.ndarray,
     y_tgt: np.ndarray,
     stamp_n: int = STAMP_N,
+    *,
+    uberseg_mask: np.ndarray | None = None,
+    fill_noise: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Extract ``(N, stamp_n, stamp_n)`` stamps around target 0 + subpixel ``(dy, dx)`` offsets."""
     n_sc = len(scenes_img)
@@ -666,6 +707,8 @@ def _extract_target_stamps(
     stamps = np.empty((n_sc, stamp_n, stamp_n), dtype=np.float32)
     for i in range(n_sc):
         stamps[i] = scenes_img[i, iy[i] - half : iy[i] + half + 1, ix[i] - half : ix[i] + half + 1]
+    if uberseg_mask is not None and fill_noise is not None:
+        stamps = np.where(uberseg_mask, fill_noise, stamps).astype(np.float32)
     offsets = np.c_[y_tgt - iy, x_tgt - ix]
     return stamps, offsets
 
@@ -901,6 +944,8 @@ def _summarize_bias_splits(
     out["unions_weighted"] = {
         "m": float(w_close * mc + (1.0 - w_close) * mi),
         "m_err": float(np.hypot(w_close * ec, (1.0 - w_close) * ei)),
+        "m_shear": float(w_close * out["close_lt_1p5"]["m_shear"] + (1.0 - w_close) * out["isolated_ge_1p5"]["m_shear"]),
+        "m_shear_err": float(np.hypot(w_close * out["close_lt_1p5"]["m_shear_err"], (1.0 - w_close) * out["isolated_ge_1p5"]["m_shear_err"])),
     }
     return out
 
@@ -941,10 +986,22 @@ def run_synthetic_benchmark(
     n_sc = cat["n_scenes"]
     sky_sigma = 1.0
     rng_noise = np.random.default_rng(77777)
-    # Fixed CRN sky noise per scene & fixed CRN metacal fixnoise per target
+    # Fixed CRN sky noise per scene, CRN metacal fixnoise, and Voronoi uberseg masks + fill noise
     sky_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, cat["scene_s"], cat["scene_s"])).astype(np.float32)
     mcal_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, STAMP_N, STAMP_N)).astype(np.float64)
-    wts = np.full((n_sc, STAMP_N, STAMP_N), 1.0 / (sky_sigma * sky_sigma), dtype=np.float64)
+    fill_noise = rng_noise.normal(0.0, sky_sigma, size=(n_sc, STAMP_N, STAMP_N)).astype(np.float32)
+
+    half = STAMP_N // 2
+    ix0 = np.round(cat["x"][:, 0]).astype(np.int64)
+    iy0 = np.round(cat["y"][:, 0]).astype(np.int64)
+    x0_st = cat["x"][:, 0] - (ix0 - half)
+    y0_st = cat["y"][:, 0] - (iy0 - half)
+    nbr_xy_st = [
+        (cat["x"][i, 1:] - (ix0[i] - half), cat["y"][i, 1:] - (iy0[i] - half))
+        for i in range(n_sc)
+    ]
+    ub_mask = _build_voronoi_uberseg_masks(STAMP_N, x0_st, y0_st, nbr_xy_st, min_deblend_pix=3.8)
+    wts = np.where(ub_mask, 0.0, 1.0 / (sky_sigma * sky_sigma)).astype(np.float64)
     psfs_b = np.broadcast_to(psf_51[None], (n_sc, STAMP_N, STAMP_N)).copy()
 
     gam_true_z = np.asarray(SHELL_GAMMAS, dtype=np.float64)[cat["shell"]]
@@ -953,8 +1010,12 @@ def run_synthetic_benchmark(
     gam_zero = np.zeros_like(gam_true_z)
 
     def _measure_pair(img_p: np.ndarray, img_m: np.ndarray):
-        sp, off = _extract_target_stamps(img_p, cat["x"][:, 0], cat["y"][:, 0])
-        sm, _ = _extract_target_stamps(img_m, cat["x"][:, 0], cat["y"][:, 0])
+        sp, off = _extract_target_stamps(
+            img_p, cat["x"][:, 0], cat["y"][:, 0], uberseg_mask=ub_mask, fill_noise=fill_noise
+        )
+        sm, _ = _extract_target_stamps(
+            img_m, cat["x"][:, 0], cat["y"][:, 0], uberseg_mask=ub_mask, fill_noise=fill_noise
+        )
         mp = measure_stamps_metacal(engine, sp, wts, mcal_noise, psfs_b, off)
         mm = measure_stamps_metacal(engine, sm, wts, mcal_noise, psfs_b, off)
         return mp, mm
@@ -1440,19 +1501,41 @@ def _run_one_real_tile(
     py_bin = np.clip((y_pix[wl_cand] / height * 4).astype(np.int64), 0, 3)
     patch_wl = py_bin * 5 + px_bin
 
-    # Common random noise & PSF arrays for all real-tile metacal measurements
-    _, wts_wl, nois_wl, psfs_wl, offs_wl = _extract_tile_stamps(
+    # Common random noise, Voronoi uberseg masks, & PSF arrays for all real-tile metacal measurements
+    _, wts_wl_raw, nois_wl, psfs_wl, offs_wl = _extract_tile_stamps(
         img_cal, iv_pix, x_pix[wl_cand], y_pix[wl_cand], psf_51, cells[wl_cand],
         noise_seed=10000 + int(tile_name.replace(".", "")),
     )
+    half_st = STAMP_N // 2
+    ix_wl = np.round(x_pix[wl_cand]).astype(np.int64)
+    iy_wl = np.round(y_pix[wl_cand]).astype(np.int64)
+    x0_wl_st = x_pix[wl_cand] - (ix_wl - half_st)
+    y0_wl_st = y_pix[wl_cand] - (iy_wl - half_st)
+    nbr_lists_wl = tree_all.query_ball_point(np.c_[x_pix[wl_cand], y_pix[wl_cand]], r=36.0)
+    nbr_xy_wl = [
+        (
+            x_pix[[j for j in nlist if j != wl_cand[i]]] - (ix_wl[i] - half_st),
+            y_pix[[j for j in nlist if j != wl_cand[i]]] - (iy_wl[i] - half_st),
+        )
+        for i, nlist in enumerate(nbr_lists_wl)
+    ]
+    ub_wl = _build_voronoi_uberseg_masks(STAMP_N, x0_wl_st, y0_wl_st, nbr_xy_wl, min_deblend_pix=3.8)
+    rng_fill_wl = np.random.default_rng(20000 + int(tile_name.replace(".", "")))
+    med_iv_wl = np.maximum(np.median(wts_wl_raw, axis=(1, 2)), 1e-12)
+    sig_wl_loc = np.where(
+        wts_wl_raw > 0.0,
+        1.0 / np.sqrt(np.maximum(wts_wl_raw, 1e-12)),
+        1.0 / np.sqrt(med_iv_wl[:, None, None]),
+    )
+    fill_wl = (rng_fill_wl.standard_normal(wts_wl_raw.shape) * sig_wl_loc).astype(np.float32)
+    wts_wl = np.where(ub_wl, 0.0, wts_wl_raw).astype(np.float32)
 
     def _measure_tile_image(im_tile: np.ndarray) -> dict[str, np.ndarray]:
         half = STAMP_N // 2
-        ix = np.round(x_pix[wl_cand]).astype(np.int64)
-        iy = np.round(y_pix[wl_cand]).astype(np.int64)
         st = np.empty((len(wl_cand), STAMP_N, STAMP_N), dtype=np.float32)
         for i in range(len(wl_cand)):
-            st[i] = im_tile[iy[i] - half : iy[i] + half + 1, ix[i] - half : ix[i] + half + 1]
+            st[i] = im_tile[iy_wl[i] - half : iy_wl[i] + half + 1, ix_wl[i] - half : ix_wl[i] + half + 1]
+        st = np.where(ub_wl, fill_wl, st).astype(np.float32)
         return measure_stamps_metacal(engine, st, wts_wl, nois_wl, psfs_wl, offs_wl)
 
     def _reshear_tile(g1_arr: np.ndarray | float, g2_arr: np.ndarray | float) -> np.ndarray:
@@ -1569,27 +1652,48 @@ def _run_one_real_tile(
     # Dense group (most neighbours within 6")
     counts_6as = np.array([len(tree_all.query_ball_point([x_pix[g], y_pix[g]], r=6.0 / PIX_SCALE)) for g in wl_cand[sel_wl]])
     cand_group = int(wl_cand[sel_wl][int(np.argmax(counts_6as))]) if len(counts_6as) > 0 else int(wl_cand[0])
-    # Bright star with a galaxy within 2.5"-5.0"
-    cand_star_gal = None
+    # Bright star with a galaxy within 1.8"-3.8" (center cutout on midpoint!)
+    cand_star_gal_xy: tuple[float, float] | None = None
     if len(star_idx) > 0:
         for si in star_idx:
-            if mag_auto[si] < 16.5 or mag_auto[si] > 19.0:
+            if mag_auto[si] < 16.8 or mag_auto[si] > 19.2:
                 continue
-            near = tree_all.query_ball_point([x_pix[si], y_pix[si]], r=4.5 / PIX_SCALE)
-            gals = [j for j in near if (not is_star[j]) and mag_auto[j] < 22.5 and np.hypot(x_pix[j] - x_pix[si], y_pix[j] - y_pix[si]) > 1.8 / PIX_SCALE]
+            near = tree_all.query_ball_point([x_pix[si], y_pix[si]], r=3.8 / PIX_SCALE)
+            gals = [
+                j for j in near
+                if (not is_star[j])
+                and mag_auto[j] < 22.3
+                and np.hypot(x_pix[j] - x_pix[si], y_pix[j] - y_pix[si]) > 1.6 / PIX_SCALE
+            ]
             if gals:
-                cand_star_gal = int(si)
+                gj = gals[0]
+                cand_star_gal_xy = (0.5 * (x_pix[si] + x_pix[gj]), 0.5 * (y_pix[si] + y_pix[gj]))
                 break
 
-    picks = {
-        "isolated": int(cand_iso[0]) if len(cand_iso) > 0 else int(wl_cand[0]),
-        "close_multiz_blend": best_blend if best_blend is not None else int(wl_cand[np.argmin(np.abs(r_nbr_as - 1.0))]),
-        "dense_group": cand_group,
-        "bright_star_plus_galaxy": cand_star_gal if cand_star_gal is not None else int(star_idx[0]),
+    picks: dict[str, tuple[float, float]] = {
+        "isolated": (
+            (float(x_pix[cand_iso[0]]), float(y_pix[cand_iso[0]]))
+            if len(cand_iso) > 0
+            else (float(x_pix[wl_cand[0]]), float(y_pix[wl_cand[0]]))
+        ),
+        "close_multiz_blend": (
+            (float(x_pix[best_blend]), float(y_pix[best_blend]))
+            if best_blend is not None
+            else (
+                float(x_pix[wl_cand[np.argmin(np.abs(r_nbr_as - 1.0))]]),
+                float(y_pix[wl_cand[np.argmin(np.abs(r_nbr_as - 1.0))]]),
+            )
+        ),
+        "dense_group": (float(x_pix[cand_group]), float(y_pix[cand_group])),
+        "bright_star_plus_galaxy": (
+            cand_star_gal_xy
+            if cand_star_gal_xy is not None
+            else (float(x_pix[star_idx[0]]), float(y_pix[star_idx[0]]))
+        ),
     }
-    for label, obj_i in picks.items():
-        cx0 = int(np.clip(round(x_pix[obj_i]), cut_half, width - cut_half))
-        cy0 = int(np.clip(round(y_pix[obj_i]), cut_half, height - cut_half))
+    for label, (px_c, py_c) in picks.items():
+        cx0 = int(np.clip(round(px_c), cut_half, width - cut_half))
+        cy0 = int(np.clip(round(py_c), cut_half, height - cut_half))
         sl = (slice(cy0 - cut_half, cy0 + cut_half), slice(cx0 - cut_half, cx0 + cut_half))
         in_box = np.flatnonzero(
             (x_pix >= cx0 - cut_half) & (x_pix < cx0 + cut_half)
@@ -1675,8 +1779,12 @@ def _run_one_real_tile(
     m0_w = render_sersic_stamps(sx_w, sy_w, re_w, n_w, g1_w, g2_w, fl_w, psf_41, stamp_s=STAMP_N, psf_idx=cells[wl_cand])
     mp_w = render_sersic_stamps(sx_w, sy_w, re_w, n_w, g1_wp, g2_wp, fl_w, psf_41, stamp_s=STAMP_N, psf_idx=cells[wl_cand])
     mm_w = render_sersic_stamps(sx_w, sy_w, re_w, n_w, g1_wm, g2_wm, fl_w, psf_41, stamp_s=STAMP_N, psf_idx=cells[wl_cand])
-    mp_self = measure_stamps_metacal(engine, st_orig + (mp_w - m0_w), wts_wl, nois_wl, psfs_wl, offs_wl)
-    mm_self = measure_stamps_metacal(engine, st_orig + (mm_w - m0_w), wts_wl, nois_wl, psfs_wl, offs_wl)
+    mp_self = measure_stamps_metacal(
+        engine, np.where(ub_wl, fill_wl, st_orig + (mp_w - m0_w)).astype(np.float32), wts_wl, nois_wl, psfs_wl, offs_wl
+    )
+    mm_self = measure_stamps_metacal(
+        engine, np.where(ub_wl, fill_wl, st_orig + (mm_w - m0_w)).astype(np.float32), wts_wl, nois_wl, psfs_wl, offs_wl
+    )
     self_only_res = _split_summary(mp_self, mm_self, "g1")
     print(
         f"[real:{tile_name}] Self-only reshear: "
@@ -1719,15 +1827,31 @@ def _run_one_real_tile(
     b_rnbr = np.repeat(d_b, 2)
     b_patch = np.repeat(np.arange(n_bp) % 20, 2)
 
-    st_bg, wts_b, nois_b, psfs_b, offs_b = _extract_tile_stamps(
+    st_bg, wts_b_raw, nois_b, psfs_b, offs_b = _extract_tile_stamps(
         img_cal, iv_pix, bx, by, psf_51, b_cells,
         noise_seed=90000 + int(tile_name.replace(".", "")),
     )
-    # Estimate neighbour flux fraction inside real sky stamp before injection
+    # Voronoi uberseg on real neighbours >= 3.8 px (0.70") for exact parity with real-tile targets & Calum Wave 9
     b_ix = np.round(bx).astype(np.int64)
     b_iy = np.round(by).astype(np.int64)
     sx_b = (bx - (b_ix - half)).astype(np.float32)
     sy_b = (by - (b_iy - half)).astype(np.float32)
+    nbr_lists_b = tree_all.query_ball_point(np.c_[bx, by], r=36.0)
+    nbr_xy_b = [
+        (x_pix[nlist] - (b_ix[i] - half), y_pix[nlist] - (b_iy[i] - half))
+        for i, nlist in enumerate(nbr_lists_b)
+    ]
+    ub_b = _build_voronoi_uberseg_masks(STAMP_N, sx_b, sy_b, nbr_xy_b, min_deblend_pix=3.8)
+    rng_fill_b = np.random.default_rng(95000 + int(tile_name.replace(".", "")))
+    med_iv_b = np.maximum(np.median(wts_b_raw, axis=(1, 2)), 1e-12)
+    sig_b_loc = np.where(
+        wts_b_raw > 0.0,
+        1.0 / np.sqrt(np.maximum(wts_b_raw, 1e-12)),
+        1.0 / np.sqrt(med_iv_b[:, None, None]),
+    )
+    fill_b = (rng_fill_b.standard_normal(wts_b_raw.shape) * sig_b_loc).astype(np.float32)
+    wts_b = np.where(ub_b, 0.0, wts_b_raw).astype(np.float32)
+
     bg1_p, bg2_p = compose_reduced_shear(b_g1, b_g2, +GAMMA_TEST, 0.0)
     bg1_m, bg2_m = compose_reduced_shear(b_g1, b_g2, -GAMMA_TEST, 0.0)
     inj_p = render_sersic_stamps(sx_b, sy_b, b_re, b_n, bg1_p, bg2_p, b_fl, psf_41, stamp_s=STAMP_N, psf_idx=b_cells)
@@ -1739,8 +1863,12 @@ def _run_one_real_tile(
     real_f = np.sum(w_t0 * np.maximum(st_bg, 0.0), axis=(1, 2))
     b_freal = real_f / np.maximum(self_f + real_f, 1e-30)
 
-    mp_bal = measure_stamps_metacal(engine, st_bg + inj_p, wts_b, nois_b, psfs_b, offs_b)
-    mm_bal = measure_stamps_metacal(engine, st_bg + inj_m, wts_b, nois_b, psfs_b, offs_b)
+    mp_bal = measure_stamps_metacal(
+        engine, np.where(ub_b, fill_b, st_bg + inj_p).astype(np.float32), wts_b, nois_b, psfs_b, offs_b
+    )
+    mm_bal = measure_stamps_metacal(
+        engine, np.where(ub_b, fill_b, st_bg + inj_m).astype(np.float32), wts_b, nois_b, psfs_b, offs_b
+    )
 
     def _bal_calc(mask: np.ndarray) -> dict[str, float]:
         return measure_paired_shear_bias(
@@ -1831,7 +1959,7 @@ def run_real_tiles(
 
     # Combine inverse-variance weighted summary across tiles
     def _ivw(key_path: list[str]) -> dict[str, float]:
-        vals, errs = [], []
+        vals, errs, svals, serrs = [], [], [], []
         for t in per_tile.values():
             cur: Any = t
             for k in key_path:
@@ -1839,10 +1967,19 @@ def run_real_tiles(
             if np.isfinite(cur["m"]) and np.isfinite(cur["m_err"]) and cur["m_err"] > 0:
                 vals.append(cur["m"])
                 errs.append(cur["m_err"])
-        if not vals:
-            return {"m": float("nan"), "m_err": float("nan")}
-        w = 1.0 / (np.asarray(errs) ** 2)
-        return {"m": float(np.sum(w * vals) / np.sum(w)), "m_err": float(1.0 / np.sqrt(np.sum(w)))}
+            if np.isfinite(cur.get("m_shear", np.nan)) and np.isfinite(cur.get("m_shear_err", np.nan)) and cur["m_shear_err"] > 0:
+                svals.append(cur["m_shear"])
+                serrs.append(cur["m_shear_err"])
+        out_d: dict[str, float] = {"m": float("nan"), "m_err": float("nan"), "m_shear": float("nan"), "m_shear_err": float("nan")}
+        if vals:
+            w = 1.0 / (np.asarray(errs) ** 2)
+            out_d["m"] = float(np.sum(w * vals) / np.sum(w))
+            out_d["m_err"] = float(1.0 / np.sqrt(np.sum(w)))
+        if svals:
+            ws = 1.0 / (np.asarray(serrs) ** 2)
+            out_d["m_shear"] = float(np.sum(ws * svals) / np.sum(ws))
+            out_d["m_shear_err"] = float(1.0 / np.sqrt(np.sum(ws)))
+        return out_d
 
     combined = {
         "coherent_reshear_g1_all": _ivw(["coherent_reshear_g1", "all"]),
