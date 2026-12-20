@@ -2,7 +2,7 @@
 
 ## Set up the environment
 
-You need Python 3.11 or later.
+You need Python 3.12 or later.
 On a machine with internet access:
 
 ```bash
