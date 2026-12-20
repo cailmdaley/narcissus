@@ -2,7 +2,10 @@
 
 - `psf`: point-spread-function models and physical PSF simulation.
 - `sampling`: paired truth catalogues of sources to inject into a tile.
-- `rendering`: galaxy and star stamps, with GalSim or the differentiable JAX-GalSim.
+- `multiband_sampling`: 6-band UNIONS Blanton-Roweis/Pickles population and chromatic truth sampler.
+- `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
+  batched Sersic stamps on a fixed FFT grid (`fast_jax`).
+- `multiband`: 6-band UNIONS GPU tile renderer, real-sky Balrog injection, and FITS export to ShapePipe.
 - `injection`: sources added to single exposures.
 - `coaddition`: injected exposures coadded with SWarp.
 
@@ -13,11 +16,12 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "rendering", "injection", "coaddition"],
+    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "injection", "coaddition"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
             "JAX_SUPPORTED_PSFS",
+            "FAST_JAX_SERSIC_N",
             "GalaxyParams",
             "PsfSpec",
             "get_backend_module",
