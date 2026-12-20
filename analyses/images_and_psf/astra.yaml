@@ -220,12 +220,13 @@ decisions:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
       Coadding single-exposure images and PSFs onto a common tile grid defaults
-      to Lanczos-3 resampling (`images.coaddition.coadd` via SWarp `LANCZOS3`
-      and `coadd_psf_stamps` with `interpolant = "lanczos3"`), preserving
-      pixel-scale PSF fidelity and matching the image and PSF resampling
-      kernels. Bilinear (`order = 1`) resampling smooths small-scale power and
-      is not kernel-matched to Lanczos-3 PSF coadds.
-      Values: coadd_psf_stamps::interpolant = "lanczos3".
+      to Lanczos-3 resampling (`images.coaddition.coadd` with `backend =
+      "swarp"` running `LANCZOS3`, and `coadd_psf_stamps` with `interpolant =
+      "lanczos3"`), preserving pixel-scale PSF fidelity and matching the image
+      and PSF resampling kernels. Bilinear (`order = 1`) resampling smooths
+      small-scale power and is not kernel-matched to Lanczos-3 PSF coadds.
+      Values: coadd::backend = "swarp";
+      coadd_psf_stamps::interpolant = "lanczos3".
     options:
       lanczos3:
         label: Lanczos-3 image and PSF coadd resampling kernel
