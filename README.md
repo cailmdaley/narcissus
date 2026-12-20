@@ -129,4 +129,4 @@ To install on an offline HPC cluster or run the tests through Slurm, see [develo
 We couldn't have written `narcissus` without the scientists and developers whose packages we build on, benchmark against, and take inspiration from.
 We list them on the [benchmarks and references](https://cailmdaley.github.io/narcissus/benchmarks/#acknowledgments) page.
 
-License: [GPL-3.0-or-later](LICENSE).
+License: [MIT](LICENSE).

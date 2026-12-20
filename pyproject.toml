@@ -7,7 +7,7 @@ name = "narcissus"
 version = "0.1.0"
 description = "A differentiable forward model of the sky as a survey sees it"
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
     "ducc0>=0.42.0",
