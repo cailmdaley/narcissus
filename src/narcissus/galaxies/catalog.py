@@ -21,7 +21,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike, Float, Int
 import numpy as np
 
-from ..fields import lensing, sht
+from ..fields import _gpu_sht, lensing, sht
 
 Spin2Convention = Literal["IAU", "HEALPix"]
 Composition = Literal["seitz_schneider", "linear"]
@@ -376,6 +376,7 @@ def paint_sources(
     nthreads: int = 1,
     block_size: int | None = None,
     intrinsic_shear: tuple[ArrayLike, ArrayLike] | None = None,
+    device: str = "auto",
 ) -> PaintedCatalog:
     """Paint off-grid lensing shear onto real galaxy positions and ellipticity moduli.
 
@@ -459,6 +460,272 @@ def paint_sources(
         raise ValueError(f"block_size must be positive, got {block_size}")
 
     rdtype = sht._real_dtype(sh_3d.dtype)
+    resolved_dev = _gpu_sht.resolve_device(device)
+    is_traced = any(
+        isinstance(x, jax.core.Tracer)
+        for x in (ra, dec, e_mod, weight, kap_2d, sh_3d, rotation_angle)
+        if x is not None
+    )
+
+    # Eager GPU fast path: keep coordinates, angles, gather/scatter, fused spin-0+spin-2
+    # NVRTC synthesis, 12-pt ES-sinc interpolation, and Seitz-Schneider composition in VRAM.
+    if (
+        resolved_dev == "gpu"
+        and not is_traced
+        and (epsilon is None or float(epsilon) >= 1e-5)
+        and rdtype == jnp.float32
+        and n_pts > 0
+    ):
+        ra_g = jnp.asarray(ra, dtype=jnp.float64)
+        dec_g = jnp.asarray(dec, dtype=jnp.float64)
+        e_mod_g = jnp.asarray(e_mod, dtype=rdtype)
+        w_g = jnp.ones(n_pts, dtype=rdtype) if weight is None else jnp.asarray(weight, dtype=rdtype)
+        if rotation_angle is not None:
+            ang_g = jnp.asarray(rotation_angle, dtype=rdtype)
+        elif block_size is None or block_size >= n_pts:
+            ang_g = jax.random.uniform(
+                key, shape=(n_pts,), dtype=rdtype, minval=0.0, maxval=2.0 * math.pi
+            )
+        else:
+            ang_g = None
+
+        intr_g = (
+            None
+            if intrinsic_shear is None
+            else (
+                jnp.asarray(intrinsic_shear[0], dtype=rdtype),
+                jnp.asarray(intrinsic_shear[1], dtype=rdtype),
+            )
+        )
+
+        bin_np = None if tomo_bin is None else np.asarray(tomo_bin, dtype=np.int64)
+        if bin_np is not None:
+            if bin_np.shape != (n_pts,):
+                raise ValueError(f"Expected tomo_bin shape {(n_pts,)}, got {bin_np.shape}")
+            if int(bin_np.min()) < 0 or int(bin_np.max()) >= nbins:
+                raise ValueError(f"tomo_bin entries must lie in [0, {nbins - 1}]")
+
+        if nbins == 1 and bin_np is None:
+            kap_b, q_b, u_b = _gpu_sht.synthesis_points_kqu_gpu(
+                kap_2d[0] if kap_2d is not None else None,
+                sh_3d[0],
+                ra_g,
+                dec_g,
+                lmax=lmax_val,
+            )
+            assert q_b is not None and u_b is not None
+            e1_g, e2_g, e1n_g, e2n_g, g1_g, g2_g = _compose_chunk(
+                q_b,
+                u_b,
+                kap_b if (reduced_shear and kap_b is not None) else None,
+                e_mod_g,
+                None if ang_g is not None else key,
+                ang_g,
+                intr_g,
+                reduced_shear=reduced_shear,
+                composition=composition,
+                sign=sign,
+            )
+            return PaintedCatalog(
+                ra=ra,
+                dec=dec,
+                e1=e1_g,
+                e2=e2_g,
+                weight=w_g,
+                e1_noise=e1n_g,
+                e2_noise=e2n_g,
+                g1_true=g1_g,
+                g2_true=g2_g,
+                kappa_true=kap_b,
+                tomo_bin=tomo_bin,
+                spin2=spin2,
+                composition=composition,
+                reduced_shear=reduced_shear,
+            )
+
+        e1_g = jnp.empty(n_pts, dtype=rdtype)
+        e2_g = jnp.empty(n_pts, dtype=rdtype)
+        e1n_g = jnp.empty(n_pts, dtype=rdtype)
+        e2n_g = jnp.empty(n_pts, dtype=rdtype)
+        g1_g = jnp.empty(n_pts, dtype=rdtype)
+        g2_g = jnp.empty(n_pts, dtype=rdtype)
+        kap_g = jnp.empty(n_pts, dtype=rdtype) if kap_2d is not None else None
+        bin_g = jnp.asarray(bin_np, dtype=jnp.int32)
+
+        block_idx = 0
+        for b in range(nbins):
+            idx_g = jnp.nonzero(bin_g == b)[0]
+            n_b = int(idx_g.shape[0])
+            if n_b == 0:
+                continue
+            ra_b = ra_g[idx_g]
+            dec_b = dec_g[idx_g]
+            kap_b, q_b, u_b = _gpu_sht.synthesis_points_kqu_gpu(
+                kap_2d[b] if kap_2d is not None else None,
+                sh_3d[b],
+                ra_b,
+                dec_b,
+                lmax=lmax_val,
+            )
+            assert q_b is not None and u_b is not None
+            ang_b = None if ang_g is None else ang_g[idx_g]
+            key_b = None if ang_b is not None else jax.random.fold_in(key, block_idx)
+            block_idx += 1
+            intr_b = None if intr_g is None else (intr_g[0][idx_g], intr_g[1][idx_g])
+            e1_b, e2_b, e1n_b, e2n_b, g1_b, g2_b = _compose_chunk(
+                q_b,
+                u_b,
+                kap_b if (reduced_shear and kap_b is not None) else None,
+                e_mod_g[idx_g],
+                key_b,
+                ang_b,
+                intr_b,
+                reduced_shear=reduced_shear,
+                composition=composition,
+                sign=sign,
+            )
+            e1_g = e1_g.at[idx_g].set(e1_b, unique_indices=True)
+            e2_g = e2_g.at[idx_g].set(e2_b, unique_indices=True)
+            e1n_g = e1n_g.at[idx_g].set(e1n_b, unique_indices=True)
+            e2n_g = e2n_g.at[idx_g].set(e2n_b, unique_indices=True)
+            g1_g = g1_g.at[idx_g].set(g1_b, unique_indices=True)
+            g2_g = g2_g.at[idx_g].set(g2_b, unique_indices=True)
+            if kap_g is not None and kap_b is not None:
+                kap_g = kap_g.at[idx_g].set(kap_b, unique_indices=True)
+            del ra_b, dec_b, kap_b, q_b, u_b, e1_b, e2_b, e1n_b, e2n_b, g1_b, g2_b, idx_g
+
+        return PaintedCatalog(
+            ra=ra,
+            dec=dec,
+            e1=e1_g,
+            e2=e2_g,
+            weight=w_g,
+            e1_noise=e1n_g,
+            e2_noise=e2n_g,
+            g1_true=g1_g,
+            g2_true=g2_g,
+            kappa_true=kap_g,
+            tomo_bin=tomo_bin,
+            spin2=spin2,
+            composition=composition,
+            reduced_shear=reduced_shear,
+        )
+
+    # Eager CPU fast path: avoids XLA multi-bin scatter copies, works on GPU hosts too, and keeps peak RSS compact.
+    if (
+        resolved_dev == "cpu"
+        and not is_traced
+        and (block_size is None or block_size >= n_pts)
+        and n_pts > 0
+    ):
+        np_rdtype = np.dtype(rdtype)
+        np_cdtype = np.dtype(np.complex64 if np_rdtype == np.float32 else np.complex128)
+        eps = sht._default_epsilon(rdtype, epsilon)
+        ra_np = np.asarray(ra, dtype=np.float64)
+        dec_np = np.asarray(dec, dtype=np.float64)
+        e_mod_np = np.asarray(e_mod, dtype=np_rdtype)
+        w_arr = np.ones(n_pts, dtype=np_rdtype) if weight is None else np.asarray(weight, dtype=np_rdtype)
+        ang_all = (
+            np.asarray(rotation_angle, dtype=np_rdtype)
+            if rotation_angle is not None
+            else np.asarray(
+                jax.random.uniform(key, shape=(n_pts,), dtype=rdtype, minval=0.0, maxval=2.0 * math.pi)
+            )
+        )
+        e1_out = np.empty(n_pts, dtype=np_rdtype)
+        e2_out = np.empty(n_pts, dtype=np_rdtype)
+        e1_noise_out = np.empty(n_pts, dtype=np_rdtype)
+        e2_noise_out = np.empty(n_pts, dtype=np_rdtype)
+        g1_out = np.empty(n_pts, dtype=np_rdtype)
+        g2_out = np.empty(n_pts, dtype=np_rdtype)
+        kap_out = np.empty(n_pts, dtype=np_rdtype) if kap_2d is not None else None
+
+        bin_np = None if tomo_bin is None else np.asarray(tomo_bin, dtype=np.int64)
+        if bin_np is not None:
+            if bin_np.shape != (n_pts,):
+                raise ValueError(f"Expected tomo_bin shape {(n_pts,)}, got {bin_np.shape}")
+            if int(bin_np.min()) < 0 or int(bin_np.max()) >= nbins:
+                raise ValueError(f"tomo_bin entries must lie in [0, {nbins - 1}]")
+
+        kap_np_all = None if kap_2d is None else np.asarray(kap_2d, dtype=np_cdtype)
+        sh_np_all = np.asarray(sh_3d, dtype=np_cdtype)
+        sign_r = np_rdtype.type(sign)
+        one_r = np_rdtype.type(1.0)
+        for b in range(nbins):
+            idx = slice(None) if (nbins == 1 and bin_np is None) else np.flatnonzero(bin_np == b)
+            n_b = n_pts if isinstance(idx, slice) else int(idx.size)
+            if n_b == 0:
+                continue
+            loc_b = np.empty((n_b, 2), dtype=np.float64)
+            ra_b = ra_np if isinstance(idx, slice) else ra_np[idx]
+            dec_b = dec_np if isinstance(idx, slice) else dec_np[idx]
+            np.subtract(90.0, dec_b, out=loc_b[:, 0])
+            np.deg2rad(loc_b[:, 0], out=loc_b[:, 0])
+            np.mod(ra_b, 360.0, out=loc_b[:, 1])
+            np.deg2rad(loc_b[:, 1], out=loc_b[:, 1])
+            if kap_np_all is not None and kap_out is not None:
+                kap_b = ducc0.sht.synthesis_general(
+                    alm=kap_np_all[b : b + 1], spin=0, lmax=lmax_val, mmax=lmax_val,
+                    loc=loc_b, epsilon=eps, nthreads=int(nthreads),
+                )[0]
+                kap_out[idx] = kap_b
+            else:
+                kap_b = None
+            gam_b = ducc0.sht.synthesis_general(
+                alm=sh_np_all[b], spin=2, lmax=lmax_val, mmax=lmax_val,
+                loc=loc_b, epsilon=eps, nthreads=int(nthreads),
+            )
+            del loc_b
+            g1_b = gam_b[0]
+            g2_b = gam_b[1] * sign_r
+            if reduced_shear and kap_b is not None:
+                inv_k = one_r / (one_r - kap_b)
+                g1_b *= inv_k
+                g2_b *= inv_k
+            g1_out[idx] = g1_b
+            g2_out[idx] = g2_b
+            em_b = e_mod_np[idx]
+            ang_b = ang_all[idx]
+            e1n_b = em_b * np.cos(ang_b)
+            e2n_b = em_b * np.sin(ang_b)
+            e1_noise_out[idx] = e1n_b
+            e2_noise_out[idx] = e2n_b
+            if intrinsic_shear is not None:
+                e1i_b = e1n_b + np.asarray(intrinsic_shear[0])[idx].astype(np_rdtype, copy=False)
+                e2i_b = e2n_b + sign_r * np.asarray(intrinsic_shear[1])[idx].astype(np_rdtype, copy=False)
+            else:
+                e1i_b, e2i_b = e1n_b, e2n_b
+            if composition == "linear":
+                e1_out[idx] = e1i_b + g1_b
+                e2_out[idx] = e2i_b + g2_b
+            else:
+                # Seitz-Schneider in real arithmetic (avoids complex temporary allocation)
+                # (e + g) / (1 + conj(g) * e)
+                re_num = e1i_b + g1_b
+                im_num = e2i_b + g2_b
+                re_den = one_r + g1_b * e1i_b + g2_b * e2i_b
+                im_den = g1_b * e2i_b - g2_b * e1i_b
+                inv_d2 = one_r / (re_den * re_den + im_den * im_den)
+                e1_out[idx] = (re_num * re_den + im_num * im_den) * inv_d2
+                e2_out[idx] = (im_num * re_den - re_num * im_den) * inv_d2
+            del gam_b, kap_b
+
+        return PaintedCatalog(
+            ra=ra,
+            dec=dec,
+            e1=e1_out,
+            e2=e2_out,
+            weight=w_arr,
+            e1_noise=e1_noise_out,
+            e2_noise=e2_noise_out,
+            g1_true=g1_out,
+            g2_true=g2_out,
+            kappa_true=kap_out,
+            tomo_bin=tomo_bin,
+            spin2=spin2,
+            composition=composition,
+            reduced_shear=reduced_shear,
+        )
 
     if block_size is None or block_size >= n_pts:
         pos_dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
@@ -762,6 +1029,7 @@ def paint_catalog(
     spin2: Spin2Convention = "IAU",
     lmax: int | None = None,
     nthreads: int = 1,
+    device: str = "auto",
 ) -> dict[str, Array]:
     """Paint off-grid lensing and intrinsic shear into the shared catalogue dict schema.
 
@@ -784,6 +1052,7 @@ def paint_catalog(
         spin2=spin2,
         lmax=lmax,
         nthreads=nthreads,
+        device=device,
     )
     return {
         "ra": jnp.asarray(painted.ra),
@@ -865,3 +1134,223 @@ def weighted_shear_variance(
         v_b = jnp.zeros(npix, dtype=dtype).at[pix].add((w_b * w_b) * gv) / (norms_j[b] ** 2)
         out.append(v_b)
     return jnp.stack(out, axis=0)
+
+
+# ---------------------------------------------------------------------------
+# Survey footprint rotations, intrinsic shape sampling, and photo-z errors
+# ---------------------------------------------------------------------------
+
+
+def rotate_positions(
+    ra: ArrayLike,
+    dec: ArrayLike,
+    rotation: ArrayLike,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rotate ICRS `(ra, dec)` positions in degrees by a 3x3 SO(3) matrix `rotation`.
+
+    Returns `(ra_rot, dec_rot, psi)` where `ra_rot` in `[0, 360)` and `dec_rot`
+    in `[-90, 90]` are in degrees, and `psi` (radians) is the exact spherical
+    parallel-transport tangent-frame rotation angle defined by:
+
+        R @ e_north(ra, dec) = cos(psi) * e_north(ra_rot, dec_rot)
+                             + sin(psi) * e_east(ra_rot, dec_rot)
+
+    A spin-2 shear `(g1, g2)` in the North/East frame transforms under the
+    rotation by angle `2 * psi`.
+    """
+    R = np.asarray(rotation, dtype=np.float64)
+    if R.shape != (3, 3):
+        raise ValueError(f"Expected (3, 3) rotation matrix, got shape {R.shape}")
+    ra_rad = np.radians(np.asarray(ra, dtype=np.float64))
+    dec_rad = np.radians(np.asarray(dec, dtype=np.float64))
+    ca, sa = np.cos(ra_rad), np.sin(ra_rad)
+    cd, sd = np.cos(dec_rad), np.sin(dec_rad)
+
+    # Unit position vector n and local North tangent vector e_north
+    nx, ny, nz = cd * ca, cd * sa, sd
+    ex, ey, ez = -sd * ca, -sd * sa, cd
+
+    rx = R[0, 0] * nx + R[0, 1] * ny + R[0, 2] * nz
+    ry = R[1, 0] * nx + R[1, 1] * ny + R[1, 2] * nz
+    rz = np.clip(R[2, 0] * nx + R[2, 1] * ny + R[2, 2] * nz, -1.0, 1.0)
+
+    dec_p = np.arcsin(rz)
+    ra_p = np.mod(np.arctan2(ry, rx), 2.0 * math.pi)
+
+    # Transported North vector R @ e_north
+    tex = R[0, 0] * ex + R[0, 1] * ey + R[0, 2] * ez
+    tey = R[1, 0] * ex + R[1, 1] * ey + R[1, 2] * ez
+    tez = R[2, 0] * ex + R[2, 1] * ey + R[2, 2] * ez
+
+    # Local North and East basis at rotated position (ra_p, dec_p)
+    cap, sap = np.cos(ra_p), np.sin(ra_p)
+    cdp, sdp = np.cos(dec_p), np.sin(dec_p)
+    cos_psi = tex * (-sdp * cap) + tey * (-sdp * sap) + tez * cdp
+    sin_psi = tex * (-sap) + tey * cap
+    psi = np.arctan2(sin_psi, cos_psi)
+    return np.degrees(ra_p), np.degrees(dec_p), psi
+
+
+def _random_so3(key: jax.Array, n: int) -> np.ndarray:
+    """Draw `n` Haar-uniform SO(3) rotation matrices from a JAX PRNG `key`."""
+    q = np.array(jax.random.normal(key, (n, 4), dtype=jnp.float64), copy=True)
+    q /= np.linalg.norm(q, axis=-1, keepdims=True)
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    R = np.empty((n, 3, 3), dtype=np.float64)
+    R[:, 0, 0] = 1.0 - 2.0 * (y * y + z * z)
+    R[:, 0, 1] = 2.0 * (x * y - z * w)
+    R[:, 0, 2] = 2.0 * (x * z + y * w)
+    R[:, 1, 0] = 2.0 * (x * y + z * w)
+    R[:, 1, 1] = 1.0 - 2.0 * (x * x + z * z)
+    R[:, 1, 2] = 2.0 * (y * z - x * w)
+    R[:, 2, 0] = 2.0 * (x * z - y * w)
+    R[:, 2, 1] = 2.0 * (y * z + x * w)
+    R[:, 2, 2] = 1.0 - 2.0 * (x * x + y * y)
+    return R
+
+
+def random_placements(
+    ra: ArrayLike,
+    dec: ArrayLike,
+    n: int,
+    key: jax.Array,
+    *,
+    gap_deg: float = 10.0,
+    nside: int = 32,
+    max_tries: int = 5000,
+) -> np.ndarray:
+    """Find `n` non-overlapping rotated placements of footprint `(ra, dec)` on the sphere.
+
+    Represents the footprint on a coarse HEALPix grid (`nside`) dilated by
+    `gap_deg`, then draws Haar-uniform SO(3) rotations from `key` until `n`
+    mutually disjoint placements are accepted. Returns `(n, 3, 3)` rotation
+    matrices suitable for `rotate_positions`.
+    """
+    n_req = int(n)
+    if n_req <= 0:
+        return np.empty((0, 3, 3), dtype=np.float64)
+    hpx = ducc0.healpix.Healpix_Base(int(nside), "RING")
+    npix = 12 * int(nside) * int(nside)
+    pix_occ = np.unique(_ang2pix_ring(ra, dec, nside))
+    ptg_occ = hpx.pix2ang(pix_occ)  # (M, 2) (theta, phi)
+    st, ct = np.sin(ptg_occ[:, 0]), np.cos(ptg_occ[:, 0])
+    vecs = np.column_stack([st * np.cos(ptg_occ[:, 1]), st * np.sin(ptg_occ[:, 1]), ct])
+
+    # Precompute all coarse pixel unit vectors to test dilated angular separation cleanly.
+    all_ptg = hpx.pix2ang(np.arange(npix, dtype=np.int64))
+    ast, act = np.sin(all_ptg[:, 0]), np.cos(all_ptg[:, 0])
+    all_vecs = np.column_stack([ast * np.cos(all_ptg[:, 1]), ast * np.sin(all_ptg[:, 1]), act])
+    cos_gap = math.cos(math.radians(float(gap_deg)))
+
+    # Mask of coarse pixels within gap_deg of any occupied pixel of the unrotated footprint.
+    # For a candidate R, the rotated occupied pixels are R @ vecs; two placements collide
+    # iff any rotated occupied pixel of one lies inside the dilated mask of another.
+    base_dilated = (all_vecs @ vecs.T).max(axis=1) >= cos_gap
+    base_dil_vecs = all_vecs[base_dilated]
+
+    accepted_R: list[np.ndarray] = []
+    accepted_masks: list[np.ndarray] = []
+    batch = max(64, n_req * 16)
+    tries = 0
+    k_cur = key
+    while len(accepted_R) < n_req and tries < max_tries:
+        k_cur, k_draw = jax.random.split(k_cur)
+        cands = _random_so3(k_draw, batch)
+        for R in cands:
+            tries += 1
+            rot_vecs = vecs @ R.T
+            rot_ang = np.column_stack(
+                [np.arccos(np.clip(rot_vecs[:, 2], -1.0, 1.0)), np.mod(np.arctan2(rot_vecs[:, 1], rot_vecs[:, 0]), 2.0 * math.pi)]
+            )
+            rot_pix = np.unique(hpx.ang2pix(rot_ang))
+            if any(np.any(m[rot_pix]) for m in accepted_masks):
+                if tries >= max_tries:
+                    break
+                continue
+            # Dilated footprint mask of this accepted placement
+            rot_dil = base_dil_vecs @ R.T
+            rot_dil_ang = np.column_stack(
+                [np.arccos(np.clip(rot_dil[:, 2], -1.0, 1.0)), np.mod(np.arctan2(rot_dil[:, 1], rot_dil[:, 0]), 2.0 * math.pi)]
+            )
+            mask = np.zeros(npix, dtype=bool)
+            mask[hpx.ang2pix(rot_dil_ang)] = True
+            accepted_R.append(R)
+            accepted_masks.append(mask)
+            if len(accepted_R) == n_req or tries >= max_tries:
+                break
+    if len(accepted_R) < n_req:
+        raise RuntimeError(
+            f"Could only place {len(accepted_R)} of {n_req} non-overlapping footprints "
+            f"with gap_deg={gap_deg} in {max_tries} tries"
+        )
+    return np.stack(accepted_R, axis=0)
+
+
+def sample_intrinsic_ellipticity(
+    count: int,
+    sigma_e: float | ArrayLike,
+    key: jax.Array,
+    *,
+    dtype=jnp.float64,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample intrinsic ellipticities `(e1, e2)` inside `|e| < 1` with per-component RMS `sigma_e`.
+
+    Uses the hyperbolic-tangent normal distribution matching `glass.ellipticity_intnorm`:
+    draws complex Gaussian `eta ~ CN(0, sigma_eta^2)` and maps `e = eta * tanh(|eta|/2) / |eta|`
+    so `|e| < 1` strictly without rejection and `std(e1) = std(e2) = sigma_e`.
+    Requires `0 <= sigma_e < 1 / sqrt(2)`.
+    """
+    n = int(count)
+    rdtype = jnp.dtype(dtype)
+    sig = jnp.asarray(sigma_e, dtype=rdtype)
+    if not isinstance(sig, jax.core.Tracer):
+        s_np = np.asarray(sig)
+        if np.any((s_np < 0.0) | (s_np >= math.sqrt(0.5))):
+            raise ValueError("sigma_e must lie in [0, 1/sqrt(2))")
+    sig_eta = sig * jnp.sqrt((8.0 + 5.0 * sig * sig) / (2.0 - 4.0 * sig * sig))
+    z = jax.random.normal(key, (2, n), dtype=rdtype) * sig_eta
+    r = jnp.hypot(z[0], z[1])
+    scale = jnp.where(r > 0.0, jnp.tanh(0.5 * r) / jnp.where(r > 0.0, r, 1.0), 1.0)
+    return z[0] * scale, z[1] * scale
+
+
+def gaussian_photoz(
+    z_true: ArrayLike,
+    sigma_0: float | ArrayLike,
+    key: jax.Array,
+    *,
+    lower: float | ArrayLike | None = 0.0,
+    upper: float | ArrayLike | None = None,
+    max_rounds: int = 32,
+) -> jax.Array:
+    """Sample photometric redshifts `z_phot ~ N(z_true, (1 + z_true) * sigma_0)` truncated to `[lower, upper]`.
+
+    Matches `glass.gaussian_phz` using vectorized rejection sampling driven by an
+    explicit JAX PRNG `key`.
+    """
+    z = jnp.asarray(z_true, dtype=jnp.float64 if jax.config.jax_enable_x64 else jnp.float32)
+    sig = (1.0 + z) * jnp.asarray(sigma_0, dtype=z.dtype)
+    lo = jnp.asarray(-math.inf if lower is None else lower, dtype=z.dtype)
+    hi = jnp.asarray(math.inf if upper is None else upper, dtype=z.dtype)
+    if not any(isinstance(x, jax.core.Tracer) for x in (lo, hi)):
+        if np.any(np.asarray(lo) >= np.asarray(hi)):
+            raise ValueError("gaussian_photoz requires lower < upper")
+
+    k_cur, k0 = jax.random.split(key)
+    z_phot = z + sig * jax.random.normal(k0, z.shape, dtype=z.dtype)
+    bad = (z_phot < lo) | (z_phot > hi)
+
+    def cond(state):
+        _, _, bad_s, it = state
+        return jnp.any(bad_s) & (it < max_rounds)
+
+    def body(state):
+        zp, k_s, bad_s, it = state
+        k_next, k_draw = jax.random.split(k_s)
+        cand = z + sig * jax.random.normal(k_draw, z.shape, dtype=z.dtype)
+        zp_new = jnp.where(bad_s, cand, zp)
+        bad_new = (zp_new < lo) | (zp_new > hi)
+        return (zp_new, k_next, bad_new, it + 1)
+
+    z_phot, _, _, _ = jax.lax.while_loop(cond, body, (z_phot, k_cur, bad, jnp.int32(0)))
+    return jnp.clip(z_phot, lo, hi)
