@@ -35,12 +35,14 @@ from jaxtyping import ArrayLike
 import numpy as np
 
 from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, hubble_e, linear_growth
+from ..fields import _gpu_sht, sht
 
 __all__ = [
     "ARCMIN2_SPHERE",
     "GalaxyCatalog",
     "LensedGalaxies",
     "restrict_nz",
+    "shell_weights",
     "effective_bias",
     "shell_average",
     "project_shells",
@@ -50,9 +52,11 @@ __all__ = [
     "hybrid_bias",
     "fit_hybrid_bias",
     "bias_closure",
+    "stein_bias_correction",
     "tidal_field",
     "expected_counts",
     "sample_galaxies",
+    "sample_galaxies_from_alm",
     "sample_redshifts",
     "sample_uniform_randoms",
     "shell_velocities",
@@ -259,6 +263,20 @@ def _shell_densities(
         weights.append(jnp.trapezoid(nz_s, z_s))
     w = jnp.stack(weights)
     return jnp.asarray(ngal) * w / jnp.sum(w)
+
+
+def shell_weights(
+    shells: Sequence[RadialWindow],
+    z_nz: np.ndarray | jax.Array,
+    nz: np.ndarray | jax.Array,
+    ngal: float | jax.Array = 1.0,
+) -> jax.Array:
+    """Normalised shell weights `ngal * int W_s(z) n(z) dz / sum_s int W_s(z) n(z) dz`, shape `(S,)`.
+
+    Differentiable with respect to `nz` and `ngal`. For overlapping triangular shells where
+    deconvolving the triangle kernel matters, prefer `cosmology.theory.partition_nz(..., method="nnls")`.
+    """
+    return _shell_densities(shells, z_nz, nz, ngal)
 
 
 # @sc [decision:galaxies_and_survey.galaxy_bias_model,label:ordering] project-before-linear-bias
@@ -1928,3 +1946,202 @@ def sample_halo_galaxies(
         shell_counts=np.bincount(cols["shell"], minlength=len(shells)).astype(np.int64),
         **cols,
     )
+
+
+def stein_bias_correction(delta: ArrayLike, b_target: float, *, damping: float = 0.85) -> float:
+    """Invert Stein's lemma on a lognormal overdensity map so clipped `1 + b_raw * delta`
+    realises target linear-scale bias `b_target`.
+
+    For `b_target <= 1.0`, `1 + b * delta > 0` everywhere on a lognormal shell (no clipping),
+    so `b_raw == b_target`.
+    """
+    b_t = float(b_target)
+    if b_t <= 1.0:
+        return b_t
+    arr = np.asarray(delta).ravel()
+    step = max(1, arr.size // 250_000)
+    d = arr[::step].astype(np.float64)
+
+    def b_lin(br: float) -> float:
+        x = 1.0 + br * d
+        pos = x > 0.0
+        den = float(np.mean(np.where(pos, x, 0.0)))
+        if den <= 0.0:
+            return br
+        raw_lin = br * float(np.mean((1.0 + d) * pos)) / den
+        return br + damping * (raw_lin - br)
+
+    lo, hi = b_t, b_t * 2.5
+    while b_lin(hi) < b_t and hi < 12.0:
+        hi *= 1.5
+    if b_lin(hi) < b_t:
+        return hi
+    for _ in range(20):
+        mid = 0.5 * (lo + hi)
+        if b_lin(mid) < b_t:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _uniform_points_in_footprint(
+    visibility: np.ndarray | None,
+    n: int,
+    rng: np.random.Generator,
+    *,
+    subpixel_depth: int = 6,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Draw `n` positions proportional to a HEALPix RING `visibility` map (or full-sky if `None`)."""
+    if n <= 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+    if visibility is None:
+        ra = rng.uniform(0.0, 360.0, size=n)
+        dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=n)))
+        return ra, dec
+    vis = np.asarray(visibility, dtype=np.float64)
+    nside = sht.npix2nside(vis.shape[0])
+    inside = np.flatnonzero(vis > 0.0)
+    if inside.size == 0:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+    p = vis[inside]
+    p = p / np.sum(p)
+    hpx_coarse = ducc0.healpix.Healpix_Base(nside, "RING")
+    parent_ring = rng.choice(inside, size=n, p=p)
+    parent_nest = hpx_coarse.ring2nest(parent_ring)
+    scale = 1 << int(subpixel_depth)
+    sub = parent_nest.astype(np.int64) * (scale * scale) + rng.integers(0, scale * scale, size=n)
+    hpx_fine = ducc0.healpix.Healpix_Base(nside * scale, "NEST")
+    ang = hpx_fine.pix2ang(sub)  # (n, 2) (theta, phi)
+    return np.degrees(ang[:, 1]), 90.0 - np.degrees(ang[:, 0])
+
+
+def sample_galaxies_from_alm(
+    delta_alm: ArrayLike,
+    ngal: float,
+    key: jax.Array,
+    *,
+    visibility: ArrayLike | None = None,
+    region_map: ArrayLike | None = None,
+    region_weights: ArrayLike | None = None,
+    lmax: int | None = None,
+    envelope_margin: float = 1.2,
+    subpixel_depth: int = 6,
+    epsilon: float | None = None,
+    nthreads: int = 1,
+    device: str = "auto",
+    return_over: bool = False,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, int]:
+    """Sample off-grid Poisson galaxy positions from a harmonic overdensity field `delta_alm`.
+
+    Draws candidates at uniform intensity `top * nbar` inside `visibility` (or full sky)
+    and thins each candidate with probability `clip(1 + delta(ra, dec), 0, inf) * r(ra, dec) / top`
+    using exact off-grid spherical harmonic evaluation (zero HEALPix pixel window).
+
+    Parameters
+    ----------
+    delta_alm
+        Spin-0 complex harmonic coefficients `(nalm,)` of the galaxy overdensity field `delta_g`.
+    ngal
+        Mean galaxy surface density in `arcmin^-2` over the full-coverage sky.
+    key
+        Explicit JAX PRNG key.
+    visibility
+        Optional 1D HEALPix RING coverage map in `[0, 1]` (or nonnegative weights).
+    region_map, region_weights
+        Optional HEALPix RING integer region index map and per-region density multiplier array
+        (e.g. imaging-survey depth steps).
+    lmax
+        Band limit (inferred from `delta_alm` if omitted).
+    envelope_margin
+        Safety factor multiplying the grid maximum of `1 + delta` for the thinning envelope.
+    subpixel_depth
+        HEALPix nested sub-pixel depth (`4^subpixel_depth` sub-pixels per visibility pixel).
+    epsilon
+        Accuracy target for CPU `ducc0.sht.synthesis_general`.
+    nthreads
+        CPU threads for `ducc0`.
+    device
+        `"auto"` (GPU when available, else CPU), `"cpu"`, or `"gpu"`.
+    return_over
+        If `True`, return `(ra, dec, n_over)` where `n_over` counts candidates whose local
+        intensity exceeded the thinning envelope `top`.
+    """
+    alm_j = jnp.asarray(delta_alm)
+    if alm_j.ndim != 1:
+        raise ValueError(f"Expected 1D delta_alm (nalm,), got shape {alm_j.shape}")
+    lmax_val = sht.alm_size_to_lmax(alm_j.shape[0]) if lmax is None else int(lmax)
+    resolved_dev = _gpu_sht.resolve_device(device)
+
+    # Estimate upper bound of (1 + delta) via fast GL synthesis at lmax
+    nt, nph = sht.gl_shape(lmax_val, oversample=1.0)
+    if resolved_dev == "gpu":
+        d_grid = _gpu_sht.alm2map_gl_gpu(alm_j, lmax=lmax_val, spin=0, ntheta=nt, nphi=nph)
+        d_max = float(jnp.max(d_grid))
+        del d_grid
+    else:
+        alm_np = np.asarray(alm_j)
+        d_grid = ducc0.sht.synthesis_2d(
+            alm=alm_np[None, :], spin=0, lmax=lmax_val, mmax=lmax_val,
+            geometry="GL", ntheta=nt, nphi=nph, nthreads=int(nthreads),
+        )[0]
+        d_max = float(np.max(d_grid))
+        del d_grid
+
+    if region_weights is not None:
+        if region_map is None:
+            raise ValueError("region_weights requires region_map")
+        step = np.asarray(region_weights, dtype=np.float64)
+        reg_max = float(np.max(step))
+    else:
+        step = None
+        reg_max = 1.0
+
+    top = float(envelope_margin) * reg_max * max(1.0 + d_max, 1e-6)
+    vis_np = None if visibility is None else np.asarray(visibility, dtype=np.float64)
+    if vis_np is None:
+        area_arcmin2 = ARCMIN2_SPHERE
+    else:
+        area_arcmin2 = float(np.mean(vis_np)) * ARCMIN2_SPHERE
+
+    seed_words = np.asarray(jax.random.bits(key, (4,), dtype=jnp.uint32), dtype=np.uint32)
+    rng = np.random.default_rng(seed_words)
+    n_cand = int(rng.poisson(max(top * float(ngal) * area_arcmin2, 0.0)))
+    if n_cand == 0:
+        empty = np.empty(0, dtype=np.float64)
+        return (empty, empty, 0) if return_over else (empty, empty)
+
+    ra_c, dec_c = _uniform_points_in_footprint(vis_np, n_cand, rng, subpixel_depth=subpixel_depth)
+    if resolved_dev == "gpu":
+        delta_c_j, _, _ = _gpu_sht.synthesis_points_kqu_gpu(
+            alm_j.astype(jnp.complex64), None, ra_c, dec_c, lmax=lmax_val
+        )
+        delta_c = np.asarray(delta_c_j, dtype=np.float64)
+    else:
+        alm_np = np.asarray(alm_j)
+        eps = sht._default_epsilon(sht._real_dtype(alm_j.dtype), epsilon)
+        loc = np.empty((n_cand, 2), dtype=np.float64)
+        np.subtract(90.0, dec_c, out=loc[:, 0])
+        np.deg2rad(loc[:, 0], out=loc[:, 0])
+        np.mod(ra_c, 360.0, out=loc[:, 1])
+        np.deg2rad(loc[:, 1], out=loc[:, 1])
+        delta_c = ducc0.sht.synthesis_general(
+            alm=alm_np[None, :], spin=0, lmax=lmax_val, mmax=lmax_val,
+            loc=loc, epsilon=eps, nthreads=int(nthreads),
+        )[0].astype(np.float64, copy=False)
+
+    mu = 1.0 + delta_c
+    if step is not None and region_map is not None:
+        rmap = np.asarray(region_map)
+        r_nside = sht.npix2nside(rmap.shape[0])
+        hpx_r = ducc0.healpix.Healpix_Base(r_nside, "RING")
+        loc_r = np.column_stack([np.radians(90.0 - dec_c), np.radians(np.mod(ra_c, 360.0))])
+        mu = mu * step[rmap[hpx_r.ang2pix(loc_r)]]
+
+    n_over = int(np.sum(mu > top))
+    keep = rng.uniform(0.0, top, size=n_cand) < mu
+    ra_out = ra_c[keep]
+    dec_out = dec_c[keep]
+    if return_over:
+        return ra_out, dec_out, n_over
+    return ra_out, dec_out

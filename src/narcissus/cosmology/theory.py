@@ -31,6 +31,7 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
 from scipy.interpolate import CubicSpline
+from scipy.optimize import nnls as _scipy_nnls
 from scipy.special import loggamma
 
 # @sc [decision:theory_and_spectra.background_neutrino_model]
@@ -353,18 +354,153 @@ def distance_grid(
     return zb
 
 
-def linear_windows(zb: Sequence[float] | np.ndarray) -> list[RadialWindow]:
-    """Build triangular radial windows matching `glass.linear_windows(zb)`."""
+def linear_windows(
+    zb: Sequence[float] | np.ndarray,
+    *,
+    dz: float | None = 1e-3,
+    weight: Callable[[np.ndarray], np.ndarray] | None = None,
+) -> list[RadialWindow]:
+    """Build triangular radial windows matching `glass.linear_windows(zb, dz=dz, weight=weight)`.
+
+    When `dz` is a positive float (default `1e-3`), each triangle is sampled at
+    spacing `~dz` so CAMB's `SplinedSourceWindow` represents the piecewise-linear
+    triangle faithfully. Pass `dz=None` for 3-node `[z_{i-1}, z_i, z_{i+1}]` triangles.
+    """
     zb_arr = np.asarray(zb, dtype=np.float64)
     if zb_arr.ndim != 1 or len(zb_arr) < 3:
         raise ValueError("linear_windows requires a 1D redshift edge array of length >= 3")
+    if dz is not None and dz <= 0.0:
+        raise ValueError(f"dz must be positive or None, got {dz}")
     windows = []
     for i in range(1, len(zb_arr) - 1):
-        za = np.array([zb_arr[i - 1], zb_arr[i], zb_arr[i + 1]], dtype=np.float64)
-        wa = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-        zeff = float(zb_arr[i])
-        windows.append(RadialWindow(za=jnp.asarray(za), wa=jnp.asarray(wa), zeff=zeff))
+        zmin, zmid, zmax = float(zb_arr[i - 1]), float(zb_arr[i]), float(zb_arr[i + 1])
+        if dz is None:
+            za = np.array([zmin, zmid, zmax], dtype=np.float64)
+            wa = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        else:
+            n_lo = max(round((zmid - zmin) / dz), 2) - 1
+            n_hi = max(round((zmax - zmid) / dz), 2)
+            za = np.concatenate(
+                [np.linspace(zmin, zmid, n_lo, endpoint=False), np.linspace(zmid, zmax, n_hi)]
+            )
+            wa = np.concatenate(
+                [np.linspace(0.0, 1.0, n_lo, endpoint=False), np.linspace(1.0, 0.0, n_hi)]
+            )
+        if weight is not None:
+            wa = wa * np.asarray(weight(za), dtype=np.float64)
+        windows.append(RadialWindow(za=jnp.asarray(za), wa=jnp.asarray(wa), zeff=zmid))
     return windows
+
+
+def partition_nz(
+    z: ArrayLike,
+    nz: ArrayLike,
+    shells: Sequence[RadialWindow],
+    *,
+    method: str = "nnls",
+    sumtol: float = 0.01,
+    normalize: bool = False,
+) -> np.ndarray | jax.Array:
+    """Partition redshift distribution(s) `nz` onto radial `shells` (matches `glass.partition`).
+
+    Parameters
+    ----------
+    z
+        1D redshift grid of shape `(Nz,)`.
+    nz
+        Redshift distribution of shape `(Nz,)` or `(..., Nz)` (last axis matches `z`).
+    shells
+        Sequence of `RadialWindow` (or objects with `.za`, `.wa`).
+    method
+        `"nnls"` (default, integral-constrained non-negative least squares matching
+        `glass.partition(..., method="nnls")`), `"lstsq"` (unconstrained least squares),
+        or `"restrict"` (trapezoidal integral of `W_s(z) * nz(z)`, differentiable in JAX).
+    sumtol
+        Integral-preservation tolerance for `"nnls"` and `"lstsq"` (floored at `1e-4`).
+    normalize
+        If `True`, divide each partition by its sum along the shell axis so weights sum to 1.
+
+    Returns
+    -------
+    np.ndarray or jax.Array
+        Shell weights of shape `(S,)` for 1D `nz` or `(S, *leading_dims)` for ND `nz`,
+        matching `glass.partition`'s axis ordering.
+    """
+    if method not in ("nnls", "lstsq", "restrict"):
+        raise ValueError(f"method must be 'nnls', 'lstsq', or 'restrict', got {method!r}")
+
+    if method == "restrict":
+        use_jax = isinstance(nz, jax.Array) or isinstance(z, jax.Array)
+        z_np = np.asarray(z, dtype=np.float64)
+        nz_arr = jnp.asarray(nz, dtype=jnp.float64) if use_jax else np.asarray(nz, dtype=np.float64)
+        xp = jnp if use_jax else np
+        parts = []
+        for sh in shells:
+            za = np.asarray(sh.za, dtype=np.float64)
+            wa = np.asarray(sh.wa, dtype=np.float64)
+            z_lo, z_hi = float(za[0]), float(za[-1])
+            mask = (z_np >= z_lo) & (z_np <= z_hi)
+            zp = np.union1d(z_np[mask], za)
+            w_zp = np.interp(zp, za, wa, left=0.0, right=0.0)
+            if use_jax:
+                zp_j = jnp.asarray(zp, dtype=jnp.float64)
+                z_j = jnp.asarray(z_np, dtype=jnp.float64)
+                flat = nz_arr.reshape((-1, nz_arr.shape[-1]))
+                f_zp = jax.vmap(
+                    lambda row, _zp=zp_j, _z=z_j: jnp.interp(_zp, _z, row, left=0.0, right=0.0)
+                )(flat)
+                f_zp = f_zp.reshape(nz_arr.shape[:-1] + (zp.shape[0],))
+                parts.append(jnp.trapezoid(f_zp * jnp.asarray(w_zp, dtype=jnp.float64), zp_j, axis=-1))
+            else:
+                flat = nz_arr.reshape((-1, nz_arr.shape[-1]))
+                f_zp = np.stack([np.interp(zp, z_np, row, left=0.0, right=0.0) for row in flat], axis=0)
+                f_zp = f_zp.reshape(nz_arr.shape[:-1] + (zp.shape[0],))
+                parts.append(np.trapezoid(f_zp * w_zp, zp, axis=-1))
+        out = xp.stack(parts, axis=0)
+        if normalize:
+            denom = xp.sum(out, axis=0, keepdims=True)
+            out = xp.where(denom > 0.0, out / xp.where(denom > 0.0, denom, 1.0), 0.0)
+        return out
+
+    z_np = np.asarray(z, dtype=np.float64)
+    nz_np = np.asarray(nz, dtype=np.float64)
+    if z_np.ndim != 1 or nz_np.shape[-1] != z_np.shape[0]:
+        raise ValueError(f"Expected z shape (Nz,) and nz shape (..., Nz), got {z_np.shape} and {nz_np.shape}")
+    dims = nz_np.shape[:-1]
+    n_shells = len(shells)
+
+    zp = z_np.copy()
+    for sh in shells:
+        zp = np.union1d(zp, np.asarray(sh.za, dtype=np.float64))
+    dz_grid = np.gradient(zp)
+
+    a = np.empty((n_shells, zp.shape[0]), dtype=np.float64)
+    for s, sh in enumerate(shells):
+        za = np.asarray(sh.za, dtype=np.float64)
+        wa = np.asarray(sh.wa, dtype=np.float64)
+        row = np.interp(zp, za, wa, left=0.0, right=0.0)
+        norm = float(np.trapezoid(row, zp))
+        a[s] = (row / norm if norm > 0.0 else row) * dz_grid
+
+    flat_nz = nz_np.reshape((-1, z_np.shape[0]))
+    b = np.stack([np.interp(zp, z_np, row, left=0.0, right=0.0) * dz_grid for row in flat_nz], axis=0)
+
+    mult = 1.0 / max(float(sumtol), 1e-4)
+    a_aug = np.concatenate([a, np.full((n_shells, 1), mult, dtype=np.float64)], axis=-1)
+    integ = np.trapezoid(flat_nz, z_np, axis=-1)[:, None]
+    b_aug = np.concatenate([b, mult * integ], axis=-1)
+
+    q, r = np.linalg.qr(a_aug.T)
+    y = b_aug @ q  # (n_rows, n_shells)
+    if method == "nnls":
+        x = np.stack([_scipy_nnls(r, y[i])[0] for i in range(y.shape[0])], axis=0)
+    else:
+        x = np.stack([np.linalg.lstsq(r, y[i], rcond=None)[0] for i in range(y.shape[0])], axis=0)
+    out = x.T.reshape((n_shells, *dims))
+    if normalize:
+        denom = np.sum(out, axis=0, keepdims=True)
+        out = np.where(denom > 0.0, out / np.where(denom > 0.0, denom, 1.0), 0.0)
+    return out
 
 
 def tophat_windows(zb: Sequence[float] | np.ndarray, *, n_points: int = 17) -> list[RadialWindow]:

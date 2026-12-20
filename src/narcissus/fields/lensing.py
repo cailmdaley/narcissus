@@ -8,7 +8,10 @@ pipeline pure JAX and end-to-end differentiable.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache, partial
 import importlib
+import math
 from typing import Any, NamedTuple
 
 import jax
@@ -32,6 +35,7 @@ class _LazySubmodule:
         return getattr(self._mod, attr)
 
 
+_gpu_sht = _LazySubmodule("_gpu_sht")
 cmb = _LazySubmodule("cmb")
 lognormal = _LazySubmodule("lognormal")
 sht = _LazySubmodule("sht")
@@ -819,6 +823,497 @@ def stream_born_convergence(
     )
 
 
+def _add_cmb_tail_alm(
+    kappa_alm, w_cmb, *, cl_cmb_full, shell_cls, ncorr, ncorr_full_below_ell, cl_tail, tail_latents, tail_key, lmax, rdtype
+):
+    """Add the Gaussian CMB tail directly in harmonic space to `kappa_cmb` `alm`."""
+    if cl_cmb_full is not None:
+        cl_tail = cmb.tail_power_spectrum(
+            cl_cmb_full, shell_cls, w_cmb, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell
+        )
+    if cl_tail is None:
+        return kappa_alm
+    tail_alm = cmb.gaussian_alm(
+        cl_tail, latents=tail_latents, key=tail_key, lmax=lmax, dtype=rdtype
+    )
+    return kappa_alm + tail_alm
+
+
+@lru_cache(maxsize=16)
+def _get_gpu_draw_batch_fn(
+    gen_lmax: int, k: int, use_low_splice: bool, rdtype_name: str, generator: str
+):
+    """Cached JIT kernel drawing and correlating a batch of shells in VRAM."""
+    rdtype = jnp.float32 if rdtype_name == "float32" else jnp.float64
+    donate = []
+    if k > 0:
+        donate.append(5)
+    if use_low_splice:
+        donate.append(6)
+
+    @partial(jax.jit, donate_argnums=tuple(donate))
+    def draw_batch(
+        keys_b, idx_b, ws_b, wsl_b, chol_low_b, u_prev, u_low_buf, ell_j, low_idx_j, ell_low
+    ):
+        def step(carry, xs):
+            u_p, u_low_b = carry
+            key_i, idx_i, ws_i, wsl_i, chol_low_i = xs
+            z_i = lognormal.white_noise_latents(
+                key_i, gen_lmax, dtype=rdtype, generator=generator
+            )
+            u_i = sht.real_to_complex_alm(z_i, gen_lmax)
+            alm_i = u_i * ws_i[ell_j]
+            if k > 0:
+                if k <= 8:
+                    for s in range(k):
+                        alm_i = alm_i + u_p[s] * wsl_i[ell_j, s]
+                else:
+                    n_act = jnp.minimum(idx_i, k)
+                    alm_i = jax.lax.fori_loop(
+                        0, n_act, lambda s, acc: acc + u_p[s] * wsl_i[ell_j, s], alm_i
+                    )
+                u_p = u_p.at[idx_i % k].set(u_i)
+            if use_low_splice:
+                u_low_b = u_low_b.at[idx_i].set(u_i[low_idx_j])
+                alm_low_i = jnp.sum(chol_low_i[ell_low].T * u_low_b, axis=0)
+                alm_i = alm_i.at[low_idx_j].set(alm_low_i)
+            return (u_p, u_low_b), alm_i
+
+        (u_p_out, u_low_out), alms_b = jax.lax.scan(
+            step, (u_prev, u_low_buf), (keys_b, idx_b, ws_b, wsl_b, chol_low_b)
+        )
+        return alms_b, u_p_out, u_low_out
+
+    return draw_batch
+
+
+@partial(jax.jit, static_argnames=("ntheta", "nphi", "lmax", "single_out"), donate_argnums=(0,))
+def _gpu_irfft_expm1_accum(
+    kappa_acc: jax.Array,
+    fr_i: jax.Array,
+    fi_i: jax.Array,
+    var_i: jax.Array,
+    shift_i: jax.Array,
+    w_i: jax.Array,
+    *,
+    ntheta: int,
+    nphi: int,
+    lmax: int,
+    single_out: bool,
+) -> jax.Array:
+    """In-place donated GPU IRFFT + lognormal `expm1` + Born weight accumulation for one shell."""
+    g_map = _gpu_sht._fourier_to_gl_map(fr_i, fi_i, ntheta=ntheta, nphi=nphi, lmax=lmax)
+    half = jnp.asarray(0.5, dtype=kappa_acc.dtype)
+    delta_i = shift_i * jnp.expm1(g_map - half * var_i)
+    if single_out:
+        return kappa_acc + w_i * delta_i
+    return kappa_acc + w_i[:, None, None] * delta_i[None, :, :]
+
+
+def _stream_born_convergence_eager_gpu(
+    *,
+    n_shells: int,
+    keys: jax.Array,
+    w_self: jax.Array,
+    w_slot: jax.Array | None,
+    k: int,
+    use_low_splice: bool,
+    chol_low_scan: jax.Array | None,
+    low_idx_j: jax.Array | None,
+    ell_low: jax.Array | None,
+    ell_j: jax.Array,
+    nalm_gen: int,
+    variances_arr: jax.Array,
+    shifts_arr: jax.Array,
+    w_scan: jax.Array,
+    single_out: bool,
+    is_gl: bool,
+    lmax_eff: int,
+    gen_lmax_eff: int,
+    nside: int | None,
+    scan_gl_dims: tuple[int, int],
+    out_gl_dims: tuple[int, int] | None,
+    rdtype,
+    cdtype,
+    generator: str,
+    nthreads: int,
+    return_alm: bool,
+) -> jax.Array:
+    """Batched VRAM-optimal GPU streaming synthesis on a Gauss-Legendre grid."""
+    ntheta, nphi_scan = scan_gl_dims
+    # When internal grid is analyzed away, use a 2/3/5-smooth nphi for peak cuFFT throughput.
+    nphi = _gpu_sht._gpu_smooth_nphi(nphi_scan) if (return_alm or gen_lmax_eff > lmax_eff) else nphi_scan
+    map_bytes = ntheta * nphi * np.dtype(rdtype).itemsize
+    batch_size = 4 if map_bytes <= 1_500_000_000 else 2
+
+    rdtype_name = "float32" if rdtype == jnp.float32 else "float64"
+    draw_batch = _get_gpu_draw_batch_fn(gen_lmax_eff, k, use_low_splice, rdtype_name, generator)
+
+    u_prev = jnp.zeros((k, nalm_gen), dtype=cdtype) if k > 0 else None
+    u_low_buf = (
+        jnp.zeros((n_shells, int(low_idx_j.shape[0])), dtype=cdtype)
+        if use_low_splice and low_idx_j is not None
+        else None
+    )
+    acc_shape = (ntheta, nphi) if single_out else (int(w_scan.shape[1]), ntheta, nphi)
+    kappa_acc = jnp.zeros(acc_shape, dtype=rdtype)
+
+    w_scan_np = np.asarray(w_scan)
+    shell_idx = jnp.arange(n_shells, dtype=jnp.int32)
+    dummy_slot = jnp.empty((n_shells, 0, 0), dtype=rdtype) if w_slot is None else w_slot
+    dummy_chol = jnp.empty((n_shells, 0, 0), dtype=rdtype) if chol_low_scan is None else chol_low_scan
+
+    for s0 in range(0, n_shells, batch_size):
+        s1 = min(n_shells, s0 + batch_size)
+        bs = s1 - s0
+        alms_b, u_prev, u_low_buf = draw_batch(
+            keys[s0:s1],
+            shell_idx[s0:s1],
+            w_self[s0:s1],
+            dummy_slot[s0:s1],
+            dummy_chol[s0:s1],
+            u_prev,
+            u_low_buf,
+            ell_j,
+            low_idx_j,
+            ell_low,
+        )
+        active = [
+            j
+            for j in range(bs)
+            if (w_scan_np[s0 + j] != 0.0 if single_out else np.any(w_scan_np[s0 + j] != 0.0))
+        ]
+        if not active:
+            del alms_b
+            continue
+        alms_act = alms_b if len(active) == bs else alms_b[jnp.asarray(active, dtype=jnp.int32)]
+        fr_b, fi_b = _gpu_sht.alm2map_gl_spin0_batch_gpu(
+            alms_act, lmax=gen_lmax_eff, ntheta=ntheta, nphi=nphi
+        )
+        del alms_b, alms_act
+        for pos, j in enumerate(active):
+            s = s0 + j
+            kappa_acc = _gpu_irfft_expm1_accum(
+                kappa_acc,
+                fr_b[pos],
+                fi_b[pos],
+                variances_arr[s],
+                shifts_arr[s],
+                w_scan[s],
+                ntheta=ntheta,
+                nphi=nphi,
+                lmax=gen_lmax_eff,
+                single_out=single_out,
+            )
+        del fr_b, fi_b
+
+    if return_alm:
+        if single_out:
+            return _gpu_sht.map2alm_gl_gpu(kappa_acc, lmax=lmax_eff, spin=0)
+        n_out = int(kappa_acc.shape[0])
+        b_ana = 4 if map_bytes < 500_000_000 else (2 if map_bytes <= 1_500_000_000 else 1)
+        parts = [
+            _gpu_sht.map2alm_gl_spin0_batch_gpu(kappa_acc[b0 : b0 + b_ana], lmax=lmax_eff)
+            for b0 in range(0, n_out, b_ana)
+        ]
+        return jnp.concatenate(parts, axis=0)
+
+    if gen_lmax_eff == lmax_eff:
+        return kappa_acc
+
+    # Band-limit oversampled GL accumulator back to lmax_eff on the requested output grid.
+    if single_out:
+        k_alm = _gpu_sht.map2alm_gl_gpu(kappa_acc, lmax=lmax_eff, spin=0)
+        if is_gl:
+            assert out_gl_dims is not None
+            return _gpu_sht.alm2map_gl_gpu(
+                k_alm, lmax=lmax_eff, spin=0, ntheta=out_gl_dims[0], nphi=out_gl_dims[1]
+            )
+        return sht.alm2map(k_alm, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+
+    n_out = int(kappa_acc.shape[0])
+    b_ana = 4 if map_bytes < 500_000_000 else (2 if map_bytes <= 1_500_000_000 else 1)
+    k_alms = jnp.concatenate(
+        [
+            _gpu_sht.map2alm_gl_spin0_batch_gpu(kappa_acc[b0 : b0 + b_ana], lmax=lmax_eff)
+            for b0 in range(0, n_out, b_ana)
+        ],
+        axis=0,
+    )
+    if is_gl:
+        assert out_gl_dims is not None
+        return jnp.stack(
+            [
+                _gpu_sht.alm2map_gl_gpu(
+                    k_alms[b], lmax=lmax_eff, spin=0, ntheta=out_gl_dims[0], nphi=out_gl_dims[1]
+                )
+                for b in range(n_out)
+            ],
+            axis=0,
+        )
+    return jnp.stack(
+        [sht.alm2map(k_alms[b], nside, lmax=lmax_eff, spin=0, nthreads=nthreads) for b in range(n_out)],
+        axis=0,
+    )
+
+
+def _stream_born_convergence_eager_cpu(
+    *,
+    n_shells: int,
+    keys: jax.Array,
+    w_self: jax.Array,
+    w_slot: jax.Array | None,
+    k: int,
+    use_low_splice: bool,
+    chol_low_scan: jax.Array | None,
+    low_idx_np: np.ndarray | None,
+    ell_np: np.ndarray,
+    nalm_gen: int,
+    variances_arr: jax.Array,
+    shifts_arr: jax.Array,
+    w_scan: jax.Array,
+    single_out: bool,
+    is_gl: bool,
+    lmax_eff: int,
+    gen_lmax_eff: int,
+    nside: int | None,
+    scan_gl_dims: tuple[int, int] | None,
+    out_gl_dims: tuple[int, int] | None,
+    scan_map_shape: tuple[int, ...],
+    rdtype,
+    generator: str,
+    nthreads: int,
+    return_alm: bool,
+) -> jax.Array:
+    """Zero-temp-alloc multi-threaded eager CPU streaming synthesis with overlapped RNG."""
+    import ducc0
+
+    nt = max(1, int(nthreads))
+    np_rdtype = np.dtype(rdtype)
+    np_cdtype = np.dtype(np.complex64 if np_rdtype == np.float32 else np.complex128)
+    inv_sqrt2 = np_rdtype.type(math.sqrt(0.5))
+
+    w_self_np = np.asarray(w_self, dtype=np_rdtype)
+    w_slot_np = np.asarray(w_slot, dtype=np_rdtype) if w_slot is not None else None
+    chol_low_np = np.asarray(chol_low_scan, dtype=np_rdtype) if chol_low_scan is not None else None
+    var_np = np.asarray(variances_arr, dtype=np_rdtype)
+    shift_np = np.asarray(shifts_arr, dtype=np_rdtype)
+    w_scan_np = np.asarray(w_scan, dtype=np_rdtype)
+
+    ell_low_np = ell_np[low_idx_np] if (use_low_splice and low_idx_np is not None) else None
+    u_prev = np.zeros((k, nalm_gen), dtype=np_cdtype) if k > 0 else None
+    u_low = (
+        np.zeros((n_shells, low_idx_np.shape[0]), dtype=np_cdtype)
+        if (use_low_splice and low_idx_np is not None)
+        else None
+    )
+    alm_buf = np.empty(nalm_gen, dtype=np_cdtype)
+    g_map = np.empty(scan_map_shape, dtype=np_rdtype)
+    acc_shape = scan_map_shape if single_out else (int(w_scan_np.shape[1]),) + scan_map_shape
+    kappa_acc = np.zeros(acc_shape, dtype=np_rdtype)
+    g_flat = g_map.ravel()
+    k_flats = [kappa_acc.ravel()] if single_out else [kappa_acc[b].ravel() for b in range(acc_shape[0])]
+
+    hpx = sht._hpx_sht_info(int(nside)) if scan_gl_dims is None else None
+
+    # Flat cache-friendly chunks for correlation (nalm) and map expm1/AXPY (npix).
+    corr_chunks = (
+        [(lo, min(lo + max(65536, (nalm_gen + nt - 1) // nt), nalm_gen))
+         for lo in range(0, nalm_gen, max(65536, (nalm_gen + nt - 1) // nt))]
+        if nt > 1 and nalm_gen >= 131072
+        else [(0, nalm_gen)]
+    )
+    n_pix = g_flat.size
+    pix_chunk_sz = max(262144, min(1_048_576, (n_pix + nt - 1) // nt)) if nt > 1 else n_pix
+    pix_chunks = (
+        [(lo, min(lo + pix_chunk_sz, n_pix)) for lo in range(0, n_pix, pix_chunk_sz)]
+        if nt > 1 and n_pix >= 524288
+        else [(0, n_pix)]
+    )
+
+    def _draw_u(idx: int) -> np.ndarray:
+        z_i = np.asarray(
+            lognormal.white_noise_latents(keys[idx], gen_lmax_eff, dtype=rdtype, generator=generator)
+        )
+        u_i = np.empty(nalm_gen, dtype=np_cdtype)
+        u_i[: gen_lmax_eff + 1] = z_i[: gen_lmax_eff + 1]
+        u_i[gen_lmax_eff + 1 :] = z_i[gen_lmax_eff + 1 :].view(np_cdtype) * inv_sqrt2
+        return u_i
+
+    overlap_rng = nt >= 4 and nalm_gen >= 100_000 and n_shells > 1
+    sht_threads = max(1, nt - 1) if overlap_rng else nt
+
+    work_pool = ThreadPoolExecutor(max_workers=nt) if nt > 1 else None
+    rng_pool = ThreadPoolExecutor(max_workers=1) if overlap_rng else None
+    try:
+        fut_u = rng_pool.submit(_draw_u, 0) if rng_pool is not None else None
+        for i in range(n_shells):
+            u_i = fut_u.result() if fut_u is not None else _draw_u(i)
+            if rng_pool is not None and i + 1 < n_shells:
+                fut_u = rng_pool.submit(_draw_u, i + 1)
+            else:
+                fut_u = None
+
+            ws_i = w_self_np[i]
+            wsl_i = w_slot_np[i] if w_slot_np is not None else None
+            n_act = min(i, k) if k > 0 else 0
+
+            def _corr_chunk(bounds, _u=u_i, _ws=ws_i, _wsl=wsl_i, _na=n_act, _up=u_prev, _alm=alm_buf):
+                lo, hi = bounds
+                e = ell_np[lo:hi]
+                acc = _u[lo:hi] * _ws[e]
+                if _na > 0 and _up is not None and _wsl is not None:
+                    for s in range(_na):
+                        acc += _up[s, lo:hi] * _wsl[e, s]
+                _alm[lo:hi] = acc
+
+            if work_pool is not None and len(corr_chunks) > 1:
+                list(work_pool.map(_corr_chunk, corr_chunks))
+            else:
+                _corr_chunk((0, nalm_gen))
+
+            if k > 0 and u_prev is not None:
+                u_prev[i % k] = u_i
+
+            if use_low_splice and low_idx_np is not None and u_low is not None and chol_low_np is not None and ell_low_np is not None:
+                u_low[i] = u_i[low_idx_np]
+                # chol_low_np[i] has shape (l_cut, S); entries s > i are zero.
+                alm_buf[low_idx_np] = np.sum(
+                    chol_low_np[i, ell_low_np, : i + 1].T * u_low[: i + 1], axis=0
+                )
+
+            if single_out:
+                w_val = float(w_scan_np[i])
+                active_terms = [(0, np_rdtype.type(float(shift_np[i]) * w_val))] if w_val != 0.0 else []
+            else:
+                s_val = float(shift_np[i])
+                active_terms = [
+                    (b, np_rdtype.type(s_val * float(w_scan_np[i, b])))
+                    for b in range(w_scan_np.shape[1])
+                    if w_scan_np[i, b] != 0.0
+                ]
+            if not active_terms:
+                continue
+
+            if scan_gl_dims is not None:
+                ducc0.sht.synthesis_2d(
+                    alm=alm_buf[None, :],
+                    map=g_map[None, :, :],
+                    spin=0,
+                    lmax=gen_lmax_eff,
+                    mmax=gen_lmax_eff,
+                    geometry="GL",
+                    nthreads=sht_threads,
+                )
+            else:
+                assert hpx is not None
+                ducc0.sht.synthesis(
+                    alm=alm_buf[None, :],
+                    map=g_map[None, :],
+                    theta=hpx["theta"],
+                    phi0=hpx["phi0"],
+                    nphi=hpx["nphi"],
+                    ringstart=hpx["ringstart"],
+                    spin=0,
+                    lmax=lmax_eff,
+                    mmax=lmax_eff,
+                    nthreads=sht_threads,
+                )
+
+            half_var = np_rdtype.type(0.5 * float(var_np[i]))
+
+            def _accum_chunk(bounds, _hv=half_var, _terms=active_terms):
+                lo, hi = bounds
+                sub = g_flat[lo:hi]
+                sub -= _hv
+                np.expm1(sub, out=sub)
+                for b, coeff in _terms:
+                    k_flats[b][lo:hi] += coeff * sub
+
+            if work_pool is not None and len(pix_chunks) > 1:
+                list(work_pool.map(_accum_chunk, pix_chunks))
+            else:
+                _accum_chunk((0, n_pix))
+    finally:
+        if rng_pool is not None:
+            rng_pool.shutdown(wait=True)
+        if work_pool is not None:
+            work_pool.shutdown(wait=True)
+
+    del g_map, alm_buf, u_prev, u_low
+
+    if return_alm:
+        if scan_gl_dims is not None:
+            if single_out:
+                alm_out = ducc0.sht.analysis_2d(
+                    map=kappa_acc[None, :, :],
+                    spin=0,
+                    lmax=lmax_eff,
+                    mmax=lmax_eff,
+                    geometry="GL",
+                    nthreads=nt,
+                )[0]
+                return jnp.asarray(alm_out)
+            alms_out = np.stack(
+                [
+                    ducc0.sht.analysis_2d(
+                        map=kappa_acc[b : b + 1],
+                        spin=0,
+                        lmax=lmax_eff,
+                        mmax=lmax_eff,
+                        geometry="GL",
+                        nthreads=nt,
+                    )[0]
+                    for b in range(kappa_acc.shape[0])
+                ],
+                axis=0,
+            )
+            return jnp.asarray(alms_out)
+        if single_out:
+            return sht.map2alm(jnp.asarray(kappa_acc), lmax_eff, spin=0, nthreads=nt)
+        return jnp.stack(
+            [sht.map2alm(jnp.asarray(kappa_acc[b]), lmax_eff, spin=0, nthreads=nt) for b in range(kappa_acc.shape[0])],
+            axis=0,
+        )
+
+    if gen_lmax_eff == lmax_eff:
+        return jnp.asarray(kappa_acc)
+
+    # Band-limit oversampled GL maps back to lmax_eff on the requested output grid.
+    def _bl_one(k_hi: np.ndarray) -> np.ndarray:
+        k_alm = ducc0.sht.analysis_2d(
+            map=k_hi[None, :, :], spin=0, lmax=lmax_eff, mmax=lmax_eff, geometry="GL", nthreads=nt
+        )
+        if is_gl:
+            assert out_gl_dims is not None
+            return ducc0.sht.synthesis_2d(
+                alm=k_alm,
+                spin=0,
+                lmax=lmax_eff,
+                mmax=lmax_eff,
+                geometry="GL",
+                ntheta=out_gl_dims[0],
+                nphi=out_gl_dims[1],
+                nthreads=nt,
+            )[0]
+        hpx_out = sht._hpx_sht_info(int(nside))
+        return ducc0.sht.synthesis(
+            alm=k_alm,
+            theta=hpx_out["theta"],
+            phi0=hpx_out["phi0"],
+            nphi=hpx_out["nphi"],
+            ringstart=hpx_out["ringstart"],
+            spin=0,
+            lmax=lmax_eff,
+            mmax=lmax_eff,
+            nthreads=nt,
+        )[0]
+
+    if single_out:
+        return jnp.asarray(_bl_one(kappa_acc))
+    return jnp.asarray(np.stack([_bl_one(kappa_acc[b]) for b in range(kappa_acc.shape[0])], axis=0))
+
+
 def _stream_born_convergence_from_keys(
     gls: jax.Array,
     keys: jax.Array,
@@ -837,6 +1332,8 @@ def _stream_born_convergence_from_keys(
     checkpoint: bool = True,
     nthreads: int = 1,
     generator: str = "philox",
+    return_alm: bool = False,
+    device: str = "auto",
 ) -> jax.Array:
     """Core ring-buffered streaming synthesis given pre-split per-shell PRNG `keys`."""
     gls = jnp.asarray(gls)
@@ -873,6 +1370,7 @@ def _stream_born_convergence_from_keys(
         )
         init_u_low = jnp.zeros((n_shells, low_idx.shape[0]), dtype=cdtype)
     else:
+        low_idx = None
         low_idx_j = None
         ell_low = None
         chol_low_scan = None
@@ -886,6 +1384,69 @@ def _stream_born_convergence_from_keys(
         scan_gl_dims = out_gl_dims
     scan_map_shape = scan_gl_dims if scan_gl_dims is not None else (sht.nside2npix(nside),)
 
+    is_traced = any(
+        isinstance(x, jax.core.Tracer)
+        for x in (gls, keys, weights_arr, variances_arr, shifts_arr)
+    )
+    if not is_traced:
+        resolved_dev = _gpu_sht.resolve_device(device)
+        if resolved_dev == "gpu" and scan_gl_dims is not None:
+            return _stream_born_convergence_eager_gpu(
+                n_shells=n_shells,
+                keys=keys,
+                w_self=w_self,
+                w_slot=w_slot,
+                k=k,
+                use_low_splice=use_low_splice,
+                chol_low_scan=chol_low_scan,
+                low_idx_j=low_idx_j,
+                ell_low=ell_low,
+                ell_j=ell_j,
+                nalm_gen=nalm_gen,
+                variances_arr=variances_arr,
+                shifts_arr=shifts_arr,
+                w_scan=w_scan,
+                single_out=single_out,
+                is_gl=is_gl,
+                lmax_eff=lmax_eff,
+                gen_lmax_eff=gen_lmax_eff,
+                nside=nside,
+                scan_gl_dims=scan_gl_dims,
+                out_gl_dims=out_gl_dims,
+                rdtype=rdtype,
+                cdtype=cdtype,
+                generator=generator,
+                nthreads=nthreads,
+                return_alm=return_alm,
+            )
+        return _stream_born_convergence_eager_cpu(
+            n_shells=n_shells,
+            keys=keys,
+            w_self=w_self,
+            w_slot=w_slot,
+            k=k,
+            use_low_splice=use_low_splice,
+            chol_low_scan=chol_low_scan,
+            low_idx_np=low_idx,
+            ell_np=ell,
+            nalm_gen=nalm_gen,
+            variances_arr=variances_arr,
+            shifts_arr=shifts_arr,
+            w_scan=w_scan,
+            single_out=single_out,
+            is_gl=is_gl,
+            lmax_eff=lmax_eff,
+            gen_lmax_eff=gen_lmax_eff,
+            nside=nside,
+            scan_gl_dims=scan_gl_dims,
+            out_gl_dims=out_gl_dims,
+            scan_map_shape=scan_map_shape,
+            rdtype=rdtype,
+            generator=generator,
+            nthreads=nthreads,
+            return_alm=return_alm,
+        )
+
     half = jnp.asarray(0.5, dtype=rdtype)
     acc_shape = scan_map_shape if single_out else (weights_arr.shape[0],) + scan_map_shape
     shell_idx = jnp.arange(n_shells, dtype=jnp.int32)
@@ -897,8 +1458,14 @@ def _stream_born_convergence_from_keys(
         u_i = sht.real_to_complex_alm(z_i, gen_lmax_eff)
         alm_i = u_i * w_self_i[ell_j]
         if k > 0:
-            for s in range(k):
-                alm_i = alm_i + u_prev[s] * w_slot_i[ell_j, s]
+            if k <= 8:
+                for s in range(k):
+                    alm_i = alm_i + u_prev[s] * w_slot_i[ell_j, s]
+            else:
+                n_act = jnp.minimum(i, k)
+                alm_i = jax.lax.fori_loop(
+                    0, n_act, lambda s, acc: acc + u_prev[s] * w_slot_i[ell_j, s], alm_i
+                )
             u_prev = u_prev.at[i % k].set(u_i)
         if use_low_splice:
             u_low_buf = u_low_buf.at[i].set(u_i[low_idx_j])
@@ -922,6 +1489,16 @@ def _stream_born_convergence_from_keys(
     init_carry = (jnp.zeros(acc_shape, dtype=rdtype), init_u_prev, init_u_low)
     xs = (shell_idx, keys, w_self, w_slot, chol_low_scan, variances_arr, shifts_arr, w_scan)
     (kappa_out, _, _), _ = jax.lax.scan(scan_body, init_carry, xs)
+
+    if return_alm:
+        def _to_alm(k_map: jax.Array) -> jax.Array:
+            if scan_gl_dims is not None:
+                return sht.map2alm_gl(k_map, lmax_eff, spin=0, nthreads=nthreads)
+            return sht.map2alm(k_map, lmax_eff, spin=0, nthreads=nthreads)
+
+        if single_out:
+            return _to_alm(kappa_out)
+        return jnp.stack([_to_alm(k_m) for k_m in kappa_out], axis=0)
 
     if gen_lmax_eff == lmax_eff:
         return kappa_out
@@ -949,15 +1526,19 @@ def stream_born_convergence_from_key(
     checkpoint: bool = True,
     nthreads: int = 1,
     generator: str = "philox",
+    return_alm: bool = False,
+    device: str = "auto",
 ) -> jax.Array:
     """Draw, correlate, lognormal-transform and sum shells from a PRNG `key` with an `O(ncorr + 1)` ring buffer.
 
     Splits `key` into `S` per-shell keys (`jax.random.split(key, S)`), draws each shell's
     white-noise latent in the isometric packing of `lognormal.correlate_latents`, and
-    correlates it inside `jax.lax.scan` keeping only the previous `ncorr` white-noise
-    harmonic vectors in memory. Matches `lognormal.correlate_latents` followed by
-    `stream_born_convergence` identically on the same per-shell draws while avoiding
-    materializing `(S, n_real)` latents and `(S, nalm)` correlated `alms`.
+    correlates it keeping only the previous `ncorr` white-noise harmonic vectors in memory.
+    Matches `lognormal.correlate_latents` followed by `stream_born_convergence` identically
+    on the same per-shell draws while avoiding materializing `(S, n_real)` latents and
+    `(S, nalm)` correlated `alms`. When called eagerly, runs a batched GPU path on CUDA
+    (for `grid="GL"`) or a zero-temporary-allocation multi-threaded CPU path; when
+    `return_alm=True`, analyzes the accumulated fields into harmonic space before returning.
 
     Parameters
     ----------
@@ -966,7 +1547,7 @@ def stream_born_convergence_from_key(
     key
         JAX PRNG key, deterministically split into one key per shell.
     weights
-        Shell weights `(S,)` (returns one map) or `(K, S)` (returns `K` maps from one pass).
+        Shell weights `(S,)` (returns one map/alm) or `(K, S)` (returns `K` maps/alms from one pass).
     ncorr, ncorr_full_below_ell
         Banded shell correlation lag and optional low-`ell` full-Cholesky cutoff, as in
         `lognormal.correlate_latents`.
@@ -976,6 +1557,10 @@ def stream_born_convergence_from_key(
         Output resolution, band limits (`gen_lmax` defaults to `gls.shape[-1] - 1`, `lmax` to
         `gen_lmax`), lognormal shift, grid, precision (`dtype` defaults to `gls.dtype`),
         checkpointing, and `ducc0` threads.
+    return_alm
+        If `True`, analyze the accumulated output field(s) to harmonic `alm` up to `lmax`.
+    device
+        `"auto"` (GPU on CUDA for GL grids, else CPU), `"cpu"`, or `"gpu"`.
     """
     gls = jnp.asarray(gls)
     keys = jax.random.split(key, gls.shape[0])
@@ -983,7 +1568,7 @@ def stream_born_convergence_from_key(
         gls, keys, weights, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
         variances=variances, nside=nside, lmax=lmax, gen_lmax=gen_lmax, shifts=shifts,
         grid=grid, gl_oversample=gl_oversample, dtype=dtype, checkpoint=checkpoint, nthreads=nthreads,
-        generator=generator,
+        generator=generator, return_alm=return_alm, device=device,
     )
 
 
@@ -1087,14 +1672,17 @@ def stream_born_lensing_from_key(
     checkpoint: bool = True,
     nthreads: int = 1,
     generator: str = "philox",
+    return_alm: bool = False,
+    device: str = "auto",
 ) -> BornLensingResult:
     """`stream_born_lensing` directly from Gaussian shell spectra `gls` and a PRNG `key`.
 
-    Streams white-noise harmonic draws through an `O(ncorr + 1)` ring buffer inside
-    `jax.lax.scan` (`stream_born_convergence_from_key`), avoiding both `(S, n_real)`
-    latents and `(S, nalm)` correlated `alms` in memory. Returns `kappa_sources` and
-    `kappa_cmb` identically to `lognormal.correlate_latents` + `stream_born_lensing`
-    on per-shell draws from `jax.random.split(key, S)`.
+    Streams white-noise harmonic draws through an `O(ncorr + 1)` ring buffer
+    (`stream_born_convergence_from_key`), avoiding both `(S, n_real)` latents and
+    `(S, nalm)` correlated `alms` in memory. Returns `kappa_sources` and `kappa_cmb`
+    identically to `lognormal.correlate_latents` + `stream_born_lensing` on per-shell
+    draws from `jax.random.split(key, S)`. When `return_alm=True`, returns harmonic
+    `alm` directly (adding any CMB tail in harmonic space without an extra SHT).
     """
     gls = jnp.asarray(gls)
     n_shells = gls.shape[0]
@@ -1121,17 +1709,25 @@ def stream_born_lensing_from_key(
         variances=variances, nside=nside, lmax=lmax_eff, gen_lmax=gen_lmax_eff,
         shifts=shifts_arr, grid=grid, gl_oversample=gl_oversample, dtype=rdtype,
         checkpoint=checkpoint, nthreads=nthreads, generator=generator,
+        return_alm=return_alm, device=device,
     )
     kappa_sources = None
     if n_src:
         kappa_sources = maps[0] if w_src_1d else maps[:n_src]
     kappa_cmb = None
     if chi_cmb is not None:
-        kappa_cmb = _add_cmb_tail(
-            maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
-            ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
-            tail_key=tail_key, lmax=lmax_eff, nthreads=nthreads,
-        )
+        if return_alm:
+            kappa_cmb = _add_cmb_tail_alm(
+                maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
+                ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
+                tail_key=tail_key, lmax=lmax_eff, rdtype=rdtype,
+            )
+        else:
+            kappa_cmb = _add_cmb_tail(
+                maps[-1], w_cmb, cl_cmb_full=cl_cmb_full, shell_cls=shell_cls, ncorr=ncorr,
+                ncorr_full_below_ell=ncorr_full_below_ell, cl_tail=cl_tail, tail_latents=tail_latents,
+                tail_key=tail_key, lmax=lmax_eff, nthreads=nthreads,
+            )
     return BornLensingResult(kappa_shells=None, kappa_sources=kappa_sources, kappa_cmb=kappa_cmb)
 
 
@@ -1210,6 +1806,15 @@ def _resolve_hpx_analysis(
     return weights, (3 if niter is None else int(niter))
 
 
+def _gl_backend_for_device(device: str) -> str:
+    d = device.lower()
+    if d == "cpu":
+        return "ducc0"
+    if d in ("gpu", "auto"):
+        return d
+    raise ValueError(f"Unsupported device={device!r}; expected 'auto', 'cpu', or 'gpu'")
+
+
 def kappa_to_alm(
     kappa: jax.Array,
     *,
@@ -1217,13 +1822,16 @@ def kappa_to_alm(
     niter: int | None = None,
     weights: jax.Array | str | None = "pixel",
     nthreads: int = 1,
+    device: str = "auto",
 ) -> jax.Array:
     """Analyze a convergence map (2D GL `(ntheta, nphi)` or 1D HEALPix `(npix,)`) to `kappa_alm`."""
     kappa = jnp.asarray(kappa)
     if kappa.ndim == 2:
         if lmax is None:
             lmax = kappa.shape[0] - 1
-        return sht.map2alm_gl(kappa, lmax, spin=0, nthreads=nthreads)
+        return sht.map2alm_gl(
+            kappa, lmax, spin=0, nthreads=nthreads, backend=_gl_backend_for_device(device)
+        )
     if kappa.ndim == 1:
         nside = sht.npix2nside(kappa.shape[0])
         if lmax is None:
@@ -1241,9 +1849,12 @@ def kappa_to_shear_alm(
     weights: jax.Array | str | None = "pixel",
     pixwin_ratio: jax.Array | None = None,
     nthreads: int = 1,
+    device: str = "auto",
 ) -> jax.Array:
     """Transform a convergence map (2D GL or 1D HEALPix) directly to spin-2 `[E_lm, B_lm]` `(2, nalm)`."""
-    kappa_alm = kappa_to_alm(kappa, lmax=lmax, niter=niter, weights=weights, nthreads=nthreads)
+    kappa_alm = kappa_to_alm(
+        kappa, lmax=lmax, niter=niter, weights=weights, nthreads=nthreads, device=device
+    )
     lmax_eff = sht.alm_size_to_lmax(kappa_alm.shape[-1])
     return kappa_alm_to_shear_alm(kappa_alm, lmax=lmax_eff, pixwin_ratio=pixwin_ratio)
 
@@ -1257,6 +1868,7 @@ def kappa_to_shear(
     weights: jax.Array | str | None = "pixel",
     pixwin_ratio: jax.Array | None = None,
     nthreads: int = 1,
+    device: str = "auto",
 ) -> jax.Array:
     """Transform a convergence map to spin-2 shear (`[gamma1, gamma2]` in HEALPix convention).
 
@@ -1276,6 +1888,7 @@ def kappa_to_shear(
         weights=weights,
         pixwin_ratio=pixwin_ratio,
         nthreads=nthreads,
+        device=device,
     )
     lmax_eff = sht.alm_size_to_lmax(shear_alm.shape[-1])
     if nside is not None:
@@ -1291,6 +1904,7 @@ def kappa_to_shear(
         ntheta=kappa.shape[0],
         nphi=kappa.shape[1],
         nthreads=nthreads,
+        backend=_gl_backend_for_device(device),
     )
 
 
@@ -1392,10 +2006,22 @@ def camb_matter_shell_cls(
     """
     import camb
 
+    def _densify_window(za: np.ndarray, wa: np.ndarray, max_dz: float = 1e-3) -> tuple[np.ndarray, np.ndarray]:
+        if za.size >= 16 and float(np.max(np.diff(za))) <= 5.0 * max_dz:
+            return za, wa
+        span = float(za[-1] - za[0])
+        n_pts = max(16, math.ceil(span / max_dz) + 1)
+        z_fine = np.union1d(za, np.linspace(float(za[0]), float(za[-1]), n_pts))
+        return z_fine, np.interp(z_fine, za, wa)
+
     windows_zw = [
-        (np.asarray(w.za, dtype=np.float64), np.asarray(w.wa, dtype=np.float64))
+        _densify_window(
+            np.asarray(w.za, dtype=np.float64), np.asarray(w.wa, dtype=np.float64)
+        )
         if hasattr(w, "za")
-        else (np.asarray(w[0], dtype=np.float64), np.asarray(w[1], dtype=np.float64))
+        else _densify_window(
+            np.asarray(w[0], dtype=np.float64), np.asarray(w[1], dtype=np.float64)
+        )
         for w in shells
     ]
     n_shells = len(windows_zw)
