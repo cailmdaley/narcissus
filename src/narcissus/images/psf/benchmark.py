@@ -62,12 +62,10 @@ BENCHMARK_LEVELS: tuple[str, ...] = (
     "drift",
     "sparse_binaries",
 )
-# @sc [decision:images_and_psf.psf_model]
 HELDOUT_LEVEL: str = "heldout"
 # Chosen from the N=10 CRN ladder so paired SE(fp6+gp8 - poly_ccd) < 10% of the headline
 # additive-shear gap on every level (N=7 optics, 25 atmosphere/sparse_binaries, 37-42
 # heldout/chip_edges/jitter, 62 drift).
-# @sc [decision:images_and_psf.psf_model]
 DEFAULT_N_KEYS: int = 64
 
 _DEV_SEED_SALT: int = 0x1A2B3C4D

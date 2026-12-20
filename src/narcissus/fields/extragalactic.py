@@ -63,7 +63,6 @@ __all__ = [
     "y_to_temperature",
 ]
 
-# @sc [decision:astrophysics_and_cmb.mm_foreground_model]
 T_CMB = 2.7255  # K
 _H = 6.62607015e-34  # J s
 _K_B = 1.380649e-23  # J/K

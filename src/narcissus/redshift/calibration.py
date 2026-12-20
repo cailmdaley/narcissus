@@ -37,7 +37,6 @@ from scipy.special import eval_legendre
 from ..cosmology import theory
 
 # Bridle & King (2007) NLA intrinsic-alignment normalisation C_1 * rho_crit
-# @sc [decision:redshift_calibration.photometric_nz_method]
 _C1_RHOCRIT = 0.0134
 
 

@@ -74,17 +74,13 @@ _SIGMA_T = 6.652458e-29  # m^2
 _M_E = 9.10938e-31  # kg
 _M_P = 1.67262e-27  # kg
 _C = 2.99792458e8  # m s^-1
-# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _Y_HE = 0.24
 _PTH_TO_PE = (4 - 2 * _Y_HE) / (8 - 5 * _Y_HE)  # electron share of the thermal pressure
 _MU_E = 1.0 / (1.0 - _Y_HE / 2)  # mass per electron in proton masses
-# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 T_CMB_UK = 2.7255e6  # CMB monopole temperature in microkelvin
 
-# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _DELTA_C = 1.686
 _CUTOFF = 1000.0  # Mpc, BaryonForge's soft cutoff of every 3D profile
-# @sc [decision:astrophysics_and_cmb.baryonic_feedback]
 _N_RELAX = 30  # adiabatic-relaxation iterations
 
 S19_PARAMS: dict[str, float] = {

@@ -19,7 +19,7 @@ from narcissus.galaxies import catalog, clustering
 from narcissus.observe import analytic, emulated, selection, transfer
 from narcissus.recipes import cmb_lensing, shear, threextwopt
 
-pytestmark = [pytest.mark.decision("recipe_observation_contract"), pytest.mark.decision("spin2_convention")]
+pytestmark = pytest.mark.decision("spin2_convention")
 
 jax.config.update("jax_enable_x64", True)
 

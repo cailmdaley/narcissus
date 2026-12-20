@@ -14,9 +14,9 @@
 #   * A rationale ending with `Values: <ref> = <value>; ... .` pins static
 #     literals (module constants, class fields, or function defaults via `::`).
 #     Every ref must resolve to exactly one site tagged for that decision.
-#   * Universe `committed` records the choices implemented on `main`;
-#     `oracle_reference` selects the slow physical oracle on every oracle-vs-
-#     emulator split; `glass_like` selects GLASS-equivalent lightcone choices.
+#   * Narcissus is a forward-modeling library; universe `committed` records the
+#     default science assumptions implemented on `main`, while each decision's
+#     `options` documents the supported physical alternatives.
 
 spec_version: "0.1.0"
 label: Narcissus — survey-conditioned differentiable cosmology simulator
@@ -41,31 +41,12 @@ inputs:
       2007 kcorrect templates, 29 Pickles 1998 main-sequence stars, Selsing 2016
       quasar composite, and speclite bandpasses for CFHT MegaCam, HSC,
       Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell).
-  one_tile_truth:
-    label: Synthetic one-tile TruthCatalog fixture
-    path: tests/fixtures/one_tile/truth_catalog.parquet
-    description: >-
-      500-object synthetic MegaCam-like UNIONS tile truth catalogue carrying
-      CONVENTIONS_META_KEY metadata, galaxies, stars, quasars, Balrog tiers,
-      and 90-degree rotated pairs.
-  one_tile_exposures:
-    label: Synthetic one-tile ExposureTable fixture
-    path: tests/fixtures/one_tile/exposure_table.parquet
-    description: >-
-      3-CCD MegaCam exposure metadata fixture matching `one_tile_truth` with
-      WCS, zeropoint, gain, trim offsets, and saturation level.
   xgpaint_reference:
     label: XGPaint.jl reference flux fixture
     path: tests/fixtures/xgpaint_extragalactic.npz
     description: >-
       Frozen XGPaint.jl 0.4.0 CIB and radio reference fluxes used to check
       `narcissus.fields.extragalactic` parity.
-  plot_style:
-    label: Repository matplotlib figure style
-    path: docs/assets/narcissus.mplstyle
-    description: >-
-      Shared matplotlib stylesheet applied by every figure-producing script in
-      `validation/`.
 
 analyses:
   theory_and_spectra:
@@ -212,11 +193,9 @@ decisions:
       `E_lm = -sqrt((l+2)(l-1)/(l(l+1))) * kappa_lm`. Catalog, pixel, and
       measurement boundaries (`contracts.truth`, `contracts.conditions`,
       `galaxies.catalog`, `images.injection`) default to the IAU convention
-      (`e2_IAU = -gamma2_HEALPix`), enforced on Parquet reads via mandatory
-      `CONVENTIONS_META_KEY` metadata and converted explicitly at the catalog
+      (`e2_IAU = -gamma2_HEALPix`), converted explicitly at the catalog
       painting and `recipes.threextwopt` cross-spectrum boundaries.
-      Values: CONVENTIONS_META_KEY = b"narcissus.conventions";
-      Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
+      Values: Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
       ExposureMetadata.spin2 = Spin2Convention.IAU;
       paint_catalog::spin2 = "IAU".
     options:
@@ -230,50 +209,6 @@ decisions:
           Selectable per catalog via `Spin2Convention.HEALPIX` and
           `paint_catalog(spin2="HEALPix")`; reverses the `e2` sign on sky
           tangent planes relative to GalSim/ShapePipe/metadetect.
-
-  magnification_ownership:
-    label: Single-application magnification ownership and AB nanomaggy flux convention
-    rationale: >-
-      `TruthCatalog` stores pre-lensing fluxes (in AB nanomaggies, zeropoint
-      22.5) and pre-lensing circularised half-light radii (`hlr`), together with
-      `(gamma1, gamma2, kappa)`. Non-linear magnification
-      `mu = 1 / ((1 - kappa)^2 - gamma1^2 - gamma2^2)` is applied exactly once
-      at the observation boundary — by `images.injection` in the pixel path and
-      by `observe.emulated._magnify` in the transfer-emulator path — so
-      fluxes and sizes are never double-magnified and stars are excluded.
-      Values: NANOMAGGY_ZP = 22.5.
-    options:
-      pre_lensing_truth_apply_once:
-        label: Pre-lensing TruthCatalog; apply exact nonlinear mu once in observe/injection
-      pre_magnified_truth:
-        label: Store magnified fluxes and sizes directly in TruthCatalog
-        excluded: >-
-          Couples lensing realizations into the truth population table and risks
-          double-applying magnification whenever injection or emulation also
-          reads `(kappa, gamma1, gamma2)`.
-
-  recipe_observation_contract:
-    label: Uniform observe signature, static-shape weighted catalogs, and explicit latents
-    rationale: >-
-      Every `narcissus.recipes` module (`shear`, `cmb_lensing`, `threextwopt`)
-      exposes `draw_latents`, `simulate`, and `log_density` with explicit
-      unit-normal/uniform latents and `numpyro.distributions`-only log
-      probabilities (no `numpyro.sample` or effect handlers). Differentiable
-      observation backends (`observe.analytic`, `observe.emulated`) expose
-      `observe(c, cond, latents) -> c_hat`, while the C/C++ pixel oracle
-      (`observe.pixels`) takes an explicit integer `seed` (`observe(c, cond,
-      seed=0) -> c_hat`). All three return length-`n` arrays aligned row-for-
-      row with `c`, using a `weight` column instead of dropping rows so shapes
-      remain static under `jax.jit`, `jax.vmap`, and `jax.grad`.
-      Values: emulated.py#observe::latents = None; pixels.py#observe::seed = 0.
-    options:
-      aligned_weighted_static_shapes:
-        label: Aligned static-shape arrays with weight column and explicit latents
-      variable_length_filtered:
-        label: Drop undetected objects inside observe
-        excluded: >-
-          Breaks static array shapes required by `jax.jit`, `jax.vmap`, and
-          reverse-mode differentiation through selection weights.
 
 prior_insights:
   tessore23_glass:
@@ -303,13 +238,6 @@ findings:
     evidence:
       - artifact: end_to_end_studies.closure_summary#committed
       - artifact: end_to_end_studies.closure_recovery_fig#committed
-  autodiff_precision_gate:
-    claim: >-
-      All 96 float64 gradient cases across Narcissus's differentiable primitives
-      satisfy exact JVP/VJP transpose identity to rtol = 1e-12 and central
-      finite-difference checks to rtol = 1e-10.
-    evidence:
-      - artifact: end_to_end_studies.gradient_gate#committed
   balrog_transfer_closure:
     claim: >-
       Trained on 20M DES Y6 Balrog injections and evaluated on 5M held-out sky
@@ -324,15 +252,14 @@ universes:
   committed:
     label: Committed defaults on main
     description: >-
-      Exact committed function and recipe defaults of `cailmdaley/narcissus` on
-      `main`: standalone analytic `theory.nonlinear_matter_power`, hybrid
-      non-Limber shell spectra, HEALPix lognormal shells without oversampling,
-      16-node cell-integrated Born lensing, uniform-in-pixel linear-bias galaxy
-      defaults, neural transfer emulation, and float64 autodiff gates.
+      Committed scientific defaults of `cailmdaley/narcissus` on `main`:
+      standalone analytic `theory.nonlinear_matter_power`, hybrid non-Limber
+      shell spectra, HEALPix lognormal shells without oversampling, 16-node
+      cell-integrated Born lensing, uniform-in-pixel linear-bias galaxy
+      defaults, Lanczos-3 coadd resampling, neural transfer emulation, and
+      exact-likelihood MCMC inference.
     decisions:
       spin2_convention: iau_boundary_healpix_fields
-      magnification_ownership: pre_lensing_truth_apply_once
-      recipe_observation_contract: aligned_weighted_static_shapes
       theory_and_spectra.background_neutrino_model: one_massive_komatsu11
       theory_and_spectra.matter_power_source: analytic_eh98_halofit
       theory_and_spectra.shell_projection_method: hybrid_fftlog_nonlimber
@@ -353,11 +280,11 @@ universes:
       galaxies_and_survey.galaxy_bias_model: linear_projected
       galaxies_and_survey.shear_composition: seitz_schneider_reduced
       galaxies_and_survey.galactic_extinction_law: schlafly_finkbeiner_f99
-      galaxies_and_survey.galaxy_population_morphology: circularised_hlr_reduced_e
+      galaxies_and_survey.galaxy_population_morphology: bounded_sersic_ellipticity
       images_and_psf.injection_domain_and_noise: single_exposure_poisson_then_real_bg
       images_and_psf.balrog_sampling_scheme: five_tier_mis_hex
       images_and_psf.psf_model: fp6_gp8_interpolator
-      images_and_psf.coadd_resampling: swarp_lanczos3
+      images_and_psf.coadd_resampling: lanczos3
       images_and_psf.measurement_matching_and_response: hungarian_3arm_response
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
@@ -366,39 +293,4 @@ universes:
       redshift_calibration.clustering_redshift_likelihood: marginalised_powerlaw_hartlap
       fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir
       fullshape_clustering.fullshape_window_and_cov: wilson_gaunt_fftlog_ssc
-      end_to_end_studies.inference_sampler: nuts_blackjax
-      end_to_end_studies.autodiff_verification_gate: float64_jvp_vjp_fd_gate
-
-  oracle_reference:
-    label: Slow physical oracle reference path
-    description: >-
-      Selects the highest-fidelity physical oracle and exact-grid path at every
-      oracle-vs-emulator split in `docs/design.md`: cloelib HMcode-2020 P(k),
-      Gauss-Legendre exact SHTs, oversampled shells, particle-mesh + PGD matter
-      shells, multi-plane spherical ray tracing, HOD halo galaxies with sub-
-      pixel rejection, Lagrangian IA, Schneider-2025 halo baryonification,
-      physical optics/atmosphere PSF, and single-exposure pixel injection.
-    derived_from: committed
-    decisions:
-      theory_and_spectra.matter_power_source: cloelib_mead2020_feedback
-      lightcone_engine.sht_grid_mode: gauss_legendre_exact
-      lightcone_engine.lognormal_oversampling: oversampled_gen_lmax
-      lightcone_engine.matter_field_model: particle_mesh_pgd
-      lightcone_engine.lensing_transport: multiplane_raytrace
-      astrophysics_and_cmb.ia_field_model: lagrangian_ia
-      astrophysics_and_cmb.baryonic_feedback: halo_baryonify_s25
-      galaxies_and_survey.galaxy_position_sampling: subpixel_rejection
-      galaxies_and_survey.galaxy_bias_model: hod_halos
-      images_and_psf.psf_model: physical_optics_atmosphere
-      observe_and_transfer.observation_layer: pixel_oracle
-
-  glass_like:
-    label: GLASS-equivalent lightcone configuration
-    description: >-
-      Configures Narcissus's lightcone stages to match GLASS defaults for
-      direct map-by-map and ensemble parity: point-plane Born weights and
-      linear shear composition on top of HEALPix iterative lognormal shells.
-    derived_from: committed
-    decisions:
-      lightcone_engine.born_integration: point_planes
-      galaxies_and_survey.shear_composition: linear_additive
+      end_to_end_studies.inference_sampler: exact_mcmc

@@ -74,7 +74,6 @@ outputs:
       Headline wall-time benchmark figure on `docs/benchmarks.md`
       (`docs/figures/benchmark_time.png`).
     inputs:
-      - root.plot_style
       - bench_speed_glass
     recipe:
       command: >-
@@ -90,7 +89,6 @@ outputs:
       Headline peak-RSS benchmark figure on `docs/benchmarks.md`
       (`docs/figures/benchmark_memory.png`).
     inputs:
-      - root.plot_style
       - bench_speed_glass
     recipe:
       command: >-
@@ -198,7 +196,6 @@ outputs:
       Summary figure for `docs/studies/born-vs-raytrace.md`
       (`docs/figures/raytrace_trueframe.png`).
     inputs:
-      - root.plot_style
       - raytrace_validation
     recipe:
       command: >-
@@ -237,16 +234,12 @@ decisions:
     label: Forward model for lightcone matter density shells
     rationale: >-
       Default fast differentiable shells use shifted lognormal transforms
-      (`fields.lognormal`, `CORRELATION_FLOOR = 0.01`, `cltol = 1e-10`,
-      `maxiter = 30`). Non-Gaussian alternatives share the shell interface:
-      5-parameter DoubleLog GPTG (`fields.gptg`, Hermite `order = 32`),
-      FastPM particle-mesh + PGD (`fields.nbody.pm_shells`, `a_init = 0.1`,
-      `mesh_factor = 2`), and the pretrained 3D V-Net N-body emulator
-      (`emulator_shells`, `tile = 64`). Values: CORRELATION_FLOOR = 0.01;
-      solve_gaussian_spectra::cltol = 1e-10;
-      solve_gaussian_spectra::maxiter = 30; solve_gptg_spectra::order = 32;
-      pm_shells::a_init = 0.1; pm_shells::mesh_factor = 2;
-      emulator_shells::tile = 64.
+      (`fields.lognormal`, `CORRELATION_FLOOR = 0.01`). Non-Gaussian
+      alternatives share the shell interface: 5-parameter DoubleLog GPTG
+      (`fields.gptg`), FastPM particle-mesh + PGD (`fields.nbody.pm_shells`,
+      `a_init = 0.1`, `mesh_factor = 2`), and the pretrained 3D V-Net N-body
+      emulator (`emulator_shells`). Values: CORRELATION_FLOOR = 0.01;
+      pm_shells::a_init = 0.1; pm_shells::mesh_factor = 2.
     options:
       shifted_lognormal:
         label: Shifted lognormal shells (GLASS-compatible)
@@ -300,8 +293,8 @@ decisions:
       3000). `fields.raytrace.raytrace` propagates rays on the sphere in
       float64 (`deflect_rays = True`) carrying the distortion matrix A = I - Psi
       in a parallel-transported tangent frame, with `lens_positions` inverting
-      deflections in `n_iter = 4` fixed-point iterations.
-      Values: raytrace::deflect_rays = True; lens_positions::n_iter = 4.
+      deflections onto the observed image frame.
+      Values: raytrace::deflect_rays = True.
     options:
       born:
         label: Born lensing along unperturbed lines of sight
@@ -331,11 +324,10 @@ decisions:
       Harmonic Hoffman-Ribak (`condition_hr`) solves exact Gaussian constrained
       realizations analytically, and on contiguous masks 1-step masked-residual
       HR matches gradient conditioning within ~1% at ~30x lower cost. For
-      gradient-based MAP/RTO (`solve_map_latents`, `maxiter = 80`,
-      `gtol = 1e-5`), valid posterior samples require `model = "gaussian"`
-      (or external HMC/NUTS); `model = "lognormal"` omits the lognormal
-      Jacobian volume factor and biases power and skewness.
-      Values: solve_map_latents::maxiter = 80; solve_map_latents::gtol = 1e-5.
+      gradient-based MAP/RTO (`solve_map_latents`), valid posterior samples
+      require `model = "gaussian"` (or external HMC/NUTS); `model = "lognormal"`
+      omits the lognormal Jacobian volume factor and biases recovered power and
+      skewness.
     options:
       harmonic_wiener_hr:
         label: Harmonic Hoffman-Ribak / masked-residual Wiener conditioning

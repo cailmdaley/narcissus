@@ -19,7 +19,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-# @sc [decision:spin2_convention,label:invariant] parquet-conventions-required
+# @sc [label:convention] parquet-conventions-required
 # Every Parquet read refuses files whose CONVENTIONS_META_KEY metadata is missing, malformed, or wrong-typed.
 CONVENTIONS_META_KEY = b"narcissus.conventions"
 _SCHEMA_VERSION = 1
@@ -38,6 +38,8 @@ class Spin2Convention(StrEnum):
     HEALPIX = "HEALPix"
 
 
+# @sc [label:convention] truth-hlr-reduced-ellipticity
+# Truth catalogues store circularised half-light radii hlr = r_maj * sqrt(q) and reduced-shear ellipticity |e| = (1 - q) / (1 + q).
 class EllipticityType(StrEnum):
     """Definition of complex ellipticity magnitude."""
 
@@ -497,7 +499,7 @@ class _ColumnarCatalog:
         return instance
 
 
-# @sc [decision:magnification_ownership,label:invariant] truth-catalog-pre-lensing
+# @sc [label:invariant] truth-catalog-pre-lensing
 # TruthCatalog stores pre-lensing fluxes and circularised HLR; magnification mu is applied once in injection or observe.emulated.
 @dataclass(frozen=True)
 class TruthCatalog(_ColumnarCatalog):

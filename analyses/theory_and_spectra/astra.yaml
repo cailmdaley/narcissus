@@ -34,7 +34,6 @@ outputs:
       Figure comparing `CloelibPowerSpectrum` shell spectra against CAMB
       (`docs/figures/cloelib_vs_hybrid.png`).
     inputs:
-      - root.plot_style
       - theory_validation
     decisions:
       - matter_power_source
@@ -87,7 +86,6 @@ outputs:
       Summary figure for `docs/tools/spectra.md` plotting N5K accuracy and
       timing across codes (`docs/figures/spectra_landscape.png`).
     inputs:
-      - root.plot_style
       - spectra_validation
       - spectra_bench
     recipe:
@@ -117,7 +115,6 @@ outputs:
       Figure for `docs/studies/neutrinos.md` showing the ensemble shear check
       (`docs/figures/neutrino_ensemble_shear_check.png`).
     inputs:
-      - root.plot_style
       - neutrino_validation
     decisions:
       - camb_matter_species
@@ -132,10 +129,8 @@ decisions:
       `Cosmology` models a flat w0CDM background (default Planck-like baseline
       with `m_nu = 0.06` eV, `N_eff = 3.044`, `T_cmb = 2.7255` K) using one
       massive neutrino species with smooth Komatsu et al. (2011) relativistic-
-      to-nonrelativistic density transition and 32-point Gauss-Legendre
-      comoving-distance quadrature. Values: C_KMS = 299792.458;
-      _MNU_TO_OMEGAH2 = 93.14; Cosmology.m_nu = 0.06; Cosmology.N_eff = 3.044;
-      Cosmology.T_cmb = 2.7255; comoving_distance::n_quad = 32.
+      to-nonrelativistic density transition. Values: Cosmology.m_nu = 0.06;
+      Cosmology.N_eff = 3.044; Cosmology.T_cmb = 2.7255.
     options:
       one_massive_komatsu11:
         label: One massive neutrino species with Komatsu+2011 transition
@@ -148,32 +143,32 @@ decisions:
   matter_power_source:
     label: Nonlinear matter power spectrum backend
     rationale: >-
-      Production forecasts and validation default to `CloelibPowerSpectrum`
-      (`cloelib@cmbx` CosmoPower-JAX emulator with HMcode-2020 baryonic
-      feedback at default `log10_T_AGN = 7.8`, spanning `k in [1e-4, 500]`
-      Mpc^-1), while `cosmology.theory` also ships a standalone differentiable
-      analytic EH98 + EH99-neutrino + Takahashi+2012/Bird+2012 Halofit backend.
-      Values: _CLOE_DEFAULT_K_MIN = 0.0001; _CLOE_DEFAULT_K_MAX = 500.0;
+      `cosmology.theory.shell_cls` defaults to the standalone differentiable
+      analytic `nonlinear_matter_power` backend (EH98 transfer + EH99 neutrino
+      suppression + Takahashi+2012/Bird+2012 Halofit, `nonlinear = True`,
+      `matter_type = "total"`), requiring no external emulator weights. When
+      the optional `theory` extra is installed, `CloelibPowerSpectrum` provides
+      the Euclid DR1 CosmoPower-JAX HMcode-2020 emulator with baryonic feedback
+      at default `log10_T_AGN = 7.8` for `shell_cls_from_pk`.
+      Values: nonlinear_matter_power::nonlinear = True;
+      nonlinear_matter_power::matter_type = "total";
       _MEAD2020_LOG_T_AGN = 7.8.
     options:
-      cloelib_mead2020_feedback:
-        label: Cloelib CosmoPower-JAX emulator with HMcode-2020 feedback
       analytic_eh98_halofit:
         label: Standalone analytic EH98 + Takahashi/Bird Halofit
+      cloelib_mead2020_feedback:
+        label: Cloelib CosmoPower-JAX emulator with HMcode-2020 feedback
 
   shell_projection_method:
     label: Thin-shell matter power spectrum projection (non-Limber vs Limber)
     rationale: >-
       `shell_cls_from_pk` and `shell_cls` default to `method = "hybrid"`:
       exact piecewise-linear Mellin FFTLog non-Limber integration below
-      `ell_limber = 400` (with `n_k = 4096`, `l_log = 14.5`, `k_min = 2e-5`,
-      and `two_term = True` linear-in-z slope correction across each shell),
-      switching smoothly to extended Limber above `ell_limber`. Pure Limber
-      incurs 32% median / 57% max error on 150 Mpc shells.
-      Values: shell_cls_from_pk::method = "hybrid";
-      shell_cls_from_pk::ell_limber = 400; shell_cls_from_pk::n_k = 4096;
-      shell_cls_from_pk::l_log = 14.5; shell_cls_from_pk::k_min = 2e-5;
-      shell_cls_from_pk::two_term = True.
+      `ell_limber = 400` with `two_term = True` linear-in-z slope correction
+      across each shell, switching smoothly to extended Limber above
+      `ell_limber`. Pure Limber incurs 32% median / 57% max error on 150 Mpc
+      shells. Values: shell_cls_from_pk::method = "hybrid";
+      shell_cls_from_pk::ell_limber = 400; shell_cls_from_pk::two_term = True.
     options:
       hybrid_fftlog_nonlimber:
         label: Exact-Mellin FFTLog non-Limber below ell=400, extended Limber above
@@ -184,13 +179,11 @@ decisions:
     label: Tomographic 3x2pt/6x2pt FKEM non-Limber projection and CB/total split
     rationale: >-
       `cosmology.spectra.angular_cls` uses FKEM non-Limber projection up to
-      `ell_limber = 800` on an `n_z = 801` grid (`Z_CMB = 1089.9`), splitting
-      CDM+baryon power (`pk_cb_fn`) for galaxy clustering and RSD from total
-      matter power (`pk_fn`) for weak lensing and IA, with CCL/DES TATT
-      normalization (`z_pivot = 0.62`) and FAST-PT low-k counterterm
-      renormalization (`_PT_LOW_K`).
-      Values: Z_CMB = 1089.9; angular_cls::ell_limber = 800;
-      angular_cls::n_z = 801; WeakLensing.z_pivot = 0.62.
+      `ell_limber = 800` (`Z_CMB = 1089.9`), splitting CDM+baryon power
+      (`pk_cb_fn`) for galaxy clustering and RSD from total matter power
+      (`pk_fn`) for weak lensing and IA, with CCL/DES TATT normalization
+      (`z_pivot = 0.62`). Values: Z_CMB = 1089.9;
+      angular_cls::ell_limber = 800; WeakLensing.z_pivot = 0.62.
     options:
       fkem_nonlimber_cb_split:
         label: FKEM non-Limber (ell <= 800) with CB/total matter split

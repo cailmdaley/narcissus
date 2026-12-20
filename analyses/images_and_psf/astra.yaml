@@ -63,7 +63,6 @@ outputs:
       Headline figure for `docs/studies/psf-closure.md`
       (`docs/figures/psf_calibrated_ladder.png`).
     inputs:
-      - root.plot_style
       - psf_benchmark_ladder
       - psf_sky_floor_validation
     recipe:
@@ -120,7 +119,6 @@ outputs:
     description: >-
       Figure for `docs/tools/images.md` (`docs/figures/render_agreement.png`).
     inputs:
-      - root.plot_style
       - render_audit_cpu
     recipe:
       command: >-
@@ -134,8 +132,6 @@ outputs:
       Validates 3-arm shear/selection response decomposition against closed
       forms and sheared/unsheared companion image simulations
       (`docs/figures/response_validation.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - root.spin2_convention
       - measurement_matching_and_response
@@ -150,8 +146,6 @@ outputs:
     description: >-
       Verifies `measure.blending` parity against `sp_validation` (3.3e-16) and
       synthetic (m, n_eff(z)) recovery (`docs/figures/blending_validation.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - balrog_sampling_scheme
       - measurement_matching_and_response
@@ -169,13 +163,10 @@ decisions:
       common-random-number Poisson shot noise (`include_shot_noise = True`,
       `noise_cancellation = NoiseCancellation.COMMON`), add the real CCD
       science image last, and clip saturation (`clip_saturation = True`,
-      `update_variance_plane = False`). Fixed unsheared stamp sizes
-      (`DEFAULT_STAMP_MAX = 256`, `DEFAULT_FOLDING_THRESHOLD = 1e-4`,
-      `DEFAULT_MAX_FFT_SIZE = 32768`) are shared across paired shear arms so
-      stamp truncation never induces selection bias.
-      Values: DEFAULT_FOLDING_THRESHOLD = 0.0001;
-      DEFAULT_MAX_FFT_SIZE = 32768; DEFAULT_STAMP_MAX = 256;
-      inject_arms::apply_lensing_mu = True;
+      `update_variance_plane = False`), applying nonlinear lensing
+      magnification (`apply_lensing_mu = True`) with shared unsheared stamp
+      sizes across paired shear arms so stamp truncation never induces
+      selection bias. Values: inject_arms::apply_lensing_mu = True;
       inject_arms::update_variance_plane = False;
       inject_arms::include_shot_noise = True.
     options:
@@ -205,23 +196,18 @@ decisions:
         label: Unweighted uniform random placement
 
   psf_model:
-    label: PSF oracle, stamp centering, and focal-plane/GP interpolation model
+    label: Physical PSF oracle and focal-plane/GP interpolation model
     rationale: >-
-      `PsfStamp` enforces `StampOrigin.TRUE_CENTER` (`((n-1)/2, (n-1)/2)` for
-      both odd and even stamps) and pairs `includes_pixel = True` with
-      `draw_method = "no_pixel"` (`interpolant = "lanczos15"`). The physical
-      oracle (`PhysicalPsfField`) models Maunakea atmosphere, Noll Zernike
-      optics, guiding jitter (`DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857`,
+      The physical PSF oracle (`PhysicalPsfField`) models Maunakea atmosphere,
+      Noll Zernike optics, guiding jitter
+      (`DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857`,
       `DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030`), chip non-flatness, and
-      chromaticity, scored on the 7-level CRN benchmark (`DEFAULT_N_KEYS = 64`,
-      `HELDOUT_LEVEL = "heldout"`). Production focal-plane interpolation uses
-      dilation-preserving `fp6` (`static_shrinkage = 20.0`) plus `gp8`.
-      Values: PsfStamp.stamp_origin = StampOrigin.TRUE_CENTER;
-      PsfStamp.includes_pixel = True; PsfStamp.interpolant = "lanczos15";
-      DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
+      chromaticity. Production focal-plane interpolation uses dilation-
+      preserving `fp6` (`static_shrinkage = 20.0`) plus `gp8` Matern-5/6 GP,
+      validated on the 7-level CRN benchmark and 200 real UNIONS MegaCam
+      exposures. Values: DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
       DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030;
-      learn_fp6_prior::static_shrinkage = 20.0;
-      DEFAULT_N_KEYS = 64; HELDOUT_LEVEL = "heldout".
+      learn_fp6_prior::static_shrinkage = 20.0.
     options:
       fp6_gp8_interpolator:
         label: Dilation-preserving fp6 focal-plane prior plus gp8 Matern-5/6 GP
@@ -233,17 +219,18 @@ decisions:
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
-      Production coaddition (`images.coaddition.coadd`) defaults to SWarp
-      (`backend = "swarp"`) with `LANCZOS3` resampling and inverse-variance
-      weighting, matching `coadd_psf_stamps` (`interpolant = "lanczos3"`). The
-      pure-Python fallback (`backend = "python"`) uses bilinear `order = 1`
-      interpolation and is not kernel-identical to SWarp.
-      Values: coadd::backend = "swarp"; coadd_psf_stamps::interpolant = "lanczos3".
+      Coadding single-exposure images and PSFs onto a common tile grid defaults
+      to Lanczos-3 resampling (`images.coaddition.coadd` via SWarp `LANCZOS3`
+      and `coadd_psf_stamps` with `interpolant = "lanczos3"`), preserving
+      pixel-scale PSF fidelity and matching the image and PSF resampling
+      kernels. Bilinear (`order = 1`) resampling smooths small-scale power and
+      is not kernel-matched to Lanczos-3 PSF coadds.
+      Values: coadd_psf_stamps::interpolant = "lanczos3".
     options:
-      swarp_lanczos3:
-        label: SWarp weighted Lanczos-3 resampling (matching coadd_psf_stamps)
-      python_bilinear:
-        label: Pure-Python bilinear fallback (non-SWarp environments)
+      lanczos3:
+        label: Lanczos-3 image and PSF coadd resampling kernel
+      bilinear:
+        label: Bilinear image resampling kernel
 
   measurement_matching_and_response:
     label: Hungarian truth matching, 3-arm shear/selection response, and UNIONS z-slice blending
@@ -253,11 +240,10 @@ decisions:
       `dmag_limit = 1.0`, outer-joining every truth row). Shear calibration
       follows Sheldon & Huff (2017) 3-arm response decomposition (`response_split`,
       `SHAPEPIPE_METACAL_STEP = 0.01`, `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`),
-      and redshift-sliced blending (`fit_blending_kernel`, `n_samples = 4000`,
-      `UNIONS_Z_SLICES`) recovers `(m, n_eff(z))`.
-      Values: match::mode = "assignment"; match::match_radius_arcsec = 0.5;
-      match::dmag_limit = 1.0; SHAPEPIPE_METACAL_STEP = 0.01;
-      DEFAULT_SHAPE_NOISE_SIGMA = 0.26; fit_blending_kernel::n_samples = 4000.
+      and redshift-sliced blending (`fit_blending_kernel`, `UNIONS_Z_SLICES`)
+      recovers `(m, n_eff(z))`. Values: match::mode = "assignment";
+      match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
+      SHAPEPIPE_METACAL_STEP = 0.01; DEFAULT_SHAPE_NOISE_SIGMA = 0.26.
     options:
       hungarian_3arm_response:
         label: 1-to-1 Hungarian truth matching with 3-arm response split and z-slice blending

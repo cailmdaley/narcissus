@@ -144,7 +144,7 @@ def _measure(
     raise ValueError(f"cond['measure'] must be 'sextractor', 'sep', 'metadetect', or 'genshear'; got {method!r}.")
 
 
-# @sc [decision:recipe_observation_contract,decision:observe_and_transfer.observation_layer]
+# @sc [decision:observe_and_transfer.observation_layer]
 def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: int = 0) -> dict[str, np.ndarray]:
     """Run the pixel oracle on truth catalogue ``c`` using explicit ``cond["coadd"]`` and ``cond["measure"]``."""
     survey: SurveyConditions = cond["survey"]

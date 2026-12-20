@@ -20,7 +20,6 @@ outputs:
       End-to-end synthetic check comparing `observe.pixels` against
       `observe.emulated` on identical truth catalogues.
     decisions:
-      - root.recipe_observation_contract
       - observation_layer
       - transfer_emulator_architecture
     recipe:
@@ -40,7 +39,6 @@ outputs:
     inputs:
       - root.desy6_balrog
     decisions:
-      - root.magnification_ownership
       - observation_layer
       - transfer_emulator_architecture
     recipe:
@@ -76,7 +74,6 @@ outputs:
       property trends (Balrog-vs-emulator chi2/dof = 85.7/110)
       (`docs/figures/transfer_sp_trends.png`).
     inputs:
-      - root.plot_style
       - transfer_sp_trends
     recipe:
       command: >-
@@ -143,7 +140,6 @@ outputs:
       Headline figure for `docs/studies/selection-optimisation.md`
       (`docs/figures/selection_optimise_closure.png`).
     inputs:
-      - root.plot_style
       - selection_optimisation
     recipe:
       command: >-
@@ -151,15 +147,17 @@ outputs:
 
 decisions:
   observation_layer:
-    label: True-catalog to measured-catalog observation backend
+    label: True-catalog to measured-catalog observation model
     rationale: >-
-      Differentiable observation backends (`observe.emulated`, default in
-      production inference, and `observe.analytic`) share
-      `observe(c, cond, latents) -> c_hat`, while the C/C++ single-exposure
-      pixel oracle (`observe.pixels`) takes an integer `seed` (`observe(c,
-      cond, seed=0) -> c_hat`); all three return aligned length-`n` `c_hat`
-      dicts with static shapes via `weight`.
-      Values: emulated.py#observe::latents = None; pixels.py#observe::seed = 0.
+      Maps true sky catalogues onto observed photometry, detection weights, and
+      shear measurements at three levels of physical fidelity: a differentiable
+      Balrog-trained neural transfer emulator (`observe.emulated`) capturing
+      survey-property-dependent detection, photometric scatter, and shear/
+      selection response; a full single-exposure pixel-injection, coaddition,
+      and measurement oracle (`observe.pixels`) modeling blending and pixel
+      systematics from first principles; or an analytic linear shear-response
+      model with Gaussian measurement noise (`observe.analytic`) that neglects
+      blending and survey-property selection coupling.
     options:
       neural_transfer_emulated:
         label: Differentiable Balrog-trained neural transfer emulator
@@ -196,8 +194,7 @@ decisions:
       for spin-(0,0), (0,2), and (2,2) spectra (matching NaMaster to 2e-5 and
       outperforming CARDiAC by 21.6x). Extended-source flux errors use
       `_FWHM_TO_HLR = 0.5` and `snr = 5.0` depth definitions.
-      Values: _FWHM_TO_HLR = 0.5; flux_error::snr = 5.0;
-      expected_cls::spins = (0, 0).
+      Values: _FWHM_TO_HLR = 0.5; flux_error::snr = 5.0.
     options:
       exact_wigner_gl:
         label: Exact curved-sky Wigner-d Gauss-Legendre mode coupling

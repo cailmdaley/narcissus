@@ -34,8 +34,6 @@ outputs:
     description: >-
       Compares peak counts and higher-order statistics across NLA, delta-NLA,
       halo IA, and shell-product TT (`docs/figures/ia_higher_order.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - ia_field_model
     recipe:
@@ -79,8 +77,6 @@ outputs:
       Validates full-sky GMV, gradient-cleaned, and point-source/profile
       bias-hardened CMB lensing quadratic estimators against plancklens
       (`docs/figures/cmb_qe_hardening.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - cmb_lensing_estimator
     recipe:
@@ -131,7 +127,6 @@ outputs:
       Headline figure for `docs/studies/mm-foreground-bias.md`
       (`docs/figures/extragalactic_bias.png`).
     inputs:
-      - root.plot_style
       - mm_foreground_bias
     recipe:
       command: >-
@@ -164,12 +159,10 @@ decisions:
       Spectral feedback defaults to JAX `BCemu2025` (`q2 = 0.7`, matching NumPy
       BCemu 2.0.6 to 4.4e-16) or `A_mod` nonlinear mixing. Map-level halo
       baryonification (`fields.baryonify`) conserves total shell mass via
-      4-pixel HEALPix bilinear displacement and supports Schneider-2019
-      (`model = "s19"`, `_N_RELAX = 30`) and Schneider-2025 (`model = "s25"`)
-      profiles with `_Y_HE = 0.24`, `_DELTA_C = 1.686`, and `T_CMB_UK =
-      2.7255e6` uK for kSZ (`Delta T = -T_cmb * tau * v_los / c`).
-      Values: bcemu_suppression::q2 = 0.7; _Y_HE = 0.24; T_CMB_UK = 2725500.0;
-      _DELTA_C = 1.686; _N_RELAX = 30; halo_table::model = "s19".
+      4-pixel HEALPix bilinear displacement and defaults to Schneider-2019
+      (`model = "s19"`) alongside Schneider-2025 (`model = "s25"`) profiles and
+      kSZ painting (`Delta T = -T_cmb * tau * v_los / c`).
+      Values: bcemu_suppression::q2 = 0.7; halo_table::model = "s19".
     options:
       bcemu_spectral:
         label: BCemu2025 harmonic shell suppression
@@ -205,9 +198,8 @@ decisions:
       `fields.extragalactic` implements WebSky/Shang+2012 CIB (`CIB_PARAMS`
       with `T0 = 20.7`, `alpha = 0.2`, `beta = 1.6`, `eta = 2.4`),
       WebSky/Sehgal+2010 radio sources (`RADIO_PARAMS` `min_mass = 1e13`), and
-      non-relativistic tSZ (`T_CMB = 2.7255` K), matching XGPaint.jl 0.4.0 to
-      2.5e-7 (CIB) and 4.0e-8 (radio). Values: T_CMB = 2.7255;
-      CIB_PARAMS[T0] = 20.7; CIB_PARAMS[beta] = 1.6;
+      non-relativistic tSZ, matching XGPaint.jl 0.4.0 to 2.5e-7 (CIB) and
+      4.0e-8 (radio). Values: CIB_PARAMS[T0] = 20.7; CIB_PARAMS[beta] = 1.6;
       RADIO_PARAMS[min_mass] = 10000000000000.0.
     options:
       websky_cib_radio_tsz:

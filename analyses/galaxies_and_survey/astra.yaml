@@ -36,7 +36,6 @@ outputs:
       HEALPix pixel-window suppression below pixel scale
       (`docs/figures/galaxies_wtheta.png`).
     inputs:
-      - root.plot_style
       - galaxies_validation
     decisions:
       - galaxy_position_sampling
@@ -54,7 +53,6 @@ outputs:
     inputs:
       - root.population_seds
       - root.unions_dr6_zensus
-      - root.plot_style
     decisions:
       - galaxy_population_morphology
       - galactic_extinction_law
@@ -113,8 +111,7 @@ decisions:
       `galaxies.clustering.sample_galaxies` supports uniform in-pixel placement
       (imprinting the HEALPix pixel window, w/w_th = 0.936 below pixel scale)
       and exact band-limited sub-pixel rejection sampling against an 8-neighbor
-      envelope (`_ENVELOPE_MARGIN = 1.25`), restoring w/w_th = 1.009.
-      Values: _ENVELOPE_MARGIN = 1.25.
+      envelope, restoring w/w_th = 1.009.
     options:
       subpixel_rejection:
         label: Exact band-limited sub-pixel rejection sampling (delta_alm supplied)
@@ -125,12 +122,11 @@ decisions:
     label: Galaxy overdensity bias model (hybrid Lagrangian, linear, or HOD)
     rationale: >-
       `galaxies.clustering` projects shells onto n(z) before applying bias
-      (`project_shells`) to avoid per-shell rectification bias, and provides
-      hybrid Lagrangian bias (`hybrid_bias`, anzu/aemulus_heft basis) alongside
-      a 3D NFW Zheng+2007 HOD oracle (`sample_halo_galaxies`, `_RHO_CRIT_H2 =
-      2.77536627e11`, `_G_MPC_KMS2 = 4.30091727e-9`).
-      Values: _RHO_CRIT_H2 = 277536627000.0; _G_MPC_KMS2 = 4.30091727e-09;
-      sample_galaxies::bias_model = "linear".
+      (`project_shells`) to avoid per-shell rectification bias, and defaults to
+      linear bias (`bias_model = "linear"`) alongside hybrid Lagrangian bias
+      (`hybrid_bias`, anzu/aemulus_heft basis) and a 3D NFW Zheng+2007 HOD
+      oracle (`sample_halo_galaxies`).
+      Values: sample_galaxies::bias_model = "linear".
     options:
       hybrid_lagrangian:
         label: 4-parameter hybrid Lagrangian bias (b1, b2, bs, bnabla)
@@ -171,21 +167,21 @@ decisions:
         label: Fitzpatrick-99 without 0.78 recalibration (normalization = 1.0)
 
   galaxy_population_morphology:
-    label: Circularised half-light radius and reduced-shear ellipticity bounds
+    label: Synthetic galaxy population Sersic index and ellipticity bounds
     rationale: >-
-      Synthetic galaxy populations (`galaxies.population`) parameterize sizes
-      as area-preserving circularised `hlr = r_maj * sqrt(q)` and ellipticities
-      as reduced-shear `|e| = (1 - q) / (1 + q)` capped at `_ELLIPTICITY_MAX =
-      0.98`, with Sersic index bounded to `_SERSIC_RANGE = (0.3, 6.0)`.
+      Synthetic galaxy populations (`galaxies.population`) bound intrinsic
+      ellipticities at `_ELLIPTICITY_MAX = 0.98` and Sersic indices to
+      `_SERSIC_RANGE = (0.3, 6.0)` to keep simulated profiles within the
+      physically realistic, renderable galaxy population domain.
       Values: _ELLIPTICITY_MAX = 0.98; _SERSIC_RANGE = (0.3, 6.0).
     options:
-      circularised_hlr_reduced_e:
-        label: Circularised HLR = r_maj sqrt(q) and |e| = (1 - q) / (1 + q)
-      major_axis_distortion:
-        label: Semi-major radius and distortion ellipticity (1 - q^2)/(1 + q^2)
-        excluded: >-
-          Disagrees with GalSim `hlr` and ShapePipe/metadetect shear-type
-          ellipticity contracts enforced by `contracts.truth`.
+      bounded_sersic_ellipticity:
+        label: Bounded Sersic index [0.3, 6.0] and intrinsic ellipticity |e| <= 0.98
+      unbounded_parametric:
+        label: Unbounded Sersic and ellipticity tails
+        description: >-
+          Allows extreme axis ratios and very steep Sersic profiles that
+          dominate bright-tail stamp truncation and shape-noise outliers.
 
 findings:
   subpixel_clustering_closure:

@@ -54,7 +54,7 @@ def draw_latents(
     return {"z_shape": jax.random.normal(key, (int(n), 2), dtype=rdtype)}
 
 
-# @sc [decision:recipe_observation_contract,decision:observe_and_transfer.observation_layer]
+# @sc [decision:observe_and_transfer.observation_layer]
 def observe(
     c: Mapping[str, ArrayLike],
     cond: Mapping[str, Any],

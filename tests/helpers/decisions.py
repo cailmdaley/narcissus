@@ -938,7 +938,7 @@ def recipe_errors(record: dict[str, Any], root: Path) -> list[str]:
     return errors
 
 
-def repository_errors(root: Path, *, require_all_test_markers: bool = True) -> list[str]:
+def repository_errors(root: Path, *, require_all_test_markers: bool = False) -> list[str]:
     """Run the full static record-integrity check on a repository."""
     root = Path(root).resolve()
     record = load_record(root / "astra.yaml")

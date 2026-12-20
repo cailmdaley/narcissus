@@ -37,7 +37,6 @@ outputs:
       quantifies 18 methodological ablations (`docs/figures/desy6_nz_comparison.png`).
     inputs:
       - root.desy6_sompz_data
-      - root.plot_style
     decisions:
       - photometric_nz_method
       - clustering_redshift_likelihood
@@ -53,8 +52,6 @@ outputs:
       Matches yet_another_wizz v3.1.2 to <= 0.0156 sigma and verifies 12-sky
       mock closure with bias/magnification/scale-cut ablations
       (`docs/figures/wz_closure_bins.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - clustering_redshift_likelihood
     recipe:
@@ -73,7 +70,6 @@ outputs:
       (`docs/figures/unions_som_vs_wz_nz.png`).
     inputs:
       - root.unions_dr6_zensus
-      - root.plot_style
     decisions:
       - photometric_nz_method
       - clustering_redshift_likelihood
@@ -89,8 +85,6 @@ outputs:
       Validates `frostz` soft tomographic weights and correlated cross-bin
       shot-noise covariance across 48 full-sky 2M-galaxy mocks
       (`docs/figures/tomographic_weights.png`).
-    inputs:
-      - root.plot_style
     decisions:
       - photometric_nz_method
     recipe:
@@ -104,13 +98,13 @@ decisions:
       `redshift.calibration` implements single-SOM direct calibration
       (`gold_threshold`: `floor = 0.4`, `nmad_factor = 5.0`), two-SOM SOMPZ
       with 3-step Dirichlet sample-variance draws (Sanchez et al. 2020), and
-      Fisher-projected WL-mode compression (`fit_nz_modes`, `threshold = 0.01`,
-      `_C1_RHOCRIT = 0.0134`). Differentiable template photo-z (`frostz`)
-      evaluates `make_zgrid` (`zmax = 3.5`, `step = 0.008`, `zmin = 0.005`)
-      with exact piecewise-linear `tomographic_weights` and cross-bin shot
-      noise. Values: _C1_RHOCRIT = 0.0134; gold_threshold::floor = 0.4;
-      gold_threshold::nmad_factor = 5.0; fit_nz_modes::threshold = 0.01;
-      make_zgrid::zmax = 3.5; make_zgrid::step = 0.008.
+      Fisher-projected WL-mode compression (`fit_nz_modes`, `threshold = 0.01`).
+      Differentiable template photo-z (`frostz`) evaluates `make_zgrid`
+      (`zmax = 3.5`, `step = 0.008`, `zmin = 0.005`) with exact piecewise-linear
+      `tomographic_weights` and cross-bin shot noise.
+      Values: gold_threshold::floor = 0.4; gold_threshold::nmad_factor = 5.0;
+      fit_nz_modes::threshold = 0.01; make_zgrid::zmax = 3.5;
+      make_zgrid::step = 0.008.
     options:
       som_direct_3sdir:
         label: Single-SOM direct calibration with 3sDir uncertainty and WL-modes
@@ -127,17 +121,15 @@ decisions:
     label: Clustering-redshift radial scale range, bias marginalisation, and Hartlap correction
     rationale: >-
       `measure_clustering_redshifts` measures fixed physical scales
-      (`scale_range = (1.5, 5.0)` cMpc, `n_patch = 32`, `bin_slop = 0.01`,
-      Landy-Szalay `estimator = "LS"`). `wz_log_likelihood_nz` marginalises
-      unknown-sample galaxy bias (`bias_model = "powerlaw"`, `n_quad = 15`
-      Gauss-Hermite over `alpha`) and magnification (`include_magnification =
-      True`, `c_mag_u_prior = (0.0, 3.0)`), applying Hartlap correction when
-      inverting full jackknife covariances (refusing `n_patch <= n_d + 2`).
+      (`scale_range = (1.5, 5.0)` cMpc, `n_patch = 32` jackknife patches,
+      Landy-Szalay estimator). `wz_log_likelihood_nz` marginalises
+      unknown-sample galaxy bias (`bias_model = "powerlaw"`) and magnification
+      (`include_magnification = True`, `c_mag_u_prior = (0.0, 3.0)`), applying
+      Hartlap correction when inverting full jackknife covariances (refusing
+      `n_patch <= n_d + 2`).
       Values: measure_clustering_redshifts::scale_range = (1.5, 5.0);
       measure_clustering_redshifts::n_patch = 32;
-      measure_clustering_redshifts::bin_slop = 0.01;
       wz_log_likelihood_nz::bias_model = "powerlaw";
-      wz_log_likelihood_nz::n_quad = 15;
       wz_log_likelihood_nz::include_magnification = True.
     options:
       marginalised_powerlaw_hartlap:

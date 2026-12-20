@@ -1,10 +1,9 @@
 spec_version: "0.1.0"
-label: End-to-end closure studies, hybrid bias closure, and automated autodiff gate
+label: End-to-end closure studies and field-level posterior coverage
 description: >-
   Cross-stage validation studies proving end-to-end recovery: 64-mock UNIONS
   3x2pt closure to cosmology, 16-sky hybrid Lagrangian bias vs HOD closure,
-  96-case float64 JVP/VJP/FD gradient gate, and field-level CMB lensing
-  posterior coverage.
+  and field-level CMB lensing posterior coverage.
 
 analyses:
   root:
@@ -31,7 +30,6 @@ outputs:
       controls) (`validation/results/closure/summary.json`).
     decisions:
       - root.spin2_convention
-      - root.recipe_observation_contract
       - theory_and_spectra.tomographic_spectra_projection
       - lightcone_engine.born_integration
       - galaxies_and_survey.shear_composition
@@ -51,7 +49,6 @@ outputs:
       recovered within 0.13 sigma alongside magnification-omitted and bad-mask
       controls (`docs/figures/closure_recovery.png`).
     inputs:
-      - root.plot_style
       - closure_summary
     recipe:
       command: >-
@@ -82,28 +79,10 @@ outputs:
       Headline figure for `docs/studies/bias-closure.md`
       (`docs/figures/bias_closure.png`).
     inputs:
-      - root.plot_style
       - bias_closure_summary
     recipe:
       command: >-
         narcissus-validate validate_bias_closure.py --out {output} -- --plot-only --out-json {inputs.bias_closure_summary} --out-fig {output}
-
-  gradient_gate:
-    label: 96-case float64 JVP/VJP transpose and central FD autodiff gate
-    type: metric
-    format: xml
-    tags:
-      - overview
-    description: >-
-      Automated float64 autodiff verification gate across all differentiable
-      Narcissus primitives (`tests/test_gradients.py`: JVP/VJP transpose to
-      1e-12, central FD to 1e-10), emitting JUnit XML.
-    decisions:
-      - root.spin2_convention
-      - autodiff_verification_gate
-    recipe:
-      command: >-
-        narcissus-validate test_gradients.py --pytest --out {output}
 
   cmb_lensing_coverage:
     label: Field-level CMB lensing posterior empirical coverage check
@@ -113,7 +92,6 @@ outputs:
       Empirical posterior coverage test for `recipes.cmb_lensing` under MCLMC
       and NUTS (`validation/validate_cmb_lensing_coverage.py`).
     decisions:
-      - root.recipe_observation_contract
       - lightcone_engine.born_integration
       - inference_sampler
     recipe:
@@ -122,45 +100,20 @@ outputs:
 
 decisions:
   inference_sampler:
-    label: Posterior inference sampler and SBI flow defaults
+    label: Exact-likelihood MCMC versus amortized neural posterior estimation
     rationale: >-
-      `inference.sample.sample` exposes BlackJAX NUTS (`method = "nuts"`,
-      `num_warmup = 500`, `num_samples = 1000`, `num_chains = 4`), field-level
-      MCLMC, and gradient-free Nautilus nested sampling under one signature,
-      paired with FlowJAX conditional MAF NPE (`fit_posterior`,
-      `flow_layers = 4`, `nn_width = 64`). Values: sample::method = "nuts";
-      sample::num_warmup = 500; sample::num_samples = 1000;
-      sample::num_chains = 4; fit_posterior::flow_layers = 4;
-      fit_posterior::nn_width = 64.
+      Posterior inference defaults to exact-likelihood sampling
+      (`inference.sample.sample`, `method = "nuts"` with MCLMC and nested
+      sampling available on the same log density), trading compute for
+      asymptotically exact posteriors, whereas `inference.posterior.fit_posterior`
+      learns an amortized neural density approximation `q(theta | d)` from
+      simulated pairs for likelihood-free or rapid repeated inference.
+      Values: sample::method = "nuts".
     options:
-      nuts_blackjax:
-        label: BlackJAX window-adapted NUTS sampler
-      mclmc_field_level:
-        label: BlackJAX diagonally preconditioned MCLMC for high-dimensional fields
-      nautilus_nested:
-        label: Gradient-free Nautilus nested sampling (log Z + posterior)
-      flowjax_npe:
-        label: Amortized FlowJAX conditional MAF neural posterior estimation
-
-  autodiff_verification_gate:
-    label: Float64 JVP/VJP transpose and central finite-difference tolerance gate
-    rationale: >-
-      Every differentiable primitive in `narcissus` is gated in float64 by
-      `tests/test_gradients.py` (`GradCase`): exact JVP/VJP adjoint transpose
-      `<JVP(f)(x, dx), dy> == <dx, VJP(f)(x, dy)>` to `rtol_transpose = 1e-12`,
-      `atol_transpose = 1e-14`; scalar VJP vs central finite difference to
-      `rtol_fd = 1e-10`, `atol_fd = 1e-12`; and per-leaf normalized L2 JVP vs
-      FD to `rtol_l2 = 1e-9`. Values: GradCase.rtol_transpose = 1e-12;
-      GradCase.atol_transpose = 1e-14; GradCase.rtol_fd = 1e-10;
-      GradCase.atol_fd = 1e-12; GradCase.rtol_l2 = 1e-09.
-    options:
-      float64_jvp_vjp_fd_gate:
-        label: Float64 exact JVP/VJP transpose (1e-12) and central FD (1e-10) gate
-      finite_diff_only:
-        label: Coarse finite-difference check without transpose identity
-        excluded: >-
-          Misses subtle custom_vjp adjoint factor-of-2 and conjugation bugs in
-          complex SHT and implicit-solver primitives.
+      exact_mcmc:
+        label: Exact-likelihood MCMC / nested sampling on the forward log density
+      amortized_npe:
+        label: Amortized neural posterior estimation q(theta | d) from simulations
 
 findings:
   hybrid_bias_hod_closure:

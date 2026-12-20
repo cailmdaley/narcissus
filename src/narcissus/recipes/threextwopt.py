@@ -122,7 +122,7 @@ def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
     return latents
 
 
-# @sc [decision:spin2_convention,decision:recipe_observation_contract,label:coupling] threextwopt-ggl-sign-flip
+# @sc [decision:spin2_convention,label:coupling] threextwopt-ggl-sign-flip
 # d['gs'] = -alm2cl(g_alm, E_alm) compensates the HEALPix spin-2 E-mode sign so positive C_l^{g kappa} produces positive galaxy-galaxy lensing.
 def simulate(
     theta: Mapping[str, Float[ArrayLike, "..."]],

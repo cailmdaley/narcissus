@@ -48,7 +48,7 @@ from narcissus.survey.surveys.unions_conditions import (
     parse_amp_gains,
 )
 
-pytestmark = [pytest.mark.decision("images_and_psf.injection_domain_and_noise"), pytest.mark.decision("magnification_ownership")]
+pytestmark = pytest.mark.decision("images_and_psf.injection_domain_and_noise")
 
 # Root of the staged UNIONS image-simulation data (fields/g2-253-246/, exp_psf/); real-tile tests skip without it.
 IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))

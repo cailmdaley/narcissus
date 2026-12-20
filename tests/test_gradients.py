@@ -36,12 +36,11 @@ from narcissus.fields import cmb, condition, lensing, lognormal, sht
 from narcissus.galaxies import catalog
 from narcissus.observe import transfer
 
-pytestmark = [pytest.mark.decision("end_to_end_studies.autodiff_verification_gate"), pytest.mark.decision("spin2_convention")]
+pytestmark = pytest.mark.decision("spin2_convention")
 
 jax.config.update("jax_enable_x64", True)
 
 
-# @sc [decision:end_to_end_studies.autodiff_verification_gate]
 @dataclass(frozen=True)
 class GradCase:
     """Single float64 JVP/VJP/FD verification case."""

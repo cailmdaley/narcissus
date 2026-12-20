@@ -37,7 +37,7 @@ def draw_latents(
     return transfer.draw_latents(key, cond["transfer"], n, dtype=dtype)
 
 
-# @sc [decision:magnification_ownership,label:invariant] emulated-magnify-once
+# @sc [label:invariant] emulated-magnify-once
 # Applies exact nonlinear magnification mu = 1 / ((1 - kappa)^2 - |gamma|^2) once to pre-lensing mag and hlr.
 def _magnify(c: Mapping[str, ArrayLike]) -> dict[str, Array]:
     out = {k: jnp.asarray(v) for k, v in c.items()}
@@ -160,7 +160,7 @@ def _run(
     return c_hat
 
 
-# @sc [decision:recipe_observation_contract,decision:observe_and_transfer.observation_layer,label:contract] observe-uniform-aligned-signature
+# @sc [decision:observe_and_transfer.observation_layer,label:contract] observe-uniform-aligned-signature
 # Analytic and emulated backends share observe(c, cond, latents) -> c_hat while pixels takes (c, cond, seed=0); all return length-n arrays aligned 1-to-1 to c with static shapes via weight.
 def observe(
     c: Mapping[str, ArrayLike], cond: Mapping[str, Any], latents: Mapping[str, ArrayLike] | None = None

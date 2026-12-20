@@ -115,14 +115,12 @@ from narcissus.survey.surveys.unions_conditions import (
     trim_megacam_array,
 )
 
-# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_FOLDING_THRESHOLD = 1e-4
-# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_MAX_FFT_SIZE = 32768
-# @sc [decision:images_and_psf.injection_domain_and_noise]
 DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
-# @sc [decision:magnification_ownership]
+# @sc [label:units] nanomaggy-ab-zeropoint
+# AB nanomaggy flux zeropoint (ZP = 22.5; flux = 10**((22.5 - mag) / 2.5)).
 NANOMAGGY_ZP = 22.5
 
 _FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
@@ -526,7 +524,7 @@ def _evaluate_ccd_psfs(
     return out, draw_method
 
 
-# @sc [decision:images_and_psf.injection_domain_and_noise,decision:magnification_ownership,label:ordering] single-exposure-real-bg-noise-order
+# @sc [decision:images_and_psf.injection_domain_and_noise,label:ordering] single-exposure-real-bg-noise-order
 # Render synthetic flux to zero buffer -> add CRN Poisson residual -> add real CCD image last -> clip saturation; reuse unsheared stamp_n across all paired arms.
 def inject_arms(
     arms: Mapping[str, TruthCatalog],

@@ -74,7 +74,6 @@ BiasModel = Literal["linear", "loglinear", "quadratic"] | Callable[..., np.ndarr
 ShellParam = float | Callable[[np.ndarray], np.ndarray] | np.ndarray | jax.Array
 
 _CHUNK = 1 << 18
-# @sc [decision:galaxies_and_survey.galaxy_position_sampling]
 _ENVELOPE_MARGIN = 1.25
 _JRLL = np.array([2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], dtype=np.int64)
 _JPLL = np.array([1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7], dtype=np.int64)
@@ -1682,9 +1681,7 @@ def lens_galaxies(
 # Halo occupation on the shells
 # ---------------------------------------------------------------------------
 
-# @sc [decision:galaxies_and_survey.galaxy_bias_model]
 _RHO_CRIT_H2 = 2.77536627e11  # critical density today in Msun / Mpc^3 / h^2
-# @sc [decision:galaxies_and_survey.galaxy_bias_model]
 _G_MPC_KMS2 = 4.30091727e-9  # Newton's constant in Mpc (km/s)^2 / Msun
 
 

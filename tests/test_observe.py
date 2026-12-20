@@ -28,7 +28,7 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
 )
 
-pytestmark = [pytest.mark.decision("recipe_observation_contract"), pytest.mark.decision("observe_and_transfer.observation_layer"), pytest.mark.decision("magnification_ownership")]
+pytestmark = pytest.mark.decision("observe_and_transfer.observation_layer")
 
 jax.config.update("jax_enable_x64", True)
 
