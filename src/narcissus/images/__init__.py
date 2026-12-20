@@ -4,6 +4,7 @@
 - `sampling`: paired truth catalogues of sources to inject into a tile.
 - `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
   batched Sersic stamps on a fixed FFT grid (`fast_jax`).
+- `multiband`: 6-band UNIONS GPU tile renderer, real-sky Balrog injection, and FITS export to ShapePipe.
 - `injection`: sources added to single exposures.
 - `coaddition`: injected exposures coadded with SWarp.
 

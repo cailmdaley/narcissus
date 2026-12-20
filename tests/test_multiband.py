@@ -1,4 +1,4 @@
-"""Unit and invariant tests for 6-band UNIONS sampling, GPU multiband rendering, and 5-stage ShapePipe oracle."""
+"""Unit and invariant tests for 6-band UNIONS sampling, GPU multiband rendering, and ShapePipe FITS export."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from narcissus.images.sampling import (
-    CHROM_LAM_REF_NM,
     NMGY_TO_UJY,
     UNIONS_BANDS,
     UNIONS_EXTINCTION_RATIOS,
@@ -191,41 +190,55 @@ def test_multiband_gpu_renderer_galsim_parity_and_scatter_add():
     assert abs((ms.observed_shape.g2 - m0.observed_shape.g2) + 0.004) < 3e-4
 
 
-def test_five_stage_shapepipe_oracle_end_to_end_and_observe_pixels():
-    """Verify full 5-stage oracle contract alignment (OBJECT_ID, 6-band Tractor, frostz, shapes) via observe.pixels."""
+def test_render_multiband_tile_and_export_to_shapepipe_fits(tmp_path):
+    """Verify 6-band tile rendering, matched-PSF Balrog injection, and FITS export to ShapePipe."""
     pytest.importorskip("jax")
-    pytest.importorskip("sep")
-    from narcissus.images.multiband import default_unions_band_conditions
-    from narcissus.observe import pixels
-    from narcissus.observe.shapepipe_oracle import SelfContainedConfig
+    from astropy.io import fits
+
+    from narcissus.images.multiband import (
+        default_unions_band_conditions,
+        export_multiband_tile_fits,
+        inject_real_sky_balrog_6band,
+        render_multiband_tile,
+    )
 
     cat = sample_multiband_tile(
-        tile_id="187.257", nx=512, ny=512, seed=23,
-        gal_density_arcmin2=30.0, include_faint_bg=False,
+        tile_id="187.257",
+        nx=128,
+        ny=128,
+        seed=23,
+        gal_density_arcmin2=20.0,
+        include_faint_bg=False,
     )
-    cond_mb = default_unions_band_conditions(tile_id="187.257")
-    for mode in ("option_a", "baseline"):
-        out = pixels.observe(
-            cat,
-            {
-                "measure": "shapepipe_5stage",
-                "multiband": cond_mb,
-                "oracle_config": SelfContainedConfig(detection_mode=mode),
-            },
-            seed=23,
-        )
-        n_prim = int(np.sum(~cat.is_faint_bg))
-        assert out["detected"].shape == (n_prim,)
-        assert out["e"].shape == (n_prim, 2)
-        det_gal = out["detected"] & (out["object_type"] == 0)
-        assert int(np.sum(det_gal)) >= 15
-        # Verify contract OBJECT_ID offset (10**12) on detected objects
-        assert np.all(out["det_object_id"][det_gal] > 10**12)
-        # Verify 6-band Tractor fluxes & frostz outputs populated
-        for b in UNIONS_BANDS:
-            assert f"flux_hat_{b}" in out and f"flux_gaap_{b}" in out
-        assert np.any(out["chrom_valid"][det_gal])
-        if mode == "option_a":
-            assert np.all(np.isin(out["psf_det"][det_gal], [1, 2, 3, 4]))
-        else:
-            assert np.all(out["psf_det"][det_gal] == 0)
+    cond = default_unions_band_conditions(tile_id="187.257")
+    tile = render_multiband_tile(cat, cond, arm_name="1p", seed_override=23)
+    assert tile.bands == UNIONS_BANDS
+    for b in UNIONS_BANDS:
+        assert tile.images[b].shape == (128, 128)
+        assert tile.weights[b].shape == (128, 128)
+        assert np.all(np.isfinite(tile.images[b]))
+        assert abs(float(np.sum(tile.psf_stamps[b])) - 1.0) < 1e-12
+
+    exported = export_multiband_tile_fits(tile, tmp_path / "sp_tiles", ra0=187.257, dec0=38.5)
+    assert exported.tile_id == "187.257"
+    assert exported.arm_name == "1p"
+    assert tuple(exported.coadds.keys()) == UNIONS_BANDS
+    for b in UNIONS_BANDS:
+        cset = exported.coadds[b]
+        assert cset.science_path.is_file() and cset.weight_path.is_file()
+        assert exported.psf_paths[b].is_file()
+        np.testing.assert_allclose(cset.read_science(), tile.images[b])
+        np.testing.assert_allclose(cset.read_weight(), tile.weights[b])
+        hdr = cset.read_header()
+        assert hdr["CTYPE1"] == "RA---TAN" and hdr["CTYPE2"] == "DEC--TAN"
+        assert hdr["PHOTZP"] == pytest.approx(UNIONS_ZEROPOINTS[b])
+        assert hdr["MAGZP"] == pytest.approx(UNIONS_ZEROPOINTS[b])
+        assert hdr["TILE_ID"] == "187.257" and hdr["BAND"] == b and hdr["ARM"] == "1p"
+        psf_disk = fits.getdata(exported.psf_paths[b], 0)
+        np.testing.assert_allclose(psf_disk, tile.psf_stamps[b])
+
+    # Real-sky Balrog injection adds synthetic sources + shot noise onto background without mutating real_bg
+    balrog = inject_real_sky_balrog_6band(cat, tile, arm_name="1p")
+    assert balrog.bands == UNIONS_BANDS
+    assert np.all(np.isfinite(balrog.images["r"]))
+    assert float(np.sum(balrog.images["r"] - tile.images["r"])) > 0.0

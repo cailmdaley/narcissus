@@ -145,55 +145,8 @@ def _measure(
 
 
 # @sc [decision:recipe_observation_contract,decision:observe_and_transfer.observation_layer]
-def observe(c: TruthCatalog | Mapping[str, Any] | Any, cond: Mapping[str, Any], seed: int = 0) -> dict[str, np.ndarray]:
-    """Run the pixel oracle on truth catalogue ``c`` using explicit ``cond["coadd"]`` and ``cond["measure"]``.
-
-    When ``cond["measure"] == "shapepipe_5stage"`` (with ``c`` a `MultibandTruthCatalog` and
-    ``cond["multiband"]`` a `MultibandTileConditions` or real-sky `MultibandTileImage`), runs
-    the full 6-band 5-stage Self-Contained ShapePipe GPU pixel oracle (`observe.shapepipe_oracle`).
-    """
-    if str(cond.get("measure", "")).lower() == "shapepipe_5stage":
-        from narcissus.images.multiband import (
-            MultibandTileImage,
-            inject_real_sky_balrog_6band,
-            render_multiband_tile,
-        )
-        from narcissus.observe.shapepipe_oracle import (
-            SelfContainedConfig,
-            match_oracle_to_truth,
-            run_five_stage_oracle,
-        )
-
-        mb_cfg: SelfContainedConfig = cond.get("oracle_config") or SelfContainedConfig()
-        mb_cond = cond["multiband"]
-        if isinstance(mb_cond, MultibandTileImage):
-            tile_img = inject_real_sky_balrog_6band(c, mb_cond, arm_name=str(cond.get("arm_name", "noshear")))
-            tile_cond = cond.get("tile_conditions")
-        else:
-            tile_img = render_multiband_tile(
-                c, mb_cond, arm_name=str(cond.get("arm_name", "noshear")), seed_override=int(seed)
-            )
-            tile_cond = mb_cond
-        res = run_five_stage_oracle(
-            tile_img,
-            cond=tile_cond,
-            ebv=float(np.mean(c.ebv)),
-            fixed_det=cond.get("fixed_det"),
-            seed=int(seed),
-            cfg=mb_cfg,
-        )
-        matched = match_oracle_to_truth(
-            c, res, match_radius_arcsec=mb_cfg.match_radius_arcsec, primary_only=bool(cond.get("primary_only", True))
-        )
-        det = matched["detected"].astype(np.float32)
-        matched["p_det"] = det
-        matched["weight"] = np.where(matched["detected"], matched["weight_des"], 0.0).astype(np.float32)
-        matched["mag"] = matched["mag_auto_r"]
-        matched["hlr"] = matched["tractor_re"]
-        matched["snr"] = matched["s2n_hat"]
-        matched["e"] = np.column_stack([matched["e1_hat"], matched["e2_hat"]]).astype(np.float32)
-        return matched
-
+def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: int = 0) -> dict[str, np.ndarray]:
+    """Run the pixel oracle on truth catalogue ``c`` using explicit ``cond["coadd"]`` and ``cond["measure"]``."""
     survey: SurveyConditions = cond["survey"]
     band = str(cond["band"])
     rng = np.random.default_rng(int(seed))

@@ -1,7 +1,8 @@
 """GPU-batched 6-band UNIONS (`u, g, r, i, z, z2`) synthetic & real-sky Balrog tile simulator.
 
-Builds cleanly atop ``narcissus.images.fast_jax`` (`9ee90d3`) to render full 6-band UNIONS
-coadd tiles on the shared ``0.1857"/px`` TAN grid:
+Builds atop ``narcissus.images.fast_jax`` to render full 6-band UNIONS
+coadd tiles on the shared ``0.1857"/px`` TAN grid and export FITS science, weight, and PSF
+products directly for real ShapePipe measurement:
 
 - Exact signed FFTLog 2D Sérsic Hankel engine (``n in [0.3, 6.2]``, smooth bicubic Catmull-Rom
   lookup with ``< 1e-8`` autodiff accuracy and ``< 3e-6`` shear parity against C++ GalSim)
@@ -18,9 +19,10 @@ coadd tiles on the shared ``0.1857"/px`` TAN grid:
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
-import math
 from pathlib import Path
 from typing import Any
 
@@ -33,41 +35,44 @@ from scipy.signal import fftconvolve
 from scipy.special import gammaincinv, gammaln
 
 from narcissus.contracts import BackgroundMode, MorphType, ObjectType
+from narcissus.images.coaddition import CoaddSet
 from narcissus.images.fast_jax import SERSIC_N_MAX, SERSIC_N_MIN
 from narcissus.images.sampling import (
     CHROM_V_DCR_REF_ARCSEC2,
-    MultibandTruthCatalog,
     UNIONS_BANDS,
     UNIONS_EXTINCTION_RATIOS,
     UNIONS_ZEROPOINTS,
+    MultibandTruthCatalog,
     nmgy_to_adu,
 )
 
 __all__ = [
-    "SERSIC_N_MIN",
-    "SERSIC_N_MAX",
-    "check_galaxy_params",
-    "sersic_hankel_table",
-    "eval_sersic_hankel",
-    "psf_stamp_to_rfft",
-    "chromatic_psf_lie_modes",
-    "apply_chromatic_psf_shift",
-    "render_fft_batched",
-    "render_bdf_fft_batched",
-    "stamp_origin_and_offset",
-    "scatter_add_to_frame",
-    "ChromaticPsfModel",
     "MEGACAM_CALIBRATED_CHROM",
+    "SERSIC_N_MAX",
+    "SERSIC_N_MIN",
     "BandConditions",
+    "ChromaticPsfModel",
+    "MultibandFitsExport",
     "MultibandTileConditions",
     "MultibandTileImage",
-    "default_unions_band_conditions",
-    "make_moffat_psf_stamp",
+    "apply_chromatic_psf_shift",
+    "check_galaxy_params",
+    "chromatic_psf_lie_modes",
     "compute_chromatic_psf_shifts",
-    "render_multiband_tile",
-    "load_real_unions_6band_patch",
+    "default_unions_band_conditions",
+    "eval_sersic_hankel",
+    "export_multiband_tile_fits",
     "extract_empirical_band_psfs",
     "inject_real_sky_balrog_6band",
+    "load_real_unions_6band_patch",
+    "make_moffat_psf_stamp",
+    "psf_stamp_to_rfft",
+    "render_bdf_fft_batched",
+    "render_fft_batched",
+    "render_multiband_tile",
+    "scatter_add_to_frame",
+    "sersic_hankel_table",
+    "stamp_origin_and_offset",
 ]
 
 _HANKEL_N_SAMPLES: int = 120
@@ -1285,7 +1290,7 @@ def extract_empirical_band_psfs(
         im = images[band].astype(np.float64)
         stamps = []
         for cx_r, cy_r in keep_stars[:80]:
-            ix, iy = int(round(cx_r)), int(round(cy_r))
+            ix, iy = round(float(cx_r)), round(float(cy_r))
             if iy - half < 0 or iy + half + 1 > ny or ix - half < 0 or ix + half + 1 > nx:
                 continue
             sub = im[iy - half : iy + half + 1, ix - half : ix + half + 1].copy()
@@ -1491,4 +1496,145 @@ def inject_real_sky_balrog_6band(
         background_mode=BackgroundMode.REAL,
         arm_name=arm_name,
         metadata={**real_bg.metadata, "matched_psf_balrog": True, "use_chromatic_psf": use_chromatic_psf},
+    )
+
+
+@dataclass(frozen=True)
+class MultibandFitsExport:
+    """On-disk FITS science, weight, and PSF stamps exported from a `MultibandTileImage`.
+
+    Each entry in ``coadds`` is a `CoaddSet` ready to pass directly into real ShapePipe
+    (SExtractor + `ngmix_jax` + Tractor + `frostz`) or `narcissus.measure.sextractor`.
+    """
+
+    tile_id: str
+    arm_name: str
+    outdir: Path
+    coadds: dict[str, CoaddSet]
+    psf_paths: dict[str, Path]
+
+
+def _tan_wcs_header(
+    shape: tuple[int, int],
+    *,
+    pixel_scale: float,
+    ra0: float,
+    dec0: float,
+    zeropoint: float,
+    tile_id: str,
+    band: str,
+    arm_name: str,
+    sky_rms: float,
+) -> Any:
+    """Build a standard TAN WCS FITS header matching UNIONS/ShapePipe conventions."""
+    from astropy.io import fits
+
+    ny, nx = int(shape[0]), int(shape[1])
+    hdr = fits.Header()
+    hdr["CTYPE1"] = "RA---TAN"
+    hdr["CTYPE2"] = "DEC--TAN"
+    hdr["CUNIT1"] = "deg"
+    hdr["CUNIT2"] = "deg"
+    hdr["CRPIX1"] = 0.5 * (nx + 1)
+    hdr["CRPIX2"] = 0.5 * (ny + 1)
+    hdr["CRVAL1"] = float(ra0)
+    hdr["CRVAL2"] = float(dec0)
+    cd = float(pixel_scale) / 3600.0
+    hdr["CD1_1"] = -cd
+    hdr["CD1_2"] = 0.0
+    hdr["CD2_1"] = 0.0
+    hdr["CD2_2"] = cd
+    hdr["EQUINOX"] = 2000.0
+    hdr["RADESYS"] = "ICRS"
+    hdr["PHOTZP"] = float(zeropoint)
+    hdr["MAGZP"] = float(zeropoint)
+    hdr["TILE_ID"] = str(tile_id)
+    hdr["BAND"] = str(band)
+    hdr["ARM"] = str(arm_name)
+    hdr["SKY_RMS"] = float(sky_rms)
+    return hdr
+
+
+def export_multiband_tile_fits(
+    tile: MultibandTileImage,
+    outdir: str | Path,
+    *,
+    bands: Sequence[str] | None = None,
+    ra0: float = 187.0,
+    dec0: float = 38.5,
+) -> MultibandFitsExport:
+    """Write a `MultibandTileImage` to TAN-WCS FITS science, weight, and PSF files for ShapePipe.
+
+    Returns a `MultibandFitsExport` containing one `CoaddSet` and one unit-sum PSF FITS
+    path per exported band.
+    """
+    from astropy.io import fits
+
+    out_path = Path(outdir).resolve()
+    out_path.mkdir(parents=True, exist_ok=True)
+    export_bands = tuple(tile.bands if bands is None else bands)
+    safe_tile = tile.tile_id.replace("/", "_")
+    safe_arm = tile.arm_name.replace("/", "_")
+
+    coadds: dict[str, CoaddSet] = {}
+    psf_paths: dict[str, Path] = {}
+    for band in export_bands:
+        if band not in tile.images:
+            raise KeyError(f"Band {band!r} is not present in MultibandTileImage (available: {tile.bands}).")
+        sci = np.ascontiguousarray(tile.images[band], dtype=np.float32)
+        wht = np.ascontiguousarray(tile.weights[band], dtype=np.float32)
+        psf = np.ascontiguousarray(tile.psf_stamps[band], dtype=np.float64)
+
+        hdr = _tan_wcs_header(
+            sci.shape,
+            pixel_scale=tile.pixel_scale,
+            ra0=ra0,
+            dec0=dec0,
+            zeropoint=tile.zeropoints[band],
+            tile_id=tile.tile_id,
+            band=band,
+            arm_name=tile.arm_name,
+            sky_rms=tile.sky_rms[band],
+        )
+        prefix = f"{safe_tile}_{safe_arm}_{band}"
+        sci_path = out_path / f"{prefix}_sci.fits"
+        wht_path = out_path / f"{prefix}_wht.fits"
+        psf_path = out_path / f"{prefix}_psf.fits"
+
+        fits.PrimaryHDU(sci, header=hdr).writeto(sci_path, overwrite=True)
+        fits.PrimaryHDU(wht, header=hdr).writeto(wht_path, overwrite=True)
+
+        psf_hdr = fits.Header()
+        psf_hdr["PIXSCALE"] = float(tile.pixel_scale)
+        psf_hdr["TILE_ID"] = str(tile.tile_id)
+        psf_hdr["BAND"] = str(band)
+        psf_hdr["PSF_T"] = float(tile.psf_T_arcsec2[band])
+        psf_hdr["PSF_G1"] = float(tile.psf_g[band][0])
+        psf_hdr["PSF_G2"] = float(tile.psf_g[band][1])
+        fits.PrimaryHDU(psf, header=psf_hdr).writeto(psf_path, overwrite=True)
+
+        coadds[band] = CoaddSet(
+            tile_id=tile.tile_id,
+            band=band,
+            science_path=sci_path,
+            weight_path=wht_path,
+            backend="multiband_jax",
+            exposure_ids=(),
+            workdir=out_path,
+            metadata={
+                "arm_name": tile.arm_name,
+                "background_mode": str(tile.background_mode),
+                "psf_path": str(psf_path),
+                "zeropoint": float(tile.zeropoints[band]),
+                "sky_rms": float(tile.sky_rms[band]),
+            },
+        )
+        psf_paths[band] = psf_path
+
+    return MultibandFitsExport(
+        tile_id=tile.tile_id,
+        arm_name=tile.arm_name,
+        outdir=out_path,
+        coadds=coadds,
+        psf_paths=psf_paths,
     )

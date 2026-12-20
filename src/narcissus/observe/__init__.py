@@ -12,5 +12,5 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["analytic", "closure", "emulated", "pixels", "selection", "shapepipe_oracle", "transfer"],
+    ["analytic", "closure", "emulated", "pixels", "selection", "transfer"],
 )
