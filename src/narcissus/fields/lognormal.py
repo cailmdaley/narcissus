@@ -220,8 +220,8 @@ def white_noise_latents(
 
 # @sc [decision:lightcone_engine.matter_field_model]
 def solve_gaussian_spectra(
-    shell_cls: jax.Array,
-    shifts: float | jax.Array = 1.0,
+    shell_cls: jax.Array | np.ndarray,
+    shifts: float | jax.Array | np.ndarray = 1.0,
     *,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
@@ -408,8 +408,8 @@ def gaussian_to_lognormal_spectrum(
 
 
 def gaussian_to_lognormal_spectra(
-    gls: jax.Array,
-    shifts: float | jax.Array = 1.0,
+    gls: jax.Array | np.ndarray,
+    shifts: float | jax.Array | np.ndarray = 1.0,
     *,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
@@ -476,7 +476,7 @@ def gaussian_to_lognormal_spectra(
 
 
 def ensure_positive_definite(
-    gls: jax.Array,
+    gls: jax.Array | np.ndarray,
     *,
     floor: float = CORRELATION_FLOOR,
     method: Literal["shrink", "clip"] = "shrink",
@@ -797,7 +797,7 @@ def gaussian_alms_to_lognormal_shells(
     nside: int | None = None,
     *,
     lmax: int | None = None,
-    shifts: float | jax.Array = 1.0,
+    shifts: float | jax.Array | np.ndarray = 1.0,
     grid: str = "healpix",
     gl_oversample: float = 1.0,
     nthreads: int = 1,
