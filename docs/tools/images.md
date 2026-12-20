@@ -5,7 +5,8 @@
 It uses C++ GalSim by default, JAX-GalSim, or [`fast_jax`](fast_jax.md) for batched differentiable general-Sérsic rendering (`n` in `[0.3, 6.2]`) with any GalSim PSF.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
-`coadd` runs SWarp onto the UNIONS tile grid, and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from SWarp's resampling.
+For 6-band UNIONS (`u, g, r, i, z, z2`) GPU tile simulation, real-sky matched-PSF Balrog, and ShapePipe FITS export, see [`images.multiband`](multiband.md).
+`coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
 
 ## Usage
 
@@ -50,4 +51,4 @@ We computed the numbers with `validation/validate_render.py` and `validation/val
 - On the JAX backend, JAX-GalSim silently returns a wrong gradient of `Moffat` with respect to `beta`, and `PoissonNoise` fails under `jit` and `vmap`.
 - `inject` and `coadd` use C++ GalSim and SWarp and aren't differentiable. On CPU, C++ GalSim is 4.4× faster per core on matched 48×48 stamps.
 - `inject` reads UNIONS MegaCam exposures and PSFEx models through [`surveys`](surveys.md); other surveys need their own loader.
-- `coadd` supports SWarp only, and we haven't compared `coadd_psf_stamps` with stars on a real SWarp coadd.
+- `coadd` supports `backend="swarp"` and `backend="python"` (bilinear inverse-variance stack, without Lanczos-3 resampling); we haven't compared `coadd_psf_stamps` with stars on a real SWarp coadd.

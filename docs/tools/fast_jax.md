@@ -28,8 +28,10 @@ For `jax.jit` or `jax.grad` through the renderer, draw the unit-sum PSF once ont
 ## Method
 
 A sheared, magnified Sérsic profile's Fourier transform depends on wavevector only through $q = r_e |A \mathbf{k}|$.
-On first call (about 0.14 s), `sersic_kspace_table()` builds a `(119, 512)` `float64` table of $\hat{S}_n(q)$ over $n \in [0.3, 6.2]$ ($\Delta n = 0.05$) and $\log_{10} q \in [-4, 3]$, where each row is the analytic Fourier transform of a 20-component Gaussian mixture fitted to the unit-flux, unit-half-light-radius profile ($\hat{S}_n(0) = 1$ analytically; DC is evaluated at the $q = 10^{-4}$ table floor, within $\sim 3\times 10^{-7}$ of unity).
-Each stamp multiplies bilinearly interpolated $\hat{S}_n(q)$ by the PSF transform, the exact pixel `sinc` response (when `method="fft"`), and a sub-pixel phase shift, then runs a batched `irfft2` and crops `(ny, nx)`.
+On first call (about 0.07 s), `sersic_hankel_table()` builds an exact signed 2D Hankel transform table $\hat{S}_n(q)$ via single-threaded FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ (120 knots, preserving oscillatory lobes for $n < 0.5$) and $q \in [10^{-4}, 10^{4}]$.
+`eval_sersic_hankel()` evaluates the table with $C^1$-smooth bicubic Catmull-Rom interpolation in $(n, \ln q)$, clamping cleanly to $\hat{S}_n(0) = 1$ below $q_{\min}$ and $0$ above $q_{\max}$.
+Each stamp multiplies $\hat{S}_n(q)$ by the PSF transform, the exact pixel `sinc` response (when `method="fft"`), and a sub-pixel phase shift, then runs a batched `irfft2` and crops `(ny, nx)`.
+The same shared `sersic_hankel_table()` and `eval_sersic_hankel()` engine backs [`images.multiband`](multiband.md).
 
 ## Validation
 
@@ -50,6 +52,5 @@ Reproduce with `python validation/validate_fast_jax.py` (and `JAX_PLATFORMS=cpu 
 
 - **Periodic FFT wrap-around**: light beyond `fft_size / 2` wraps into the stamp. For large, high-$n$ galaxies ($n = 4$, `hlr = 2` arcsec, measured in `fast_imsim`), `fft_size = 2 × stamp` adds $+1.9\%$ flux while `4 × stamp` reduces this to $+0.19\%$; choose `fft_size >= 128` (or `256` for high-accuracy checks).
 - **Native-grid PSF sampling**: `render_batch` draws the PSF at native pixel `scale` before convolving, so strongly undersampled PSFs ($\mathrm{FWHM} \lesssim 2.5$ px) can alias high-$k$ PSF power compared with GalSim's oversampled k-space convolution.
-- **Piecewise-linear table gradients**: autodiff is exact for the bilinear table, so $\partial/\partial n$ is constant inside each $0.05$ interval and size/shear/magnification gradients jump by up to $\sim 2\times 10^{-4}$ relative when a pixel crosses a $\log_{10} q$ knot.
 - **Validation boundary**: `render_batch` raises `ValueError` on non-finite inputs, `n` outside `[0.3, 6.2]`, `|g| >= 1`, `hlr <= 0`, or `mu <= 0`. Calling `render_sersic_batch` directly inside `jit`/`grad` bypasses host validation and silently clamps `n` and regularizes $1 - |g|^2$.
 - **Fixed PSF per batch**: the PSF is drawn once with C++ GalSim and is not differentiable; `spergel` and `method="phot"` raise.
