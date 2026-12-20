@@ -110,14 +110,52 @@ def plot_rung_info_vs_m(data: dict, out_path: Path) -> None:
             .replace("_mlp", "")
             .replace("_noneigh", "-noN")
         )
+        # Explicit offsets so clustered points remain legible without overlaps
+        offsets_map: dict[str, tuple[int, int, str]] = {
+            "release": (-46, 5, "left"),
+            "snr_gt_12": (7, 4, "left"),
+            "snr_gt_15": (7, 4, "left"),
+            "snr_gt_20": (7, 4, "left"),
+            "size_gt_07": (7, 4, "left"),
+            "size_gt_10": (7, 4, "left"),
+            "cell_iv": (-48, 8, "left"),
+            "escore": (-44, 7, "left"),
+            "plugin_snr_size": (9, -8, "left"),
+            "plugin_ngmix_branch": (7, 4, "left"),
+            "plugin_all_obs_noneigh": (9, 5, "left"),
+            "plugin_all_obs": (9, -10, "left"),
+            "direct_snr_size_quad": (-18, -18, "left"),
+            "direct_ngmix_no_err_mlp": (10, -2, "left"),
+            "direct_ngmix_3d_quad": (10, -14, "left"),
+            "direct_ngmix_branch_mlp": (8, 5, "left"),
+            "direct_ngmix_branch_mlp_mpen500": (8, 5, "left"),
+            "direct_all_obs_noneigh_mlp_mpen500": (-118, -12, "left"),
+            "direct_all_obs_mlp_mpen500": (-102, 8, "left"),
+            "emu_snr_size_quad": (8, 4, "left"),
+            "emu_ngmix_3d_quad": (8, 4, "left"),
+            "score_snr_size": (-14, -22, "left"),
+            "score_ngmix_no_err": (-82, -16, "left"),
+            "score_ngmix_branch": (9, 8, "left"),
+            "score_ngmix_branch_mpen500": (-104, -5, "left"),
+            "score_all_obs_noneigh_mpen500": (-90, 12, "left"),
+        }
+        dx, dy, ha = offsets_map.get(cname, (6, 4, "left"))
+        need_arrow = abs(dx) > 12 or abs(dy) > 12
         ax1.annotate(
             short,
             (ir, m_v),
             textcoords="offset points",
-            xytext=(5, 4),
+            xytext=(dx, dy),
+            ha=ha,
             fontsize=7.2,
             color="0.15",
+            arrowprops={"arrowstyle": "-", "color": "0.55", "lw": 0.65, "shrinkA": 2, "shrinkB": 3}
+            if need_arrow
+            else None,
         )
+
+    ax1.set_xlim(0.70, 1.35)
+    ax1.set_ylim(-55.0, 12.0)
 
     if exploits:
         ax1.text(

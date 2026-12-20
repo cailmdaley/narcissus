@@ -31,12 +31,18 @@ from .blend_study import (
     _col_indices,
     load_tabular_split,
     make_blend_cut_candidate,
-    make_blend_downweight_candidate,
 )
 from .direct_weights import DirectWeightModel, make_direct_candidate
-from .plugin_weights import make_plugin_candidate
+from .plugin_weights import PlugInWeightModel, make_plugin_candidate
 from .s8_eval import evaluate_s8_pair
 from .score_estimator import ConditionalScoreModel, make_conditional_score_candidate
+
+
+class _TrackAUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        if module == "__main__" and name == "PlugInWeightModel":
+            return PlugInWeightModel
+        return super().find_class(module, name)
 
 SCRATCH_DIR = Path("/mnt/cail/scratch/track-a-weights")
 
@@ -77,11 +83,11 @@ def _load_candidates(
     plugin_pkl = artifact_dir / "plugin_models.pkl"
     if plugin_pkl.exists() and not (mode == "val" and skip_plugin):
         with plugin_pkl.open("rb") as fh:
-            pmodels = pickle.load(fh)
+            pmodels = _TrackAUnpickler(fh).load()
         p_keys = (
             list(pmodels.keys())
             if mode == "val"
-            else ["ngmix_branch", "all_obs_noneigh", "all_obs"]
+            else ["snr_size", "ngmix_branch", "all_obs_noneigh", "all_obs"]
         )
         for fs in p_keys:
             if fs in pmodels:
@@ -95,11 +101,13 @@ def _load_candidates(
         direct_names = sorted(p.stem for p in gpu_dir.glob("direct_*.npz"))
     else:
         direct_names = [
+            "direct_snr_size_quad",
             "direct_ngmix_3d_quad",
+            "direct_ngmix_no_err_mlp",
             "direct_ngmix_branch_mlp",
             selected_mpen_ngmix,
             "direct_all_obs_noneigh_mlp",
-            "direct_all_obs_mlp",
+            "direct_all_obs_noneigh_mlp_mpen500",
             selected_mpen_all,
         ]
     for dname in direct_names:
@@ -108,14 +116,12 @@ def _load_candidates(
             mdl = DirectWeightModel.load(p)
             cands[dname] = ("rung3_direct", make_direct_candidate(mdl, name=dname))
 
-    # Rung 4: emulator in the loop (exact same ngmix_3d quad family)
-    emu_p = gpu_dir / "emu_ngmix_3d_quad.npz"
-    if emu_p.exists():
-        emdl = DirectWeightModel.load(emu_p)
-        cands["emu_ngmix_3d_quad"] = (
-            "rung4_emulator",
-            make_direct_candidate(emdl, name="emu_ngmix_3d_quad"),
-        )
+    # Rung 4: emulator in the loop (exact matched 2D and 3D quadratic families)
+    for ename in ("emu_snr_size_quad", "emu_ngmix_3d_quad"):
+        emu_p = gpu_dir / f"{ename}.npz"
+        if emu_p.exists():
+            emdl = DirectWeightModel.load(emu_p)
+            cands[ename] = ("rung4_emulator", make_direct_candidate(emdl, name=ename))
 
     # Rung 5: learned conditional radial score estimator
     if mode == "val":
@@ -123,9 +129,10 @@ def _load_candidates(
     else:
         score_names = [
             "score_snr_size",
+            "score_ngmix_no_err",
             "score_ngmix_branch",
-            "score_all_obs_noneigh",
-            "score_all_obs",
+            "score_ngmix_branch_mpen500",
+            "score_all_obs_noneigh_mpen500",
         ]
     for sname in score_names:
         p = gpu_dir / f"{sname}.npz"
@@ -133,7 +140,7 @@ def _load_candidates(
             smdl = ConditionalScoreModel.load(p)
             cands[sname] = ("rung5_score", make_conditional_score_candidate(smdl, name=sname))
 
-    # Rung 6: blend-classifier cuts & down-weight (selected points for test)
+    # Rung 6: blend-classifier cuts (selected frontier points on test)
     blend_pkl = artifact_dir / "blend_models.pkl"
     des_pkl = artifact_dir / "des_table.pkl"
     blend_json = artifact_dir / "blend_study_val.json"
@@ -146,9 +153,7 @@ def _load_candidates(
         for fs, pct in (
             ("ngmix_branch", "10pct"),
             ("ngmix_branch", "20pct"),
-            ("ngmix_branch", "30pct"),
             ("all_obs", "10pct"),
-            ("all_obs", "20pct"),
         ):
             thr = binfo[fs]["score_thresholds_train_quantiles"][pct]
             cname = f"blend_cut_{fs}_{pct}"
@@ -158,16 +163,6 @@ def _load_candidates(
                     bmodels[fs], des_table, feature_set=fs, threshold=thr, name=cname
                 ),
             )
-        cands["blend_dw_ngmix_branch_p8"] = (
-            "rung6_blend",
-            make_blend_downweight_candidate(
-                bmodels["ngmix_branch"],
-                des_table,
-                feature_set="ngmix_branch",
-                power=8.0,
-                name="blend_dw_ngmix_branch_p8",
-            ),
-        )
 
     return cands
 
@@ -380,15 +375,18 @@ def main() -> None:
     extra_pairs_block: dict[str, Any] = {}
     extra_pairs_tile: dict[str, Any] = {}
     pair_specs = [
+        ("emu_vs_direct_2d", "emu_snr_size_quad", "direct_snr_size_quad"),
         ("emu_vs_direct_3d", "emu_ngmix_3d_quad", "direct_ngmix_3d_quad"),
         ("direct_ngmix_vs_plugin_ngmix", "direct_ngmix_branch_mlp", "plugin_ngmix_branch"),
         ("direct_ngmix_vs_cell_iv", "direct_ngmix_branch_mlp", "cell_iv"),
-        ("direct_all_vs_plugin_all", "direct_all_obs_mlp", "plugin_all_obs"),
+        ("direct_ngmix_no_err_vs_cell_iv", "direct_ngmix_no_err_mlp", "cell_iv"),
+        ("plugin_snr_size_vs_cell_iv", "plugin_snr_size", "cell_iv"),
         ("plugin_ngmix_vs_cell_iv", "plugin_ngmix_branch", "cell_iv"),
-        ("plugin_all_vs_cell_iv", "plugin_all_obs", "cell_iv"),
+        ("score_snr_size_vs_escore", "score_snr_size", "escore"),
+        ("score_ngmix_no_err_vs_escore", "score_ngmix_no_err", "escore"),
         ("score_ngmix_vs_escore", "score_ngmix_branch", "escore"),
-        ("score_all_noneigh_vs_escore", "score_all_obs_noneigh", "escore"),
-        ("score_all_vs_escore", "score_all_obs", "escore"),
+        ("score_ngmix_mpen_vs_escore", "score_ngmix_branch_mpen500", "escore"),
+        ("score_all_noneigh_mpen_vs_escore", "score_all_obs_noneigh_mpen500", "escore"),
     ]
     for label, a_k, b_k in pair_specs:
         if a_k in dark_block and b_k in dark_block:
@@ -421,20 +419,25 @@ def main() -> None:
     simpler_map = {
         "cell_iv": "release",
         "escore": "cell_iv",
+        "plugin_snr_size": "cell_iv",
         "plugin_ngmix_branch": "cell_iv",
         "plugin_all_obs_noneigh": "cell_iv",
         "plugin_all_obs": "cell_iv",
+        "direct_snr_size_quad": "cell_iv",
         "direct_ngmix_3d_quad": "cell_iv",
-        "direct_ngmix_branch_mlp": "plugin_ngmix_branch",
-        args.mpen_ngmix: "plugin_ngmix_branch",
-        "direct_all_obs_noneigh_mlp": "plugin_all_obs_noneigh",
-        "direct_all_obs_mlp": "plugin_all_obs",
-        args.mpen_all: "plugin_all_obs",
+        "direct_ngmix_no_err_mlp": "cell_iv",
+        "direct_ngmix_branch_mlp": "cell_iv",
+        args.mpen_ngmix: "cell_iv",
+        "direct_all_obs_noneigh_mlp": "cell_iv",
+        "direct_all_obs_noneigh_mlp_mpen500": "cell_iv",
+        args.mpen_all: "cell_iv",
+        "emu_snr_size_quad": "direct_snr_size_quad",
         "emu_ngmix_3d_quad": "direct_ngmix_3d_quad",
         "score_snr_size": "escore",
+        "score_ngmix_no_err": "escore",
         "score_ngmix_branch": "escore",
-        "score_all_obs_noneigh": "escore",
-        "score_all_obs": "escore",
+        "score_ngmix_branch_mpen500": "escore",
+        "score_all_obs_noneigh_mpen500": "escore",
     }
     for cname, ref_name in simpler_map.items():
         if cname in dark_block and ref_name in dark_block:
@@ -464,6 +467,8 @@ def main() -> None:
 
     emu_preds_path = args.artifact_dir / "out" / "emu_predictions.json"
     emu_preds = json.loads(emu_preds_path.read_text()) if emu_preds_path.exists() else {}
+    emu_preds_2d_path = args.artifact_dir / "out" / "emu_predictions_2d.json"
+    emu_preds_2d = json.loads(emu_preds_2d_path.read_text()) if emu_preds_2d_path.exists() else {}
 
     out_p = args.out_json or (
         Path(__file__).with_name("results_track_a.json")
@@ -485,6 +490,7 @@ def main() -> None:
         "s8_shear": s8_shear,
         "verdicts": verdicts,
         "emulator_predictions": emu_preds,
+        "emulator_predictions_2d": emu_preds_2d,
         "blend_test_auc": blend_test_auc,
     }
     out_p.write_text(json.dumps(payload, indent=2) + "\n")

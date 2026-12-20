@@ -266,3 +266,70 @@ def test_correlated_s8_prior_invariants():
     )
     assert r_rho0["sigma_s8"] == pytest.approx(r_diag["sigma_s8"], rel=1e-10)
     assert r_rec["sigma_s8"] > r_rho0["sigma_s8"]
+
+
+@pytest.mark.parametrize("variant", ["ngmix_branch", "snr_size"])
+def test_deployable_score_estimator_parity_and_allowlist(variant, tmp_path):
+    """Pure-NumPy deployable Rung 5 models match ConditionalScoreModel and pass allowlist."""
+    from validation.real_pipeline.track_a.deploy import (
+        DEPLOYABLE_VARIANTS,
+        MODELS_DIR,
+        ContinuousScoreEstimator,
+        make_deployable_score_candidate,
+    )
+
+    est = ContinuousScoreEstimator.load(variant)
+    ref_model = ConditionalScoreModel.load(MODELS_DIR / DEPLOYABLE_VARIANTS[variant])
+    assert est.feature_set == ref_model.feature_set
+    assert est.r_norm == pytest.approx(ref_model.r_norm, rel=1e-12)
+
+    rng = np.random.default_rng(123)
+    x_test = rng.normal(
+        loc=est.mean, scale=est.scale, size=(64, len(est.mean))
+    ).astype(np.float64)
+    r_test = rng.uniform(0.0, 0.9, size=(64,))
+    w_deploy = est.radial_weight(r_test, x_test)
+    w_ref = ref_model.eval_radial_weight(r_test, x_test)
+    assert np.all(np.isfinite(w_deploy))
+    assert np.allclose(w_deploy, w_ref, rtol=1e-6, atol=1e-6)
+
+    cand = make_deployable_score_candidate(variant)
+    tiles = _make_synthetic_cache(tmp_path, seed=91, n_per_tile=2000)
+    res = score_candidate(
+        cand, dataset="dark_rc2", tiles=tiles, cache_dir=tmp_path, ledger_path=None
+    )
+    assert np.isfinite(res["overall"]["m"])
+    assert res["overall"]["shear_info"] > 0.0
+    assert res["overall"]["R_total"] > 0.5
+
+    if CACHE_READY:
+        accessed = assert_candidate_observable_only(cand)
+        assert accessed <= set(BRANCH_OBSERVABLE_KEYS)
+
+
+def test_frozen_results_json_schema():
+    """Frozen Track A results JSON holds all 6 rungs, both JK units, and Balrog."""
+    import json
+    from pathlib import Path
+
+    res_path = Path(__file__).with_name("results_track_a.json")
+    data = json.loads(res_path.read_text())
+    for key in (
+        "dark_rc2_test_block_jk",
+        "dark_rc2_test_tile_jk",
+        "dark_rc2_test_paired_vs_escore_block_jk",
+        "dark_rc2_test_paired_vs_escore_tile_jk",
+        "balrog_combined40",
+        "s8_3x2pt",
+        "s8_shear",
+        "verdicts",
+        "emulator_predictions",
+        "emulator_predictions_2d",
+        "blend_test_auc",
+    ):
+        assert key in data
+    assert data["verdicts"]["score_ngmix_branch"]["verdict"] == "wins"
+    assert data["verdicts"]["score_snr_size"]["verdict"] == "wins"
+    assert data["verdicts"]["emu_ngmix_3d_quad"]["verdict"] == "loses"
+    assert data["verdicts"]["emu_snr_size_quad"]["verdict"] == "loses"
+
