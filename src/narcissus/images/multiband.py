@@ -567,7 +567,6 @@ class MultibandTileConditions:
     correlated_noise_rho: float = 0.0
     cirrus_rms_r_ujy_arcsec2: float = 0.0
     stray_light_amp_ujy_arcsec2: float = 0.0
-    psf_fit_noise_var: float = 0.0
     use_chromatic_psf: bool = True
     chrom_model: ChromaticPsfModel = MEGACAM_CALIBRATED_CHROM
     psf_stamp_size: int = 45
@@ -591,6 +590,8 @@ class MultibandTileImage:
     zeropoints: dict[str, float]
     background_mode: BackgroundMode
     arm_name: str = "noshear"
+    ra_center: float = 187.0
+    dec_center: float = 38.5
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -677,7 +678,6 @@ def default_unions_band_conditions(
     correlated_noise_rho: float = 0.0,
     cirrus_rms_r_ujy_arcsec2: float = 0.0,
     stray_light_amp_ujy_arcsec2: float = 0.0,
-    psf_fit_noise_var: float = 0.0,
     use_chromatic_psf: bool = True,
 ) -> MultibandTileConditions:
     """Build realistic 6-band UNIONS observing conditions anchored to contract v1 zero points."""
@@ -711,7 +711,6 @@ def default_unions_band_conditions(
         correlated_noise_rho=correlated_noise_rho,
         cirrus_rms_r_ujy_arcsec2=cirrus_rms_r_ujy_arcsec2,
         stray_light_amp_ujy_arcsec2=stray_light_amp_ujy_arcsec2,
-        psf_fit_noise_var=psf_fit_noise_var,
         use_chromatic_psf=use_chromatic_psf,
     )
 
@@ -939,6 +938,7 @@ def _render_band_noiseless_jax(
     band: str,
     psf_stamp: np.ndarray,
     *,
+    zeropoint: float | None = None,
     chromatic_shifts: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     stamp_size: int = 64,
     fft_size: int = 128,
@@ -956,9 +956,9 @@ def _render_band_noiseless_jax(
         return frame
 
     ib = UNIONS_BANDS.index(band)
-    flux_adu = nmgy_to_adu(t[f"flux_{band}"], band)
-    bulge_adu = nmgy_to_adu(cat.bulge_flux_nmgy[:, ib], band)
-    disc_adu = nmgy_to_adu(cat.disc_flux_nmgy[:, ib], band)
+    flux_adu = nmgy_to_adu(t[f"flux_{band}"], band, zeropoint=zeropoint)
+    bulge_adu = nmgy_to_adu(cat.bulge_flux_nmgy[:, ib], band, zeropoint=zeropoint)
+    disc_adu = nmgy_to_adu(cat.disc_flux_nmgy[:, ib], band, zeropoint=zeropoint)
 
     obj_type = t["object_type"]
     morph_type = t["morph_type"]
@@ -1095,7 +1095,14 @@ def render_multiband_tile(
             )
 
         sig = _render_band_noiseless_jax(
-            cat, band, psf_s, chromatic_shifts=chrom_shifts, stamp_size=cond.stamp_size, fft_size=cond.fft_size, dtype=dtype
+            cat,
+            band,
+            psf_s,
+            zeropoint=bc.zeropoint,
+            chromatic_shifts=chrom_shifts,
+            stamp_size=cond.stamp_size,
+            fft_size=cond.fft_size,
+            dtype=dtype,
         )
         flux_scale = (cond.pixel_scale ** 2) * (10.0 ** (0.4 * (bc.zeropoint - 23.9)))  # uJy/arcsec^2 -> ADU/px
         if cirrus_unit is not None:
@@ -1129,12 +1136,13 @@ def render_multiband_tile(
         zeropoints=zps,
         background_mode=BackgroundMode.SYNTHETIC,
         arm_name=arm_name,
+        ra_center=cat.ra_center,
+        dec_center=cat.dec_center,
         metadata={
             "use_chromatic_psf": cond.use_chromatic_psf,
             "correlated_noise_rho": cond.correlated_noise_rho,
             "cirrus_rms_r_ujy_arcsec2": cond.cirrus_rms_r_ujy_arcsec2,
             "stray_light_amp_ujy_arcsec2": cond.stray_light_amp_ujy_arcsec2,
-            "psf_fit_noise_var": cond.psf_fit_noise_var,
         },
     )
 
@@ -1421,6 +1429,7 @@ def inject_real_sky_balrog_6band(
             cat,
             band,
             psf_s,
+            zeropoint=real_bg.zeropoints[band],
             chromatic_shifts=chrom_shifts,
             stamp_size=stamp_size,
             fft_size=fft_size,
@@ -1446,6 +1455,8 @@ def inject_real_sky_balrog_6band(
         zeropoints=real_bg.zeropoints,
         background_mode=BackgroundMode.REAL,
         arm_name=arm_name,
+        ra_center=real_bg.ra_center,
+        dec_center=real_bg.dec_center,
         metadata={**real_bg.metadata, "matched_psf_balrog": True, "use_chromatic_psf": use_chromatic_psf},
     )
 
@@ -1511,13 +1522,14 @@ def export_multiband_tile_fits(
     outdir: str | Path,
     *,
     bands: Sequence[str] | None = None,
-    ra0: float = 187.0,
-    dec0: float = 38.5,
+    ra0: float | None = None,
+    dec0: float | None = None,
 ) -> MultibandFitsExport:
     """Write a `MultibandTileImage` to TAN-WCS FITS science, weight, and PSF files for ShapePipe.
 
-    Returns a `MultibandFitsExport` containing one `CoaddSet` and one unit-sum PSF FITS
-    path per exported band.
+    Uses ``tile.ra_center`` and ``tile.dec_center`` as the TAN tangent point when ``ra0``/``dec0``
+    are omitted. Returns a `MultibandFitsExport` containing one `CoaddSet` and one unit-sum PSF
+    FITS path per exported band.
     """
     from astropy.io import fits
 
@@ -1526,6 +1538,8 @@ def export_multiband_tile_fits(
     export_bands = tuple(tile.bands if bands is None else bands)
     safe_tile = tile.tile_id.replace("/", "_")
     safe_arm = tile.arm_name.replace("/", "_")
+    ra_tan = tile.ra_center if ra0 is None else float(ra0)
+    dec_tan = tile.dec_center if dec0 is None else float(dec0)
 
     coadds: dict[str, CoaddSet] = {}
     psf_paths: dict[str, Path] = {}
@@ -1539,8 +1553,8 @@ def export_multiband_tile_fits(
         hdr = _tan_wcs_header(
             sci.shape,
             pixel_scale=tile.pixel_scale,
-            ra0=ra0,
-            dec0=dec0,
+            ra0=ra_tan,
+            dec0=dec_tan,
             zeropoint=tile.zeropoints[band],
             tile_id=tile.tile_id,
             band=band,

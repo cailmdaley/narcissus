@@ -7,10 +7,11 @@ for ``method="fft"``), inverse-transforms on a ``fft_size`` grid, and crops.
 Everything after the PSF is drawn is one jitted function of the galaxy columns,
 so it is differentiable in them and batches on a GPU.
 
-The table is built in memory on first use (about 0.07 s) via exact single-threaded
-FFTLog 2D Hankel transforms over ``n in [0.3, 6.2]`` (preserving signed oscillatory
-lobes for ``n < 0.5``), and evaluated with C^1 bicubic Catmull-Rom interpolation in
-``(n, ln q)`` for smooth gradients and ``< 1e-5`` parity against untruncated GalSim.
+The table is built in memory on first use (about 0.15 s) via exact single-threaded
+FFTLog 2D Hankel transforms over ``n in [0.3, 6.2]`` (padded by one ghost knot on
+each side and preserving signed oscillatory lobes for ``n < 0.5``), and evaluated
+with C^1 bicubic Catmull-Rom interpolation in ``(n, ln q)`` over ``q in [1e-3, 1e4]``
+for smooth gradients and ``< 1e-5`` parity against untruncated GalSim.
 """
 
 from __future__ import annotations
@@ -26,8 +27,9 @@ from scipy.special import gammaincinv, gammaln
 
 SERSIC_N_MIN = 0.3
 SERSIC_N_MAX = 6.2
-_HANKEL_N_SAMPLES: int = 120
-_HANKEL_Q_MIN: float = 1e-4
+_HANKEL_DN: float = 0.025
+_HANKEL_N_SAMPLES: int = round((SERSIC_N_MAX - SERSIC_N_MIN) / _HANKEL_DN) + 3  # 1 ghost knot each side
+_HANKEL_Q_MIN: float = 1e-3
 _HANKEL_Q_MAX: float = 1e4
 
 
@@ -37,8 +39,10 @@ def sersic_hankel_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
     Computes the order-0 2D Hankel transform of the untruncated unit-flux,
     unit-half-light-radius Sersic profile on ``r in [1e-8, 1e6]`` using
-    single-threaded ``scipy.fft.fht``, then crops to the artifact-free interior
-    ``q in [1e-4, 1e4]``.
+    single-threaded ``scipy.fft.fht``, then crops to the verified artifact-free
+    interior ``q in [1e-3, 1e4]``. The ``n`` grid is padded by one ghost knot
+    (``dn = 0.025``) below ``SERSIC_N_MIN`` and above ``SERSIC_N_MAX`` so all
+    four Catmull-Rom stencil knots stay strictly in-bounds across ``[0.3, 6.2]``.
     """
     n_pts = 4096
     ln_r = np.linspace(np.log(1e-8), np.log(1e6), n_pts)
@@ -55,7 +59,12 @@ def sersic_hankel_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     ln_q = ln_k_full[keep].copy()
     k_keep = k_full[keep]
 
-    n_grid = np.linspace(SERSIC_N_MIN, SERSIC_N_MAX, _HANKEL_N_SAMPLES, dtype=np.float64)
+    n_grid = np.linspace(
+        SERSIC_N_MIN - _HANKEL_DN,
+        SERSIC_N_MAX + _HANKEL_DN,
+        _HANKEL_N_SAMPLES,
+        dtype=np.float64,
+    )
     table = np.empty((_HANKEL_N_SAMPLES, ln_q.size), dtype=np.float64)
 
     with set_workers(1):
@@ -102,8 +111,9 @@ def eval_sersic_hankel(
     q_max = jnp.asarray(np.exp(ln_q_np[-1]), dtype=dtype)
     n_len, q_len = tab.shape
 
+    # Ghost knots at indices 0 and n_len - 1 bracket [SERSIC_N_MIN, SERSIC_N_MAX] cleanly
     u_n = (jnp.asarray(sersic_n, dtype=dtype) - n0) / dn
-    u_n_clip = jnp.clip(u_n, 0.0, float(n_len - 1) - 1e-6)
+    u_n_clip = jnp.clip(u_n, 1.0, float(n_len - 2) - 1e-6)
     i_n = jnp.floor(u_n_clip).astype(jnp.int32)
     t_n = u_n_clip - i_n.astype(dtype)
 

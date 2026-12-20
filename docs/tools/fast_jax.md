@@ -28,7 +28,7 @@ For `jax.jit` or `jax.grad` through the renderer, draw the unit-sum PSF once ont
 ## Method
 
 A sheared, magnified Sérsic profile's Fourier transform depends on wavevector only through $q = r_e |A \mathbf{k}|$.
-On first call (about 0.07 s), `sersic_hankel_table()` builds an exact signed 2D Hankel transform table $\hat{S}_n(q)$ via single-threaded FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ (120 knots, preserving oscillatory lobes for $n < 0.5$) and $q \in [10^{-4}, 10^{4}]$.
+On first call (about 0.15 s), `sersic_hankel_table()` builds an exact signed 2D Hankel transform table $\hat{S}_n(q)$ via single-threaded FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ ($\Delta n = 0.025$ with one ghost knot on each side, preserving oscillatory lobes for $n < 0.5$) and $q \in [10^{-3}, 10^{4}]$.
 `eval_sersic_hankel()` evaluates the table with $C^1$-smooth bicubic Catmull-Rom interpolation in $(n, \ln q)$, clamping cleanly to $\hat{S}_n(0) = 1$ below $q_{\min}$ and $0$ above $q_{\max}$.
 Each stamp multiplies $\hat{S}_n(q)$ by the PSF transform, the exact pixel `sinc` response (when `method="fft"`), and a sub-pixel phase shift, then runs a batched `irfft2` and crops `(ny, nx)`.
 The same shared `sersic_hankel_table()` and `eval_sersic_hankel()` engine backs [`images.multiband`](multiband.md).
@@ -42,7 +42,7 @@ Checked against untruncated C++ GalSim (`folding_threshold=1e-4`, `maximum_fft_s
 - **Paired REGAUSS shear response (analytic Moffat PSF)**: $\Delta m = -0.3 \pm 0.7\times 10^{-5}$ against C++ GalSim.
 - **Paired REGAUSS shear response (45-px oversampled image PSF)**: $\Delta m = -8.9 \pm 0.3\times 10^{-4}$ against GalSim's `InterpolatedImage`; against the untruncated true PSF, `fast_jax` sits at $+8.7\times 10^{-4}$ versus $+17.6\times 10^{-4}$ for `InterpolatedImage` (wing truncation of the 45-px stamp dominates both).
 - **Autodiff vs central finite differences** (`float64`): agrees within $2\times 10^{-4}$ relative across all galaxy parameters and `scale`.
-- **Like-for-like throughput** (`48×48` Sérsic stamps, `validation/validate_fast_jax.py`):
+- **Like-for-like throughput** (`48×48` Sérsic stamps, recorded in `validation/results/fast_jax.json` from `validation/validate_fast_jax.py` on the bilinear lookup; Catmull-Rom adds a small per-pixel lookup overhead, rerun on target hardware for updated rates):
   - **1-core CPU** (single-core pinned, `OMP_NUM_THREADS=1`, XLA single-threaded): C++ GalSim (default `gsparams`) `45.3` stamps/s vs `fast_jax` `7,634` (`float32`, `fft_size=96`, `168×`), `3,845` (`float32`, `fft_size=128`, `85×`), `3,950` (`float64`, `fft_size=96`, `87×`), and `2,007` stamps/s (`float64`, `fft_size=128`, `44×`).
   - **NVIDIA H100 80GB GPU** (`batch=4096`): `1.72M` (`float32`, `fft_size=96`, `38,000×` vs 1-core CPU GalSim), `1.34M` (`float32`, `fft_size=128`, `29,500×`), `1.15M` (`float64`, `fft_size=96`, `25,400×`), and `0.83M` stamps/s (`float64`, `fft_size=128`, `18,300×`).
 

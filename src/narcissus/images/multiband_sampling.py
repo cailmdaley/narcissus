@@ -140,17 +140,53 @@ def native_object_id(tile_id: str, number: np.ndarray | int) -> np.ndarray | int
     return (base + np.asarray(number, dtype=np.int64)).astype(np.int64)
 
 
-def nmgy_to_adu(flux_nmgy: Any, band: str) -> np.ndarray:
-    """Convert AB nanomaggies (`ZP=22.5`) to image counts at UNIONS contract `ZP_b`."""
-    zp = UNIONS_ZEROPOINTS[band]
+def nmgy_to_adu(flux_nmgy: Any, band: str, *, zeropoint: float | None = None) -> np.ndarray:
+    """Convert AB nanomaggies (`ZP=22.5`) to image counts at `zeropoint` (defaults to UNIONS contract `ZP_b`)."""
+    zp = UNIONS_ZEROPOINTS[band] if zeropoint is None else float(zeropoint)
     return np.asarray(flux_nmgy, dtype=np.float64) * (10.0 ** (0.4 * (zp - 22.5)))
 
 
-def adu_to_ujy(counts: Any, band: str, extinction_mag: Any = 0.0) -> np.ndarray:
-    """Convert image counts to dereddened micro-Janskys (`ZP=23.9`) per interface contract v1."""
-    zp = UNIONS_ZEROPOINTS[band]
+def adu_to_ujy(
+    counts: Any,
+    band: str,
+    extinction_mag: Any = 0.0,
+    *,
+    zeropoint: float | None = None,
+) -> np.ndarray:
+    """Convert image counts to dereddened micro-Janskys (`ZP=23.9`) at `zeropoint`."""
+    zp = UNIONS_ZEROPOINTS[band] if zeropoint is None else float(zeropoint)
     ext = np.asarray(extinction_mag, dtype=np.float64)
     return np.asarray(counts, dtype=np.float64) * (10.0 ** (-0.4 * (zp - 23.9))) * (10.0 ** (0.4 * ext))
+
+
+def _pixel_to_tan_radec(
+    x_px: np.ndarray,
+    y_px: np.ndarray,
+    *,
+    nx: int,
+    ny: int,
+    pixel_scale: float,
+    ra_center: float,
+    dec_center: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact gnomonic (TAN) projection from 0-based tile pixels to ICRS `(ra, dec)` [deg].
+
+    Matches the FITS TAN WCS header with ``CRPIX = 0.5 * (n + 1)``, ``CRVAL = (ra_center, dec_center)``,
+    ``CD1_1 = -pixel_scale / 3600``, and ``CD2_2 = +pixel_scale / 3600``.
+    """
+    cx = 0.5 * (int(nx) - 1)
+    cy = 0.5 * (int(ny) - 1)
+    scale_rad = math.radians(float(pixel_scale) / 3600.0)
+    xi = -(np.asarray(x_px, dtype=np.float64) - cx) * scale_rad
+    eta = (np.asarray(y_px, dtype=np.float64) - cy) * scale_rad
+    ra0 = math.radians(float(ra_center))
+    dec0 = math.radians(float(dec_center))
+    sin_d0 = math.sin(dec0)
+    cos_d0 = math.cos(dec0)
+    denom = cos_d0 - eta * sin_d0
+    ra = np.mod(np.degrees(ra0 + np.arctan2(xi, denom)), 360.0)
+    dec = np.degrees(np.arctan2(sin_d0 + eta * cos_d0, np.hypot(xi, denom)))
+    return ra.astype(np.float64), dec.astype(np.float64)
 
 
 def maunakea_refraction_arcsec(
@@ -379,6 +415,8 @@ class MultibandTruthCatalog:
     n_blend_3p0: np.ndarray          # (N,) count of primary neighbours within 3.0"
     faint_bg_sb_r: np.ndarray        # (N,) local faint-bg r surface brightness within 2" [uJy/arcsec^2]
     dcolor_near_gr: np.ndarray       # (N,) |(g-r)_near - (g-r)_target| for nearest neighbour
+    ra_center: float = 187.0         # Tile TAN tangent point RA [deg]
+    dec_center: float = 38.5         # Tile TAN tangent point Dec [deg]
 
     def __len__(self) -> int:
         return len(self.truth)
@@ -454,14 +492,18 @@ class MultibandTruthCatalog:
                 # Tangent-plane pixel shear (IAU: +x West or East aligned with g1>0 stretching x)
                 x_new[active] = cx + fac * ((1.0 + dg1) * dx + dg2 * dy)
                 y_new[active] = cy + fac * (dg2 * dx + (1.0 - dg1) * dy)
-                # Keep sky coordinates synchronized with sheared pixel positions
-                ra_c = float(np.mean(t["ra"]))
-                dec_c = float(np.mean(t["dec"]))
-                cos_d = max(math.cos(math.radians(dec_c)), 1e-6)
-                ra_new = np.mod(ra_c - (x_new - cx) * self.pixel_scale / (3600.0 * cos_d), 360.0)
-                dec_new = dec_c + (y_new - cy) * self.pixel_scale / 3600.0
-                tbl = t._with_column(tbl, "ra", pa.array(ra_new.astype(np.float64), type=pa.float64()))
-                tbl = t._with_column(tbl, "dec", pa.array(dec_new.astype(np.float64), type=pa.float64()))
+                # Keep sky coordinates synchronized with the fixed tile TAN tangent point
+                ra_new, dec_new = _pixel_to_tan_radec(
+                    x_new,
+                    y_new,
+                    nx=self.nx,
+                    ny=self.ny,
+                    pixel_scale=self.pixel_scale,
+                    ra_center=self.ra_center,
+                    dec_center=self.dec_center,
+                )
+                tbl = t._with_column(tbl, "ra", pa.array(ra_new, type=pa.float64()))
+                tbl = t._with_column(tbl, "dec", pa.array(dec_new, type=pa.float64()))
             t = TruthCatalog(table=tbl, metadata=t.metadata)
 
         return MultibandTruthCatalog(
@@ -487,6 +529,8 @@ class MultibandTruthCatalog:
             n_blend_3p0=self.n_blend_3p0,
             faint_bg_sb_r=self.faint_bg_sb_r,
             dcolor_near_gr=self.dcolor_near_gr,
+            ra_center=self.ra_center,
+            dec_center=self.dec_center,
         )
 
 
@@ -798,9 +842,15 @@ def sample_multiband_tile(
     y_px = np.concatenate([y_gal, y_star, y_faint]).astype(np.float64)
 
     cx, cy = 0.5 * (nx - 1), 0.5 * (ny - 1)
-    cos_d = max(math.cos(math.radians(dec_center)), 1e-6)
-    ra = np.mod(ra_center - (x_px - cx) * pixel_scale / (3600.0 * cos_d), 360.0).astype(np.float64)
-    dec = (dec_center + (y_px - cy) * pixel_scale / 3600.0).astype(np.float64)
+    ra, dec = _pixel_to_tan_radec(
+        x_px,
+        y_px,
+        nx=nx,
+        ny=ny,
+        pixel_scale=pixel_scale,
+        ra_center=ra_center,
+        dec_center=dec_center,
+    )
 
     object_id = native_object_id(tile_id, np.arange(1, n_total + 1, dtype=np.int64))
     object_type = np.concatenate(
@@ -1042,6 +1092,8 @@ def sample_multiband_tile(
         n_blend_3p0=n_blend_3p0,
         faint_bg_sb_r=faint_bg_sb_r,
         dcolor_near_gr=dcolor_near,
+        ra_center=float(ra_center),
+        dec_center=float(dec_center),
     )
 
 

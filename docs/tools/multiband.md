@@ -36,11 +36,11 @@ For real-sky 6-band Balrog, call `load_real_unions_6band_patch(tile_dir, "187.25
 
 Verified against untruncated C++ GalSim (`folding_threshold = 1e-4`, `maximum_fft_size = 32768`):
 
-- **Sérsic FFTLog parity (`tests/test_multiband.py`)**: `< 3.3 × 10⁻⁶` shear and `< 1.8 × 10⁻⁶` flux parity across `n ∈ [0.3, 6.2]`, `< 10⁻⁸` autodiff vs central finite differences across all seven profile parameters, and `7.92M stamps/s` on H100.
+- **Sérsic FFTLog parity (`tests/test_multiband.py`)**: `< 2 × 10⁻⁵` adaptive-moment shear parity and `< 10⁻⁵` centroid parity across `n ∈ [0.3, 6.2]` (including near-boundary `n ∈ [0.31, 0.33]` and `n = 6.18`), and smooth $C^1$ bicubic Catmull-Rom gradients.
 
 Reproduce the unit and GalSim-parity checks with `pytest tests/test_multiband.py`.
 
 ## Limitations
 
-- **Single-tile empirical PSF**: `load_real_unions_6band_patch` stacks stars across each `2048 × 2048` patch into a spatially constant patch PSF rather than fitting a spatially varying PSFEx polynomial across the full `10,000 × 10,000` tile; spatial PSF-fit noise is injected via `psf_fit_noise_var`.
+- **Single-tile empirical PSF**: `load_real_unions_6band_patch` stacks stars across each `2048 × 2048` patch into a spatially constant patch PSF rather than fitting a spatially varying PSFEx polynomial across the full `10,000 × 10,000` tile.
 - **Optional crowding and correlated noise**: `sample_multiband_tile` defaults to `cluster_pair_fraction=0.0` (Poisson baseline) and `MultibandTileConditions` defaults to `correlated_noise_rho=0.0` (white noise matching white-noise ShapePipe coadds); pass nonzero values explicitly when modeling excess close pairs or correlated resampling noise.
