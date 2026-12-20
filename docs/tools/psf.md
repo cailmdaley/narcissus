@@ -7,6 +7,9 @@ Both implement [`PsfField`](contracts.md) and return unit-sum stamps.
 `psf.closure` splits held-out model errors into jitter, focal-plane optics, spatially correlated atmosphere (along and across the wind and across chip edges), and white frames, plus `treecorr` $\rho_1$–$\rho_5$ statistics, single-exposure and cross-exposure pooled Wiener bounds, shrinkage bias, shear-bias propagation, and 2D error power spectra.
 `psf.benchmark` evaluates any `fit_predict(train_stars, test_positions)` callable over `n_keys` independent keys across a progressive 6-level common-random-number (CRN) ladder plus a disjoint-seed `heldout` suite, returning means, standard errors, and paired differences against an optional `baseline` model on the exact same conditions and stars.
 For `psf_model`, `psf` wraps Piff and PSFEx and provides `fp6`, `gp8`, and a per-CCD polynomial baseline (`fit_predict_poly_ccd`).
+For 2D noisy image-plane studies, `psf.pixel_sim` renders full 40-CCD MegaCam star and multi-epoch sheared galaxy postage stamps (`0.187″/px`, annular-pupil Fourier optics $Z_4$–$Z_{13}$, per-CCD height/tilt jumps, chip non-flatness, wind-anisotropic Matérn-3/2 atmospheric fields, spatially varying Moffat wings and 4th moments, CFHT MegaCam $r$-band chromaticity and DCR, flux-linear brighter-fatter broadening, compact unflagged binaries, Poisson+sky noise, outer-wing defects, and sky background residuals).
+`psf.cramer_rao` computes exact single-star pixel Fisher/Cramér–Rao bounds (`star_pixel_fisher`, `compare_pixel_crb_vs_hsm`), exact 40-CCD spatial Wiener posteriors split into fit noise and unresolved structure (`exposure_spatial_crb`), and exact zero-MC-noise multi-epoch $C_\ell^{EE}$ and $C_\ell^{BB}$ floors (`multi_epoch_eb_floor`).
+`psf.pixel_models` implements truth-free candidate fitters (`fit_predict_rc2_pixels`, `fit_predict_real_psfex_ccd`, `fit_predict_jax_rung1`, `fit_predict_jax_rung2`, `fit_predict_piff_oracle`, `fit_predict_wavediff_oracle`) together with deterministic 2D KD-tree star splitting (`stratified_star_split`) and multi-epoch metacalibration (`measure_multiepoch_metacal`, `run_star_split_metacal`).
 
 ## Usage
 
@@ -25,7 +28,7 @@ print(report["headline"]["additive_shear_rms"], report["paired_diff"]["additive_
 ```
 
 Pass `level="all"` to run all six CRN levels plus `heldout` on shared condition draws, or call `psf.paired_difference(report_a, report_b)` on saved runs from the same base key.
-See the [API reference](../api/images.md) and the [PSF closure study](../studies/psf-closure.md).
+See the [API reference](../api/images.md), the [PSF closure study](../studies/psf-closure.md), and the [pixel-level MegaCam PSF closed-loop study](../studies/pixel-psf-loop.md).
 
 ## Validation
 
@@ -45,7 +48,7 @@ We ran the 7-level CRN ladder over $N = 10$ independent keys (`OMP_NUM_THREADS=2
 Reaching $< 10\%$ paired SE of the reference gap on every level (including `drift`) requires `DEFAULT_N_KEYS = 64` (~598 core-minutes across all 7 levels; ~19 minutes on 32 cluster cores).
 Extending exposure time from 20 s to 200 s (`validation/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ to $> 14'$ ($\sim 21'$–$25'$).
 The [PSF closure study](../studies/psf-closure.md) holds the full component calibrations, CRN step deltas, per-level headroom breakdown, and cluster commands.
-Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, `tests/test_coadd_psf.py`, and `tests/test_psf_closure.py`.
+Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, `tests/test_coadd_psf.py`, `tests/test_psf_closure.py`, `tests/test_psf_pixel_sim.py`, `tests/test_psf_pixel_models.py`, and `tests/test_psf_cramer_rao.py` (61 passing tests).
 
 ![Ellipticity and fractional size error power against angular scale for 20 s exposures, overlaid with the 200 s atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
 

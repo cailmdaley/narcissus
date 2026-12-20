@@ -62,7 +62,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 **Images** (`narcissus.images`): truth catalog to survey pixels.
 
 - [`sampling`](tools/sampling.md): paired truth catalogs for a UNIONS tile.
-- [`psf`](tools/psf.md): physical PSF oracle (`PhysicalPsfField`), focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and the 7-level CRN closure benchmark.
+- [`psf`](tools/psf.md): physical PSF oracle (`PhysicalPsfField`), 40-CCD pixel-level MegaCam simulator (`pixel_sim`), candidate PSF models and star-split metacalibration harness (`pixel_models`), exact pixel-level Cramér–Rao and multi-epoch $C_\ell^{BB}$ floor (`cramer_rao`), focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and the 7-level CRN closure benchmark.
 - [`images`](tools/images.md): image rendering, single-exposure injection, and coaddition.
 
 **Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth, and the calibration derived from it.
@@ -109,6 +109,7 @@ Each study is a worked analysis that uses several tools together.
 - [Hybrid bias closure against an HOD oracle](studies/bias-closure.md): 16 full-sky particle-mesh lightcones comparing `hybrid_bias` against `sample_halo_galaxies`.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
 - [PSF oracle and closure benchmark](studies/psf-closure.md): MegaCam PSF realism components, 20 s–200 s exposure-time scaling, and the 7-level benchmark ladder.
+- [Pixel-level MegaCam PSF closed-loop study](studies/pixel-psf-loop.md): 40-CCD noisy pixel simulator calibrated within 17% of UNIONS `v2.1.0-rc.2`, exact pixel-level Cramér–Rao and multi-epoch $C_\ell^{BB}$ floors, 10-arm candidate truth benchmark, and star-split metacalibration proof.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 - [Millimeter foregrounds in CMB lensing](studies/mm-foreground-bias.md): the bias that CIB, radio sources, and tSZ at 150 GHz put in CMB lensing × galaxies, plain and point-source hardened.
 
