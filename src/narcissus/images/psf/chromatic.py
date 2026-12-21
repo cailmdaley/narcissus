@@ -10,13 +10,20 @@ weights; `sed_weighted_psf` sums the monochromatic profiles into one achromatic
 chromatic object would need its spectrum and bandpass at draw time);
 `chromatic_psf_moments` gives the same PSF's unweighted moments in closed form.
 
+`SpectralPsf` makes any achromatic PSF (a real PSFEx model, say) chromatic for image
+simulations: it treats the given PSF as the PSF of the reference spectrum and, for each
+object, sums copies of it dilated, sheared and shifted to each wavelength of the object's
+own spectrum. `ChromaticOptics` holds the wavelength dependence (seeing, a focal-plane
+optics tensor, and refraction); `galaxy_photon_weights` and `star_photon_weights` turn
+catalogue photometry into the in-band photon distributions it renders.
+
 Refraction comes from ``galsim.dcr``. Not differentiable.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -27,6 +34,13 @@ __all__ = [
     "ChromaticPsfMoments",
     "chromatic_psf_moments",
     "sed_weighted_psf",
+    "ChromaticOptics",
+    "MEGACAM_R_OPTICS",
+    "SpectralPsf",
+    "fine_band_grid",
+    "galaxy_photon_weights",
+    "star_photon_weights",
+    "parallactic_angle_deg",
 ]
 
 
@@ -283,3 +297,283 @@ def sed_weighted_psf(
         )
         parts += [profile.shift(-s * np.sin(q), s * np.cos(q)) for q in angles]
     return galsim.Add(parts)
+
+
+# --- chromatic image simulations ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChromaticOptics:
+    """Wavelength dependence of a PSF around a reference wavelength.
+
+    With ``l = ln(lam / lam_ref_nm)``, the monochromatic PSF at ``lam`` has trace
+    ``T(lam) = T_ref * exp(-size_slope * l) - t_opt * l`` and reduced shear
+    ``g(lam) = -(m1_opt, m2_opt) * l / T_ref`` relative to the PSF at ``lam_ref_nm``,
+    and sits ``sqrt(dcr_scale)`` times the refraction difference ``R(lam) - R(lam_ref)``
+    toward the zenith. ``t_opt``, ``m1_opt`` and ``m2_opt`` [arcsec^2] are
+    ``(constant, per degree of focal-plane x, per degree of focal-plane y)``.
+    Linearised, these are the moment shifts of ShapePipe's chromatic PSF model
+    (``jax_psf_package.chromatic.predict_physical_chromatic_moments``) with
+    ``d(b_ln) = -l``, so `MEGACAM_R_OPTICS` reproduces the slopes fitted on real stars.
+    """
+
+    lam_ref_nm: float = 644.20
+    size_slope: float = 0.0
+    t_opt: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    m1_opt: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    m2_opt: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    dcr_scale: float = 1.0
+    pressure_kpa: float = 61.5
+    temp_k: float = 275.0
+    h2o_pressure_kpa: float = 0.2
+    latitude_deg: float = 19.825252
+
+    def tensor(self, coeffs: tuple[float, float, float], fp_deg: tuple[float, float]) -> float:
+        return coeffs[0] + coeffs[1] * fp_deg[0] + coeffs[2] * fp_deg[1]
+
+
+# @sc [decision:images_and_psf.chromatic_psf_truth,label:megacam-r] chromatic-truth-megacam-r
+# MegaCam r.MP9602 chromatic PSF fitted on 716 real UNIONS exposures (198,877 reserve
+# stars; CosmoStat/shapepipe MEGACAM_CALIBRATED_PHYS at feat/stack5-option-a cb979685),
+# with Maunakea refraction at 1.13x textbook (Pando unions/v2-1-0-run/jax-psf-chromatic).
+MEGACAM_R_OPTICS = ChromaticOptics(
+    lam_ref_nm=644.20,
+    size_slope=0.9504,
+    t_opt=(-0.00125, 0.04149, 0.03618),
+    m1_opt=(-0.00632, 0.01715, 0.00155),
+    m2_opt=(-0.00179, -0.00735, 0.00717),
+    dcr_scale=1.13,
+)
+
+
+def parallactic_angle_deg(ha_deg: Any, dec_deg: Any, latitude_deg: float = 19.825252) -> Any:
+    """Parallactic angle [deg], North through East to the zenith, from hour angle and declination."""
+    ha = np.radians(np.asarray(ha_deg, dtype=np.float64))
+    dec = np.radians(np.asarray(dec_deg, dtype=np.float64))
+    lat = np.radians(latitude_deg)
+    return np.degrees(
+        np.arctan2(
+            np.sin(ha) * np.cos(lat),
+            np.sin(lat) * np.cos(dec) - np.cos(lat) * np.sin(dec) * np.cos(ha),
+        )
+    )
+
+
+def fine_band_grid(band: str | tuple[np.ndarray, np.ndarray], n_fine: int = 32) -> tuple[np.ndarray, np.ndarray]:
+    """Equal-width wavelength bins across a band: ``(edges_nm (n_fine + 1,), centres_nm (n_fine,))``."""
+    lam, _ = load_bandpass(band)
+    edges = np.linspace(lam[0], lam[-1], n_fine + 1)
+    return edges, 0.5 * (edges[:-1] + edges[1:])
+
+
+def _binned_photon_rates(
+    wave_nm: np.ndarray, flam: np.ndarray, band: Any, edges: np.ndarray, redshifts: np.ndarray
+) -> np.ndarray:
+    """Photon rate ``lam f_lam(lam / (1 + z)) T(lam)`` integrated over each bin, ``(S, Z, K)``."""
+    bp_lam, bp_t = load_bandpass(band)
+    fine = np.linspace(edges[0], edges[-1], 40 * (edges.size - 1) + 1)
+    trans = np.interp(fine, bp_lam, bp_t)
+    bin_of = np.clip(np.searchsorted(edges, fine, side="right") - 1, 0, edges.size - 2)
+    dl = np.gradient(fine)
+    out = np.empty((flam.shape[0], redshifts.size, edges.size - 1))
+    for iz, z in enumerate(redshifts):
+        rest = fine / (1.0 + z)
+        for s, f in enumerate(flam):
+            rate = fine * np.interp(rest, wave_nm, f, left=0.0, right=0.0) * trans * dl
+            out[s, iz] = np.bincount(bin_of, rate, minlength=edges.size - 1)
+    return out
+
+
+def galaxy_photon_weights(
+    z: np.ndarray,
+    mags: np.ndarray,
+    phot_bands: Sequence[str],
+    *,
+    band: Any = "cfht_megacam-r",
+    n_fine: int = 32,
+    frac_err: float = 0.05,
+) -> np.ndarray:
+    """In-band photon weights of galaxies from their redshift and broad-band magnitudes.
+
+    Fits each galaxy's magnitudes with a non-negative mix of the five Blanton & Roweis
+    (2007) templates at its redshift (Madau IGM included), and returns the mix's photon
+    distribution across `fine_band_grid` bins of ``band``, summing to 1.
+
+    Parameters
+    ----------
+    z : np.ndarray
+        Redshifts, shape ``(N,)``.
+    mags : np.ndarray
+        AB magnitudes in ``phot_bands``, shape ``(N, B)``.
+    phot_bands : sequence of str
+        Bandpass names from :func:`narcissus.galaxies.population.bandpass_names`.
+    frac_err : float, optional
+        Fractional flux error assigned to every band in the fit.
+    """
+    from scipy.optimize import nnls
+
+    from narcissus.galaxies.population import _library, sed_tables
+
+    lib = _library()
+    tables = sed_tables(list(phot_bands), z_max=4.0, dz=0.01)
+    zg = np.asarray(tables.z)
+    gal_flux = np.asarray(tables.galaxy)  # (T, Z, B), per unit rest-frame B luminosity
+    wave = lib["galaxy_wavelength"].astype(np.float64)
+    flam = lib["galaxy_templates"].astype(np.float64)
+    # Same per-template normalisation as `sed_tables` (unit rest-frame B-band f_nu).
+    from narcissus.galaxies.population import _GALAXY_REFERENCE_BAND, _band_mean, _bandpass
+
+    ref = _band_mean(wave, flam * wave**2, _bandpass(_GALAXY_REFERENCE_BAND), np.zeros(1), igm=False)[:, 0]
+    edges, _ = fine_band_grid(band, n_fine)
+    rates = _binned_photon_rates(wave / 10.0, flam / ref[:, None], band, edges, zg)  # (T, Z, K)
+
+    z = np.asarray(z, dtype=np.float64)
+    flux = 10.0 ** (-0.4 * np.asarray(mags, dtype=np.float64))
+    iz = np.clip(np.rint(z / 0.01).astype(int) - 1, 0, zg.size - 1)
+    out = np.empty((z.size, n_fine))
+    for i in range(z.size):
+        a_mat = gal_flux[:, iz[i], :].T / (frac_err * flux[i])[:, None]
+        coef, _ = nnls(a_mat, np.ones(flux.shape[1]))
+        w = coef @ rates[:, iz[i], :]
+        out[i] = w / w.sum()
+    return out.astype(np.float32)
+
+
+def star_photon_weights(
+    mags: np.ndarray,
+    phot_bands: Sequence[str],
+    *,
+    band: Any = "cfht_megacam-r",
+    n_fine: int = 32,
+) -> tuple[np.ndarray, np.ndarray]:
+    """In-band photon weights of stars matched to the nearest stellar template by colour.
+
+    Each star takes the template (of the 28 Pickles spectra in the library) whose
+    colours in ``phot_bands`` best match its own after removing the mean magnitude.
+
+    Returns
+    -------
+    weights : np.ndarray
+        Photon weights per template, shape ``(28, n_fine)``, each summing to 1.
+    template : np.ndarray
+        Index of each star's template, shape ``(N,)``.
+    """
+    from narcissus.galaxies.population import _library, sed_tables
+
+    lib = _library()
+    colours = np.asarray(sed_tables(list(phot_bands), z_max=0.02, dz=0.01).star)  # (K, B)
+    m = np.asarray(mags, dtype=np.float64)
+    d = (m - m.mean(1, keepdims=True))[:, None, :] - (colours - colours.mean(1, keepdims=True))[None]
+    template = np.argmin(np.sum(d**2, axis=-1), axis=1)
+    edges, _ = fine_band_grid(band, n_fine)
+    rates = _binned_photon_rates(
+        lib["star_wavelength"].astype(np.float64) / 10.0,
+        lib["star_templates"].astype(np.float64),
+        band,
+        edges,
+        np.zeros(1),
+    )[:, 0]
+    return (rates / rates.sum(1, keepdims=True)).astype(np.float32), template
+
+
+@dataclass
+class SpectralPsf:
+    """Chromatic PSF for image simulations, built around an achromatic PSF.
+
+    The achromatic PSF handed to :meth:`render` (a PSFEx model, say) stands for the PSF of
+    the reference spectrum at ``optics.lam_ref_nm``. Each object of library row
+    ``sed_id`` is drawn through the photon-weighted sum of copies of that PSF at
+    ``n_render`` wavelengths, each copy dilated, sheared and shifted as `ChromaticOptics`
+    prescribes. A spectrum concentrated at the reference wavelength, at the zenith,
+    returns the input PSF.
+
+    Attributes
+    ----------
+    optics : ChromaticOptics
+        Wavelength dependence.
+    lam_nm : np.ndarray
+        Centres of the fine wavelength bins [nm], shape ``(K,)`` (see `fine_band_grid`).
+    weights : np.ndarray
+        Photon weights per library row, shape ``(S, K)``.
+    n_render : int
+        Number of wavelengths each object is drawn at: the fine bins are merged into
+        ``n_render`` contiguous groups, each at its photon-weighted mean wavelength.
+    focal_plane : callable, optional
+        ``(ccd_id, x, y) -> (x_deg, y_deg)`` focal-plane position of a CCD pixel
+        (1-based); without it the optics tensor takes its constant term.
+    """
+
+    optics: ChromaticOptics
+    lam_nm: np.ndarray
+    weights: np.ndarray
+    n_render: int = 5
+    focal_plane: Callable[[int, float, float], tuple[float, float]] | None = None
+    _nodes: tuple[np.ndarray, np.ndarray] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        w = np.asarray(self.weights, dtype=np.float64)
+        groups = np.array_split(np.arange(w.shape[1]), self.n_render)
+        gw = np.stack([w[:, g].sum(1) for g in groups], axis=1)
+        glam = np.stack([w[:, g] @ self.lam_nm[g] for g in groups], axis=1) / np.where(gw > 0, gw, 1.0)
+        self._nodes = (glam, gw)
+
+    def nodes(self, sed_id: int) -> tuple[np.ndarray, np.ndarray]:
+        """Render wavelengths [nm] and photon weights of library row ``sed_id``."""
+        lam, w = self._nodes[0][sed_id], self._nodes[1][sed_id]
+        keep = w > 0
+        return lam[keep], w[keep]
+
+    def render(
+        self,
+        psf_ref: Any,
+        sed_id: int,
+        *,
+        t_ref: float,
+        zenith_deg: float,
+        parallactic_deg: float,
+        fp_deg: tuple[float, float] = (0.0, 0.0),
+    ) -> Any:
+        """Chromatic PSF of one object as a unit-flux ``galsim.GSObject`` in sky coordinates.
+
+        Parameters
+        ----------
+        psf_ref : galsim.GSObject
+            Unit-flux PSF of the reference spectrum, in sky coordinates (+west, +north)
+            [arcsec].
+        sed_id : int
+            Library row of the object's spectrum.
+        t_ref : float
+            Trace of ``psf_ref``'s second moments [arcsec^2] (adaptive, as ShapePipe
+            measures it), the ``T_ref`` of `ChromaticOptics`.
+        zenith_deg, parallactic_deg : float
+            Zenith angle and parallactic angle (North through East) of the exposure [deg].
+        fp_deg : tuple of float
+            Focal-plane position [deg] for the optics tensor.
+        """
+        o = self.optics
+        lam, w = self.nodes(sed_id)
+        ell = np.log(lam / o.lam_ref_nm)
+        scale = np.sqrt(np.exp(-o.size_slope * ell) - o.tensor(o.t_opt, fp_deg) * ell / t_ref)
+        g1 = -o.tensor(o.m1_opt, fp_deg) * ell / t_ref
+        g2 = -o.tensor(o.m2_opt, fp_deg) * ell / t_ref
+        shift = np.sqrt(o.dcr_scale) * _dcr_shift_arcsec(
+            lam,
+            o.lam_ref_nm,
+            zenith_deg,
+            pressure=o.pressure_kpa,
+            temperature=o.temp_k,
+            H2O_pressure=o.h2o_pressure_kpa,
+        )
+        shift -= np.sum(w * shift)
+        q = np.radians(parallactic_deg)
+        parts = [
+            psf_ref.shear(g1=a, g2=b).dilate(c).shift(-s * np.sin(q), s * np.cos(q)) * f
+            for a, b, c, s, f in zip(g1, g2, scale, shift, w)
+        ]
+        return parts[0] if len(parts) == 1 else _galsim().Add(parts)
+
+
+def _galsim():
+    import galsim
+
+    return galsim

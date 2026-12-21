@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 import galsim
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from narcissus.contracts import (
@@ -90,6 +92,8 @@ def _tan_wcs_header(
         ("GAIN", gain),
         ("OBJECT", "TEST_TILE"),
         ("FILTER", "r.MP9602"),
+        ("HA", "-0:03:42.54"),
+        ("DEC_DEG", dec0),
     ]
     return fits.Header(cards).tostring(sep="\n", endcard=False, padding=False)
 
@@ -865,6 +869,8 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     hdr["PHOTZP"] = 30.0
     hdr["FSCALE"] = 1.0
     hdr["GAIN"] = 1.6
+    hdr["HA"] = "-1:30:00.0"
+    hdr["DEC_DEG"] = 33.0
     rng = np.random.default_rng(123)
     sci = rng.normal(100.0, 5.0, size=(128, 128)).astype(np.float32)
     wht = np.ones((128, 128), dtype=np.float32)
@@ -883,3 +889,45 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     assert int(etbl["exp_id"][0]) == 9000001
     assert int(etbl["ccd_id"][0]) == 0
     assert np.isclose(np.sqrt(float(etbl["noise_var"][0])), 5.0, rtol=0.15)
+    # Dec 33 > latitude 19.8, 1.5 h east of the meridian: the zenith lies south-east of the object.
+    assert np.isclose(float(etbl["zenith_pa"][0]), -117.69, atol=0.05)
+
+
+def test_chromatic_injection_identity_and_star_colour_trend() -> None:
+    """A spectrum at the reference wavelength at the zenith reproduces the achromatic render;
+    with MegaCam optics, a blue star is drawn larger than a red one."""
+    from narcissus.images.psf.chromatic import MEGACAM_R_OPTICS, ChromaticOptics, SpectralPsf
+
+    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, noise_var=0.0, saturation_adu=float("inf"))
+    xs, ys = np.array([80.3, 180.6]), np.array([90.2, 170.7])
+    ra, dec = wcs.all_pix2world(xs, ys, 1)
+    truth = _make_truth(
+        ra, dec, np.array([300.0, 300.0]),
+        object_type=np.full(2, ObjectType.STAR), morph_type=np.full(2, MorphType.POINT),
+    )
+    table = truth.table.set_column(
+        truth.table.schema.get_field_index("sed_id"), "sed_id", pa.array([0, 1], type=pa.int32())
+    )
+    truth = TruthCatalog(table=table, metadata=truth.metadata)
+    plain = inject_arms({"a": truth}, cond, bg="synthetic", add_noise=False)["a"].get_ccd(9000001, 0, BAND_R).science
+
+    lam = np.array([600.0, 644.2, 690.0])
+    at_ref = np.array([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
+    zenith = cond.exposures.table.set_column(
+        cond.exposures.table.schema.get_field_index("airmass"), "airmass", pa.array([1.0], type=pa.float32())
+    )
+    cond_z = dataclasses.replace(cond, exposures=ExposureTable(zenith, cond.exposures.metadata))
+    ident = SpectralPsf(ChromaticOptics(size_slope=0.9), lam, at_ref, n_render=3)
+    same = inject_arms({"a": truth}, cond_z, bg="synthetic", add_noise=False, chromatic=ident)["a"]
+    np.testing.assert_allclose(same.get_ccd(9000001, 0, BAND_R).science, plain, rtol=0, atol=1e-6 * plain.max())
+
+    blue_red = np.array([[0.8, 0.2, 0.0], [0.0, 0.2, 0.8]])
+    chrom = SpectralPsf(MEGACAM_R_OPTICS, lam, blue_red, n_render=3)
+    img = inject_arms({"a": truth}, cond, bg="synthetic", add_noise=False, chromatic=chrom)["a"]
+    img = img.get_ccd(9000001, 0, BAND_R).science.astype(np.float64)
+    sig = []
+    for x, y in zip(xs, ys):
+        cx, cy = int(round(x)) - 1, int(round(y)) - 1
+        sig.append(galsim.hsm.FindAdaptiveMom(galsim.ImageD(img[cy - 20 : cy + 21, cx - 20 : cx + 21])).moments_sigma)
+    # d ln T / d ln(lam) = -0.95 over ln(690/600) = 0.14 -> blue T about 12% larger.
+    assert 0.08 < (sig[0] / sig[1]) ** 2 - 1.0 < 0.16

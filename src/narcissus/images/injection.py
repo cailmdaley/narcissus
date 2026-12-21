@@ -107,6 +107,7 @@ class NoiseMetadata:
             corr = np.asarray(self.noise_corr)
             if corr.ndim != 2:
                 raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
+from narcissus.images.psf.chromatic import SpectralPsf
 from narcissus.survey.surveys.unions_conditions import (
     CCD_NX,
     CCD_NY,
@@ -307,6 +308,12 @@ def _apply_lensing(
     if apply_lensing_mu:
         return gal.lens(g1=g1_red, g2=g2_red, mu=mu)
     return gal.shear(g1=g1_red, g2=g2_red)
+
+
+def _adaptive_trace_arcsec2(psf: galsim.GSObject, scale: float = 0.05) -> float:
+    """Adaptive-moment trace ``T = 2 sigma^2`` [arcsec^2] of a sky-frame PSF."""
+    img = psf.drawImage(nx=128, ny=128, scale=scale, method="no_pixel")
+    return 2.0 * (galsim.hsm.FindAdaptiveMom(img).moments_sigma * scale) ** 2
 
 
 def _psf_to_gsobject(
@@ -545,6 +552,7 @@ def inject_arms(
     update_variance_plane: bool = False,
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
+    chromatic: SpectralPsf | None = None,
 ) -> dict[str, ImageSet]:
     """Inject one or more paired `TruthCatalog` arms into single exposures with deduplication.
 
@@ -552,6 +560,11 @@ def inject_arms(
     Stars and any objects whose sky position, flux, shear, and convergence are identical
     across arms are rendered once per CCD and accumulated onto every matching arm, using
     a fixed unsheared stamp size per object.
+
+    With ``chromatic``, ``cond.psf_true`` is the PSF of the reference spectrum and each
+    object is drawn through `SpectralPsf.render` for its ``sed_id`` row, at the CCD's
+    ``airmass`` and ``zenith_pa`` (parallactic angle, degrees). ``chromatic=None`` draws
+    every object through ``cond.psf_true`` itself.
     """
     if not arms:
         raise ValueError("arms must be a non-empty mapping of arm_name -> TruthCatalog.")
@@ -666,6 +679,7 @@ def inject_arms(
             "gamma1": truth["gamma1"],
             "gamma2": truth["gamma2"],
             "kappa": truth["kappa"],
+            "sed_id": truth["sed_id"],
             "spin2": truth.metadata.spin2,
             "ellipticity_type": truth.metadata.ellipticity_type,
         }
@@ -792,6 +806,9 @@ def inject_arms(
                 else None
             )
             draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
+            t_ref: float | None = None
+            zenith_deg = float(np.degrees(np.arccos(1.0 / max(float(row["airmass"]), 1.0))))
+            parallactic_deg = float(row["zenith_pa"])
 
             for chunk_start in range(0, cand_indices.size, PSF_EVAL_CHUNK):
                 chunk_cands = cand_indices[chunk_start : chunk_start + PSF_EVAL_CHUNK]
@@ -869,6 +886,28 @@ def inject_arms(
                     cached = obj_psf_cache.get(eidx)
                     if cached is not None:
                         return cached
+                    obj = _get_ref_psf_obj(eidx)
+                    if chromatic is not None:
+                        nonlocal t_ref
+                        if t_ref is None:
+                            t_ref = _adaptive_trace_arcsec2(obj)
+                        oi, xi, yi = eval_keys[eidx]
+                        obj = chromatic.render(
+                            obj,
+                            int(arm_cols[arm_names[0]]["sed_id"][oi]),
+                            t_ref=t_ref,
+                            zenith_deg=zenith_deg,
+                            parallactic_deg=parallactic_deg,
+                            fp_deg=(
+                                chromatic.focal_plane(ccd_id, xi, yi)
+                                if chromatic.focal_plane is not None
+                                else (0.0, 0.0)
+                            ),
+                        )
+                    obj_psf_cache[eidx] = obj
+                    return obj
+
+                def _get_ref_psf_obj(eidx: int) -> galsim.GSObject:
                     if const_psfex_pix is not None:
                         obj = eval_locals[eidx].toWorld(const_psfex_pix)
                     elif is_psfex:
@@ -881,7 +920,6 @@ def inject_arms(
                         obj = eval_locals[eidx].toWorld(pix_obj)
                     else:
                         obj = psf_obj_by_eval[eidx]
-                    obj_psf_cache[eidx] = obj
                     return obj
 
                 for obj_idx in chunk_cands:

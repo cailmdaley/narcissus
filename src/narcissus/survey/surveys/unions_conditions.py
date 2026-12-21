@@ -653,6 +653,35 @@ class UnionsTileConditions:
         return self.exposures.query(ra, dec, band=band)
 
 
+def _parallactic_angle_deg_from_header(header: fits.Header, exptime: float) -> float:
+    """Parallactic angle [deg] at mid-exposure from MegaCam ``HA`` and ``DEC_DEG``."""
+    from narcissus.images.psf.chromatic import parallactic_angle_deg
+
+    sign = -1.0 if str(header["HA"]).strip().startswith("-") else 1.0
+    h, m, sec = (abs(float(v)) for v in str(header["HA"]).split(":"))
+    ha_deg = sign * 15.0 * (h + m / 60.0 + sec / 3600.0) + 15.0 * exptime / 2.0 / 3600.0
+    return float(parallactic_angle_deg(ha_deg, float(header["DEC_DEG"])))
+
+
+def megacam_focal_plane_deg(ccd_id: int, x: float, y: float) -> tuple[float, float]:
+    """Focal-plane position [deg] of 1-based trimmed pixel ``(x, y)`` on MegaCam CCD ``ccd_id``.
+
+    Same frame as ShapePipe's ``psfex_reg`` (``ccd_center_fp``, top-half CCDs rotated
+    180 deg), so it feeds the optics tensor of `narcissus.images.psf.ChromaticOptics`.
+    """
+    nx, ny, gap_x, gap_y = 2048.0, 4612.0, 70.0, 425.0
+    row, col = divmod(ccd_id, 9) if ccd_id < 36 else (1 + (ccd_id - 36) // 2, 9 * (ccd_id % 2) - (ccd_id + 1) % 2)
+    # ShapePipe puts the origin one half-CCD off the mosaic centre; kept so its fitted tensor applies.
+    cx = (col - 4) * (gap_x + nx) + 1024.5
+    cy = (1 - row) * (gap_y + ny) + 2306.5
+    sign = -1.0 if (ccd_id < 18 or ccd_id in (36, 37)) else 1.0
+    deg_per_px = 0.187 / 3600.0
+    return (
+        (cx + sign * (x - 1024.5)) * deg_per_px,
+        (cy + sign * (y - 2306.5)) * deg_per_px,
+    )
+
+
 def build_exposure_table(
     exposure_ids: Sequence[int],
     *,
@@ -764,7 +793,7 @@ def build_exposure_table(
                         fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
                         exptime = float(raw_hdr.get("EXPTIME", 1.0))
                         airmass = float(raw_hdr.get("AIRMASS", 1.0))
-                        zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
+                        zenith_pa = _parallactic_angle_deg_from_header(raw_hdr, exptime)
                         mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
                         rdnoise = float(raw_hdr.get("RDNOISE", 5.0))
 
