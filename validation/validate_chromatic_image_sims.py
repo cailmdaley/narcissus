@@ -42,6 +42,8 @@ import galsim
 import matplotlib
 
 matplotlib.use("Agg")
+import itertools
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -89,7 +91,7 @@ def shapepipe_correction(d: pd.DataFrame, t_psf: np.ndarray) -> np.ndarray:
 def deplane(values: np.ndarray, d: pd.DataFrame) -> np.ndarray:
     """Remove, per exposure, a least-squares plane in focal-plane position from each column."""
     out = np.empty_like(values)
-    for _, idx in d.groupby("eid").indices.items():
+    for idx in d.groupby("eid").indices.values():
         a = np.column_stack([np.ones(idx.size), d.xa.to_numpy()[idx], d.ya.to_numpy()[idx]])
         coef, *_ = np.linalg.lstsq(a, values[idx], rcond=None)
         out[idx] = values[idx] - a @ coef
@@ -170,7 +172,7 @@ def star_test(n_exposures: int, seed: int) -> tuple[dict, dict]:
     ri = d.r_i.to_numpy()
     names = ("dT_over_T", "dg1", "dg2")
     out = {
-        "n_stars": int(len(d)),
+        "n_stars": len(d),
         "n_exposures": int(n_exposures),
         "render_ms_per_star": 1e3 * seconds / len(d),
         "slope_per_mag_r_i": {},
@@ -187,7 +189,7 @@ def star_test(n_exposures: int, seed: int) -> tuple[dict, dict]:
     out["sim_vs_prediction_rms"] = {
         name: float(np.std(cb_sim[:, k] - pred_cb[:, k])) for k, name in enumerate(names)
     }
-    arrays = dict(ri=ri, cb_sim=cb_sim, cb_real=cb_real, pred_cb=pred_cb)
+    arrays = {"ri": ri, "cb_sim": cb_sim, "cb_real": cb_real, "pred_cb": pred_cb}
     return out, arrays
 
 
@@ -220,7 +222,7 @@ def galaxy_test() -> tuple[dict, dict]:
     z = cat.Z.to_numpy()
     edges_z = [0.0, 0.2, 0.35, 0.5, 0.7, 1.3]
     rows = []
-    for lo, hi in zip(edges_z[:-1], edges_z[1:]):
+    for lo, hi in itertools.pairwise(edges_z):
         m = (z >= lo) & (z < hi)
         db = b_sim[m] - b_desi[m]
         rows.append(
@@ -236,13 +238,13 @@ def galaxy_test() -> tuple[dict, dict]:
             }
         )
     out = {
-        "n_galaxies": int(len(cat)),
+        "n_galaxies": len(cat),
         "corr_b_sim_desi": float(np.corrcoef(b_sim, b_desi)[0, 1]),
         "b_desi_std": float(b_desi.std()),
         "b_sim_std": float(b_sim.std()),
         "by_z": rows,
     }
-    return out, dict(z=z, b_desi=b_desi, b_sim=b_sim)
+    return out, {"z": z, "b_desi": b_desi, "b_sim": b_sim}
 
 
 def plot(stars: dict, gal: dict, path: Path) -> None:
