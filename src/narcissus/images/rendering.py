@@ -348,6 +348,7 @@ def render_batch(
     method: str = "fft",
     dtype: Any = None,
     spergel_nu: float = -0.6,
+    wcs_jacobian: Any | None = None,
 ):
     """Render a batch of ``N`` galaxies sharing one PSF and profile family.
 
@@ -362,11 +363,16 @@ def render_batch(
     for ``jax.jit`` or ``jax.grad`` through the renderer.
     ``fft_size`` must hold the stamp; use about four times the stamp side for
     extended galaxies with a high Sersic index, whose wings otherwise wrap around.
+    When ``wcs_jacobian`` is provided (shape ``(2, 2)``, arcsec/pixel, matching
+    ``galsim.BaseWCS.local(pos).getMatrix()``), ``backend="fast_jax"`` draws the PSF
+    and evaluates galaxy Fourier wavevectors under that exact affine WCS instead of
+    an isotropic scalar ``scale``.
     """
     if backend == "fast_jax":
         return _render_batch_fast_jax(
             profile, columns, psf, nx=nx, ny=ny, scale=scale,
             fft_size=fft_size, method=method, dtype=dtype,
+            wcs_jacobian=wcs_jacobian,
         )
     if backend == "jax":
         import jax
@@ -439,7 +445,9 @@ def render_batch(
     raise ValueError(f"Unknown render backend {backend!r}; expected 'galsim', 'jax' or 'fast_jax'.")
 
 
-def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, method, dtype):
+def _render_batch_fast_jax(
+    profile, columns, psf, *, nx, ny, scale, fft_size, method, dtype, wcs_jacobian=None
+):
     import jax.numpy as jnp
 
     from .fast_jax import check_columns, render_sersic_batch
@@ -456,7 +464,7 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
     nx, ny = int(nx), int(ny)
     if nx <= 0 or ny <= 0 or max(nx, ny) > fft_size:
         raise ValueError(f"Stamp ({ny}, {nx}) must be positive and fit in fft_size={fft_size}.")
-    if scale <= 0 or not np.isfinite(scale):
+    if wcs_jacobian is None and (scale <= 0 or not np.isfinite(scale)):
         raise ValueError(f"scale must be positive and finite; got {scale!r}.")
     if method in ("fft", "auto"):
         convolve_pixel = True
@@ -488,7 +496,18 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
     # to hold its wings: odd side, so its true centre is a pixel centre.
     psf_side = fft_size - 1 if fft_size % 2 == 0 else fft_size
     psf_obj = build_psf(psf, backend="galsim")
-    psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, scale=scale, method="no_pixel").array
+    if wcs_jacobian is not None:
+        import galsim
+
+        j_np = np.asarray(wcs_jacobian, dtype=np.float64)
+        if j_np.shape != (2, 2) or not np.all(np.isfinite(j_np)):
+            raise ValueError(f"render_batch wcs_jacobian must be a finite (2, 2) array; got {j_np.shape}.")
+        psf_wcs = galsim.JacobianWCS(j_np[0, 0], j_np[0, 1], j_np[1, 0], j_np[1, 1])
+        psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, wcs=psf_wcs, method="no_pixel").array
+        j_arg = jnp.asarray(j_np, dtype=draw_dtype)
+    else:
+        psf_image = psf_obj.drawImage(nx=psf_side, ny=psf_side, scale=scale, method="no_pixel").array
+        j_arg = None
     psf_image = jnp.asarray(psf_image / psf_image.sum(), dtype=draw_dtype)
 
     stamps = None
@@ -498,7 +517,7 @@ def _render_batch_fast_jax(profile, columns, psf, *, nx, ny, scale, fft_size, me
             as_jax(flux), as_jax(hlr), as_jax(sersic_n), as_jax(col["g1"]), as_jax(col["g2"]),
             as_jax(col["mu"]), as_jax(col["dx"]), as_jax(col["dy"]), psf_image,
             nx=nx, ny=ny, fft_size=fft_size, scale=float(scale),
-            convolve_pixel=convolve_pixel,
+            wcs_jacobian=j_arg, convolve_pixel=convolve_pixel,
         )
         stamps = part if stamps is None else stamps + part
     return stamps
