@@ -1345,8 +1345,23 @@ def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
         active2d = active[:, :, None] & active[:, None, :]
         eye = np.eye(n_shells, dtype=np.float64)[None, :, :]
         g_safe = np.where(active2d, g_np, 0.0) + np.where(active[:, :, None], 0.0, eye)
-        with np.errstate(invalid="ignore"):
-            chol_safe = np.linalg.cholesky(g_safe)
+        try:
+            with np.errstate(invalid="ignore"):
+                chol_safe = np.linalg.cholesky(g_safe)
+        except np.linalg.LinAlgError:
+            chol_safe = np.empty_like(g_safe)
+            for i in range(g_safe.shape[0]):
+                mat = g_safe[i]
+                try:
+                    chol_safe[i] = np.linalg.cholesky(mat)
+                except np.linalg.LinAlgError:
+                    sym = 0.5 * (mat + mat.T)
+                    evals, evecs = np.linalg.eigh(sym)
+                    scales = np.sqrt(np.maximum(evals, 0.0))
+                    _, r = np.linalg.qr((evecs * scales).T, mode="reduced")
+                    lower = r.T
+                    signs = np.where(np.diag(lower) < 0.0, -1.0, 1.0)
+                    chol_safe[i] = lower * signs[None, :]
         return jnp.asarray(np.where(active[:, :, None], chol_safe, 0.0), dtype=gls.dtype)
 
     g = jnp.moveaxis(gls, -1, 0)

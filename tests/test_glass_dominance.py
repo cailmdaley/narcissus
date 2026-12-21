@@ -228,6 +228,55 @@ def test_ensure_positive_definite_clip_and_multithread_shrink():
             idx += 1
 
 
+def test_safe_cholesky_per_ell_rank_deficient_psd():
+    """Clipped PSD spectra with zero eigenvalues factor via QR without LinAlgError."""
+    n_shells, lmax = 4, 8
+    gls = np.zeros((n_shells, n_shells, lmax + 1), dtype=np.float64)
+    # ell=0: all empty shells; ell=1..4: rank-deficient PSD (shells 0 and 1 identical, shell 3 empty)
+    base = np.array(
+        [
+            [1.0, 1.0, 0.4, 0.0],
+            [1.0, 1.0, 0.4, 0.0],
+            [0.4, 0.4, 0.5, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    for ell in range(1, 5):
+        gls[:, :, ell] = base * (1.0 / ell)
+    # ell=5..8: strictly positive definite on active shells 0..2, empty shell 3
+    pd = np.array(
+        [
+            [1.0, 0.3, 0.1, 0.0],
+            [0.3, 0.8, 0.2, 0.0],
+            [0.1, 0.2, 0.6, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    for ell in range(5, lmax + 1):
+        gls[:, :, ell] = pd * (1.0 / ell)
+
+    g_psd, _ = lognormal.ensure_positive_definite(jnp.asarray(gls), method="clip")
+    chol = np.asarray(lognormal._safe_cholesky_per_ell(g_psd))
+    assert chol.shape == (lmax + 1, n_shells, n_shells)
+    assert np.all(np.isfinite(chol))
+    for ell in range(lmax + 1):
+        L = chol[ell]
+        # Strictly lower-triangular with non-negative diagonal
+        np.testing.assert_allclose(np.triu(L, k=1), 0.0, atol=1e-15)
+        assert np.all(np.diag(L) >= 0.0)
+        np.testing.assert_allclose(L @ L.T, np.asarray(g_psd[:, :, ell]), rtol=1e-13, atol=1e-14)
+    # Strictly PD slices match numpy Cholesky exactly
+    for ell in range(5, lmax + 1):
+        np.testing.assert_allclose(chol[ell, :3, :3], np.linalg.cholesky(np.asarray(g_psd[:3, :3, ell])), rtol=1e-14, atol=1e-15)
+    # End-to-end correlate_latents with ncorr=None runs cleanly without LinAlgError
+    keys = jax.random.split(jax.random.PRNGKey(0), n_shells)
+    latents = jnp.stack([lognormal.white_noise_latents(k, lmax, dtype=jnp.float64) for k in keys], axis=0)
+    alms = lognormal.correlate_latents(g_psd, latents, lmax=lmax, ncorr=None)
+    assert np.all(np.isfinite(np.asarray(alms)))
+
+
 @pytest.mark.parametrize("grid", ["GL", "healpix"])
 @pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 8), (None, 0)])
 def test_iter_lognormal_shells_parity(grid, ncorr_cfg):
