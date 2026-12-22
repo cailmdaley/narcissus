@@ -482,14 +482,22 @@ class PsfExField:
         trim_offset_x: float = -float(OVERSCAN_X),
         trim_offset_y: float = 0.0,
         vary: bool = True,
+        nearest_passing: bool | None = None,
     ) -> None:
         self.exp_psf_dir = Path(exp_psf_dir) if exp_psf_dir is not None else None
         self.pattern = pattern
         self.trim_offset_x = float(trim_offset_x)
         self.trim_offset_y = float(trim_offset_y)
         self.vary = bool(vary)
+        # Default to ShapePipe PSFEx gating whenever reading real exposure archives,
+        # while honoring explicit in-memory model dicts unless nearest_passing=True.
+        self.nearest_passing = (
+            self.exp_psf_dir is not None if nearest_passing is None else bool(nearest_passing)
+        )
         self._models: dict[tuple[int, int], PsfExModel] = dict(models) if models else {}
+        self._source_ccd: dict[tuple[int, int], int] = {k: k[1] for k in self._models}
         self._wcs_cache: dict[tuple[int, int], WCS] = {}
+        self._center_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._scale_cache: dict[tuple[int, int], float] = {}
         self._trim_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._shape_cache: dict[tuple[int, int], tuple[int, int]] = {}
@@ -508,41 +516,127 @@ class PsfExField:
                 for i in range(len(exposures)):
                     key = (int(exp_ids[i]), int(ccd_ids[i]))
                     hdr = fits.Header.fromstring(str(headers[i]), sep="\n")
-                    self._wcs_cache[key] = WCS(hdr)
+                    wcs = WCS(hdr)
+                    nx_i, ny_i = int(nxs[i]), int(nys[i])
+                    ra_c, dec_c = wcs.all_pix2world([[nx_i / 2.0, ny_i / 2.0]], 1)[0]
+                    self._wcs_cache[key] = wcs
+                    self._center_cache[key] = (float(ra_c), float(dec_c))
                     self._scale_cache[key] = float(scales[i])
                     self._trim_cache[key] = (float(txs[i]), float(tys[i]))
-                    self._shape_cache[key] = (int(nxs[i]), int(nys[i]))
+                    self._shape_cache[key] = (nx_i, ny_i)
 
-    def get_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
-        """Load and cache the `PsfExModel` for `(exp_id, ccd_id)`."""
+    def _load_raw_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
         key = (int(exp_id), int(ccd_id))
-        if key in self._models:
-            return self._models[key]
         if self.exp_psf_dir is None:
             raise KeyError(f"No PSFEx model registered for (exp_id={exp_id}, ccd_id={ccd_id}).")
-
         tx, ty = self._trim_cache.get(key, (self.trim_offset_x, self.trim_offset_y))
         member_name = f"{self.pattern}-{int(exp_id)}-{int(ccd_id)}.psf"
         direct = self.exp_psf_dir / member_name
         if direct.exists():
             with fits.open(direct) as hdul:
-                model = PsfExModel.from_hdul(hdul, trim_offset_x=tx, trim_offset_y=ty)
-        else:
-            tar_path = self.exp_psf_dir / f"{int(exp_id)}.tar"
-            if not tar_path.exists():
-                raise FileNotFoundError(
-                    f"Missing PSFEx archive {tar_path} for (exp_id={exp_id}, ccd_id={ccd_id})."
-                )
-            with tarfile.open(tar_path) as tf:
+                return PsfExModel.from_hdul(hdul, trim_offset_x=tx, trim_offset_y=ty)
+        tar_path = self.exp_psf_dir / f"{int(exp_id)}.tar"
+        if not tar_path.exists():
+            raise FileNotFoundError(
+                f"Missing PSFEx archive {tar_path} for (exp_id={exp_id}, ccd_id={ccd_id})."
+            )
+        with tarfile.open(tar_path) as tf:
+            try:
                 extracted = tf.extractfile(member_name)
-                if extracted is None:
-                    raise FileNotFoundError(
-                        f"Missing member {member_name!r} inside {tar_path}."
-                    )
-                hdul = fits.HDUList.fromstring(extracted.read())
-                model = PsfExModel.from_hdul(hdul, trim_offset_x=tx, trim_offset_y=ty)
-        self._models[key] = model
-        return model
+            except KeyError:
+                extracted = None
+            if extracted is None:
+                raise FileNotFoundError(
+                    f"Missing member {member_name!r} inside {tar_path}."
+                )
+            hdul = fits.HDUList.fromstring(extracted.read())
+            return PsfExModel.from_hdul(hdul, trim_offset_x=tx, trim_offset_y=ty)
+
+    def _candidate_ccds_sorted(self, exp_id: int, ccd_id: int) -> list[int]:
+        eid = int(exp_id)
+        cid = int(ccd_id)
+        cands: set[int] = {c for e, c in self._wcs_cache if e == eid}
+        cands.update(c for e, c in self._models if e == eid)
+        if self.exp_psf_dir is not None:
+            tar_path = self.exp_psf_dir / f"{eid}.tar"
+            if tar_path.exists():
+                prefix = f"{self.pattern}-{eid}-"
+                with tarfile.open(tar_path) as tf:
+                    for name in tf.getnames():
+                        if name.startswith(prefix) and name.endswith(".psf"):
+                            tail = name[len(prefix) : -4]
+                            if tail.isdigit():
+                                cands.add(int(tail))
+        cand_list = sorted(cands)
+        if (eid, cid) in self._center_cache:
+            ra0, dec0 = self._center_cache[(eid, cid)]
+            cos_dec = float(np.cos(np.radians(dec0)))
+
+            def _dist(c: int) -> float:
+                if (eid, c) in self._center_cache:
+                    ra, dec = self._center_cache[(eid, c)]
+                    return float(np.hypot((ra - ra0) * cos_dec, dec - dec0))
+                return float("inf")
+
+            return sorted(cand_list, key=_dist)
+        return sorted(cand_list, key=lambda c: abs(c - cid))
+
+    def get_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
+        """Load and cache the `PsfExModel` for `(exp_id, ccd_id)`.
+
+        When ``nearest_passing`` is enabled (default), any CCD whose PSFEx model is
+        missing or fails ShapePipe's quality gate (``ACCEPTED >= 22`` and ``CHI2 <= 2``)
+        is substituted with the sky-nearest passing CCD in the same exposure.
+        """
+        key = (int(exp_id), int(ccd_id))
+        if key in self._models:
+            cached = self._models[key]
+            if not self.nearest_passing or cached.passes_shapepipe_gate:
+                return cached
+
+        if not self.nearest_passing:
+            model = self._load_raw_model(exp_id, ccd_id)
+            self._models[key] = model
+            self._source_ccd[key] = int(ccd_id)
+            return model
+
+        # Check the requested CCD first
+        if key not in self._models:
+            try:
+                model = self._load_raw_model(exp_id, ccd_id)
+            except FileNotFoundError:
+                model = None
+            if model is not None and model.passes_shapepipe_gate:
+                self._models[key] = model
+                self._source_ccd[key] = int(ccd_id)
+                return model
+
+        # Fall back to the sky-nearest CCD in the same exposure passing the gate
+        for cand_ccd in self._candidate_ccds_sorted(exp_id, ccd_id):
+            if cand_ccd == int(ccd_id):
+                continue
+            cand_key = (int(exp_id), cand_ccd)
+            if cand_key in self._models:
+                cand_model = self._models[cand_key]
+            else:
+                try:
+                    cand_model = self._load_raw_model(exp_id, cand_ccd)
+                except (FileNotFoundError, KeyError):
+                    continue
+            if cand_model.passes_shapepipe_gate:
+                self._models[key] = cand_model
+                self._source_ccd[key] = cand_ccd
+                return cand_model
+
+        raise ValueError(
+            f"Exposure {exp_id}: no CCD has a PSFEx model passing the ShapePipe gate "
+            f"(ACCEPTED >= {PSFEX_STAR_THRESH}, CHI2 <= {PSFEX_CHI2_THRESH})."
+        )
+
+    def source_ccd(self, exp_id: int, ccd_id: int) -> int:
+        """Return the CCD index whose PSFEx model serves `(exp_id, ccd_id)` after gating."""
+        self.get_model(exp_id, ccd_id)
+        return self._source_ccd[(int(exp_id), int(ccd_id))]
 
     def center_stamp(self, exp_id: int, ccd_id: int) -> np.ndarray:
         """Evaluate the unit-sum native-pixel PSF stamp at the centre of `(exp_id, ccd_id)`."""
