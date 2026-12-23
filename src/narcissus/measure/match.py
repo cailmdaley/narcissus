@@ -5,14 +5,13 @@ component, minimizing `|Delta m|` within an angular match radius with an explici
 labels Friends-of-Friends (FoF) blend groups.
 
 It performs a DC2-style outer join retaining every row of `TruthCatalog` (detected, undetected, and
-un-injected/skipped) and attaches Balrog two-radius baseline-real-neighbor flags (`has_real_within_1p5`,
-`match_flag_1p5` with automatic NaN-aperture flagging) when `baseline_real_cat` is supplied.
+un-injected/skipped).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from enum import IntEnum, IntFlag
+from enum import IntFlag
 
 import numpy as np
 import pyarrow as pa
@@ -38,14 +37,6 @@ class BlendFlag(IntFlag):
     SHREDDED = 1 << 2
     MERGED = 1 << 3
 
-
-class BaselineMatchFlag(IntEnum):
-    """Balrog 1.5\" real-neighbor antecedent flag stored as `uint8`."""
-
-    NO_REAL_NEIGHBOR = 0
-    INJECTED_DOMINATES = 1
-    REAL_DOMINATES = 2
-    REAL_NAN_APERTURE = 3
 
 _SKIP_INJECTION_MASK = int(
     InjectionFlag.FFT_SIZE_ERROR
@@ -118,29 +109,6 @@ def _extract_measured_flux(measured: MeasuredCatalog, band: str) -> np.ndarray:
     if col not in measured.column_names:
         return np.full(len(measured), np.nan, dtype=np.float64)
     return measured[col].astype(np.float64)
-
-
-def _extract_aperture_flux(cat: MeasuredCatalog, band: str) -> np.ndarray:
-    """Return aperture flux in nanomaggies for Balrog real-neighbor checks.
-
-    Prefers `flux_aper_<band>`, then `flux_aper`, then `flux_<band>`. Any row with
-    non-finite or non-positive aperture flux uncertainty is set to `NaN` so failed
-    apertures trigger `BaselineMatchFlag.REAL_NAN_APERTURE`.
-    """
-    n = len(cat)
-    for flux_col, err_col in (
-        (f"flux_aper_{band}", f"flux_err_aper_{band}"),
-        ("flux_aper", "flux_err_aper"),
-        (f"flux_{band}", f"flux_err_{band}"),
-    ):
-        if flux_col in cat.column_names:
-            flux = cat[flux_col].astype(np.float64)
-            if err_col in cat.column_names:
-                err = cat[err_col].astype(np.float64)
-                bad = (~np.isfinite(flux)) | (~np.isfinite(err)) | (err <= 0.0)
-                flux = np.where(bad, np.nan, flux)
-            return flux
-    return np.full(n, np.nan, dtype=np.float64)
 
 
 def _compute_blend_flags(n_input: np.ndarray, n_detec: np.ndarray) -> np.ndarray:
@@ -359,59 +327,15 @@ def _assignment_match(
     return matched_m_idx, match_sep, is_good, is_nn
 
 
-def _compute_baseline_real_flags(
-    truth_xyz: np.ndarray,
-    truth_eff_flux: np.ndarray,
-    baseline_real_cat: MeasuredCatalog,
-    *,
-    band: str,
-    radius_arcsec: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Compute Balrog 1.5\" real-neighbor and NaN-safe aperture-flux antecedent flags."""
-    n_t = len(truth_xyz)
-    has_real = np.zeros(n_t, dtype=np.bool_)
-    match_flag = np.full(n_t, int(BaselineMatchFlag.NO_REAL_NEIGHBOR), dtype=np.uint8)
-    if n_t == 0 or len(baseline_real_cat) == 0:
-        return has_real, match_flag
-
-    real_xyz = _radec_to_xyz(baseline_real_cat["ra"], baseline_real_cat["dec"])
-    real_aper_flux = _extract_aperture_flux(baseline_real_cat, band)
-    real_total_flux = _extract_measured_flux(baseline_real_cat, band)
-    # Compare total truth flux against total real flux (FLUX_AUTO), falling back to
-    # aperture flux only when total flux is absent, while keeping aperture-flux
-    # validity as the trigger for REAL_NAN_APERTURE.
-    real_comp_flux = np.where(np.isfinite(real_total_flux), real_total_flux, real_aper_flux)
-    real_tree = cKDTree(real_xyz)
-    chord_r = _arcsec_to_chord(radius_arcsec)
-
-    neighbors = real_tree.query_ball_point(truth_xyz, r=chord_r)
-    for i, nbrs in enumerate(neighbors):
-        if not nbrs:
-            continue
-        has_real[i] = True
-        r_aper = real_aper_flux[nbrs]
-        r_tot = real_comp_flux[nbrs]
-        # Any NaN/non-finite aperture flux on a real neighbor within r2 is flagged automatically.
-        if not np.all(np.isfinite(r_aper)):
-            match_flag[i] = int(BaselineMatchFlag.REAL_NAN_APERTURE)
-        elif np.isfinite(truth_eff_flux[i]) and truth_eff_flux[i] > float(np.max(r_tot)):
-            match_flag[i] = int(BaselineMatchFlag.INJECTED_DOMINATES)
-        else:
-            match_flag[i] = int(BaselineMatchFlag.REAL_DOMINATES)
-    return has_real, match_flag
-
-
 # @sc [decision:images_and_psf.measurement_matching_and_response]
 def match(
     truth: TruthCatalog,
     measured: MeasuredCatalog,
     *,
-    baseline_real_cat: MeasuredCatalog | None = None,
     match_radius_arcsec: float = 0.5,
     unmatched_cost: float = 1.0,
     dmag_limit: float = 1.0,
     fof_radius_arcsec: float | None = None,
-    real_neighbor_radius_arcsec: float = 1.5,
     band: str | None = None,
     injected: np.ndarray | None = None,
     injection_flag: np.ndarray | None = None,
@@ -426,9 +350,6 @@ def match(
         Injected/simulated truth catalogue; every row is preserved in output order.
     measured : MeasuredCatalog
         Remeasured catalogue returned by a `measure.*` adapter.
-    baseline_real_cat : MeasuredCatalog, optional
-        Un-injected baseline real-sky catalogue for Balrog two-radius real-neighbor
-        flags (`has_real_within_1p5`, `match_flag_1p5` with NaN-aperture safety).
     match_radius_arcsec : float
         Angular match radius in arcseconds (default `0.5"`, Balrog Stage 1).
     unmatched_cost : float
@@ -438,10 +359,8 @@ def match(
         Maximum `|Delta m|` for `is_good_match` (default `1.0` mag, DC2 convention).
     fof_radius_arcsec : float, optional
         Friends-of-Friends linking length in arcsec (defaults to `match_radius_arcsec`).
-    real_neighbor_radius_arcsec : float
-        Balrog Stage 2 real-neighbor radius in arcsec (default `1.5"`).
     band : str, optional
-        Bandpass name used for magnitude comparison and aperture-flux antecedent test.
+        Bandpass name used for magnitude comparison.
     injected : ndarray of bool, optional
         Per-truth-row flag indicating whether the object was injected into pixels.
         Defaults to `(injection_flag & skip_mask) == 0`.
@@ -549,17 +468,6 @@ def match(
         "n_detec_group": pa.array(n_det_out, type=pa.int32()),
         "blend_flag": pa.array(blend_flag_out, type=pa.uint8()),
     }
-
-    if baseline_real_cat is not None:
-        has_real, match_flag_1p5 = _compute_baseline_real_flags(
-            truth_xyz,
-            truth_eff_flux,
-            baseline_real_cat,
-            band=match_band,
-            radius_arcsec=real_neighbor_radius_arcsec,
-        )
-        base_arrays["has_real_within_1p5"] = pa.array(has_real, type=pa.bool_())
-        base_arrays["match_flag_1p5"] = pa.array(match_flag_1p5, type=pa.uint8())
 
     # Optional joined truth and measured columns.
     extra_arrow_cols: dict[str, pa.Array] = {}

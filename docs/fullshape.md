@@ -26,7 +26,7 @@ k = jnp.linspace(0.01, 0.25, 49)                                   # h/Mpc
 pk_ells = eft.eft_multipoles_from_cosmology(cosmo, z=0.5, k_obs=k, params=params)  # P_0, P_2, P_4
 
 sigma_r = window.sigma_r_from_sigma_nmad(sigma_nmad=0.01, z=1.0, H_z=178.0)
-pk_obs = window.apply_photoz_smearing(pk_ells, window.photoz_multipole_matrix(k, sigma_r, f_cat=0.02))
+pk_obs = window.apply_photoz_smearing(k, pk_ells, sigma_r, f_cat=0.02)
 cov = covariance.multipole_covariance(pk_obs, jnp.linspace(0.0075, 0.2525, 50), space="pk",
                                       volume=1e9, shot_noise=3000.0)
 ```

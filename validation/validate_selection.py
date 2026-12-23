@@ -215,11 +215,16 @@ def _galaxy_cl(lmax: int) -> np.ndarray:
     return cl
 
 
+def _sample_map(delta, ngal, key, vis):
+    """Poisson galaxies `(ra, dec)` in each pixel of `vis * (1 + delta)`, uniform within the pixel."""
+    return clustering.sample_uniform_randoms(ngal, key, visibility=vis * np.maximum(1.0 + delta, 0.0))[:2]
+
+
 def _counts_from_mock(delta, vis, ngal, key, star_rate=None):
     """Galaxy counts per pixel from narcissus Poisson sampling of a selected field."""
     nside = hp.npix2nside(delta.size)
     k1, k2 = jax.random.split(key)
-    ra, dec = clustering.sample_positions_from_delta(delta, ngal, k1, visibility=vis)
+    ra, dec = _sample_map(delta, ngal, k1, vis)
     counts = np.bincount(selection._pixel_index(nside, ra, dec), minlength=delta.size).astype(np.float64)
     if star_rate is not None:
         rs, ds, _ = clustering.sample_uniform_randoms(1.0, k2, visibility=star_rate)
@@ -756,8 +761,8 @@ def randoms() -> None:
         kd, kc, kr = jax.random.split(key, 3)
         np.random.seed(900 + i)
         delta = hp.synfast(cl, nside, pixwin=False)
-        ra0, dec0 = clustering.sample_positions_from_delta(delta, ngal, kc, visibility=mask)
-        ra1, dec1 = clustering.sample_positions_from_delta(delta, ngal, kc, visibility=sel)
+        ra0, dec0 = _sample_map(delta, ngal, kc, mask)
+        ra1, dec1 = _sample_map(delta, ngal, kc, sel)
         counts = np.bincount(selection._pixel_index(nside, ra1, dec1), minlength=mask.size)
         t0 = time.time()
         org = selection.organised_visibility(counts, t, mask, n_groups=100, key=kr)

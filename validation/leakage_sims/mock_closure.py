@@ -1,12 +1,12 @@
 """The catalog-level mock against the image simulations: do the leakage estimators return the same numbers?
 
-    mock_closure.py CONFIG COEFFICIENTS.json OUT.npz [NN ...]
+    mock_closure.py CONFIG COEFFICIENTS.json SEED OUT.npz [NN ...]
 
 Each block is remade without images from its galaxies, held-out stars, chips and true PSFs
 (`narcissus.observe.psf_leakage`): every chip's PSF is fitted again to stars with new noise, each
 exposure of a galaxy leaks that model and its error into the shape with the coefficients of
-`response_fit.py`, and the scatter of the simulated shapes is added, shuffled. `star_estimators.compare`
-then runs on both. The stars that train the PSF are not in `catalog.h5`: their positions are drawn uniformly, nine
+`response_fit.py`, and the scatter of the simulated shapes is added, shuffled. `star_estimators.run`
+then gives what it gives on the images, one file per SEED. The stars that train the PSF are not in `catalog.h5`: their positions are drawn uniformly, nine
 to each held-out star, with the held-out stars' S/N."""
 import json
 import sys
@@ -18,7 +18,7 @@ import numpy as np
 from block import NX, NY
 from direct_leakage import predictors
 from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms
-from star_estimators import THETA, compare, jackknife_error, read_block, ready, star_and_model, star_quantities
+from star_estimators import run, star_and_model
 
 jax.config.update("jax_enable_x64", True)
 FLOOR = 0.02  # ellipticity noise below which PSFEx gives a star no more weight; matches the size of its fit errors
@@ -84,32 +84,15 @@ def remade(coefficients, seed):
         x = predictors(*(np.asarray(average_exposures(v, w, galaxy, count)) for v in (o["true"][used], psf)))
         rest = g["e"] - np.einsum("nkj,j->nk", g["x"], c["mean"])
         star, model = s["true"] + z[len(chip_t):], fitted(training, xy(s), chip_s)
-        pdq = np.where(on[:, None, None], star_quantities(star, model), star_quantities(*star_and_model(s)))
-        return dict(g, x=x, e=leaked + rng.permutation(rest)), pdq
+        star, model = (np.where(on[:, None], a, b) for a, b in zip((star, model), star_and_model(s)))
+        return dict(g, x=x, e=leaked + rng.permutation(rest)), star, model
 
     return remake
 
 
 if __name__ == "__main__":
-    config, path, out = sys.argv[1:4]
-    names = sys.argv[4:] or ready(config)
+    config, path, seed, out = sys.argv[1:5]
     fit = json.load(open(path))
     value = fit[f"matched_{config}"]["value"]
     coefficients = dict(alpha=value[:3], beta=value[3] * np.array(fit["beta"]), eta=value[4], mean=fit[f"direct_{config}"])
-    results = {}
-    for kind, remake in (("images", None), ("mock", remade(coefficients, 1))):
-        blocks = [read_block(n, config, remake) for n in names]
-        x = np.concatenate([b["x"] for b in blocks])
-        print(f"{kind}: rms of the PSF error at galaxies {x[:, :, 1].std(0).round(5)}, of star minus model {np.concatenate([b['pdq'] for b in blocks])[:, :, 1].std(0).round(4)}")
-        results[kind] = compare(blocks)
-    keep = dict(names=names, theta_bins=np.geomspace(THETA["min_sep"], THETA["max_sep"], THETA["nbins"] + 1))
-    for k in results["images"][0]:
-        (a, sa, _), (b, sb, _) = results["images"], results["mock"]
-        err = [jackknife_error(v) if len(v) else np.full((2, 3), np.nan) for v in (sa.get(k, ()), sb.get(k, ()), sb[k] - sa[k] if k in sa else ())]
-        keep |= {f"images_{k}": a[k], f"mock_{k}": b[k], f"images_{k}_err": err[0], f"mock_{k}_err": err[1]}
-        keep |= {f"{kind}_{k}_minus_direct_err": jackknife_error(v[k] - v["direct"]) if v else np.full((2, 3), np.nan) for kind, v in (("images", sa), ("mock", sb))}
-        for i, shapes in enumerate(("measured", "noiseless")):
-            print(f"{k:12s} {shapes:9s} " + "  ".join(f"{q} images {a[k][i, j]:+.4f} mock {b[k][i, j]:+.4f} (difference +- {err[2][i, j]:.4f})" for j, q in enumerate(("alpha", "beta", "eta"))))
-    for kind in results:
-        keep |= {f"{kind}_sum_{k}": np.stack([s[k] for s in results[kind][2]]) for k in results[kind][2][0]}
-    np.savez(out, **keep)
+    run(config, out, sys.argv[5:], remade(coefficients, int(seed)))

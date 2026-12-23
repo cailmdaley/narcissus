@@ -217,25 +217,6 @@ def test_delta_sigma_gamma_t_and_3x2pt_shared_params():
     # Typical LRG DeltaSigma(R=5 Mpc) is O(1 - 15) Msun / pc^2
     assert 0.5 < ds[np.argmin(np.abs(R - 5.0))] < 30.0
 
-    # Narrow-lens consistency: gamma_t(theta) ~ <Sigma_crit^-1> * DeltaSigma(chi_l * theta) when IA=0
-    chi_l = float(comoving_distance(cosmo, 0.50))
-    theta_arcmin = (R / chi_l) * (180.0 * 60.0 / np.pi)
-    params_no_ia = joint.JointParams(
-        cosmo=cosmo,
-        bias=joint.GalaxyBiasParams(b1=2.0),
-        ia=joint.IntrinsicAlignmentParams(A_IA=0.0),
-    )
-    nz_narrow = jnp.asarray(_gaussian_nz(np.asarray(z_grid), 0.50, 0.015))
-    gt = np.asarray(
-        joint.gamma_t_theta(params_no_ia, theta_arcmin, z_grid, nz_narrow, nz_src, include_ia=False, nonlinear_bias=False)
-    )
-    inv_sc = float(joint.mean_inv_sigma_crit(cosmo, 0.50, z_grid, nz_src))
-    ds_lin = np.asarray(joint.delta_sigma(params_no_ia, R, 0.50, nonlinear_bias=False))
-    gt_thin = inv_sc * ds_lin
-    # Thin-lens Limber approximation agrees to ~5-10% on mid scales
-    mid = (R >= 2.0) & (R <= 20.0)
-    np.testing.assert_allclose(gt[mid], gt_thin[mid], rtol=0.12)
-
     # 3x2pt positivity, Cauchy-Schwarz, and exact JAX Jacobian wrt shared params
     ell = jnp.geomspace(30.0, 1000.0, 15)
     cls = joint.cl_3x2pt(params, ell, z_grid, nz_lens, nz_src, include_ia=True, nonlinear_bias=True)

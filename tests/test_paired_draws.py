@@ -7,7 +7,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
+from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch, render_batch_psf_basis
 from narcissus.images.pairing import friends_of_friends, noise_sign, quarter_turn, shear_in_groups
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids, fit_residual_prior, residual_pairs
 from narcissus.images.psf.star_residuals import interp_grid
@@ -173,3 +173,16 @@ def test_draw_agrees_with_its_stars():
     assert np.std([at(g) - at(truth) for g in draws]) < 0.6 * prior_rms
     far = np.std([draws[0][c] - draws[1][c] for c in range(4)])
     assert far > 1.2 * np.std(at(draws[0]) - at(draws[1]))
+
+
+def test_a_psf_image_per_object_draws_what_the_linear_model_draws():
+    basis = _basis()
+    poly = np.array([[1.0, 0.4], [1.0, -0.3]])
+    psfs = np.tensordot(poly, basis, 1)
+    coef = jnp.asarray(psf_basis_coefficients(basis.sum((1, 2)), poly, np.zeros((2, 3))))
+    objects = jnp.array([100.0, 50.0]), jnp.array([0.3, -0.4]), jnp.array([-0.2, 0.1])
+    jacobians, size = jnp.broadcast_to(jnp.asarray(J), (2, 2, 2)), dict(nx=65, ny=65, fft_size=128)
+    for sersic in (None, tuple(jnp.array(v) for v in ([0.4, 0.6], [1.5, 3.0], [0.2, 0.0], [-0.1, 0.3]))):
+        want = render_batch_psf_basis(*objects, coef, psf_basis_kspace(basis, J, 128), sersic, jacobians, **size)
+        got = render_batch(*objects, jnp.asarray(psfs / psfs.sum((1, 2), keepdims=True)), sersic, jacobians, **size)
+        np.testing.assert_allclose(got, want, atol=1e-10)

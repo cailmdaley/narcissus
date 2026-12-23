@@ -56,7 +56,7 @@ def real(exposures, *exps):
 
 def drawn(exposures, psf, skills, exp=2368145, ccd=10, sky=214.0, centre=(212.5, 0.0)):
     header, _, good = next(chips(exposures, exp, [ccd]))
-    model = uc.PsfExField(exp_psf_dir=psf, nearest_passing=False).get_model(exp, ccd)
+    model = uc.PsfExField(exp_psf_dir=psf, nearest_usable=False).get_model(exp, ccd)
     drawer, light, zeropoint = ChipDrawer(header, model.basis, model.frame), np.zeros(good.shape, np.float32), header["PHOTZP"]
     names = {"ra": "ra", "dec": "dec", "r_SDSS_apparent_corr": "mag", "Re_arcsec": "re", "BA": "q", "shape/sersic_n": "n", "PA_random": "pa"}
     table = feather.read_table(skills, columns=list(names))

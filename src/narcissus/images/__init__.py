@@ -1,8 +1,7 @@
 """Images: from a truth catalogue and observing conditions to survey pixels.
 
 - `psf`: true PSFs, from physics or from real PSF models with drawn errors.
-- `sampling`: paired truth catalogues of sources to inject into a tile.
-- `multiband_sampling`: 6-band UNIONS Blanton-Roweis/Pickles population and chromatic truth sampler.
+- `sampling`: magnitudes in the flux unit of a truth catalogue.
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
 - `fast_jax`: the batched stamps `chip` draws with: any Sérsic index, a PSF for every object, differentiable.
 - `chip`: point sources and Sérsic galaxies added to one chip in batches, each with the PSF of its own position.
@@ -18,7 +17,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "multiband_sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered"],
+    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],

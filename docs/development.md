@@ -51,7 +51,7 @@ Both launchers load `python/3.12.4 arrow`, activate `VENV` (default `.venv`), pu
 To override these defaults, pass `--export=ALL,VENV=<path>,HEALPY_DATAPATH=<path>`.
 For a GPU, add `--gpus=a100_1g.5gb:1` and `MODULES="python/3.12.4 cuda/12.6"`, and use a GPU virtual environment.
 pytest skips the tests that need real UNIONS data or SWarp when those aren't available.
-[`validation/README.md`](https://github.com/cailmdaley/narcissus/blob/main/validation/README.md) lists every validation and benchmark script, and the page that reports its numbers.
+[`validation/README.md`](https://github.com/cailmdaley/narcissus/blob/main/validation/README.md) lists most validation and benchmark scripts with the page that reports their numbers; each tool page names its own.
 
 ## Add a tool
 

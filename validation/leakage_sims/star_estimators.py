@@ -3,18 +3,34 @@
     star_estimators.py CONFIG OUT.npz [NN ...]
 
 CONFIG is `every_star` or `training_stars`; NN are blocks (default: all with both halves in
-$K/results/blocks). For each block, tau correlates the four-draw mean shapes of the galaxies with
-three quantities at the held-out stars, p (model ellipticity), d (star minus model), and
+$K/results/blocks). For each block, tau correlates the galaxies' shapes with three quantities at
+the held-out stars of the same draw, summed over the four draws: p (model ellipticity), d (star minus model), and
 q = g_star (T_star - T_model) / T_star; the fit solves tau = rho theta, theta = (alpha, beta, eta),
 with one of three templates rho:
 
 - `plain`: star pairs, every star alike.
-- `weighted`: one star of each pair weighted by n_gal / n_star of its 27' cell (shear_psf_leakage#63).
+- `weighted`: one star of each pair weighted by the survey's `star_sky_weights` (shear_psf_leakage#63).
 - `at galaxies`: the alpha column from the PSF model at the galaxies, the others from plain star pairs.
 
+The fit and the covariance it weighs tau with are the survey's (`sp_validation.leakage_fit.fit`, `CovTauTh`), and
+`survey plain` and `survey weighted` are its whole estimator, `leakage_fit.measure_sample_inputs`, on the same
+catalogs of the first draw, noise and all, with the errors of its fit. The covariance is that of one draw too, whose
+shape noise is the survey's.
+
+Only held-out stars among the galaxies count. Exposures reach beyond a block, more than half of their stars lie
+outside it, and there pairs share an exposure more often than galaxies and stars do, which lowers beta.
+
 `direct` is `direct_leakage.regress` on the same galaxies. Blocks are added pair by pair, as one survey
-would be, and jackknifed. Each estimator is run on the measured shapes and on noiseless ones built from
-the direct answer and the true PSF error of each galaxy, which isolates what the template gets wrong."""
+would be, and jackknifed. `estimate` gives what each template does to theta whatever the shapes are (`M_plain`,
+`M_weighted`, `M_at_galaxies`), what the stars' own noise does (`M_noise`), and theta on the measured shapes.
+
+Twenty blocks are a small survey: noise in rho pulls beta toward zero, which it does not do over thousands of
+square degrees. Two exact symmetries remove most of that noise and leave every expectation as it is:
+
+- rho uses the true shape of each star in place of the measured one, since two stars have independent noise. tau
+  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star.
+- Every template is averaged with the one for the opposite sign of the true PSF ellipticity (`flipped`), since the
+  PSF error does not know that sign. This cancels chance alignments of the PSF with its error."""
 import glob
 import os
 import sys
@@ -22,20 +38,26 @@ import sys
 import h5py
 import numpy as np
 import treecorr
+from scipy.spatial import cKDTree
+from shear_psf_leakage.rho_tau_cov import CovTauTh, residual_cov, star_sky_weights
+from sp_validation import leakage_fit
 
 from block import K
 from direct_leakage import concatenate, matched, regress
+from truth import ARMS
 
 THETA = dict(min_sep=1.0, max_sep=100.0, nbins=10, sep_units="arcmin")
-CELL = 0.45  # degrees
+SURVEY = dict(THETA, ra_units="deg", dec_units="deg", bin_slop=0.05, num_threads=int(os.environ.get("OMP_NUM_THREADS", 1)))
+FIELDS = {"HSM_G1": 0, "HSM_G2": 1, "HSM_T": 2}
+ZERO = lambda r: np.zeros_like(r)  # the galaxies are drawn without shear
 
 
-def held_out_stars(outs):
-    """Columns of the held-out stars of a block with a good shape, each star of an exposure once."""
+def held_out_stars(outs, draw="r0p"):
+    """Columns of the held-out stars of a block in one draw with a good shape, each star of an exposure once."""
     parts = []
     for out in outs:
         with h5py.File(f"{out}/catalog.h5") as h:
-            parts.append({k: v[:] for k, v in h["r0p/stars"].items()})
+            parts.append({k: v[:] for k, v in h[f"{draw}/stars"].items()})
     s = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     s = {k: v[np.unique(np.stack([s["exposure"], s["ccd"], s["x"], s["y"]], 1), axis=0, return_index=True)[1]] for k, v in s.items()}
     star, model = star_and_model(s)
@@ -53,40 +75,57 @@ def star_quantities(star, model):
     return np.stack([model[:, :2], (star - model)[:, :2], star[:, :2] * (1 - model[:, 2] / star[:, 2])[:, None]], 2)
 
 
-def cells(world, dec):
-    return np.floor(np.stack([world[:, 0] * np.cos(np.radians(dec)), world[:, 1]], 1) / CELL).astype(int)
+def among(where, world, reach=0.5):
+    """Stars within ``reach`` arcmin of a galaxy."""
+    flat = [1 / 60, 1 / 60] / np.array([np.cos(np.radians(world[:, 1].mean())), 1])
+    return cKDTree(world / flat).query(where / flat)[0] < reach
 
 
 def read_block(n, config, remake=None):
-    """Galaxies and held-out stars of a block; ``remake(galaxies, stars, outs)`` may change either."""
+    """The draws of a block, or of the half there is, each with its galaxies and its held-out stars.
+
+    ShapePipe holds out different stars in each draw, while a star's noise is the same in all four, so a star must
+    only meet the PSF models of its own draw. ``remake(galaxies, stars, outs)`` replaces the draws by one mock.
+    Blocks are turned in RA to lie 18 degrees apart, so that none pairs with another."""
     truth = dict(np.load(f"{K}/truth/{n}.npz"))
-    outs = [f"{K}/results/blocks/{n}{h}/{config}" for h in "ab"]
+    outs = [o for o in (f"{K}/results/blocks/{n}{h}/{config}" for h in "ab") if os.path.exists(f"{o}/catalog.h5")]
     parts = [matched(truth, o) for o in outs]
     g = dict(concatenate(parts), half=np.repeat([0, 1], [len(p["e"]) for p in parts]))
     g = {k: v[np.unique(g["id"], return_index=True)[1]] for k, v in g.items()}
-    s = held_out_stars(outs)
-    where, pdq = np.stack([s["RA"], s["DEC"]], 1), star_quantities(*star_and_model(s))
-    if remake:
-        g, pdq = remake(g, s, outs)
-    dec = g["world"][:, 1].mean()
-    of_gal, of_star = cells(g["world"], dec), cells(where, dec)
-    used, index, n_gal = np.unique(of_gal, axis=0, return_inverse=True, return_counts=True)
-    lookup = {tuple(c): m for c, m in zip(used, n_gal)}
-    inside = np.array([lookup.get(tuple(c), 0) for c in of_star])
-    n_star = np.unique(of_star, axis=0, return_inverse=True, return_counts=True)
-    n_star = n_star[2][n_star[1].ravel()]
-    keep = inside > 0
-    return dict(g, star_world=where[keep], pdq=pdq[keep], star_weight=(inside / n_star)[keep])
+    turn, draws = [18 * int(n) + 5 - g["world"][:, 0].mean(), 0], []
+    for i, draw in enumerate(ARMS):
+        s = held_out_stars(outs, draw)
+        star, model = star_and_model(s)
+        d = dict(world=g["world"], cell=g["cell"], e=g["e_draws"][:, i], x=g["x_draws"][:, i])
+        if remake:
+            mock, star, model = remake(g, s, outs)
+            d |= {k: mock[k] for k in ("e", "x")}
+        where = np.stack([s["RA"], s["DEC"]], 1)
+        keep = among(where, g["world"]) & np.isfinite(s["true"]).all(1)
+        star, model, true = star[keep], model[keep], s["true"][keep]
+        draws.append(dict(d, world=g["world"] + turn, star_world=where[keep] + turn, star=star, model=model, true=true,
+                          pdq=star_quantities(star, model), quiet=star_quantities(true, model)))
+        if remake:
+            break
+    return draws
 
 
-def center(blocks):
+def center(draws):
     """Subtract survey means: of the shapes over galaxies, of p, d, q over stars and over galaxies."""
-    stars = np.concatenate([b["pdq"] for b in blocks])
-    mean = stars.mean(0)
-    e = np.concatenate([b["e"] for b in blocks]).mean(0)
-    x = np.concatenate([b["x"] for b in blocks]).mean(0)
-    for b in blocks:
-        b["pdq"], b["e"], b["x"] = b["pdq"] - mean, b["e"] - e, b["x"] - x
+    for k in ("pdq", "quiet", "e", "x"):
+        mean = np.concatenate([d[k] for d in draws]).mean(0)
+        for d in draws:
+            d[k] = d[k] - mean
+
+
+def flipped(b):
+    """The draw with the true PSF ellipticity t reversed and the same PSF errors d: p = t - d becomes -t - d, and q changes sign."""
+
+    def flip(v, error):
+        return np.stack([-v[:, :, 0] - 2 * error, v[:, :, 1], -v[:, :, 2]], 2)
+
+    error = b["quiet"][:, :, 1]
+    return dict(b, x=flip(b["x"], b["x"][:, :, 1]), pdq=flip(b["pdq"], error), quiet=flip(b["quiet"], error))
 
 
 def pair_sums(world1, g1, w1, world2, g2, w2):
@@ -97,31 +136,75 @@ def pair_sums(world1, g1, w1, world2, g2, w2):
     return np.stack([gg.xip * gg.weight, gg.weight])
 
 
-def block_sums(b):
-    """Pair sums (two shapes: measured, noiseless), each (3 star quantities, columns, 2, theta)."""
-    sw, pdq, w = b["star_world"], b["pdq"], b["star_weight"]
+def template_sums(b):
+    """Pair sums of each template, (3 star quantities, 3 columns, 2, theta)."""
+    sw, pdq, quiet, w = b["star_world"], b["pdq"], b["quiet"], b["star_weight"]
     one_s, one_g = np.ones(len(sw)), np.ones(len(b["e"]))
-    tau = lambda e: np.stack([pair_sums(b["world"], e, one_g, sw, pdq[:, :, i], one_s) for i in range(3)])
-    rho = lambda weight: np.stack([[pair_sums(sw, pdq[:, :, j], weight, sw, pdq[:, :, i], one_s) for j in range(3)] for i in range(3)])
-    at_gal = np.stack([[pair_sums(b["world"], b["x"][:, :, j], one_g, sw, pdq[:, :, i], one_s) for j in range(3)] for i in range(3)])
-    return dict(tau=tau(b["e"]), plain=rho(one_s), weighted=rho(w), galaxies=at_gal)
+    rho = lambda weight: np.stack([[pair_sums(sw, quiet[:, :, j], weight, sw, quiet[:, :, i], one_s) for j in range(3)] for i in range(3)])
+    at_gal = lambda stars: np.stack([[pair_sums(b["world"], b["x"][:, :, j], one_g, sw, stars[:, :, i], one_s) for j in range(3)] for i in range(3)])
+    return dict(plain=rho(one_s), weighted=rho(w), galaxies=at_gal(pdq), galaxies_quiet=at_gal(quiet))
 
 
-def solve(tau, rho, pairs, var):
-    """theta from tau (3, n) and rho (3, 3, n), weighted by the shape noise of each tau."""
-    weight = (pairs / var[:, None]).ravel()
-    a = np.moveaxis(rho, 1, 2).reshape(-1, 3)
-    return np.linalg.solve(a.T @ (a * weight[:, None]), a.T @ (weight * tau.ravel()))
+def draw_sums(b):
+    """Pair sums of tau, (3 star quantities, 2, theta), and of the templates averaged with those of the flipped draw."""
+    one_s, one_g = np.ones(len(b["pdq"])), np.ones(len(b["e"]))
+    tau = np.stack([pair_sums(b["world"], b["e"], one_g, b["star_world"], b["pdq"][:, :, i], one_s) for i in range(3)])
+    one, other = template_sums(b), template_sums(flipped(b))
+    return dict(tau=tau, **{k: (one[k] + other[k]) / 2 for k in one})
 
 
-def estimate(sums, var, theta):
-    """theta of every estimator from pair sums, on measured and on noiseless shapes."""
-    ratio = {k: sums[k][..., 0, :] / sums[k][..., 1, :] for k in sums}
-    pairs = sums["tau"][:, 1]
-    templates = dict(plain=ratio["plain"], weighted=ratio["weighted"],
-                     at_galaxies=np.concatenate([ratio["galaxies"][:, :1], ratio["plain"][:, 1:]], 1), true_error=ratio["galaxies"])
-    noiseless = np.einsum("j,ijt->it", theta, ratio["galaxies"])
-    return {k: np.stack([solve(t, rho, pairs, var) for t in (ratio["tau"], noiseless)]) for k, rho in templates.items()}
+def survey_catalogs(draws, shapes="e", stars="star"):
+    """One draw of every block as one galaxy and one star catalog with the survey's column names."""
+    join = lambda k: np.concatenate([b[k] for b in draws])
+    (e, world), where = (join(shapes), join("world")), join("star_world")
+    galaxies = dict(e1=e[:, 0], e2=e[:, 1], w=np.ones(len(e)), RA=world[:, 0], Dec=world[:, 1])
+    values = {"STAR": join(stars), "PSF": join("model")}
+    return galaxies, dict(RA=where[:, 0], Dec=where[:, 1], **{f"{q}_{k}": v[:, i] for k, v in values.items() for q, i in FIELDS.items()})
+
+
+def covariances(draws):
+    """V0 of tau, and W of the plain and the weighted template from true star shapes (`leakage_fit`)."""
+    terms = lambda stars, match: CovTauTh(*survey_catalogs(draws, stars=stars), 1, SURVEY, xi_plus=ZERO, xi_minus=ZERO, match_rho_sky=match).residual_cov_terms()
+    v0, plain = terms("star", False)[0], terms("true", False)[1]
+    galaxies = plain.copy()
+    galaxies[0], galaxies[:, 0] = 0, 0  # the alpha column does not come from star pairs
+    return v0, dict(plain=plain, weighted=terms("true", True)[1], at_galaxies=galaxies)
+
+
+def survey_fits(draws, theta):
+    """The survey's own estimator on one draw of every block, with its measured and with noiseless shapes, both with the measured covariance."""
+    for d in draws:
+        d["noiseless"] = d["x"] @ theta
+    out = {}
+    for name, match in (("survey_plain", False), ("survey_weighted", True)):
+        two = [leakage_fit.measure_sample_inputs(*survey_catalogs(draws, k), SURVEY, xi_plus=ZERO, xi_minus=ZERO, match_rho_sky=match) for k in ("e", "noiseless")]
+        fits = [leakage_fit.fit(m["tau"], m["design"], two[0]["v0"], two[0]["w"]) for m in two]
+        out |= {name: np.stack([f["theta"][:3] for f in fits]), f"{name}_sigma": np.stack([f["sigma"][:3] for f in fits])}
+    return out
+
+
+def estimate(sums, everything, cov, theta):
+    """What each template does to theta, to first order in its difference from the PSF at the galaxies.
+
+    The survey fits tau with weights set by its covariance. Where a template R differs from the true one G, that fit
+    returns theta + M theta with M = P (G - R), P the fit's linear map. M depends on no galaxy shape, and noise in R
+    averages out of it, where it biases a fit on a small area. The part from the stars' own measurement noise, which G
+    holds and R does not, is kept apart as `noise`: zero unless the galaxies' PSF was fitted to these stars.
+    Returns each M (3, 3) and theta on the measured shapes."""
+    ratio = lambda k, s: s[k][..., 0, :] / s[k][..., 1, :]
+    columns = lambda rho: np.moveaxis(rho, 1, 2).reshape(-1, 3)
+    truth, g, plain = columns(ratio("galaxies_quiet", everything)), columns(ratio("galaxies_quiet", sums)), columns(ratio("plain", sums))
+    noise = columns(ratio("galaxies", sums)) - g
+    out = {}
+    for k, w in cov[1].items():
+        r = plain.copy() if k == "at_galaxies" else columns(ratio(k, sums))
+        if k == "at_galaxies":
+            r[:, 0] = g[:, 0]
+        inverse = np.linalg.inv(residual_cov(theta, cov[0], w))
+        p = np.linalg.solve(truth.T @ inverse @ truth, truth.T @ inverse)
+        out |= {f"M_{k}": p @ (g - r), k: p @ (ratio("tau", sums).ravel() + (truth - r) @ theta)}
+        out["M_noise"] = p @ noise
+    return out
 
 
 def ready(config):
@@ -131,34 +214,56 @@ def ready(config):
 
 
 def compare(blocks):
-    """Each estimator's theta (measured, noiseless) with its jackknife samples over blocks, and the pair sums."""
-    center(blocks)
-    var = np.concatenate([b["pdq"] for b in blocks]).var(0).mean(0)
-    sums = [block_sums(b) for b in blocks]
+    """What `estimate` and `survey_fits` give, the jackknife samples of the first over blocks, and the pair sums."""
+    center([d for b in blocks for d in b])
+    for draws in zip(*blocks):
+        galaxies, stars = survey_catalogs(draws)
+        weight = star_sky_weights(*(galaxies[k] for k in ("RA", "Dec", "w")), stars["RA"], stars["Dec"])
+        for d, w in zip(draws, np.split(weight, np.cumsum([len(d["pdq"]) for d in draws])[:-1])):
+            d["star_weight"] = w
+    first, everyone = [b[0] for b in blocks], range(len(blocks))
+    total = lambda parts: {k: sum(p[k] for p in parts) for k in parts[0]}
+    sums = [total([draw_sums(d) for d in b]) for b in blocks]
+    means = [dict(cell=b[0]["cell"], **{k: np.mean([d[k] for d in b], 0) for k in ("e", "x")}) for b in blocks]
 
-    def theta(use):
-        t = regress(*(np.concatenate([blocks[i][k] for i in use]) for k in ("e", "x")), concatenate([blocks[i] for i in use])["cell"], n_boot=2)[0]
-        return dict(estimate({k: sum(sums[i][k] for i in use) for k in sums[0]}, var, t), direct=np.stack([t, t]))
+    def direct(use):
+        g = concatenate([means[i] for i in use])
+        return regress(g["e"], g["x"], g["cell"], n_boot=2)[0]
 
-    n = len(blocks)
-    samples = [theta([j for j in range(n) if j != i]) for i in range(n)] if n > 1 else []
-    return theta(range(n)), {k: np.array([s[k] for s in samples]) for k in (samples[0] if samples else ())}, sums
+    cov, answer = covariances(first), direct(everyone)
+    theta = lambda use: dict(estimate(total([sums[i] for i in use]), total(sums), cov, answer), direct=direct(use))
+    samples = [theta([j for j in everyone if j != i]) for i in everyone] if len(blocks) > 1 else []
+    return theta(everyone) | survey_fits(first, answer), {k: np.array([s[k] for s in samples]) for k in (samples[0] if samples else ())}, sums
 
 
 def jackknife_error(samples):
     return np.sqrt((len(samples) - 1) / len(samples) * ((samples - samples.mean(0)) ** 2).sum(0))
 
 
-if __name__ == "__main__":
-    config, out = sys.argv[1:3]
-    names = sys.argv[3:] or ready(config)
-    blocks = [read_block(n, config) for n in names]
-    full, samples, sums = compare(blocks)
-    print(config, len(blocks), "blocks,", sum(len(b["e"]) for b in blocks), "galaxies,", sum(len(b["pdq"]) for b in blocks), "held-out stars")
-    keep = dict(names=names, theta_bins=np.geomspace(THETA["min_sep"], THETA["max_sep"], THETA["nbins"] + 1), **{f"sum_{k}": np.stack([s[k] for s in sums]) for k in sums[0]})
-    for k, v in full.items():
-        err, derr = (jackknife_error(samples[k]), jackknife_error(samples[k] - samples["direct"])) if samples else (np.full((2, 3), np.nan),) * 2
-        keep |= {k: v, f"{k}_err": err, f"{k}_minus_direct_err": derr}
+def report(z, names=("alpha", "beta", "eta")):
+    err = lambda k: jackknife_error(z[f"{k}_samples"]) if f"{k}_samples" in z else np.full(np.shape(z[k]), np.nan)
+    line = lambda v, e: "  ".join(f"{q} {a:+.4f} +- {b:.4f}" for q, a, b in zip(names, v, e))
+    for k in ("direct", "plain", "weighted", "at_galaxies"):
+        print(f"{k:16s} measured shapes    {line(z[k], err(k))}")
+    for k in ("survey_plain", "survey_weighted"):
         for i, shapes in enumerate(("measured", "noiseless")):
-            print(f"{k:12s} {shapes:9s} " + "  ".join(f"{q} {v[i, j]:+.4f} +- {err[i, j]:.4f} (minus direct {(v - full['direct'])[i, j]:+.4f} +- {derr[i, j]:.4f})" for j, q in enumerate(("alpha", "beta", "eta"))))
+            print(f"{k:16s} {shapes:9s} shapes   {line(z[k][i], z[f'{k}_sigma'][i])}")
+    for k in ("plain", "weighted", "at_galaxies", "noise"):
+        for i in (0, 1):
+            print(f"{k:16s} shift of {names[i]:5s} per unit {line(z[f'M_{k}'][i], err(f'M_{k}')[i])}")
+
+
+def run(config, out, names=(), remake=None):
+    """Compare the estimators on blocks and keep everything `verdict_figure.py` needs, jackknife samples included."""
+    names = list(names) or ready(config)
+    blocks = [read_block(n, config, remake) for n in names]
+    full, samples, sums = compare(blocks)
+    print(config, len(blocks), "blocks,", sum(len(b[0]["e"]) for b in blocks), "galaxies,", sum(len(d["pdq"]) for b in blocks for d in b), "held-out stars in all draws")
+    keep = dict(names=names, theta_bins=np.geomspace(THETA["min_sep"], THETA["max_sep"], THETA["nbins"] + 1), **{f"sum_{k}": np.stack([s[k] for s in sums]) for k in sums[0]})
+    keep |= full | {f"{k}_samples": v for k, v in samples.items()}
     np.savez(out, **keep)
+    report(keep)
+
+
+if __name__ == "__main__":
+    run(sys.argv[1], sys.argv[2], sys.argv[3:])

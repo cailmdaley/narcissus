@@ -33,9 +33,6 @@ from narcissus.contracts import (
 
 __all__ = ["MdetStep", "read_final_cat", "run_shapepipe", "split_images"]
 
-# ShapePipe metacal shear step (ngmix_package/ngmix.py: metacal_pars['step'] = 0.01).
-# @sc [decision:images_and_psf.measurement_matching_and_response]
-SHAPEPIPE_METACAL_STEP = 0.01
 # Standard UNIONS intrinsic shape-noise dispersion per component for inverse-variance weights.
 # @sc [decision:images_and_psf.measurement_matching_and_response]
 DEFAULT_SHAPE_NOISE_SIGMA = 0.26
@@ -146,9 +143,6 @@ def read_final_cat(
     flag and weight are that image's own. `weight` is `1 / (shape_noise_sigma^2 + e_err^2)`, and
     zero where the fit failed. ShapePipe's other one-dimensional columns follow in lower case,
     those of the tile's detection repeated on every image and its `FLAGS` as `sex_flags`.
-
-    A catalogue detected once on the tile also has `r11` and `r22` per object on its `noshear`
-    rows, where all five images show the same galaxy.
     """
     import h5py
 
@@ -181,11 +175,6 @@ def read_final_cat(
             f"flux_{band}": cat["NGMIX_FLUX"] * flux_scale,
             f"flux_err_{band}": cat["NGMIX_FLUX_ERR"] * flux_scale,
         }
-        if not per_image:
-            for i in (1, 2):
-                r = (raw[f"NGMIX_G{i}_{i}P"] - raw[f"NGMIX_G{i}_{i}M"]) / (2.0 * SHAPEPIPE_METACAL_STEP)
-                keep = (step == "noshear") & (raw["NGMIX_MCAL_FLAGS"] == 0)
-                cols[f"r{i}{i}"] = np.where(keep, r, np.nan)
         extra = {name.lower(): col for name, col in cat.items() if col.ndim == 1}
         extra["sex_flags"] = extra.pop("flags")  # SExtractor's, on the tile
         stacked.append(extra | cols)

@@ -48,7 +48,7 @@ from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
 from narcissus.images.psf.wings import smooth_wings
-from narcissus.survey.surveys.unions_conditions import PsfExModel
+from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
 from truth import tangent_plane
 
 STAR_MAG, STAR_RADIUS = 22.5, 26
@@ -61,12 +61,12 @@ def exposure_sky(cfg, exp):
 
 
 def exposure_psf(exp, cfg, prior, stars, smooth=False):
-    """Real PSFEx models of an exposure (a failed chip takes the nearest good one's) and one draw of their error."""
+    """Real PSFEx models of an exposure (a chip whose model is unusable takes the nearest usable one's) and one draw of their error."""
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
     wcs = [WCS(h) for h in heads]
     models = {c: PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{c}"].tobytes())) for c in range(40) if f"psf{c}" in kit.files and kit[f"psf{c}"].size}
-    good = [c for c in models if models[c].passes_shapepipe_gate]
+    good = usable_chips(models)
     centre = np.array([w.all_pix2world([[NX / 2, NY / 2]], 1)[0] for w in wcs])
     plane = tangent_plane(*centre.mean(0))
     at = plane.all_world2pix(centre, 0)

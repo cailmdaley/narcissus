@@ -11,9 +11,10 @@ products, its `final_cat` among them, are in OUT. The two signs of the shear sha
 Galaxies within 2.5 arcsec of one another are sheared as one group, positions included, about the
 group's centre: blends feel the whole shear, and no galaxy moves to other noise.
 
-`shear` compares the calibrated shear of the pair with the input, with `sp_validation.response`. It needs
-h5py and an sp_validation checkout, not Narcissus. Its errors are jackknifed over sky patches that the two
-simulations share."""
+`shear` compares the calibrated shear of the pair with the input. The galaxies are those the survey uses:
+the cuts and weights of sp_validation's `mask_per_image_detection_im_sim.yaml`, through `sp_validation.response`.
+It runs in sp_validation's environment, without Narcissus. Its errors are jackknifed over sky patches that the
+two simulations share."""
 
 from __future__ import annotations
 
@@ -67,8 +68,8 @@ def survey():
     table = ExposureTable.from_columns(
         {k: [r[k] for r in rows] for k in rows[0]}, metadata=ExposureMetadata(spin2=Spin2Convention.IAU, survey="unions_cfis"),
     )
-    # A chip whose model fails ShapePipe's cuts takes the nearest passing chip's.
-    psf = uc.PsfExField(exposures=table, models=models, nearest_passing=True)
+    # A chip whose model is unusable takes the nearest usable chip's.
+    psf = uc.PsfExField(exposures=table, models=models, nearest_usable=True)
     header = fits.Header.fromstring((KIT / f"kit/dark/inputs/tiles/CFIS.{TILE}.r.fits").read_bytes().decode("latin1"))
     return uc.UnionsTileConditions(
         tile_id=TILE, instrument=None, exposures=table, psf_true=psf, psf_model=psf,
@@ -131,23 +132,24 @@ def draw(out: Path, images: Path, shear: float, shapepipe: Path, swarp: str, cor
 def shear(plus: Path, minus: Path, g: float, patches: int = 7):
     import h5py
     from sp_validation import response
+    from sp_validation.sample import pipeline
+    import yaml
 
-    cuts = response.Cuts(snr_min=10, snr_max=500, size_min=0.707, size_max=np.inf, size_corr_ell=False)
-    edges = np.array([10.0, 500.0]), np.array([0.707, 1e6])  # one cell: every weight is the inverse variance
-    table = response.unit_table(edges)
+    selection = yaml.safe_load((response.ROOT / "config/calibration/mask_per_image_detection_im_sim.yaml").read_text())
+    weighting = response.Weighting.from_config(selection["metacal"])
 
     def sums(run: Path):
         """One simulation's sums per patch, each image with its own rows, cuts and weights."""
         with h5py.File(run / f"products/tiles/{TILE[:2]}/{TILE}/final_cat-{TILE}.hdf5") as f:
-            rows = {k: f[k][:] for k in f if k.startswith("NGMIX_")}
-            ra, dec = f["XWIN_WORLD"][:], f["YWIN_WORLD"][:]
+            rows = {k: f[k][:] for k in {*pipeline.source_columns(selection, f), "XWIN_WORLD", "YWIN_WORLD"}}
         # Equal squares fixed on the sky, so that both simulations have the same patches.
         centre = (138.0881853, 48.5)
         i, j = (np.clip(((v / 0.5 + 0.5) * patches).astype(int), 0, patches - 1)
-                for v in ((ra - centre[0]) * np.cos(np.radians(centre[1])), dec - centre[1]))
-        return response.accumulate(rows, cuts, edges, groups=i * patches + j, labels=np.arange(patches**2), sigma_e=0.26)
+                for v in ((rows["XWIN_WORLD"] - centre[0]) * np.cos(np.radians(centre[1])), rows["YWIN_WORLD"] - centre[1]))
+        _, kept = pipeline.preselect(rows, selection, [TILE])
+        return weighting.accumulate(rows, preselection=kept[-1], groups=i * patches + j, labels=np.arange(patches**2))
 
-    pair = sums(plus), sums(minus)
+    pair, table = (sums(plus), sums(minus)), weighting.fixed
     for name, s, sign in zip(("plus", "minus"), pair, (1, -1)):
         r, (_, deleted, _) = response.estimate(s, table), response.jackknife(s, table)
         err = np.sqrt((patches**2 - 1) * deleted["c_g"].var(0))

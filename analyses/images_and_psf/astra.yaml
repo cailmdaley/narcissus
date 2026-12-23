@@ -58,7 +58,7 @@ outputs:
         narcissus-validate validate_psf_site_metadata.py --artifact validation/results/psf_site_metadata.json --out {output}
 
   shapepipe_psf:
-    label: ShapePipe's default PSF fit against the true PSF of simulated exposures
+    label: ShapePipe's fit to the stars' pixels against the true PSF of simulated exposures
     type: metric
     format: json
     description: >-
@@ -97,23 +97,6 @@ decisions:
           Misses per-exposure astrometry, PSF variation across epochs, and
           resampling correlations seen by the real measurement pipeline.
 
-  balrog_sampling_scheme:
-    label: 5-tier Balrog multiple-importance-sampling hex lattice
-    rationale: >-
-      `sample_tile_balrog` places injections on a rotated equilateral hex
-      lattice (`grid_spacing_arcsec = 20.0`, `edge_buffer_px = 250`,
-      `star_fraction = 0.1`) using a 5-tier DES Y6-inspired mixture
-      (`DEFAULT_BALROG_TIERS`: 1/3 unweighted anchor plus four 1/6 logistic
-      importance tiers, capping balance-heuristic MIS `inj_weight <= 3.0`).
-      Values: sample_tile_balrog::grid_spacing_arcsec = 20.0;
-      sample_tile_balrog::edge_buffer_px = 250;
-      sample_tile_balrog::star_fraction = 0.1.
-    options:
-      five_tier_mis_hex:
-        label: 5-tier MIS importance mixture on 20 arcsec hex lattice
-      uniform_random:
-        label: Unweighted uniform random placement
-
   psf_model:
     label: True PSF of a simulated exposure
     rationale: >-
@@ -133,6 +116,25 @@ decisions:
         label: The exposure's PSFEx model with a random draw of its error
       physical_optics_atmosphere:
         label: Phase screens, telescope optics, detector, and guiding jitter
+
+  usable_psf_models:
+    label: Which chips of a real exposure are drawn with their own PSF model
+    rationale: >-
+      Some PSFEx models of real exposures are broken: fits to compact galaxies,
+      two to three times too large, or polynomials that run away toward an edge
+      of the chip. ShapePipe's cuts on star count and chi2 don't find them, and
+      in the sharpest seeing they reject half the good models, for having few
+      stars. A model is usable when the share of its light within 12 pixels that
+      falls within 4 stays within 0.15 of the exposure's median at 12 places of
+      the chip (`usable_chips`); other chips take the nearest usable model. Real
+      stars of 727 exposures agree: a chip's own model with fewer than 22 stars
+      gives their size with a median error of 2.5%, a neighbor's 5.1%.
+      Values: LIGHT_SHARE_TOLERANCE = 0.15.
+    options:
+      as_concentrated_as_the_exposure:
+        label: Own model, unless its concentration departs from the exposure's
+      shapepipe_gate:
+        label: Own model if it has 22 stars and chi2 of at most 2
 
   drawn_psf_wings:
     label: Wings of the PSF that simulated objects are drawn with
@@ -237,10 +239,10 @@ decisions:
       outer-joining every truth row). `measure.read_final_cat` reads ShapePipe's
       five metacalibrated images (Sheldon & Huff 2017) as five catalogues, each
       with its own detections and inverse-variance weights
-      (`SHAPEPIPE_METACAL_STEP = 0.01`, `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`), so
+      (`DEFAULT_SHAPE_NOISE_SIGMA = 0.26`), so
       that a difference of their mean shapes includes the selection response.
       Values: match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
-      SHAPEPIPE_METACAL_STEP = 0.01; DEFAULT_SHAPE_NOISE_SIGMA = 0.26.
+      DEFAULT_SHAPE_NOISE_SIGMA = 0.26.
     options:
       hungarian_metacal_response:
         label: 1-to-1 Hungarian truth matching, and one catalogue per metacalibrated image

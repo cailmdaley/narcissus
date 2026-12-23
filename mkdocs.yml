@@ -114,7 +114,6 @@ nav:
           - skymaps: tools/skymaps.md
           - surveys: tools/surveys.md
       - Images:
-          - sampling: tools/sampling.md
           - psf: tools/psf.md
           - drawing, injection & coaddition: tools/images.md
           - bright stars: tools/bright_stars.md

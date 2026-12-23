@@ -43,18 +43,14 @@ matched = match(truth, galaxies)        # MatchedTable, one row per object of th
 ```
 
 `match` finds the one-to-one pairing within 0.5 arcsec that minimizes the total magnitude difference, and labels groups as isolated, merged, or shredded.
-If you inject into real images and pass the catalog measured before injection as `baseline_real_cat`, `match` flags injected objects with a real source within 1.5 arcsec.
 
 ## Validation
 
-We ran the injection checks on 179,790 SKiLLS galaxies in 20 real tiles.
 `validation/validate_shapepipe.py` ran ShapePipe on two simulations of tile 183.277 (52,951 galaxies) with opposite shears and the same noise. On 8 cores, each takes 3 minutes to draw and 26 to measure; drawing with GalSim takes 20 minutes on 24.
 
 | What | Reference | Agreement |
 |---|---|---|
 | Both catalogs | `sp run` by hand on the same images | every column identical |
-| Injected objects with a real source within 1.5 arcsec | random-position expectation (7.36%) | 7.35% |
-| Shear bias of real-sky injections with no real source within 1.5″ (27,250 galaxies) | the synthetic isolated grid, $+3.57\pm5.34\times10^{-3}$ | $m_{\mathrm{iso}} = +5.20\pm11.27\times10^{-3}$, consistent with zero |
 | ShapePipe through `observe`, calibrated with `sp_validation.response`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.035 \pm 0.023$; drawn with GalSim, $-0.017 \pm 0.022$ |
 | The same galaxies in both pairs, without the 2% whose ellipticity moves by more than 0.01 | drawn with GalSim | $m$ changes by $(-1.3 \pm 0.8)\times10^{-3}$ |
 
@@ -65,5 +61,5 @@ With every galaxy included, one tile compares $m$ between the renderers to only 
 ## Limitations
 
 - `run_shapepipe` takes simulated images only. For them ShapePipe skips its own masking and weighting by default and takes the weights and flags you give it. To test those steps too, draw exposures [as CFHT delivers them](images.md#turn-a-chip-into-one-as-cfht-delivers-it) and put `exposure_masking: weightmask` in `config`.
-- Injections next to unsheared real neighbors give only the diagonal shear response. For blends across redshift, shear one redshift slice at a time on synthetic scenes ([`sampling`](sampling.md)).
+- Injections next to unsheared real neighbors give only the diagonal shear response. For blends across redshift, shear one redshift slice at a time on synthetic scenes, as the [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) do.
 - Not differentiable: `measure` calls external codes.
