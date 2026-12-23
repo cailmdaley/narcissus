@@ -28,7 +28,6 @@ KIT = Path(os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims"))
 TILE = "183.277"
 BAND = "cfis_megacam_r"
 R_MAX, HALF_TILE = 25.5, 0.27 * 3600
-FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
 # ShapePipe's settings: the PSF fitted to stars, detection on each metacalibrated image.
 CONFIG = dict(
     machine="candide", psf_model="psfex", tile_detection="sextractor", native_detection_cols=True,
@@ -41,6 +40,7 @@ def survey():
     from astropy.io import fits
     from astropy.wcs import WCS
 
+    from leakage_sims.block import FAINT_LIGHT
     from narcissus.contracts import ExposureMetadata, ExposureTable, Spin2Convention
     from narcissus.survey.surveys import unions_conditions as uc
 

@@ -944,7 +944,7 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     hdr["FSCALE"] = 1.0
     hdr["GAIN"] = 1.6
     rng = np.random.default_rng(123)
-    faint = 40.0 * gaussian_filter(rng.poisson(0.01, size=(128, 128)).astype(float), 2.0)
+    faint = 120.0 * gaussian_filter(rng.poisson(0.01, size=(128, 128)).astype(float), 2.0)
     sci = (rng.normal(100.0, 5.0, size=(128, 128)) + faint).astype(np.float32)
     sci[:, 60:63] = 0.0
     wht = np.ones((128, 128), dtype=np.float32)

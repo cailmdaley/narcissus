@@ -11,12 +11,14 @@ import re
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.wcs import WCS
 
 from narcissus.survey.surveys.unions_conditions import CCD_NX as NX, CCD_NY as NY, trim_megacam_header
 
 K = os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims")
+FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
 
 
 def chip_header(text):
@@ -32,8 +34,12 @@ def tile_header(tile):
 
 
 def sky_noise():
-    """Sky rms of every chip of every exposure."""
-    parts = [pd.read_parquet(f, columns=["EXPOSURE", "CCD", "RMS"]) for f in glob.glob(f"{K}/../psf-leakage-break/sims/*/ccds.parquet")]
+    """Scatter of the blank pixels of every chip of every exposure. A campaign file holds it as RMS, or the white noise as WHITE_RMS."""
+    parts = []
+    for f in glob.glob(f"{K}/../psf-leakage-break/sims/*/ccds.parquet"):
+        white = "WHITE_RMS" in pq.read_schema(f).names
+        t = pd.read_parquet(f, columns=["EXPOSURE", "CCD", "WHITE_RMS" if white else "RMS"])
+        parts.append(t.assign(RMS=FAINT_LIGHT * t.WHITE_RMS) if white else t)
     return pd.concat(parts).groupby(["EXPOSURE", "CCD"]).RMS.first()
 
 

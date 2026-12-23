@@ -183,10 +183,11 @@ def trim_megacam_array(
 def sky_stats(data: np.ndarray, good: np.ndarray) -> tuple[float, float]:
     """Sky level and white noise [ADU] of a chip, from its ``good`` pixels.
 
-    The noise is the clipped rms of the differences between neighboring blank pixels, over sqrt(2): the
-    scatter of the pixels themselves also contains the galaxies too faint to detect. A pixel is blank when
-    the image, smoothed, is less than 1.5 sigma above the sky there. Smoothing matters: pixels picked for
-    their own low value caught few photons, and have 3% less photon noise than the sky.
+    The noise is the clipped rms of the differences between blank pixels and the ones above them, over sqrt(2):
+    the scatter of the pixels themselves also contains the galaxies too faint to detect, and neighbors along
+    a row are anticorrelated, by 1% on some chips. A pixel is blank when the image, smoothed, is less than
+    1.5 sigma above the sky there. Smoothing matters: pixels picked for their own low value caught few
+    photons, and have 3% less photon noise than the sky.
     """
     if not good.any():
         return 0.0, 1.0
@@ -195,7 +196,7 @@ def sky_stats(data: np.ndarray, good: np.ndarray) -> tuple[float, float]:
     excess = gaussian_filter(np.where(good, data, sky), 2.0)
     excess -= np.median(excess[good])
     blank = good & (excess < 1.5 * 1.4826 * np.median(np.abs(excess[good])))
-    diff = (data[:, 1:] - data[:, :-1])[blank[:, 1:] & blank[:, :-1]]
+    diff = (data[1:] - data[:-1])[blank[1:] & blank[:-1]]
     rms = 1.4826 * np.median(np.abs(diff))
     for _ in range(5):
         rms = diff[np.abs(diff) < 3.0 * rms].std() / 0.986572

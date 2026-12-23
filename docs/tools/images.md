@@ -77,7 +77,7 @@ To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings`
 ## Validation
 
 - **Gain and sky level** on 480 amplifiers of six real exposures: `sky_level` of the measured white noise gives 0.997 of the measured sky, with 3% scatter between amplifiers. On ten drawn chips, faint galaxies included, the scatter of the pixels is 0.997 of the real chips'.
-- **Noise of `inject` on a synthetic background**, one real chip redrawn with SKiLLS galaxies to r = 27 and stars: its blank pixels, faint galaxies included, scatter by 12.215 ADU against 12.212 ADU on the real chip.
+- **Noise of `inject` on a synthetic background**, one real chip redrawn with SKiLLS galaxies to r = 27 and stars: its blank pixels, faint galaxies included, scatter by 12.175 ADU against 12.212 ADU on the real chip.
 - **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.980 to 1.022 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 379 to 986 cosmic rays per chip against 375 to 851. It finds 98% of the rays drawn.
 - **False cosmic rays**, on the 40 chips of one exposure drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`. One of 78,000 galaxies brighter than r = 24.5 then has a spot within 3 pixels of its center.
 - **JAX against C++ GalSim**, MegaCam-like stamps in `float64` at matched FFT size: pixels agree to $2.1$ to $4.7\times10^{-10}$ of peak, with no difference in adaptive-moment shape; shear responses by autodiff match finite differences to $8.0\times10^{-10}$ rms per galaxy.

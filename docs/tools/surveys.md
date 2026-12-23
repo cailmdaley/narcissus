@@ -23,8 +23,8 @@ psf = cond.psf_true.eval(ra0, dec0, exp_id=e, ccd_id=c, band="cfis_megacam_r")  
 `load_tile_conditions` returns a `SurveyConditions` that [`images.inject`](images.md) consumes directly.
 PSF stamps already include the pixel response, so [`images`](images.md) draws them with `method="no_pixel"`.
 
-`noise_var` is the variance of a chip's white noise in ADU², from the clipped differences between neighboring blank pixels.
-The scatter of the pixels themselves is 4% higher in variance, and up to 10% on some chips, because it contains the galaxies too faint to detect, which a simulation draws itself.
+`noise_var` is the variance of a chip's white noise in ADU², from the clipped differences between blank pixels and the ones above them.
+The scatter of the pixels themselves is 5% higher in variance, and up to 10% on some chips, because it contains the galaxies too faint to detect, which a simulation draws itself.
 `gain` is 1.53 electrons per ADU for every chip of the delivered, flat-fielded images; the header's gains belong to the raw images.
 If you need neither sky level nor noise, pass `compute_sky_stats=False`: it reads no pixels, and fills in a sky of 0 and a noise of 10 ADU.
 
@@ -32,14 +32,15 @@ If you need neither sky level nor noise, pass `compute_sky_stats=False`: it read
 
 ## Validation
 
-We measured these on UNIONS tile 253.246; the tests are in `tests/test_slice1_inject.py` and `tests/test_slice1_sampler.py`.
+We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_inject.py` and `tests/test_slice1_sampler.py`, except for the two `noise_var` rows.
+`validation/validate_sky_noise.py` measures those, with `real` on every third chip of exposures 2236653, 2236948, 2236949, 2243609, 2243610, and 2368145, and with `drawn` on a drawn chip 10 of exposure 2368145.
 
 | Check | Reference | Agreement |
 |---|---|---|
 | `PsfExField` stamp on a real CCD | ShapePipe's `PSFExInterpolator.interpsfex` | within $10^{-6}$ relative, $10^{-7}$ absolute per pixel |
 | Exposure conditions | the coadd's own history | 8 exposures, 58 overlapping CCDs, correct overscan trim and saturation on every CCD |
-| `noise_var` of 84 chips of six exposures | the measured sky at 1.53 electrons per ADU and 4 electrons of read noise | predicts 1.001 of the sky on average, with 3% scatter between chips |
-| `noise_var` of a chip drawn with galaxies, stars, and known noise | the noise drawn | within 0.1%, with and without masked pixels |
+| `noise_var` of 84 real chips | the measured sky at 1.53 electrons per ADU and 4 electrons of read noise | predicts 0.997 of the sky on average, with 3% scatter between chips |
+| `noise_var` of a chip drawn with galaxies, stars, and known noise | the noise drawn | within 0.2%, with and without masked pixels |
 | Tile TAN WCS | astropy `WCS` | within $10^{-12}$ deg |
 | Sky-map seeing conversion | 2D Gaussian PSF FWHM | within $1.1\times10^{-7}$ relative |
 
