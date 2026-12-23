@@ -63,6 +63,7 @@ def _build_inputs(
         for layer in (model.detection, model.measurement, model.shapes, model.response)
         if layer is not None
         for name in layer.input_names
+        if name not in transfer._measured_inputs(layer, model.measurement)
     )
     derived: dict[str, Array] = {}
     if ("e_sq" in names and "e_sq" not in c_lensed and "e_sq" not in cond) or (
@@ -110,7 +111,17 @@ def _selection_weight(
             if spec[1] is not None:
                 keep = keep & (val <= jnp.asarray(spec[1], dtype=val.dtype))
         return weight * keep.astype(p_det.dtype)
-    if len(sel) == 1 and model.measurement is not None and next(iter(sel)) in model.measurement.output_names:
+    # The exact cut probability averages over the measured quantity, so it holds only when the drawn
+    # ellipticity does not depend on it; otherwise the cut acts on the drawn value.
+    shapes_see_y = model.coupling is not None or any(
+        transfer._measured_inputs(layer, model.measurement) for layer in (model.shapes, model.response)
+    )
+    if (
+        len(sel) == 1
+        and not shapes_see_y
+        and model.measurement is not None
+        and next(iter(sel)) in model.measurement.output_names
+    ):
         col = next(iter(sel))
         lo, hi = sel[col][0], sel[col][1]
         zeros = {name: jnp.zeros(n, dtype=p_det.dtype) for name in model.measurement.output_names}

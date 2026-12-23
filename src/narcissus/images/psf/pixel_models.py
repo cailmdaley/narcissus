@@ -836,9 +836,9 @@ def fit_predict_real_psfex_ccd(
         from astropy.io import fits
 
         with fits.open(psf_path) as hdul:
-            model = PsfExModel.from_hdul(hdul)
+            model = PsfExModel.from_hdul(hdul, trim_offset_x=0.0)  # these chips have no overscan
             hdr_dict = dict(hdul[1].header)
-        raw_st = np.asarray(model.evaluate(target_x_px, target_y_px, resample_to_native=True), dtype=np.float64)
+        raw_st = np.asarray(model.evaluate(target_x_px - 1.0, target_y_px - 1.0), dtype=np.float64)
         # Crop or zero-pad PSFEx native stamp to match target stamp size st_n.
         m_ny, m_nx = raw_st.shape[1:]
         if m_ny == st_n and m_nx == st_n:

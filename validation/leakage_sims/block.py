@@ -14,19 +14,14 @@ import pandas as pd
 from astropy.io import fits
 from astropy.wcs import WCS
 
+from narcissus.survey.surveys.unions_conditions import CCD_NX as NX, CCD_NY as NY, trim_megacam_header
+
 K = os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims")
-NX, NY, OVERSCAN = 2048, 4612, 32
 
 
 def chip_header(text):
     """A real chip's header, moved to the trimmed 2048 x 4612 pixels."""
-    h = fits.Header.fromstring(str(text))
-    for key in ("BZERO", "BSCALE", "BLANK"):
-        h.remove(key, ignore_missing=True)
-    h["CRPIX1"] -= OVERSCAN
-    h["NAXIS1"], h["NAXIS2"] = NX, NY
-    h["DATASEC"] = h["TRIMSEC"] = f"[1:{NX},1:{NY}]"
-    return h
+    return trim_megacam_header(fits.Header.fromstring(str(text)))
 
 
 def tile_header(tile):

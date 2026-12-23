@@ -1,46 +1,38 @@
-# `images.multiband`: 6-band UNIONS GPU forward model and ShapePipe FITS export
+# `images.multiband`: colors and PSFs of UNIONS' six bands
 
-`narcissus.images.multiband_sampling` and `narcissus.images.multiband` sample and render 6-band UNIONS (`u, g, r, i, z, z2`) pixel tiles on the shared `0.1857″/px` TAN grid, and export standard TAN-WCS FITS science, weight, and PSF products ready for real ShapePipe (`v2.1.0-rc.2` SExtractor, `ngmix_jax`, Tractor, and `frostz`) or `narcissus.measure.sextractor`.
-The renderer runs on synthetic skies (`BackgroundMode.SYNTHETIC`) and on matched-PSF real-sky 6-band Balrog injections (`BackgroundMode.REAL`).
+`narcissus.images.multiband_sampling` draws galaxies and stars with fluxes in the six UNIONS bands (`u, g, r, i, z, z2`).
+`narcissus.images.multiband` says how the point-spread function (PSF) changes with an object's color, and measures a tile's PSF in every band from its stars.
+Neither draws images: to draw a band, pass its fluxes and PSF to [`images.chip`](images.md#draw-many-objects-on-one-chip).
 
 ## Usage
 
 ```python
-from narcissus.images.multiband import (
-    default_unions_band_conditions,
-    export_multiband_tile_fits,
-    make_multiband_paired_arms,
-    render_multiband_tile,
-    sample_multiband_tile,
-)
+from narcissus.images.multiband import apply_chromatic_psf_shift, compute_chromatic_psf_shifts, extract_empirical_band_psfs
+from narcissus.images.multiband_sampling import make_multiband_paired_arms, sample_multiband_tile
 
 cat = sample_multiband_tile(tile_id="187.257", nx=2048, ny=2048, seed=42)
-cond = default_unions_band_conditions(tile_id="187.257", seeing_r=0.68)
-arms = make_multiband_paired_arms(cat, dg=0.02, include_rot90=True)
+arms = make_multiband_paired_arms(cat, dg=0.02, include_rot90=True)   # the same objects under opposite shears
 
-for arm_name, arm_cat in arms.items():
-    tile = render_multiband_tile(arm_cat, cond, arm_name=arm_name)
-    exported = export_multiband_tile_fits(tile, f"tiles/{arm_name}")
-    # Pass exported.coadds["r"] and exported.psf_paths["r"] directly to real ShapePipe
+shifts = compute_chromatic_psf_shifts(cat.b_ln_true, cat.v_dcr_true, T_psf_arcsec2=0.17)
+psfs = apply_chromatic_psf_shift(psf_r, *shifts)                      # one r-band PSF stamp per object
+
+psfs = extract_empirical_band_psfs(images, sky_rms)                   # dicts by band, sky subtracted; needs "r"
 ```
-
-For real-sky 6-band Balrog, call `load_real_unions_6band_patch(tile_dir, "187.257")` to extract matched empirical PSFs across all six bands from the tile's `r`-band stellar locus, then call `inject_real_sky_balrog_6band(cat, real_bg)` to inject sources with `NoiseOrder.RENDER_POISSON_THEN_ADD_BACKGROUND`.
 
 ## Method
 
-- **6-band population (`images.multiband_sampling`)**: Pure-NumPy Blanton & Roweis (2007) blue and red galaxy populations with bulge-plus-disc color gradients, Pickles main-sequence stars, faint undetected `r ∈ [24.5, 27.5]` background galaxies, PhotoPipe extinction ratios, and exact photon-weighted MegaCam `r.MP9602` chromatic moments `(b_ln_true, v_dcr_true)` at `644.20 nm`. Spatial placement defaults to a clean Poisson sky (`cluster_pair_fraction=0.0`); pass `cluster_pair_fraction > 0` to add close galaxy pairs.
-- **GPU multiband renderer (`images.multiband`)**: Shares the exact signed FFTLog 2D Hankel Sérsic lookup engine (`n ∈ [0.3, 6.2]`, bicubic Catmull-Rom interpolation) from [`images.fast_jax`](fast_jax.md), paired with exact Fourier Lie-derivative chromatic PSF shifts (12-parameter WFC + Maunakea DCR), bounds-safe `scatter_add_to_frame` with exact even/odd centering (`stamp_origin_and_offset`), white sky noise by default (`correlated_noise_rho=0.0`, with optional Lanczos-3-like correlated noise via `correlated_noise_rho > 0`), Galactic cirrus, and flat/ramp stray-light pedestals with `i`-band scattered-light spikes. Objects render in power-of-two padded chunks through one device-resident jitted program with CRN noise planes cached across paired shear arms.
-- **ShapePipe handoff (`export_multiband_tile_fits`)**: Writes per-band TAN-WCS FITS science, weight, and unit-sum PSF stamps (`PHOTZP` / `MAGZP`, `TILE_ID`, `BAND`, `ARM`, `SKY_RMS`) wrapped in `CoaddSet` records so measurement runs directly through real ShapePipe.
+- **Objects.** Blue and red galaxies follow Blanton & Roweis (2007), with separate colors for bulge and disk; stars follow the Pickles main sequence. Galaxies too faint to detect ($24.5 < r < 27.5$) and Galactic extinction are optional. Positions are Poisson unless you pass `cluster_pair_fraction > 0`.
+- **Color and the PSF.** Each object carries two photon-weighted moments of its spectrum in MegaCam's `r.MP9602` filter, one for the wavelength dependence of seeing and optics, and one for atmospheric refraction. A linear model calibrated on 716 UNIONS exposures turns them into changes of size and ellipticity, applied to a PSF stamp to first order.
+- **Empirical PSFs.** Compact, bright stars found in `r` are stacked at the same positions in every band, normalized within 12 pixels. The result is one PSF per band for the whole image. A band with fewer than three usable stars gets a round Moffat profile with a full width at half maximum of 0.75″.
 
 ## Validation
 
-Verified against untruncated C++ GalSim (`folding_threshold = 1e-4`, `maximum_fft_size = 32768`):
+`tests/test_multiband.py` checks that:
 
-- **Sérsic FFTLog parity (`tests/test_multiband.py`)**: `< 2 × 10⁻⁵` adaptive-moment shear parity and `< 10⁻⁵` centroid parity across `n ∈ [0.3, 6.2]` (including near-boundary `n ∈ [0.31, 0.33]` and `n = 6.18`), and smooth $C^1$ bicubic Catmull-Rom gradients.
-
-Reproduce the unit and GalSim-parity checks with `pytest tests/test_multiband.py`.
+- fluxes survive the conversion between nanomaggies, detector units, and microjanskys to $10^{-12}$;
+- a color shift changes a PSF's size and ellipticity by the amounts asked for, to $5\times10^{-4}$ and $3\times10^{-4}$;
+- the stacked PSFs of stars drawn in two bands return the PSFs that drew them, to 2% in size and 0.005 in ellipticity.
 
 ## Limitations
 
-- **Single-tile empirical PSF**: `load_real_unions_6band_patch` stacks stars across each `2048 × 2048` patch into a spatially constant patch PSF rather than fitting a spatially varying PSFEx polynomial across the full `10,000 × 10,000` tile.
-- **Optional crowding and correlated noise**: `sample_multiband_tile` defaults to `cluster_pair_fraction=0.0` (Poisson baseline) and `MultibandTileConditions` defaults to `correlated_noise_rho=0.0` (white noise matching white-noise ShapePipe coadds); pass nonzero values explicitly when modeling excess close pairs or correlated resampling noise.
+- The color model exists for the `r` band only.

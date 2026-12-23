@@ -364,6 +364,15 @@ def _resample_psfex_to_native(
     return out
 
 
+def psfex_terms(frame: Sequence[float], x: np.ndarray, y: np.ndarray, n_basis: int) -> np.ndarray:
+    """PSFEx's polynomial terms 1, x, x^2, ..., y, x y, ..., y^2, ... at pixels ``(x, y)``: ``(N, n_basis)``.
+
+    ``frame`` is ``(x zero point, x scale, y zero point, y scale)``. PSFEx counts pixels from 1."""
+    degree = next(d for d in range(n_basis) if (d + 1) * (d + 2) // 2 == n_basis)
+    x, y = (np.asarray(x) - frame[0]) / frame[1], (np.asarray(y) - frame[2]) / frame[3]
+    return np.stack([x**i * y**j for j in range(degree + 1) for i in range(degree + 1 - j)], 1)
+
+
 @dataclass(frozen=True)
 class PsfExModel:
     """Single-CCD PSFEx polynomial basis model with overscan-trim offset tracking."""
@@ -417,6 +426,11 @@ class PsfExModel:
         )
 
     @property
+    def frame(self) -> tuple[float, float, float, float]:
+        """Zero point and scale of the polynomial in x, then in y, on trimmed pixels: see `psfex_terms`."""
+        return self.polzero1, self.polscal1, self.polzero2, self.polscal2
+
+    @property
     def passes_shapepipe_gate(self) -> bool:
         """Whether this CCD model passes ShapePipe's v2 star-count and chi2 gate."""
         return self.accepted >= PSFEX_STAR_THRESH and self.chi2 <= PSFEX_CHI2_THRESH
@@ -441,14 +455,7 @@ class PsfExModel:
         if self.poldeg1 == 0:
             stamps = np.broadcast_to(self.basis[0][None, :, :], (n_pts, *self.basis.shape[1:])).copy()
         else:
-            xs = (xa - self.polzero1) / self.polscal1
-            ys = (ya - self.polzero2) / self.polscal2
-            cols = [xs**idx for idx in range(self.poldeg1 + 1)]
-            for idx_i in range(1, self.poldeg1 + 1):
-                yi = ys**idx_i
-                for idx_j in range(self.poldeg1 - idx_i + 1):
-                    cols.append((xs**idx_j) * yi)
-            coeffs = np.column_stack(cols)
+            coeffs = psfex_terms(self.frame, xa + 1.0, ya + 1.0, len(self.basis))
             stamps = np.tensordot(coeffs, self.basis, axes=([1], [0]))
 
         if resample_to_native and not np.isclose(self.psf_samp, 1.0):

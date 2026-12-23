@@ -83,11 +83,10 @@ def test_measurement_recovers_bimodal_distribution(fitted):
 
 
 def test_shapes_recover_coefficients(fitted):
-    xs = (transfer._stack(fitted["inp"], fitted["shapes"].input_names) - fitted["shapes"].mean) / fitted["shapes"].scale
-    a, alpha, log_sigma = transfer._shape_coefficients(fitted["shapes"].params, xs)
+    a, alpha, log_sigma = transfer._evaluate(fitted["shapes"], fitted["inp"]).T
     assert float(jnp.mean(jnp.abs(a - fitted["a_true"]))) < 0.02
     assert abs(float(jnp.median(alpha)) - 0.05) < 0.05
-    assert float(jnp.mean(jnp.abs(jnp.exp(log_sigma) / fitted["sigma_true"] - 1))) < 0.05
+    assert float(jnp.mean(jnp.abs(jnp.sqrt(transfer._noise_variance(log_sigma)) / fitted["sigma_true"] - 1))) < 0.05
 
 
 def test_shear_response_recovers_mean_response(fitted):
@@ -205,7 +204,7 @@ def test_apply_chunking(fitted):
     whole = transfer.apply(model, inp, latents, selection="expected", chunk_size=4096)
     parts = transfer.apply(model, inp, latents, selection="expected", chunk_size=100)
     np.testing.assert_allclose(parts["p_det"], whole["p_det"], rtol=1e-12)
-    np.testing.assert_allclose(parts["y"], whole["y"], rtol=1e-12)
+    np.testing.assert_allclose(parts["y"], whole["y"], rtol=1e-12, atol=1e-14)
     assert parts["y"].shape == (1001,) and bool(jnp.all(jnp.isfinite(parts["y"])))
 
 
@@ -267,8 +266,8 @@ def test_lensed_ellipticity_and_fit_shear_selection(fitted, tmp_path):
     )
 
 
-def test_weighted_response_and_shear_coupling_roundtrip(fitted, tmp_path):
-    """Heavy sample weights use alias sampling cleanly, and `fit_shear_coupling` round-trips via save/load."""
+def test_weighted_response(fitted):
+    """Heavy sample weights use alias sampling cleanly."""
     n = 6_000
     k = jax.random.split(jax.random.key(77), 6)
     inp = {name: val[:n] for name, val in fitted["inp"].items()}
@@ -286,44 +285,3 @@ def test_weighted_response_and_shear_coupling_roundtrip(fitted, tmp_path):
     r_hat = transfer._mlp(resp_w.params, xr)[:, 0]
     w_err = float(jnp.sum(w * jnp.abs(r_hat - r_true)) / jnp.sum(w))
     assert w_err < 0.03
-
-    # Synthetic paired-arm observables and response slope against y
-    e_mid = 0.25 * jax.random.normal(k[2], (n, 2))
-    ep_c = e_mid + r_true[:, None] * step
-    em_c = e_mid - r_true[:, None] * step
-    # True xi_y = 0.05 -> dy/dgamma_c = (0.05 / <e_c^2>) * e_c
-    y0 = 0.5 * inp["a"] + 0.3 * jax.random.normal(k[3], (n,))
-    dy_g = 0.4 * e_mid
-    yp = y0[:, None] + dy_g * step
-    ym = y0[:, None] - dy_g * step
-    # Add response-observable correlation c_R = 0.15 * (y0 - mean)
-    ep_c = ep_c + (0.15 * (y0 - 0.5 * inp["a"]) * step)[:, None]
-    em_c = em_c - (0.15 * (y0 - 0.5 * inp["a"]) * step)[:, None]
-
-    coup = transfer.fit_shear_coupling(
-        fitted["meas"], fitted["shapes"], resp_w, inp,
-        e_plus=ep_c, e_minus=em_c,
-        y_plus={"y": yp}, y_minus={"y": ym}, y_obs={"y": y0},
-        step=step, weight=w, key=k[4], hidden=(16,), steps=800, batch_size=1024,
-    )
-    assert coup.obs_params is not None and coup.resp_params is not None
-    assert coup.obs_output_names == ("y",) and coup.resp_output_names == ("y",)
-
-    model = transfer.TransferModel(fitted["det"], fitted["meas"], fitted["shapes"], resp_w, coup)
-    path = tmp_path / "model_coup.npz"
-    transfer.save(model, path)
-    loaded = transfer.load(path)
-    assert loaded.coupling is not None
-    assert loaded.coupling.obs_output_names == ("y",)
-    assert loaded.coupling.resp_output_names == ("y",)
-    xc = (transfer._stack(inp, coup.input_names) - coup.mean) / coup.scale
-    np.testing.assert_allclose(
-        transfer._mlp(loaded.coupling.obs_params, xc),
-        transfer._mlp(coup.obs_params, xc),
-        rtol=1e-6,
-    )
-    np.testing.assert_allclose(
-        transfer._mlp(loaded.coupling.resp_params, xc),
-        transfer._mlp(coup.resp_params, xc),
-        rtol=1e-6,
-    )

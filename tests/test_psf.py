@@ -415,3 +415,25 @@ def test_physical_psf_is_reproducible_at_seed_zero_and_across_processes():
         for _ in range(2)
     )
     assert first == second
+
+
+def test_smooth_wings_remove_the_noise_and_keep_the_core():
+    """A Kolmogorov PSF with PSFEx-like pixel noise comes back with its true wing and its own core."""
+    import galsim
+
+    from narcissus.images.psf import smooth_wings
+
+    draw = lambda n, g: galsim.Kolmogorov(fwhm=4.0).shear(g1=g, g2=0.01).drawImage(nx=n, ny=n, scale=1, method="no_pixel", dtype=float).array
+    clean = np.stack([draw(51, 0.02), draw(51, 0.03) - draw(51, 0.02)])
+    y, x = np.mgrid[:65, :65] - 32
+    r = np.hypot(x, y)
+    noisy = clean + np.random.default_rng(1).normal(scale=1e-4, size=clean.shape) * (r[7:-7, 7:-7] < 25)
+    got, truth = smooth_wings(noisy), draw(65, 0.02)
+    np.testing.assert_array_equal(got[:, 7:-7, 7:-7][:, r[7:-7, 7:-7] < 5], noisy[:, r[7:-7, 7:-7] < 5])
+    for lo, hi in ((9, 14), (14, 20), (20, 32)):
+        ring = (r >= lo) & (r < hi)
+        assert abs(got[0][ring].mean() / truth[ring].mean() - 1) < 0.25  # turbulence reaches its power law slowly
+        assert (got[0] - truth)[ring].std() < 1e-5  # the noise put in is 1e-4
+    moments = [galsim.hsm.FindAdaptiveMom(galsim.Image(im)) for im in (noisy[0].copy(), got[0].copy())]
+    assert abs(moments[0].observed_shape.g1 - moments[1].observed_shape.g1) < 1e-4
+    assert abs(moments[0].moments_sigma / moments[1].moments_sigma - 1) < 1e-3

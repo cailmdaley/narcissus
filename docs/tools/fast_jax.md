@@ -31,7 +31,6 @@ A sheared, magnified Sérsic profile's Fourier transform depends on wavevector o
 On first call (about 0.15 s), `sersic_hankel_table()` builds an exact signed 2D Hankel transform table $\hat{S}_n(q)$ via single-threaded FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ ($\Delta n = 0.025$ with one ghost knot on each side, preserving oscillatory lobes for $n < 0.5$) and $q \in [10^{-3}, 10^{4}]$.
 `eval_sersic_hankel()` evaluates the table with $C^1$-smooth bicubic Catmull-Rom interpolation in $(n, \ln q)$, clamping cleanly to $\hat{S}_n(0) = 1$ below $q_{\min}$ and $0$ above $q_{\max}$.
 Each stamp multiplies $\hat{S}_n(q)$ by the PSF transform, the exact pixel `sinc` response (when `method="fft"`), and a sub-pixel phase shift, then runs a batched `irfft2` and crops `(ny, nx)`.
-The same shared `sersic_hankel_table()` and `eval_sersic_hankel()` engine backs [`images.multiband`](multiband.md).
 
 ## Validation
 
@@ -60,4 +59,5 @@ Reproduce with `python validation/validate_fast_jax.py` (and `JAX_PLATFORMS=cpu 
 `render_batch_psf_basis` gives each object in a batch its own PSF, drawn from one linear model such as PSFEx's.
 `psf_basis_kspace` transforms the model's images once per chip, together with their derivatives with respect to shear and size, and `psf_basis_coefficients` combines them for each object.
 The derivatives make small distortions of the PSF first-order terms, so a size change of `dT/T` is off by about its square.
+[`images.chip`](images.md#draw-many-objects-on-one-chip) uses these to draw whole chips.
 Drawn stars recover an input PSF shear of 0.004 to 2 × 10⁻⁵, and a galaxy with its own distorted PSF matches GalSim to 5 × 10⁻⁵ in ellipticity (`tests/test_paired_draws.py`).

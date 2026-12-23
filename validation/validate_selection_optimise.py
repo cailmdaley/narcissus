@@ -943,7 +943,7 @@ def _weight_poly_np(mag_i, s2n, t_ratio, phi):
     return np.exp(6.0 * np.tanh(log_w / 6.0))
 
 
-def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_size: int = 4096):
+def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_size: int = 1024):
     import jax.numpy as jnp
 
     cond = {
@@ -959,7 +959,7 @@ def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_
     return cond
 
 
-def _make_weight_cond(density_scale: float, budget, *, n_quad: int = 4, chunk_size: int = 4096):
+def _make_weight_cond(density_scale: float, budget, *, n_quad: int = 4, chunk_size: int = 1024):
     import jax.numpy as jnp
 
     fid_cut = jnp.asarray(FIDUCIAL_CUT, dtype=jnp.float64)
@@ -1174,7 +1174,7 @@ def gradcheck() -> None:
     # Use 20k objects for fast 32-draw Monte Carlo hard-cut scanning, exact same subset for smooth check.
     n_sub = 20_000
     pop_s = {k: v[:n_sub] for k, v in pop.items()}
-    cond = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond["cache"] = selection.prepare_sample_cache(model, pop_s, cond)
     fisher_fn = _make_fisher_fn()
 
@@ -1190,12 +1190,6 @@ def gradcheck() -> None:
     n_draws = 32
     inp_s = {k: pop_s[k] for k in model.detection.input_names}
     p_det = np.asarray(transfer.detection_probability(model.detection, inp_s))
-    xr = (transfer._stack(inp_s, model.response.input_names) - model.response.mean) / model.response.scale
-    r_obj_base = np.asarray(transfer._mlp(model.response.params, xr)[:, 0])
-    xsh = (transfer._stack(inp_s, model.shapes.input_names) - model.shapes.mean) / model.shapes.scale
-    a_obj, _, log_sig = transfer._shape_coefficients(model.shapes.params, xsh)
-    e_abs = np.asarray(inp_s["e_abs"])
-    var_e_obj = 0.5 * (np.asarray(a_obj) ** 2) * (e_abs**2) + np.exp(np.asarray(log_sig)) ** 2
     true_lup10_i = np.asarray(_lup10_from_mag1_jax(inp_s["mag_i"]))
     w_pop = np.asarray(pop_s["pop_weight"])
     w_pop_tot = float(w_pop.sum())
@@ -1204,22 +1198,12 @@ def gradcheck() -> None:
     z_idx = np.clip(np.searchsorted(Z_EDGES, z_np, side="right") - 1, 0, len(Z_EDGES) - 2)
     dz = np.diff(Z_EDGES)
 
-    # Include coupling response-residual slopes c_R(x) . (y - y_bar) in hard-cut draws when fitted.
-    coup = getattr(model, "coupling", None)
-    has_cr = bool(coup is not None and coup.resp_params is not None and coup.resp_output_names)
-    if has_cr:
-        out_3 = ("dmag_i", "log_s2n", "log_T_ratio")
-        wm_s, mum_s, _ = transfer._sub_gaussian(model.measurement, inp_s, out_3)
-        ybar_s = np.asarray(jnp.sum(wm_s[..., None] * mum_s, axis=1))
-        xc_s = (transfer._stack(inp_s, coup.input_names) - coup.mean) / coup.scale
-        cr_raw = np.asarray(transfer._mlp(coup.resp_params, xc_s))
-        cr_s = np.column_stack([
-            cr_raw[:, coup.resp_output_names.index(k)] if k in coup.resp_output_names else np.zeros(n_sub)
-            for k in out_3
-        ])
-    else:
-        ybar_s = None
-        cr_s = None
+    @jax.jit
+    def shape_terms(y):
+        """Shape variance per component and shear response at the drawn measured quantities."""
+        cols = {**inp_s, **y}
+        a, _, log_sig = transfer._evaluate(model.shapes, cols).T
+        return 0.5 * (a * inp_s["e_abs"]) ** 2 + transfer._noise_variance(log_sig), transfer._evaluate(model.response, cols)[:, 0]
 
     samp_fn = jax.jit(lambda u, z: transfer.sample_measurement(model.measurement, inp_s, u, z))
     k_out = len(model.measurement.output_names)
@@ -1228,6 +1212,7 @@ def gradcheck() -> None:
     draws_s2n = np.empty((n_draws, n_sub), dtype=np.float32)
     draws_tr = np.empty((n_draws, n_sub), dtype=np.float32)
     draws_r = np.empty((n_draws, n_sub), dtype=np.float32)
+    draws_var_e = np.empty((n_draws, n_sub), dtype=np.float32)
     for d_i in range(n_draws):
         kd, ku, kz = jax.random.split(jax.random.key(500 + d_i), 3)
         draws_det[d_i] = np.asarray(jax.random.uniform(kd, (n_sub,), dtype=jnp.float64)) < p_det
@@ -1241,11 +1226,7 @@ def gradcheck() -> None:
         draws_mag[d_i] = np.asarray(_mag1_from_lup10_jax(true_lup10_i + dmag_i_d), dtype=np.float32)
         draws_s2n[d_i] = (10.0 + 10.0 ** np.clip(ls2n_d, -5.0, 5.0)).astype(np.float32)
         draws_tr[d_i] = (0.5 + 10.0 ** np.clip(ltr_d, -5.0, 3.0)).astype(np.float32)
-        if has_cr:
-            y_d = np.column_stack([dmag_i_d, ls2n_d, ltr_d])
-            draws_r[d_i] = (r_obj_base + np.sum(cr_s * (y_d - ybar_s), axis=1)).astype(np.float32)
-        else:
-            draws_r[d_i] = r_obj_base.astype(np.float32)
+        draws_var_e[d_i], draws_r[d_i] = shape_terms(s_m)
     print(f"Prepared {n_draws} hard-cut draws on {n_sub:,} objects ({time.perf_counter()-t0:.1f}s)", flush=True)
 
     def hard_eval(phi_np, r_sel_ref):
@@ -1258,7 +1239,7 @@ def gradcheck() -> None:
             s1 = wb.sum(axis=0)
             s1_s = np.maximum(s1, 1e-30)
             n_eff = density_scale * s1 / w_pop_tot
-            sig_e = np.sqrt((wb * var_e_obj[:, None]).sum(axis=0) / s1_s)
+            sig_e = np.sqrt((wb * draws_var_e[d_i][:, None]).sum(axis=0) / s1_s)
             r_d = draws_r[d_i].astype(np.float64)
             r_g = (wb * r_d[:, None]).sum(axis=0) / s1_s
             r_tot = r_g + r_sel_ref
@@ -1398,10 +1379,10 @@ def optimise() -> None:
     budget = _load_budget()
     pop, density_scale = _load_pop(WORK / "opt_pop.npz")
     density_scale = _ensure_density_scale(model, pop, density_scale)
-    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cache_opt = selection.prepare_sample_cache(model, pop, cond_cut)
     cond_cut["cache"] = cache_opt
-    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond_w["cache"] = cache_opt
     fisher_fn = _make_fisher_fn()
 
@@ -1787,10 +1768,10 @@ def closure() -> None:
     budget = _load_budget()
     density_scale = float(res["setup"]["density_scale_arcmin2"])
     pop_te, _ = _load_pop(WORK / "emu_test_pop.npz")
-    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cache_te = selection.prepare_sample_cache(model, pop_te, cond_cut)
     cond_cut["cache"] = cache_te
-    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond_w["cache"] = cache_te
     fisher_jit = jax.jit(_make_fisher_fn())
     sample_cut_jit = jax.jit(lambda phi: selection.selected_sample(phi, model, pop_te, cond_cut))

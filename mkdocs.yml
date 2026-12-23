@@ -118,7 +118,7 @@ nav:
           - psf: tools/psf.md
           - rendering, injection & coaddition: tools/images.md
           - fast_jax Sérsic rendering: tools/fast_jax.md
-          - 6-band UNIONS forward model: tools/multiband.md
+          - 6-band UNIONS colors and PSFs: tools/multiband.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
@@ -156,6 +156,7 @@ nav:
   - Studies:
       - 3x2pt closure to cosmology: studies/closure.md
       - Selection optimization: studies/selection-optimisation.md
+      - Shape noise of a weighted sample: studies/shape-noise-of-weights.md
       - DES Y6 source redshifts: studies/des-y6.md
       - UNIONS photometry & spec-z: studies/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
