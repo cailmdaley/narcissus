@@ -5,7 +5,8 @@
 It uses C++ GalSim by default, JAX-GalSim, or [`fast_jax`](fast_jax.md) for batched differentiable general-Sérsic rendering (`n` in `[0.3, 6.2]`) with any GalSim PSF.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
-For 6-band UNIONS (`u, g, r, i, z, z2`) GPU tile simulation, real-sky matched-PSF Balrog, and ShapePipe FITS export, see [`images.multiband`](multiband.md).
+It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), 600 times faster.
+For colors and PSFs in the six UNIONS bands, see [`images.multiband`](multiband.md).
 `coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
 
 ## Usage
@@ -28,8 +29,27 @@ tile = coadd(images["noshear"], cond, outdir="coadds/", container=sif)    # scie
 To inject into a simulated sky instead of the real one, pass `bg="synthetic"`.
 To run every step while injecting nothing, as a null, pass `dark=True`.
 `inject` flags objects it can't render and never drops them.
-Pass `nproc` to draw that many chips at once; the pixels stay the same.
+Pass `nproc` to draw that many chips at once; the pixels stay the same, up to float32 rounding with the batched renderer.
 On the JAX backend, set `fft_size` to a fixed power of two; for galaxies with a half-light radius above 1 arcsec, use at least 128.
+
+## Draw many objects on one chip
+
+`images.chip` adds point sources and Sérsic galaxies to an array, each with the PSF of its own position, at 0.24 ms per object on one core against 152 ms for GalSim.
+
+```python
+from narcissus.images.chip import ChipDrawer, stamp_index
+
+drawer = ChipDrawer(header, model.basis, model.frame)         # a chip's header and its PsfExModel
+light = np.zeros((4612, 2048), np.float32)
+drawer.add(light, x, y, flux, stamp_index(mag, hlr), sersic=(hlr, n, g1, g2))        # galaxies, 1-based pixels
+drawer.add(light, x_star, y_star, flux_star, np.zeros(len(x_star), int))             # stars
+```
+
+The light is noiseless; you add the sky, noise, and saturation.
+Any PSF that is a sum of basis images times PSFEx's polynomial terms works.
+Pass `distortion`, one shear and growth `(g1, g2, dT/T)` per object, to give each object a PSF slightly different from the model's.
+`inject` with `renderer="batched"` and the [PSF leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) both draw this way.
+Use GalSim for truncated profiles, bulge-plus-disk galaxies, and any other PSF.
 
 ## Validation
 
@@ -38,6 +58,7 @@ On the JAX backend, set `fft_size` to a fixed power of two; for galaxies with a 
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.
 - **Against `MultiBand_ImSim`**, the UNIONS image-simulation code, on 20 blended SKiLLS tiles with matched physics: isolated-galaxy shear bias $m_{\mathrm{iso}} = -16.96\pm3.84$ against $-16.57\pm3.82\times10^{-3}$, a paired difference of $-0.40\pm1.60\times10^{-3}$ ($-0.25\sigma$).
 - **Full ShapePipe on tile 253.246** against `MultiBand_ImSim`: 99.43% of weak-lensing galaxies matched within 0.3″, $\Delta F/F = -3.0\times10^{-5}$.
+- **Batched renderer against GalSim** on one real chip: 576 galaxies differ by at most 0.25 ADU where the noise is 12 ADU, their mean ellipticity by less than $10^{-5}$, and their shear response by $(2.2\pm2.4)\times10^{-5}$. Bright stars differ by up to 0.2% of their peak.
 - **`coadd_psf_stamps`** against analytic moments of five elliptical Gaussians: size and ellipticity within $5\times10^{-10}$.
 
 We computed the numbers with `validation/validate_render.py` and `validation/validate_coadd_psf.py`; the unit checks are in `tests/test_slice1_inject.py`.
