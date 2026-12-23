@@ -8,21 +8,19 @@ Subdirectories:
 
 - `validation/slurm/`: Slurm launchers (`run.sh`, `run_tests.sh`, and two full-shape launchers).
 - `validation/results/`: tracked JSON, JSONL, and NPZ files cited by `docs/` or read by plotting and validation scripts.
-- `validation/staging/`: cluster data-staging scripts and manifests for external survey catalogs (`desy6/`, `unions_nz/`).
+- `validation/staging/`: cluster data-staging scripts and manifests for external survey catalogs (`desy6/`, `unions_nz/`) and exposure metadata (`unions_site/`).
 - `validation/upstream/`: minimal reproductions of upstream library bugs.
 
 | Script | What it checks | Feeds |
 |---|---|---|
 | `validate_theory.py` | Shell spectra, $P(k)$ and parameter derivatives against CAMB | [`theory`](../docs/tools/theory.md) |
 | `validate_theory_cloelib.py` | The `cloelib@cmbx` $P(k, z)$ source against CAMB | [`theory`](../docs/tools/theory.md) |
-| `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [GLASS](../docs/benchmarks.md) |
-| `validate_speed.py`, `validate_thin_shells.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing (including thin shells at $\ell_{\max} = 8192$), `float32` | [speed](../docs/benchmarks.md) |
-| `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Seed-to-shear wall time and memory per realisation against GLASS (also with JAX arrays), a `healpy` pipeline, FLASK, CoLoRe and `jax-fli`, including the streamed mode and `--sht-backend`; streamed 20-shell gradient at `nside` 4096 | [speed](../docs/benchmarks.md), [GLASS](../docs/benchmarks.md), [lightcone engines](../docs/benchmarks.md) |
+| `validate_glass.py` | Lognormal shells, Born lensing and shear against GLASS, map for map and in ensembles; end-to-end gradients | [benchmarks](../docs/benchmarks.md) |
+| `validate_speed.py`, `validate_thin_shells.py` | Accuracy of the fast modes: shear quadrature, Gauss-Legendre aliasing (including thin shells at $\ell_{\max} = 8192$), `float32` | [benchmarks](../docs/benchmarks.md) |
+| `bench_speed.py`, `bench_speed.sh`, `bench_stream_4096.py` | Seed-to-shear wall time and memory per realisation against GLASS (also with JAX arrays), a `healpy` pipeline, FLASK, CoLoRe and `jax-fli`, including the streamed mode and `--sht-backend`; streamed 20-shell gradient at `nside` 4096 | [benchmarks](../docs/benchmarks.md) |
 | `bench_stream_key.py` | UNIONS-scale wall time and peak RSS for ring-buffered `stream_born_lensing_from_key` | [`lensing`](../docs/tools/lensing.md) |
 | `plot_benchmarks.py` | Wall-time and memory figures against GLASS | [benchmarks](../docs/benchmarks.md) |
-| `plot_speed.py` | Figures for the speed page | [speed](../docs/benchmarks.md) |
-| `bench_scaling.py`, `bench_scaling.sh` | Isolated transforms, per-stage cost and reverse-mode memory up to `nside = 8192` | [scaling](../docs/benchmarks.md) |
-| `plot_scaling.py` | Figures and `validation/results/scaling_summary.json` for the scaling page | [scaling](../docs/benchmarks.md) |
+| `plot_speed.py` | Figures for the speed page | [benchmarks](../docs/benchmarks.md) |
 | `validate_neutrinos.py` | What CAMB "counts" shells contain, and the lensing bias from weighting them by total $\Omega_m$ | [neutrinos](../docs/studies/neutrinos.md) |
 | `validate_born_weights.py` | Shell-discretisation bias of point and 16-node Born weights across shell widths and source redshifts | [`lensing`](../docs/tools/lensing.md) |
 | `validate_shear_to_kappa.py` | Kaiser-Squires inverse against GLASS and healpy, and its error near a survey edge | [`lensing`](../docs/tools/lensing.md) |
@@ -30,10 +28,9 @@ Subdirectories:
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
-| `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh`, `plot_galaxies.py` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`clustering`](../docs/tools/clustering.md), [galaxy sampling](../docs/tools/clustering.md) |
+| `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`clustering`](../docs/tools/clustering.md), [galaxy sampling](../docs/tools/clustering.md) |
 | `validate_closure_3x2pt.py`, `plot_closure_3x2pt.py` | End-to-end 3×2pt closure: mock lens and source catalogues, NaMaster bandpowers and analytic covariance, NUTS fits to `spectra`, scale cuts and two mis-specified controls | [3×2pt closure](../docs/studies/closure.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
-| `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
 | `validate_neighbours.py` | Companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_bright_stars.py` | Light left around real bright stars after drawing them, along their rows and columns too, and rows of saturated pixels | [`bright_stars`](../docs/tools/bright_stars.md) |
 | `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
@@ -41,11 +38,9 @@ Subdirectories:
 | `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
 | `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/tools/nbody.md) |
 | `plot_nbody.py` | Figures for the `nbody` and particle-lightcone pages | [`nbody`](../docs/tools/nbody.md), [particle lightcones](../docs/tools/nbody.md) |
-| `bench_sht.py`, `bench_sht.sh` | Spherical harmonic transform libraries (`ducc0`, `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics`) on CPUs and an A100 | [lightcone engines](../docs/benchmarks.md) |
-| `bench_cmb.py` | Gaussian CMB-lensing planes against `lenspyx`, `pixell` and `healpy` | [lightcone engines](../docs/benchmarks.md) |
-| `validate_lognormal.py`, `bench_lognormal.py` | Latent draw speed and reproducibility, and lognormal shell statistics against input spectra | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/benchmarks.md) |
+| `bench_sht.py`, `bench_sht.sh` | Spherical harmonic transform libraries (`ducc0`, `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics`) on CPUs and an A100 | [benchmarks](../docs/benchmarks.md) |
+| `validate_lognormal.py` | Latent draw speed and reproducibility, and lognormal shell statistics against input spectra | [`lognormal`](../docs/tools/lognormal.md), [benchmarks](../docs/benchmarks.md) |
 | `validate_gptg.py`, `validate_gptg_takahashi.py` | `gptg` exact lognormal limit, gradients, speed, and 5 arcmin convergence PDF, moments, peaks and minima against Takahashi et al. (2017) `zs16` | [`gptg`](../docs/tools/gptg.md) |
-| `plot_lognormal.py` | Figures for the `lognormal` page and the lightcone-engine benchmark | [`lognormal`](../docs/tools/lognormal.md), [lightcone engines](../docs/benchmarks.md) |
 | `validate_spectra.py` | Tomographic spectra against the N5K benchmark, CCL (including TATT and one-loop bias) and CAMB, and against lognormal mocks | [`spectra`](../docs/tools/spectra.md) |
 | `bench_spectra.py`, `bench_spectra.sh`, `bench_spectra_limberjack.jl` | Data-vector and Jacobian wall time, memory and N5K accuracy against CCL, LimberJack and the other codes | [angular power spectra](../docs/tools/spectra.md) |
 | `bench_spectra_n5k_entries.py`, `bench_spectra_n5k_entries.sh` | The N5K challenge entries rerun on the same problem | [angular power spectra](../docs/tools/spectra.md) |
@@ -54,11 +49,9 @@ Subdirectories:
 | `bench_skymaps.py` | Map-making wall time and memory against `decasu` and HealSparse, from Legacy Surveys BASS CCDs | [survey-property maps](../docs/tools/skymaps.md) |
 | `plot_skymaps.py` | Figures for the `skymaps` pages | [`skymaps`](../docs/tools/skymaps.md), [survey-property maps](../docs/tools/skymaps.md) |
 | `validate_unions_exposures.py` | UNIONS exposure lists, CCD headers and site seeing, SkyProbe and air mass against the CADC archive | [`skymaps`](../docs/tools/skymaps.md), [`surveys`](../docs/tools/surveys.md) |
-| `plot_unions_exposures.py` | UNIONS depth and seeing maps built from the archive exposures | [`skymaps`](../docs/tools/skymaps.md) |
 | `validate_selection.py` | Expected spectra against contaminated mocks and NaMaster, the physical selection against DESI ELG trends on DR9, randoms, and CARDiAC's variable-depth prediction | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/studies/desi-selection.md) |
 | `validate_selection_mitigation.py` | Closure of forward-modelled contamination with the field's mitigation codes | [DR9 selection](../docs/studies/desi-selection.md) |
 | `bench_selection.py` | Wall time and memory against NaMaster, `photerr`, `sys_mapping`, `regressis` and CARDiAC | [clustering-systematics selection](../docs/tools/selection.md) |
-| `plot_selection.py` | Figures for the selection pages | [`selection`](../docs/tools/selection.md), [DR9 selection](../docs/studies/desi-selection.md) |
 | `validate_raytrace.py` | Born against full ray tracing through true-frame particle-mesh and lognormal shells and the Takahashi et al. (2017) image-frame shells; painting positions; tomography and CMB lensing | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/studies/born-vs-raytrace.md) |
 | `bench_raytrace.py`, `bench_raytrace.sh` | Wall time, memory and accuracy against Dorian, jax-fli, UFalcon and BornRaytrace on the same shells | [ray tracing](../docs/tools/raytrace.md) |
 | `plot_raytrace.py` | Figures for the ray-tracing pages | [`raytrace`](../docs/tools/raytrace.md), [Born against ray tracing](../docs/studies/born-vs-raytrace.md) |
@@ -68,8 +61,8 @@ Subdirectories:
 | `validate_transfer.py`, `bench_transfer.py`, `plot_transfer.py` | DES Y6 Balrog transfer-function emulator validation (detection, measurements, shapes, shear/magnification response, MagLim++ trends, joint `selection` check) and benchmarks against `edelweiss`, XGBoost, `photerr` and a lookup | [`transfer`](../docs/tools/transfer.md), [transfer-function emulator](../docs/tools/transfer.md) |
 | `validate_transfer_shape_noise.py` | Shape noise, shear response, and number of weighted samples through `transfer`, and weights optimized through it or directly, against ShapePipe on simulated UNIONS tiles | [Shape noise of a weighted sample](../docs/studies/shape-noise-of-weights.md) |
 | `validate_selection_optimise.py` | Gradient-based cosmic-shear cut and per-object weight optimisation through the DES Y6 transfer emulator, brute-force gradient check, fixed-prior failure mode, and held-out Balrog oracle closure | [Selection optimization](../docs/studies/selection-optimisation.md), [`selection`](../docs/tools/selection.md) |
-| `validate_alignments.py`, `bench_alignments.py`, `validate_baryons.py`, `validate_sources.py`, `plot_landscape_ia_baryons.py` | NLA and TATT intrinsic alignments against CCL/GLASS/BornRaytrace/UFalcon, `BCemu2025`/$A_{\rm mod}$/HMcode feedback against hydro simulations and CCL, and higher-order source effects | [`alignments`](../docs/tools/alignments.md), [`baryons`](../docs/tools/baryons.md), [`sources`](../docs/tools/sources.md), [IA and baryons](../docs/tools/alignments.md) |
-| `build_population_seds.py`, `validate_population.py`, `bench_population.py`, `bench_population_competitors.py`, `plot_population_landscape.py` | Build SED/filter archive, gradient-tune against UNIONS DR6 and cross-check DES deep fields, and benchmark against GalSBI, SkyPy, `diffsky`+`dsps`, `pop-cosmos`, `photerr` and `pzflow` | [`population`](../docs/tools/population.md), [galaxy populations](../docs/tools/population.md) |
+| `validate_alignments.py`, `bench_alignments.py`, `validate_baryons.py`, `validate_sources.py` | NLA and TATT intrinsic alignments against CCL/GLASS/BornRaytrace/UFalcon, `BCemu2025`/$A_{\rm mod}$/HMcode feedback against hydro simulations and CCL, and higher-order source effects | [`alignments`](../docs/tools/alignments.md), [`baryons`](../docs/tools/baryons.md), [`sources`](../docs/tools/sources.md), [IA and baryons](../docs/tools/alignments.md) |
+| `build_population_seds.py`, `validate_population.py`, `bench_population.py`, `bench_population_competitors.py` | Build SED/filter archive, gradient-tune against UNIONS DR6 and cross-check DES deep fields, and benchmark against GalSBI, SkyPy, `diffsky`+`dsps`, `pop-cosmos`, `photerr` and `pzflow` | [`population`](../docs/tools/population.md), [galaxy populations](../docs/tools/population.md) |
 | `validate_tomographic_weights.py` | Tomographic weights from each galaxy's $p(z)$ and the shot-noise matrix of bins that share galaxies, on clustered and random mock catalogues measured with healpy | [`frostz`](../docs/tools/frostz.md) |
 | `validate_fullshape_sigma3.py` | $\sigma_3^2(k)$ of the `b3nl` bias term against direct quadrature of McDonald & Roy (2009) and FAST-PT `sig3nl` | [`fullshape.eft`](../docs/tools/fullshape_eft.md) |
 | `benchmark_fullshape_joint.py` | Fit of `fullshape.joint` to the public DESI DR1 LRG power spectrum, and forecasts of clustering with galaxy-galaxy lensing | [full-shape clustering](../docs/fullshape.md) |
@@ -83,7 +76,7 @@ Subdirectories:
 | `validate_psf_sky_floor.py`, `plot_psf_sky_calibration.py` | Spatial structure of `psf.draw_star_moments` against 5.4 million real UNIONS stars | [PSF simulators](../docs/studies/psf-simulators.md) |
 | `validate_psf_exptime.py` | Atmospheric ellipticity and size power of `PhysicalPsfField` at 20 s, 60 s, and 200 s | [PSF simulators](../docs/studies/psf-simulators.md) |
 | `validate_psf_site_metadata.py` | `PhysicalPsfField` with real airmass, DIMM, and MASS seeing against the stars of five UNIONS exposures | [PSF simulators](../docs/studies/psf-simulators.md) |
-| `validate_shapepipe_psf.py` | ShapePipe's default PSF fit against the true PSF of `psf.pixel_sim` exposures, at held-out stars and galaxies | [PSF simulators](../docs/studies/psf-simulators.md) |
+| `validate_shapepipe_psf.py` | ShapePipe's fit to the stars' pixels (`stack5`) against the true PSF of `psf.pixel_sim` exposures, at held-out stars and galaxies | [PSF simulators](../docs/studies/psf-simulators.md) |
 | [`leakage_sims/`](leakage_sims/README.md) | UNIONS tiles with realistic PSF-model errors, drawn several times: galaxies turned by 90° and noise sign flipped, for PSF leakage, or one redshift slice sheared at a time, for blending across redshift | [`psf`](../docs/tools/psf.md) |
 | `validate_bias_closure.py`, `validate_bias_closure_halos.py` | PM and `jax_nbody_emulator` N-body lightcone closure of `hybrid_bias` against both Poisson-shell (`sample_halo_galaxies`) and real particle-found N-body halo (`populate_halos_hod`) HOD oracles | [hybrid bias closure](../docs/studies/bias-closure.md) |
 | `validate_field_coverage.py`, `plot_field_coverage.py` | 100-trial `nside = 32` field-level simulation-based coverage calibration of `recipes.shear` with MCLMC ($\Omega_m$, $\sigma_8$, $S_8$, and $\kappa$ map reconstruction) | [`inference`](../docs/tools/inference.md), [`recipes`](../docs/recipes.md) |
