@@ -13,7 +13,7 @@ Both observers use one schema:
 
 - `c`: `mag`, `hlr` (arcsec), `e_int` `(n, 2)`, `gamma` `(n, 2)`, optional `kappa`, `ra`, `dec`, and extra model inputs.
 - `cond` (emulated): `transfer`, `e_psf` `(2,)` or `(n, 2)`, optional `selection` mapping columns to `(lo, hi)` or `(lo, hi, width)`, optional `features(c_lensed, cond)`, and condition columns.
-- `cond` (pixels): `survey`, `band`, `coadd`, `measure`, optional `bg`, and `selection`.
+- `cond` (pixels): `survey`, `band`, `coadd`, `measure`, optional `bg`, `selection`, and `renderer` (`"batched"` by default; `"galsim"` for profiles other than Sérsic or PSFs other than a `PsfExField`).
 - `c_hat`: `ra`, `dec`, `p_det`, `weight`, measured columns (`mag`, `hlr`, `snr`), and `e` `(n, 2)`.
 
 ```python
