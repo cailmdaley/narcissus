@@ -35,10 +35,6 @@ Subdirectories:
 | `validate_redshift_clustering.py` | Clustering redshifts against `yet_another_wizz` and 12-sky mock closure with bias, magnification and scale-cut ablations | [`redshift_clustering`](../docs/tools/redshift_clustering.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
-| `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`images`](../docs/tools/images.md) |
-| `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`images`](../docs/tools/images.md) |
-| `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`images`](../docs/tools/images.md) |
-| `plot_render.py` | Figures for the rendering section | [`images`](../docs/tools/images.md) |
 | `validate_neighbours.py` | Neighbour mask against an exhaustive search, companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_response.py` | Shear and selection response against closed forms and in image simulations with sheared and unsheared companions | [`response`](../docs/tools/response.md), [`contracts`](../docs/tools/contracts.md) |
 | `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
@@ -92,7 +88,6 @@ Subdirectories:
 | [`leakage_sims/`](leakage_sims/README.md) | UNIONS tiles with realistic PSF-model errors, drawn several times: galaxies turned by 90° and noise sign flipped, for PSF leakage, or one redshift slice sheared at a time, for blending across redshift | [`psf`](../docs/tools/psf.md) |
 | `run_star_split_metacal_proof.py` | 16-survey multi-epoch star-split metacalibration proof of zero multiplicative shear bias $m$, 2-point fit-noise cancellation, and metacal transfer | [pixel-level PSF loop](../docs/studies/pixel-psf-loop.md) |
 | `plot_pixel_psf_loop.py` | Generates the four figures for the pixel-level MegaCam PSF study | [pixel-level PSF loop](../docs/studies/pixel-psf-loop.md) |
-| `validate_fast_jax.py` | Pixel/shape parity, paired REGAUSS shear response (analytic and image PSF), and CPU/GPU throughput of `render_batch(backend="fast_jax")` against untruncated C++ GalSim | [`images.fast_jax`](../docs/tools/fast_jax.md) |
 | `validate_bias_closure.py`, `validate_bias_closure_halos.py` | PM and `jax_nbody_emulator` N-body lightcone closure of `hybrid_bias` against both Poisson-shell (`sample_halo_galaxies`) and real particle-found N-body halo (`populate_halos_hod`) HOD oracles | [hybrid bias closure](../docs/studies/bias-closure.md) |
 | `validate_observe_real_pixels.py`, `plot_observe_real_pixels.py` | Real `SWarp` + `SExtractor` pixel-oracle validation on `tests/fixtures/one_tile`, multi-exposure dithered tile closure vs `observe.emulated`, and head-to-head comparison against `python` + `sep` | [`observe`](../docs/tools/observe.md) |
 | `validate_field_coverage.py`, `plot_field_coverage.py` | 100-trial `nside = 32` field-level simulation-based coverage calibration of `recipes.shear` with MCLMC ($\Omega_m$, $\sigma_8$, $S_8$, and $\kappa$ map reconstruction) | [`inference`](../docs/tools/inference.md), [`recipes`](../docs/recipes.md) |

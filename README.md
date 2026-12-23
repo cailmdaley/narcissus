@@ -37,7 +37,7 @@ Each stage subpackage loads on first use:
 - [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): spherical harmonic transforms (`sht`), lognormal, point-transformed (`gptg`), and particle-mesh (`nbody`) matter shells, high-redshift extensions (`extend`), constrained realizations (`condition`), Born lensing and ray tracing (`lensing`, `raytrace`), intrinsic alignments (`alignments`), baryons and baryonification (`baryons`, `baryonify`), CMB lensing (`cmb`), and millimeter-wave foregrounds: CIB, radio sources, and tSZ (`extragalactic`).
 - [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions and hybrid Lagrangian bias (`clustering`), multi-band populations (`population`), source-sample shear effects (`sources`), halo intrinsic alignments (`halo_alignments`), and off-grid shear painting and weighted maps (`catalog`).
 - [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps and randoms (`skymaps`) and survey-specific loaders (`surveys`) that build `cond`.
-- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): physical PSF oracle, PSF models, and 7-level closure benchmark (`psf`), paired truth sampling (`sampling`), rendering (`rendering`), single-exposure injection (`injection`), and coaddition (`coaddition`).
+- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): physical PSF oracle, PSF models, and 7-level closure benchmark (`psf`), paired truth sampling (`sampling`), batched chip drawing (`chip`), single-exposure injection (`injection`), and coaddition (`coaddition`).
 - [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters (`sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`), truth matching (`match`), neighbor masks (`neighbours`), shear response (`response`), and blending calibration (`blending`).
 - [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
 - [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): SOM calibration (`calibration`), clustering redshifts (`redshift_clustering`), and differentiable template photo-$z$ (`frostz`).
@@ -113,8 +113,7 @@ You need Python 3.12 or later.
 ```bash
 pip install -e .                 # core: JAX, ducc0, jaxbind, jaxtyping, numpyro, pyarrow, scipy
 pip install -e ".[theory]"       # power spectra via cloelib and cosmopower-jax
-pip install -e ".[pixel]"        # rendering, injection, and coaddition with GalSim
-pip install -e ".[jax-galsim]"   # optional differentiable JAX renderer
+pip install -e ".[pixel]"        # drawing, injection, and coaddition with GalSim
 pip install -e ".[measure,psf]"  # measurement adapters and PSF modeling (Piff, treegp)
 pip install -e ".[emulators]"    # Equinox, Optax, and FlowJAX for transfer and population emulators
 pip install -e ".[inference]"    # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE

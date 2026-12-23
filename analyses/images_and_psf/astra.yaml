@@ -3,7 +3,7 @@ label: Image rendering, physical PSF oracle, single-exposure injection, coadditi
 description: >-
   Physical optics/atmosphere PSF oracle and focal-plane/GP interpolators,
   7-level CRN PSF benchmark ladder, Balrog 5-tier MIS sampling, single-exposure
-  injection and SWarp Lanczos-3 coaddition, JAX-GalSim vs C++ GalSim rendering,
+  injection and SWarp Lanczos-3 coaddition,
   and truth matching, neighbour masks, shear response, and blending calibration.
 
 analyses:
@@ -83,46 +83,6 @@ outputs:
     recipe:
       command: >-
         narcissus-validate validate_psf_real_unions.py --artifact validation/results/psf_real_unions_validation.json --out {output}
-
-  render_audit_cpu:
-    label: JAX-GalSim versus C++ GalSim pixel and gradient audit (float64 CPU)
-    type: metric
-    format: json
-    description: >-
-      Compares JAX-GalSim against C++ GalSim 2.6.1 in float64 (pixels to
-      4.7e-10, HSM moments to 1.3e-6, gradients and CPU throughput)
-      (`validation/results/render_audit_cpu.json`).
-    decisions:
-      - injection_domain_and_noise
-    recipe:
-      command: >-
-        narcissus-validate validate_render.py --artifact validation/results/render_audit_cpu.json --out {output}
-
-  render_audit_gpu:
-    label: JAX-GalSim float32 autodiff shear-response throughput on A100 GPU
-    type: metric
-    format: json
-    description: >-
-      Benchmarks JAX-GalSim float32 batched rendering and autodiff shear-
-      response throughput on an A100 MIG slice
-      (`validation/results/render_audit_gpu.json`).
-    decisions:
-      - injection_domain_and_noise
-    recipe:
-      command: >-
-        narcissus-validate bench_render_gpu.py --artifact validation/results/render_audit_gpu.json --out {output}
-
-  render_agreement_fig:
-    label: JAX-GalSim versus C++ GalSim rendering agreement figure
-    type: figure
-    format: png
-    description: >-
-      Figure for `docs/tools/images.md` (`docs/figures/render_agreement.png`).
-    inputs:
-      - render_audit_cpu
-    recipe:
-      command: >-
-        narcissus-validate plot_render.py --artifact docs/figures/render_agreement.png --out {output}
 
   response_validation_fig:
     label: Shear and selection response split validation figure
@@ -289,12 +249,3 @@ findings:
     evidence:
       - artifact: psf_real_unions_validation#committed
       - artifact: psf_closure_validation#committed
-  jax_galsim_exact_agreement:
-    claim: >-
-      In float64 on CPU, JAX-GalSim agrees with C++ GalSim 2.6.1 to
-      2.1-4.7e-10 of peak pixel flux and 1.3e-6 in HSM moments; in float32 on
-      an A100 MIG slice it delivers 1,388 autodiff shear-response stamps/s.
-    evidence:
-      - artifact: render_audit_cpu#committed
-      - artifact: render_audit_gpu#committed
-      - artifact: render_agreement_fig#committed

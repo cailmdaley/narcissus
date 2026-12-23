@@ -99,7 +99,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
-| `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
+| `images` | Physical PSF oracle, PSF models, truth sampling, chip drawing, injection, and coaddition | `psf`, `sampling`, `chip`, `injection`, `coaddition` |
 | `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
 | `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |
@@ -128,12 +128,12 @@ Coadd-level injection misses per-exposure astrometry, PSF variation, and resampl
 
 ## Role of differentiability
 
-You can differentiate through the lightcone and catalog-observation chain: shell spectra with respect to cosmology, lognormal, `gptg`, and `nbody` shells with respect to spectra and latents, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, off-grid catalog painting, `observe.analytic` and `observe.emulated` (including smooth selection weights and shear response), `observe.selection.expected_cls`, `redshift.frostz`, and the JAX-GalSim renderer ([gradients study](studies/gradients.md)).
+You can differentiate through the lightcone and catalog-observation chain: shell spectra with respect to cosmology, lognormal, `gptg`, and `nbody` shells with respect to spectra and latents, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, off-grid catalog painting, `observe.analytic` and `observe.emulated` (including smooth selection weights and shear response), `observe.selection.expected_cls`, `redshift.frostz`, and the stamp engine `images.fast_jax` ([gradients study](studies/gradients.md)).
 
 With these gradients, you can do the following:
 
 - **Infer at the field level and draw constrained realizations.** Gradients through shells, lensing, masks, and `recipes` let [`inference.sample`](tools/inference.md) (MCLMC or NUTS) or [`fields.condition`](tools/condition.md) sample matter fields jointly with cosmological parameters under inhomogeneous noise, disconnected masks, and masked spin-2 shear.
-- **Compute exact response derivatives.** You obtain $\partial(\text{data})/\partial\theta$ and $\partial(\text{data})/\partial\text{cond}$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), magnification and shear-selection responses across moving cuts ([`observe`](tools/observe.md), [`transfer`](tools/transfer.md)), and per-object pixel shear responses without finite-difference step bias ([`images`](tools/images.md), JAX backend).
+- **Compute exact response derivatives.** You obtain $\partial(\text{data})/\partial\theta$ and $\partial(\text{data})/\partial\text{cond}$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), magnification and shear-selection responses across moving cuts ([`observe`](tools/observe.md), [`transfer`](tools/transfer.md)), and per-object pixel shear responses without finite-difference step bias ([`images.fast_jax`](tools/fast_jax.md)).
 - **Fit systematics jointly** with the cosmological fields they contaminate.
 
 Gradients don't help or aren't available in four places:

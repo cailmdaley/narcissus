@@ -10,7 +10,6 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"            # core plus the reference codes: GLASS, CAMB, healpy, pytest, matplotlib
 pip install -e ".[theory]"         # cloelib power spectra
 pip install -e ".[pixel,measure]"  # GalSim, astropy, fitsio for rendering, injection, and measurement
-pip install -e ".[jax-galsim]"     # the optional differentiable renderer
 pip install -e ".[emulators]"      # Equinox, Optax, and FlowJAX for transfer and population emulators
 pip install -e ".[inference]"      # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE
 ```
@@ -34,7 +33,7 @@ Three packages need extra steps on these clusters:
 
 - **`cloelib`.** Its package metadata lists development tools that don't build on the cluster, so install it without dependencies. First install `hatchling` and `hatch-vcs` from the wheelhouse (`--no-index`), then `interpax`, `cosmopower-jax`, and `jaxkd` from PyPI, and then run `pip install --no-deps --no-build-isolation git+https://github.com/cailmdaley/cloelib.git@cmbx`. `cloelib` downloads its emulator weights (`.npz` files) on first use. Before you compute offline, run one `theory` call on the login node, or copy the weights into `cloelib/cosmology/emulator-data-jax/`.
 - **HEALPix pixel weights.** The HEALPix transforms read the pixel-weight files that healpy distributes. Put the files in a directory, and set `HEALPY_DATAPATH` to it. The Slurm launchers default to `.healpy_data` in the repository root. `narcissus` also searches the astropy download cache.
-- **JAX-GalSim.** Install GalSim 2.8.5 or later (the wheelhouse's 2.6.1 lacks `GalSimFFTSizeWarning`) and `equinox` 0.13.8 or later, both from PyPI. For JAX on a GPU, create a separate virtual environment with the wheelhouse's `jax` 0.10.2 and `jax_cuda12_plugin` 0.10.2, and run `module load cuda/12.6`.
+- **GalSim and JAX on a GPU.** Install GalSim 2.8.5 or later from PyPI; the wheelhouse has 2.6.1. For JAX on a GPU, create a separate virtual environment with the wheelhouse's `jax` 0.10.2 and `jax_cuda12_plugin` 0.10.2, and run `module load cuda/12.6`.
 
 ## Run tests and scripts through Slurm
 

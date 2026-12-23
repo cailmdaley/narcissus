@@ -50,7 +50,7 @@ def test_galaxy_matches_galsim_with_its_own_psf():
     coef = psf_basis_coefficients(basis.sum((1, 2)), poly, d)
     got = render_batch_psf_basis(jnp.array([100.0]), jnp.array([0.3]), jnp.array([-0.2]), jnp.asarray(coef),
                                  psf_basis_kspace(basis, J, 256), tuple(jnp.array([v]) for v in (0.4, 1.5, 0.2, -0.1)),
-                                 jnp.asarray(J), nx=65, ny=65, fft_size=256)[0]
+                                 jnp.asarray(J)[None], nx=65, ny=65, fft_size=256)[0]
     wcs = galsim.JacobianWCS(*J.ravel())
     gsp = galsim.GSParams(folding_threshold=1e-4, maximum_fft_size=16384)
     psf = galsim.InterpolatedImage(galsim.Image(np.tensordot(poly[0], basis, 1), wcs=wcs), flux=1.0,

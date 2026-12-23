@@ -443,7 +443,7 @@ def make_paired_arms(
       is recorded (`0` inside the slice, `-1` outside/stars).
     - `2p` / `2m` (when `include_g2_arms=True`): orthogonal shear `(0, ±dg1)` for isotropic `m_iso`.
     - `mag_p`: extragalactic `dkappa` added while keeping pre-magnification `flux_<band>` and
-      `hlr` unmutated so `images.rendering` applies magnification once without double-counting.
+      `hlr` unmutated so `images.injection` applies magnification once without double-counting.
     - `dark`: zero flux in all bands with locked positions, IDs, and CRN `seed_manifest`.
     """
     g2_amp = dg1 if dg2 == 0.0 else dg2
