@@ -171,14 +171,16 @@ decisions:
   drawn_pixel_noise:
     label: Noise of the pixels of a simulated chip
     rationale: >-
-      One gain and one read noise turn light into noise on every MegaCam chip
-      (`images.delivered.pixel_noise`). The headers' GAINA and GAINB belong to
-      the raw images: on 480 delivered amplifiers the ratio of a chip's two
-      gains, measured from sky level and noise, doesn't follow the header's
-      (slope -0.05), and one gain predicts the sky level from the noise to
-      0.3% on average and 3% per amplifier. The noise of blank pixels is the
-      white noise, from differences of neighboring pixels. The scatter of the
-      pixels themselves is 3 to 4% higher in variance, because it contains the
+      One gain and one read noise turn light into noise on every MegaCam chip,
+      in `images.delivered.pixel_noise` and `images.injection.inject_arms`. The
+      headers' GAINA and GAINB belong to the raw images: on 480 delivered
+      amplifiers the ratio of a chip's two gains, measured from sky level and
+      noise, doesn't follow the header's (slope -0.05), and one gain predicts
+      the sky level from the noise to 0.3% on average and 3% per amplifier.
+      The noise of blank pixels is the white noise, from differences of blank
+      pixels and the ones above them (`unions_conditions.sky_stats`; neighbors
+      along a row are anticorrelated, by 1% on some chips). The scatter of the
+      pixels themselves is 3 to 10% higher in variance, because it contains the
       galaxies too faint to detect, which a simulation draws itself.
       Values: GAIN = 1.53; READ_NOISE = 4.0.
     options:

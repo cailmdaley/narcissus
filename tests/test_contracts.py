@@ -45,6 +45,7 @@ from narcissus.images.injection import (
 from narcissus.measure.match import BaselineMatchFlag, BlendFlag
 from narcissus.measure.shapepipe import MdetStep
 from narcissus.survey.surveys.unions_conditions import (
+    GAIN,
     CmbLensingConditions,
     InstrumentConfig,
     SkyConditions,
@@ -484,9 +485,8 @@ def test_one_tile_exposure_fixture_roundtrip_query_and_metadata(tmp_path: Path) 
     assert exp["ra_min"].dtype == np.float64
     assert np.all(exp["saturation_adu"] == 32600.0)
     assert np.all(exp["trim_offset_x"] == -32.0)
-    assert np.all(exp["gain"] > 1.5)
+    assert np.all(exp["gain"] == np.float32(GAIN))
     assert np.all(exp["blank_sky_var_ratio"] == 1.0)
-    assert "amp_gains" in exp.column_names
 
     out_path = tmp_path / "exposures_roundtrip.parquet"
     exp.write_parquet(out_path)
@@ -509,10 +509,7 @@ def test_one_tile_exposure_fixture_roundtrip_query_and_metadata(tmp_path: Path) 
 
 def test_exposure_table_ra_wraparound_query() -> None:
     exp = ExposureTable.read_parquet(FIXTURE_DIR / "exposure_table.parquet")
-    cols = {
-        name: exp.table[name].to_pylist()[:1] if name == "amp_gains" else exp[name][:1]
-        for name in exp.column_names
-    }
+    cols = {name: exp[name][:1] for name in exp.column_names}
     cols["ra_min"] = np.array([359.8], dtype=np.float64)
     cols["ra_max"] = np.array([0.2], dtype=np.float64)
     wrapped = ExposureTable.from_columns(cols, metadata=exp.metadata)
@@ -683,7 +680,7 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         detection_bands=(BAND_R,),
         edge_buffer_px=250,
         saturation_adu=32600.0,
-        gain_default=1.6,
+        gain_default=GAIN,
     )
     sky = MockSky(spin2=Spin2Convention.IAU, footprint_mask=np.ones(12, dtype=np.float32))
     assert isinstance(sky, SkyConditions)

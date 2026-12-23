@@ -14,13 +14,11 @@ from collections.abc import Mapping
 
 import numpy as np
 
-__all__ = ["CEILING", "GAIN", "READ_NOISE", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level"]
+from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
+
+__all__ = ["CEILING", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level"]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
-# @sc [decision:images_and_psf.drawn_pixel_noise]
-GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAINA and GAINB are those of the raw images
-# @sc [decision:images_and_psf.drawn_pixel_noise]
-READ_NOISE = 4.0  # electrons
 
 
 def sky_level(rms: float) -> float:
@@ -31,8 +29,7 @@ def sky_level(rms: float) -> float:
 def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:
     """Noise [ADU] of pixels with the light ``light`` [ADU] of sources, on a chip whose blank pixels have ``rms``.
 
-    ``rms`` is the white noise alone, from differences of neighboring pixels: the scatter of blank
-    pixels themselves also contains the galaxies too faint to detect."""
+    ``rms`` is the white noise alone, as `unions_conditions.sky_stats` measures it."""
     return np.sqrt(rms**2 + np.maximum(light, 0) / GAIN)
 
 

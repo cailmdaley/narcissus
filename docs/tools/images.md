@@ -2,7 +2,8 @@
 
 `narcissus.images` turns catalog rows into pixels.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
-It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
+It adds the sources' photon noise and saturation, and on a synthetic background the chip's white noise, `noise_var` in [`surveys`](surveys.md).
+The paired shear arms from [`sampling`](sampling.md) share their random numbers.
 It convolves each source with the point-spread function (PSF) at its position.
 It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), 600 times faster.
 For fluxes in the six UNIONS bands, see [`images.multiband_sampling`](sampling.md#draw-six-bands).
@@ -57,8 +58,8 @@ rays = rms * cosmic_rays(library, rng)                         # one chip's wort
 chip = as_delivered(light, rms, sky_level(rms), normal, rays)
 ```
 
-`rms` is the chip's white noise in ADU: the clipped scatter of differences between neighboring blank pixels, over √2.
-Don't use the scatter of the pixels themselves, which also contains the galaxies too faint to detect.
+`rms` is the chip's white noise in ADU, the square root of [`noise_var`](surveys.md) in the exposure table.
+Don't use the scatter of blank pixels, which also contains the galaxies too faint to detect.
 `sky_level` returns the sky that explains this noise, at the one gain that holds for delivered images, 1.53 electrons per ADU.
 The gains in the header belong to the raw images.
 `normal` holds one unit normal deviate per pixel.
@@ -69,6 +70,7 @@ To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings`
 ## Validation
 
 - **Gain and sky level** on 480 amplifiers of six real exposures: `sky_level` of the measured white noise gives 0.997 of the measured sky, with 3% scatter between amplifiers. On ten drawn chips, faint galaxies included, the scatter of the pixels is 0.997 of the real chips'.
+- **Noise of `inject` on a synthetic background**, one real chip redrawn with SKiLLS galaxies to r = 27 and stars: its blank pixels, faint galaxies included, scatter by 12.175 ADU against 12.212 ADU on the real chip.
 - **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.980 to 1.022 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 379 to 986 cosmic rays per chip against 375 to 851. It finds 98% of the rays drawn.
 - **False cosmic rays**, on exposures drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`, in median seeing. In 23 exposures with seeing from 0.42 to 0.83″, 1 in 24,000 galaxies brighter than r = 24.5 has a spot within 3 pixels of its center, and at worst 1 in 7,000.
 - **Injection off, and `dark=True`**: bit-identical to the real exposures.

@@ -39,7 +39,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from block import K, NX, NY, chip_header, tile_header
+from block import FAINT_LIGHT, K, NX, NY, chip_header, tile_header
 from fit_residual_prior import load
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
@@ -52,7 +52,6 @@ from narcissus.survey.surveys.unions_conditions import PsfExModel
 from truth import tangent_plane
 
 STAR_MAG, STAR_RADIUS = 22.5, 26
-FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
 BRIGHT_MARGIN = 3000  # pixels off the chip from which a bright star's light still counts
 
 
