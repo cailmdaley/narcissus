@@ -27,7 +27,7 @@ import galsim
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from scipy.ndimage import binary_dilation, gaussian_filter, map_coordinates
+from scipy.ndimage import binary_dilation, gaussian_filter
 
 from block import K, tile_header
 from draw import arms_of
