@@ -1,10 +1,12 @@
-"""Draw one block four times and leave it as ShapePipe's image-simulation input.
+"""Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
-    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m]
 
-The four arms `r0p r0m r9p r9m` are galaxies as catalogued or turned by 90 degrees (`r0`, `r9`), with
-the sky noise's sign kept or flipped (`p`, `m`); no shear. Stars are the same in all four, and the
-noise keeps its sign within 26 pixels of every star brighter than r = 22.5, so the four PSF fits agree.
+An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
+one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
+An arm takes about 1.5 GB per exposure; --arms draws some of them, for a disk that cannot hold all.
+Stars are the same in every arm, and flipped noise keeps its sign within 26 pixels of every star
+brighter than r = 22.5, so the PSF fits agree.
 
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
@@ -35,7 +37,6 @@ from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grid
 from narcissus.images.psf.star_residuals import interp_grid
 from truth import tangent_plane
 
-ARMS = {"r0p": (0, 1), "r0m": (0, -1), "r9p": (90, 1), "r9m": (90, -1)}
 MARGIN = 128  # pixels off the chip from which objects still leave light on it
 STAR_MAG, STAR_RADIUS = 22.5, 26
 CELLS = (4, 8)  # chip cells sharing one WCS Jacobian
@@ -43,10 +44,14 @@ STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
 
 
 def read_psfex(raw):
-    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate)."""
+    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate).
+
+    None for a chip with so few stars that PSFEx lowered the polynomial's degree; those fail the gate too."""
     hdu = fits.HDUList.fromstring(raw.tobytes())[1]
     h = hdu.header
-    assert h["PSF_SAMP"] == 1.0 and h["POLDEG1"] == 2
+    if h["POLDEG1"] != 2:
+        return None
+    assert h["PSF_SAMP"] == 1.0
     basis = np.asarray(hdu.data["PSF_MASK"][0], np.float32)
     frame = [h["POLZERO1"] - OVERSCAN, h["POLSCAL1"], h["POLZERO2"], h["POLSCAL2"]]
     return basis, frame, h["ACCEPTED"] >= 22 and h["CHI2"] <= 2
@@ -140,12 +145,22 @@ class ChipDrawer:
                 add_stamps(canvas, np.asarray(stamps)[: len(i)], ix[i], iy[i])
 
 
-def start_worker(path):
+def start_worker(path, wanted):
     """Pin a worker to one core, which also keeps XLA from opening a thread per core of the node in each, and load the input catalogue."""
-    global TRUTH
+    global TRUTH, LAYERS, ARMS
     cores = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
     TRUTH = dict(np.load(path))
+    LAYERS, ARMS = arms_of(TRUTH, wanted)
+
+
+def arms_of(truth, wanted=None):
+    """The arms of a truth file (or those ``wanted``) and the layers they need:
+    ``{layer: (columns, slice or None)}, {arm: (layers, noise sign)}``."""
+    d = json.loads(str(truth["arms"]))
+    arms = {arm: d["arms"][arm] for arm in wanted or d["arms"]}
+    used = {name for names, _ in arms.values() for name in names}
+    return {name: layer for name, layer in d["layers"].items() if name in used}, arms
 
 
 def draw_chip(task):
@@ -163,18 +178,20 @@ def draw_chip(task):
     noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(0.0, cfg["rms"][exp][ccd], (NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
-    n_gal = 0
-    for angle in (0, 90):
-        i, x, y = on_chip(wcs, plane, TRUTH[f"gal_X{angle}"], TRUTH[f"gal_Y{angle}"])
-        g = {k: TRUTH[f"gal_{k}"][i] for k in ("MAG", "HLR", "N", "G1", "G2")}
-        turn = 1.0 if angle == 0 else -1.0
-        size = np.where((g["HLR"] > 1.2) | ((g["MAG"] < 19.5) & (g["HLR"] > 0.5)), 2, np.where((g["HLR"] > 0.5) | (g["MAG"] < 21), 1, 0))
-        image = sky.copy()
-        drawer.add(image, x, y, flux(g["MAG"]), size, (g["HLR"], g["N"], turn * g["G1"], turn * g["G2"]))
-        n_gal = len(i)
-        for arm, (a, s) in ARMS.items():
-            if a == angle:
-                np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", image + noise * signs[s])
+    drawn, n_gal = {}, 0
+    for name, (columns, part) in LAYERS.items():
+        x, y, g1, g2 = (TRUTH[f"gal_{c}"] for c in columns)
+        i, px, py = on_chip(wcs, plane, x, y)
+        if part is not None:
+            mine = TRUTH["gal_SLICE"][i] == part
+            i, px, py = i[mine], px[mine], py[mine]
+        mag, hlr, n = (TRUTH[f"gal_{k}"][i] for k in ("MAG", "HLR", "N"))
+        size = np.where((hlr > 1.2) | ((mag < 19.5) & (hlr > 0.5)), 2, np.where((hlr > 0.5) | (mag < 21), 1, 0))
+        drawn[name] = np.zeros((NY, NX), np.float32)
+        drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
+        n_gal += len(i)
+    for arm, (parts, sign) in ARMS.items():
+        np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", sky + sum(drawn[p] for p in parts) + noise * signs[sign])
     return exp, ccd, n_gal, int(bright.sum())
 
 
@@ -187,10 +204,10 @@ def replace(hdus, path):
 
 def assemble(task):
     """Exposure files in ShapePipe's layout: one image per arm, one weight and flag map for all."""
-    exp, part, out = task
+    exp, part, arms, out = task
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
-    if part in ARMS:
+    if part in arms:
         files = [out / f"tmp/{exp}-{c:02d}-{part}.npy" for c in range(40)]
         data, path = map(np.load, files), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
     else:
@@ -200,8 +217,8 @@ def assemble(task):
     replace([fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))] + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)], path)
     for f in files:
         f.unlink()
-    if part not in ARMS:
-        for arm in ARMS:
+    if part not in arms:
+        for arm in arms:
             link = out / f"{arm}/images/SP_exp/{path.name}"
             link.parent.mkdir(parents=True, exist_ok=True)
             link.unlink(missing_ok=True)
@@ -244,22 +261,25 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("truth"), p.add_argument("prior"), p.add_argument("out", type=Path)
     p.add_argument("-j", type=int, default=os.cpu_count())
+    p.add_argument("--arms", nargs="+", help="draw only these")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
     a = p.parse_args()
     cfg = json.load(open(a.block))
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
         (a.out / d).mkdir(parents=True, exist_ok=True)
+    arms = list(arms_of(np.load(a.truth), a.arms)[1])
+    (a.out / "arms.txt").write_text("".join(f"{arm}\n" for arm in arms))
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
-    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth,)) as pool:
+    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth, a.arms)) as pool:
         list(pool.map(make_psf, [(e, cfg, prior, stars, a.out) for e in exps]))
         print("true PSFs drawn", flush=True)
         for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):
             if r[1] == 39:
-                print("exposure %s drawn (last chip: %d galaxies, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
-        list(pool.map(assemble, [(e, part, a.out) for e in exps for part in ("weight", "flag", *ARMS)]))
+                print("exposure %s drawn (last chip: %d galaxies in all layers, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
+        list(pool.map(assemble, [(e, part, arms, a.out) for e in exps for part in ("weight", "flag", *arms)]))
         if not a.exposures:
-            list(pool.map(coadd, [(t, arm, a.out, 4) for t in cfg["tiles"] for arm in ARMS]))
+            list(pool.map(coadd, [(t, arm, a.out, 4) for t in cfg["tiles"] for arm in arms]))
     shutil.rmtree(a.out / "tmp")
     print("done", flush=True)

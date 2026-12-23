@@ -1,4 +1,4 @@
-"""Second draws of a simulated sky that cancel shape noise and pixel noise.
+"""Further draws of one simulated sky: turned galaxies, flipped noise, or some galaxies sheared.
 
 Averaging a galaxy's measured shape over two draws in which it is turned by 90 degrees removes its
 own ellipticity, and over two draws with opposite sky noise removes the noise to first order. What
@@ -8,6 +8,9 @@ Blended galaxies are turned as one rigid group, so that the light a neighbour ad
 (`friends_of_friends`, `quarter_turn`). Noise keeps its sign around the stars that fix the PSF model
 (`noise_sign`): were it flipped there too, the PSF model's error would flip with it, and the product
 of galaxy noise and PSF error would survive the average.
+
+To shear only some galaxies of a sky, `shear_in_groups` moves each about the centre of its own close
+group and leaves the unsheared members of the group where they are.
 """
 
 from __future__ import annotations
@@ -41,6 +44,24 @@ def quarter_turn(x, y, flux, group) -> tuple[np.ndarray, np.ndarray]:
     total = np.bincount(group, w)
     cx, cy = np.bincount(group, w * x)[group] / total[group], np.bincount(group, w * y)[group] / total[group]
     return cx - (y - cy), cy + (x - cx)
+
+
+def shear_in_groups(x, y, e1, e2, weight, group, g1, g2) -> tuple[np.ndarray, ...]:
+    """Positions and ellipticities after a reduced shear ``(g1, g2)`` about each group's centre.
+
+    ``x`` points West and ``y`` North, ellipticities are ``(a - b) / (a + b)`` in that frame, and the
+    centre is the mean of the unsheared positions weighted by ``weight``. The shear may differ from
+    galaxy to galaxy: where it is zero, position and shape are returned as they came. Areas are kept."""
+    x, y, w = (np.asarray(a, float) for a in (x, y, weight))
+    total = np.bincount(group, w)
+    dx, dy = (v - (np.bincount(group, w * v) / total)[group] for v in (x, y))
+    g = np.broadcast_to(np.asarray(g1) + 1j * np.asarray(g2), x.shape)
+    e = np.asarray(e1) + 1j * np.asarray(e2)
+    d = dx + 1j * dy
+    norm = 1 / np.sqrt(1 - np.abs(g) ** 2)
+    moved = (norm - 1) * d + norm * g * d.conj()
+    sheared = (e + g) / (1 + g.conj() * e)
+    return x + moved.real, y + moved.imag, sheared.real, sheared.imag
 
 
 def noise_sign(shape: tuple[int, int], x, y, radius: float) -> np.ndarray:

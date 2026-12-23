@@ -1,0 +1,96 @@
+"""Collect the catalogues of a block drawn one redshift slice at a time, with true redshifts attached.
+
+    slice_catalogues.py BLOCK.json TRUTH.npz OUT CATALOGUES -j 12 [--arms z1p z1m]
+
+Writes CATALOGUES/<tile>/<arm>.parquet. A row is one object ShapePipe detected on one metacalibrated
+image (`image`: noshear, 1p, 1m, 2p, 2m), with that image's own position, shape, size, S/N and flags;
+nothing is matched across images and nothing is cut. Three true redshifts come from the galaxies
+within 1 arcsec, at the positions they were drawn at in that arm: `z_brightest`, `z_nearest` and
+`z_flux` (weighted by flux). They are NaN where there is none. `star_sep` is the distance in arcsec
+to the nearest true star and `star_mag` its magnitude."""
+import argparse
+import json
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+from scipy.spatial import cKDTree
+
+from draw import arms_of
+from truth import tangent_plane
+
+IMAGES = ("noshear", "1p", "1m", "2p", "2m")
+RADIUS = 1.0  # arcsec
+PER_IMAGE = dict(ra="RA", dec="DEC", g1="G1", g2="G2", g1_err="G1_ERR", g2_err="G2_ERR", T="T", T_err="T_ERR", T_psf_reconv="T_PSF_RECONV",
+                 flux="FLUX", flux_err="FLUX_ERR", s2n="SNR", flags="FLAGS", detection_nu="DET_NU", detection_status="DET_STATUS")
+PER_TILE_ROW = dict(psf_g1="NGMIX_G1_PSF_ORIG_NOSHEAR", psf_g2="NGMIX_G2_PSF_ORIG_NOSHEAR", psf_T="NGMIX_T_PSF_ORIG_NOSHEAR", n_epoch="NGMIX_N_EPOCH",
+                    slot="NGMIX_SLOT", tile_row="NUMBER", unique="TILE_UNIQUE_ID", flags_tile="FLAGS", imaflags_iso="NGMIX_IMAFLAGS_ISO")
+
+
+def stacked(path):
+    """The five images of a ShapePipe catalogue, one after the other, each with the rows it detected."""
+    with h5py.File(path) as f:
+        parts = []
+        for number, image in enumerate(IMAGES):
+            on = f[f"NGMIX_DETECTED_{image.upper()}"][:] == 1
+            part = {k: f[f"NGMIX_{v}_{image.upper()}"][:][on] for k, v in PER_IMAGE.items()}
+            part |= {k: f[v][:][on] for k, v in PER_TILE_ROW.items()}
+            parts.append(part | dict(image=np.full(on.sum(), number, np.int8)))
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+
+
+def drawn_positions(truth, arm):
+    """Where one arm's galaxies were drawn, in tangent-plane arcsec."""
+    layers, arms = arms_of(truth, [arm])
+    x, y = truth["gal_X0"].astype(float), truth["gal_Y0"].astype(float)
+    for (cx, cy, *_), part in (layers[name] for name in arms[arm][0]):
+        on = slice(None) if part is None else truth["gal_SLICE"] == part
+        x[on], y[on] = truth[f"gal_{cx}"][on], truth[f"gal_{cy}"][on]
+    return np.column_stack([x, y])
+
+
+def redshifts(at, xy, mag, z):
+    """Redshift of the brightest and the nearest galaxy within `RADIUS` of each point, and the flux-weighted mean."""
+    out = {k: np.full(len(at), np.nan, "f4") for k in ("z_brightest", "z_nearest", "z_flux", "mag_brightest", "sep_brightest", "sep_nearest")}
+    pairs = cKDTree(at).sparse_distance_matrix(cKDTree(xy), RADIUS, output_type="coo_matrix")
+    i, j, d = pairs.row, pairs.col, pairs.data
+    for key, suffix in ((mag[j], "brightest"), (d, "nearest")):
+        order = np.lexsort((key, i))
+        first = order[np.unique(i[order], return_index=True)[1]]
+        out[f"z_{suffix}"][i[first]], out[f"sep_{suffix}"][i[first]] = z[j[first]], d[first]
+        if suffix == "brightest":
+            out["mag_brightest"][i[first]] = mag[j[first]]
+    flux = 10 ** (-0.4 * (mag[j] - 25))
+    total = np.bincount(i, flux, len(at))
+    seen = total > 0
+    out["z_flux"][seen] = np.bincount(i, flux * z[j], len(at))[seen] / total[seen]
+    return out
+
+
+def collect(task):
+    truth_path, out, catalogues, tile, arm = task
+    truth = dict(np.load(truth_path))
+    cat = stacked(out / f"runs/{arm}/products/tiles/{tile[:2]}/{tile}/final_cat-{tile}.hdf5")
+    at = tangent_plane(*truth["centre"]).all_world2pix(np.column_stack([cat["ra"], cat["dec"]]), 0) * 3600
+    cat |= redshifts(at, drawn_positions(truth, arm), truth["gal_MAG"], truth["gal_Z"])
+    sep, k = cKDTree(np.column_stack([truth["star_X"], truth["star_Y"]])).query(at)
+    cat |= dict(star_sep=sep.astype("f4"), star_mag=truth["star_MAG"][k].astype("f4"))
+    path = catalogues / tile / f"{arm}.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({k: v if k in ("ra", "dec") or v.dtype.kind in "iu" else v.astype("f4") for k, v in cat.items()}), path)
+    return tile, arm, len(at), float(np.isfinite(cat["z_brightest"]).mean())
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("block"), p.add_argument("truth"), p.add_argument("out", type=Path), p.add_argument("catalogues", type=Path)
+    p.add_argument("-j", type=int, default=12)
+    p.add_argument("--arms", nargs="+", help="only these")
+    a = p.parse_args()
+    arms = arms_of(np.load(a.truth), a.arms)[1]
+    with ProcessPoolExecutor(a.j) as pool:
+        for row in pool.map(collect, [(a.truth, a.out, a.catalogues, t, arm) for t in json.load(open(a.block))["tiles"] for arm in arms]):
+            print("%s %s: %d rows, %.4f with a true galaxy within 1 arcsec" % row, flush=True)
