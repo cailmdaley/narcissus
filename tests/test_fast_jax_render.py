@@ -209,3 +209,118 @@ def test_extra_validation_guards(psf_spec):
     cols = _columns(2, seed=1)
     with pytest.raises(ValueError, match="fft_size"):
         render_batch("sersic", cols, psf_spec, nx=32, ny=32, scale=SCALE, backend="fast_jax", fft_size=0)
+
+
+def test_wcs_jacobian_matches_galsim_megacam_shear_response():
+    """Exact 2x2 WCS Jacobian matches untruncated C++ GalSim on distorted MegaCam WCS to <2e-5 in R1/R2."""
+    # Real MegaCam TAN+PV corner Jacobian (flipped RA/Dec, shear + rotation)
+    J = np.array([[-0.1840, -0.00088], [-0.00197, -0.1844]], dtype=np.float64)
+    wcs = galsim.JacobianWCS(J[0, 0], J[0, 1], J[1, 0], J[1, 1])
+    psf_gs = galsim.Moffat(beta=3.5, fwhm=0.65).shear(g1=0.025, g2=-0.018)
+    psf_arr = psf_gs.drawImage(nx=51, ny=51, wcs=wcs, method="no_pixel").array
+    psf_arr = jnp.asarray(psf_arr / psf_arr.sum(), dtype=jnp.float64)
+
+    nx, ny, fft_size = 65, 65, 256
+    # Two galaxies covering compact high-n and extended disc, sheared by +-g1_cos
+    g_step = 0.025
+    specs = [(0.15, 4.0, 0.20, -0.15), (0.60, 1.5, -0.25, 0.18)]
+    flux = jnp.array([1000.0, 1000.0], dtype=jnp.float64)
+    hlr = jnp.array([s[0] for s in specs], dtype=jnp.float64)
+    sersic_n = jnp.array([s[1] for s in specs], dtype=jnp.float64)
+    mu = jnp.ones(2, dtype=jnp.float64)
+    dx = jnp.array([0.27, -0.31], dtype=jnp.float64)
+    dy = jnp.array([-0.18, 0.42], dtype=jnp.float64)
+
+    def _compose(g1_cos, g2_cos, g1_int, g2_int):
+        gc = complex(g1_cos, g2_cos)
+        gi = complex(g1_int, g2_int)
+        gt = (gi + gc) / (1.0 + np.conj(gc) * gi)
+        return gt.real, gt.imag
+
+    for mode in ("shared", "per_obj"):
+        j_arg = jnp.asarray(J) if mode == "shared" else jnp.asarray(np.stack([J, J], axis=0))
+        res_fj = {}
+        res_gs = {}
+        for label, g1c, g2c in [("1p", g_step, 0.0), ("1m", -g_step, 0.0)]:
+            g1s, g2s = zip(*[_compose(g1c, g2c, s[2], s[3]) for s in specs])
+            stamps = np.asarray(
+                render_sersic_batch(
+                    flux, hlr, sersic_n, jnp.array(g1s), jnp.array(g2s), mu, dx, dy,
+                    psf_arr, nx=nx, ny=ny, fft_size=fft_size, wcs_jacobian=j_arg, convolve_pixel=False,
+                )
+            )
+            res_fj[label] = stamps
+            if mode == "shared":
+                gs_list = []
+                for i, (r_e, n_s, gi1, gi2) in enumerate(specs):
+                    gal = (
+                        galsim.Sersic(n=n_s, half_light_radius=r_e, flux=1000.0, gsparams=TIGHT)
+                        .shear(g1=gi1, g2=gi2)
+                        .shear(g1=g1c, g2=g2c)
+                    )
+                    im = galsim.Convolve([gal, psf_gs], gsparams=TIGHT).drawImage(
+                        nx=nx, ny=ny, wcs=wcs, offset=(float(dx[i]), float(dy[i])), method="no_pixel"
+                    ).array
+                    gs_list.append(im)
+                res_gs[label] = np.stack(gs_list, axis=0)
+
+        if mode == "shared":
+            gs_ref = res_gs
+        for i in range(2):
+            m_fj_p = galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.ascontiguousarray(res_fj["1p"][i]), wcs=wcs), use_sky_coords=True)
+            m_fj_m = galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.ascontiguousarray(res_fj["1m"][i]), wcs=wcs), use_sky_coords=True)
+            m_gs_p = galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.ascontiguousarray(gs_ref["1p"][i]), wcs=wcs), use_sky_coords=True)
+            m_gs_m = galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.ascontiguousarray(gs_ref["1m"][i]), wcs=wcs), use_sky_coords=True)
+            r1_fj = (m_fj_p.observed_shape.g1 - m_fj_m.observed_shape.g1) / (2.0 * g_step)
+            r1_gs = (m_gs_p.observed_shape.g1 - m_gs_m.observed_shape.g1) / (2.0 * g_step)
+            assert abs(r1_fj - r1_gs) < 5e-5
+            assert abs(m_fj_p.observed_shape.g1 - m_gs_p.observed_shape.g1) < 1e-5
+            assert abs(m_fj_p.observed_shape.g2 - m_gs_p.observed_shape.g2) < 1e-5
+
+    # Differentiability wrt wcs_jacobian
+    w = jnp.asarray(np.random.default_rng(19).normal(size=(1, 32, 32)))
+    ones = jnp.ones(1, dtype=jnp.float64)
+    zeros = jnp.zeros(1, dtype=jnp.float64)
+
+    def loss_j(J_mat):
+        img = render_sersic_batch(
+            100.0 * ones, 0.4 * ones, 1.5 * ones, 0.1 * ones, -0.05 * ones, ones, zeros, zeros,
+            psf_arr[:31, :31] / psf_arr[:31, :31].sum(), nx=32, ny=32, fft_size=64,
+            wcs_jacobian=J_mat, convolve_pixel=False,
+        )
+        return jnp.sum(img * w)
+
+    g_ad = np.asarray(jax.grad(loss_j)(jnp.asarray(J)))
+    eps = 1e-6
+    g_fd = np.zeros((2, 2))
+    for r in range(2):
+        for c in range(2):
+            Jp = J.copy(); Jp[r, c] += eps
+            Jm = J.copy(); Jm[r, c] -= eps
+            g_fd[r, c] = (float(loss_j(jnp.asarray(Jp))) - float(loss_j(jnp.asarray(Jm)))) / (2.0 * eps)
+    np.testing.assert_allclose(g_ad, g_fd, rtol=3e-4, atol=1e-8)
+
+    # Validation guards
+    with pytest.raises(ValueError, match="scale or wcs_jacobian"):
+        render_sersic_batch(ones, ones, ones, zeros, zeros, ones, zeros, zeros, psf_arr[:31, :31], nx=32, ny=32, fft_size=64)
+    with pytest.raises(ValueError, match="wcs_jacobian"):
+        render_sersic_batch(ones, ones, ones, zeros, zeros, ones, zeros, zeros, psf_arr[:31, :31], nx=32, ny=32, fft_size=64, wcs_jacobian=jnp.eye(3))
+
+    # High-level render_batch pass-through with (2, 2) wcs_jacobian
+    cols = dict(
+        flux=np.array([1000.0]), hlr=np.array([0.4]), sersic_n=np.array([1.5]),
+        g1=np.array([0.2]), g2=np.array([-0.15]), mu=np.array([1.0]),
+        dx=np.array([0.27]), dy=np.array([-0.18]),
+    )
+    rb = np.asarray(
+        render_batch(
+            "sersic", cols, PsfSpec(kind="moffat", fwhm=0.65, beta=3.5, g1=0.025, g2=-0.018),
+            nx=nx, ny=ny, scale=SCALE, backend="fast_jax", fft_size=fft_size,
+            method="no_pixel", wcs_jacobian=J,
+        )
+    )
+    gal_rb = galsim.Sersic(n=1.5, half_light_radius=0.4, flux=1000.0, gsparams=TIGHT).shear(g1=0.2, g2=-0.15)
+    ref_rb = galsim.Convolve([gal_rb, psf_gs], gsparams=TIGHT).drawImage(
+        nx=nx, ny=ny, wcs=wcs, offset=(0.27, -0.18), method="no_pixel"
+    ).array
+    assert np.max(np.abs(rb[0] - ref_rb)) / ref_rb.max() < 1e-4

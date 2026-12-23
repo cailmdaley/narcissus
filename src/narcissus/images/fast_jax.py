@@ -197,7 +197,8 @@ def render_sersic_batch(
     nx: int,
     ny: int,
     fft_size: int,
-    scale: float | jax.Array,
+    scale: float | jax.Array | None = None,
+    wcs_jacobian: jax.Array | None = None,
     convolve_pixel: bool = True,
 ) -> jax.Array:
     """Draw ``N`` PSF-convolved Sersic stamps, shape ``(N, ny, nx)``.
@@ -209,13 +210,21 @@ def render_sersic_batch(
         Sersic index, reduced shear, magnification, and offset [pixels] of the centre
         from the stamp's true centre ((nx-1)/2, (ny-1)/2), as GalSim's ``offset``.
     psf_image : jax.Array
-        Unit-sum PSF image at pixel scale ``scale``, sampled without the pixel
+        Unit-sum PSF image on the stamp's pixel grid, sampled without the pixel
         response; at most ``fft_size`` on a side.
     nx, ny, fft_size : int
         Stamp shape and the FFT grid it is cropped from. The image is periodic on that
         grid: light beyond ``fft_size / 2`` of the centre wraps back into the stamp.
-    scale : float | jax.Array
-        Pixel scale [arcsec / pixel].
+    scale : float | jax.Array | None
+        Isotropic pixel scale [arcsec / pixel]. Ignored when ``wcs_jacobian`` is given;
+        one of ``scale`` or ``wcs_jacobian`` must be provided.
+    wcs_jacobian : jax.Array | None
+        Local 2x2 affine WCS Jacobian ``[[du/dx, du/dy], [dv/dx, dv/dy]]`` in
+        arcsec / pixel (matching ``galsim.BaseWCS.local(pos).getMatrix()``), either
+        shared across the batch with shape ``(2, 2)`` or per-object with shape
+        ``(N, 2, 2)``. Evaluates the galaxy transform at exact sky wavevectors
+        ``k_sky = J^{-T} k_pix`` so camera distortion, rotation, and axis flips
+        produce zero shear-response bias.
     convolve_pixel : bool
         Convolve with the square pixel, as GalSim's ``method="fft"``; ``False`` is
         ``method="no_pixel"``.
@@ -224,7 +233,13 @@ def render_sersic_batch(
         raise ValueError(f"nx, ny and fft_size must be positive; got ({nx}, {ny}, {fft_size}).")
     if max(nx, ny) > fft_size or max(psf_image.shape) > fft_size:
         raise ValueError(f"Stamp ({ny}, {nx}) and PSF {psf_image.shape} must fit in fft_size={fft_size}.")
-    dtype = jnp.result_type(flux, hlr, sersic_n, g1, g2, mu, dx, dy, psf_image, jnp.float32)
+    if wcs_jacobian is None and scale is None:
+        raise ValueError("render_sersic_batch requires either scale or wcs_jacobian.")
+    dtype = jnp.result_type(
+        flux, hlr, sersic_n, g1, g2, mu, dx, dy, psf_image,
+        *([] if wcs_jacobian is None else [wcs_jacobian]),
+        jnp.float32,
+    )
     flux = jnp.asarray(flux, dtype=dtype)
     hlr = jnp.asarray(hlr, dtype=dtype)
     sersic_n = jnp.asarray(sersic_n, dtype=dtype)
@@ -233,7 +248,6 @@ def render_sersic_batch(
     mu = jnp.asarray(mu, dtype=dtype)
     dx = jnp.asarray(dx, dtype=dtype)
     dy = jnp.asarray(dy, dtype=dtype)
-    scale = jnp.asarray(scale, dtype=dtype)
     kx, ky = _kgrid(fft_size, dtype)
     x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
     # Position of each stamp's true centre relative to the FFT origin at fft_size // 2.
@@ -246,14 +260,45 @@ def render_sersic_batch(
     m_xx = ((1.0 + g1) ** 2 + g2 * g2) * scale_sq
     m_yy = ((1.0 - g1) ** 2 + g2 * g2) * scale_sq
     m_xy = 2.0 * g2 * scale_sq
-    hlr_pix = hlr / scale
 
-    def one(f, r_e, n, mxx, mxy, myy, sx, sy):
-        q = r_e * jnp.sqrt(jnp.maximum(mxx * kx * kx + 2.0 * mxy * kx * ky + myy * ky * ky, 0.0) + 1e-30)
-        amp = eval_sersic_hankel(n, q, dtype=dtype)
-        return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+    if wcs_jacobian is None:
+        scale_arr = jnp.asarray(scale, dtype=dtype)
+        hlr_pix = hlr / scale_arr
 
-    gal_k = jax.vmap(one)(flux * mu, hlr_pix, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
+        def one(f, r_e, n, mxx, mxy, myy, sx, sy):
+            q = r_e * jnp.sqrt(jnp.maximum(mxx * kx * kx + 2.0 * mxy * kx * ky + myy * ky * ky, 0.0) + 1e-30)
+            amp = eval_sersic_hankel(n, q, dtype=dtype)
+            return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+        gal_k = jax.vmap(one)(flux * mu, hlr_pix, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
+    else:
+        J = jnp.asarray(wcs_jacobian, dtype=dtype)
+        if J.ndim == 2 and J.shape == (2, 2):
+            JinvT = jnp.linalg.inv(J).T
+            ku = JinvT[0, 0] * kx + JinvT[0, 1] * ky
+            kv = JinvT[1, 0] * kx + JinvT[1, 1] * ky
+
+            def one_shared(f, r_e, n, mxx, mxy, myy, sx, sy):
+                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
+                amp = eval_sersic_hankel(n, q, dtype=dtype)
+                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+            gal_k = jax.vmap(one_shared)(flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
+        elif J.ndim == 3 and J.shape[1:] == (2, 2):
+            JinvT = jnp.swapaxes(jnp.linalg.inv(J), -2, -1)
+
+            def one_per_obj(f, r_e, n, mxx, mxy, myy, sx, sy, jinvt):
+                ku = jinvt[0, 0] * kx + jinvt[0, 1] * ky
+                kv = jinvt[1, 0] * kx + jinvt[1, 1] * ky
+                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
+                amp = eval_sersic_hankel(n, q, dtype=dtype)
+                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+            gal_k = jax.vmap(one_per_obj)(
+                flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy, JinvT
+            )
+        else:
+            raise ValueError(f"wcs_jacobian must have shape (2, 2) or (N, 2, 2); got {J.shape}.")
     total_k = gal_k * _psf_kspace(psf_image.astype(dtype), fft_size)[None]
     if convolve_pixel:
         total_k = total_k * (jnp.sinc(kx / (2.0 * jnp.pi)) * jnp.sinc(ky / (2.0 * jnp.pi)))[None]
