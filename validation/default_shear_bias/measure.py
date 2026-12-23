@@ -9,7 +9,8 @@ afterwards changes nothing. `--tiles` takes the first so many tiles of the set;
 a later call without it adds the rest.
 
 SET holds blocks/NAME.json, truth/NAME.npz and images/NAME/<shear>/images/{SP_tiles,SP_exp}, one per block
-(README.md says how they are drawn)."""
+(README.md says how they are drawn). `exposure_masking: weightmask` in CONFIG takes the images with cosmic
+rays, <shear>-rays."""
 import argparse
 import json
 import os
@@ -45,8 +46,9 @@ def measure(run, number):
     from narcissus.measure.shapepipe import run_shapepipe
 
     block, tiles, shear = task = tasks(run)[number]
-    images = run.parents[1] / "images" / block / shear / "images"
     config = yaml.safe_load((run / "config.yaml").read_text()) or {}
+    rays = "-rays" if config.get("exposure_masking") == "weightmask" else ""  # only weightmask finds cosmic rays
+    images = run.parents[1] / "images" / block / f"{shear}{rays}" / "images"
     os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}/{run.name}"
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, {"machine": "candide"} | config, outdir(run, task), shapepipe=run / "shapepipe")
 
