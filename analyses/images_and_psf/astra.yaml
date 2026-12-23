@@ -216,6 +216,22 @@ decisions:
       poly_ccd_baseline:
         label: Per-CCD polynomial baseline (PSFEx-like)
 
+  drawn_psf_wings:
+    label: Wings of the PSF that simulated objects are drawn with
+    rationale: >-
+      A fitted PSFEx model carries the pixel noise of its stars. Scaled up by a
+      star of r = 17.5 it stands at more than twice the sky noise per pixel, out
+      to the model's edge at 25 pixels, where real stars are smooth.
+      `psf.smooth_wings` keeps the core and continues each basis image as
+      turbulence predicts, r^(-11/3), which real MegaCam stars follow from 10 to
+      50 pixels. The leakage simulations draw with the model as fitted.
+      Values: WING_SLOPE = 3.6667.
+    options:
+      turbulence_power_law:
+        label: Core of the fitted model, then an r^(-11/3) wing
+      fitted_model:
+        label: The fitted PSFEx model with its pixel noise
+
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
