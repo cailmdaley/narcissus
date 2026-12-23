@@ -11,8 +11,9 @@ brighter than r = 22.5, so the PSF fits agree.
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
 star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps what `true_psf` needs to
-evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's; the noise is
-Gaussian at the chip's sky rms.
+evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is Gaussian,
+with the variance of the chip's sky plus that of each arm's own light at the amplifier's gain; every
+pixel has one random number, shared by all arms.
 
 --delivered draws exposures as CFHT delivers them (`narcissus.images.delivered`), with a sky level that
 explains the exposure's noise, and each arm a second time as ARM-rays, with cosmic rays from the library.
@@ -186,7 +187,7 @@ def draw_chip(task):
     mag = TRUTH["star_MAG"][i]
     stars = np.zeros((NY, NX), np.float32)
     drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int))
-    noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).standard_normal((NY, NX)).astype(np.float32)
+    unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
     drawn, n_gal = {}, 0
@@ -201,17 +202,18 @@ def draw_chip(task):
         drawn[name] = np.zeros((NY, NX), np.float32)
         drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
         n_gal += len(i)
-    rms = cfg["rms"][exp][ccd]
+    rms, (gain, read_noise) = cfg["rms"][exp][ccd], amplifiers(header)
     if cfg["rays"]:
-        level, amps = exposure_sky(cfg, exp, heads), amplifiers(header)
+        level = exposure_sky(cfg, exp, heads)
         rays = rms * cosmic_rays(np.load(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
-        light, save = stars + sum(drawn[p] for p in parts), lambda name, image: np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
+        light, normal = stars + sum(drawn[p] for p in parts), unit * signs[sign]
         if cfg["rays"]:
-            save(arm, as_delivered(light, level, *amps, noise * signs[sign]))
-            save(f"{arm}-rays", as_delivered(light, level, *amps, noise * signs[sign], rays))
+            images = {arm: as_delivered(light, level, gain, read_noise, normal), f"{arm}-rays": as_delivered(light, level, gain, read_noise, normal, rays)}
         else:
-            save(arm, light + rms * noise * signs[sign])
+            images = {arm: (light + normal * np.sqrt(rms**2 + np.maximum(light, 0) / gain.astype(np.float32))).astype(np.float32)}
+        for name, image in images.items():
+            np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
     return exp, ccd, n_gal, int(bright.sum())
 
 

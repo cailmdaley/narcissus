@@ -141,21 +141,22 @@ def mean_response(
     Parameters
     ----------
     e
-        Shapes, `(2, N)`.
+        Shapes, `(2, N)`. NaN where a row has none.
     weight
         Weight of each row, `(N,)`, zero where it is not selected. Compute cuts and weights from the
         row's own image only.
     mdet_step
         Image of each row, `(N,)`: `noshear`, `1p`, `1m`, `2p` or `2m`.
     patch
-        Jackknife patch of each row, `(N,)`.
+        Jackknife patch of each row, `(N,)`. Unselected rows count too, so a cut that empties a patch
+        leaves `samples` aligned with another simulation's.
     dg
         Shear difference between the `p` and `m` images.
     """
-    weight = np.asarray(weight, dtype=np.float64)
-    used = weight > 0.0
-    e, weight = np.asarray(e, dtype=np.float64)[:, used], weight[used]
-    image, (patches, index) = np.asarray(mdet_step)[used], np.unique(np.asarray(patch)[used], return_inverse=True)
+    e, weight = np.asarray(e, dtype=np.float64), np.asarray(weight, dtype=np.float64)
+    patches, index = np.unique(patch, return_inverse=True)
+    used = (weight > 0.0) & np.isfinite(e).all(axis=0)
+    e, weight, index, image = e[:, used], weight[used], index[used], np.asarray(mdet_step)[used]
 
     def mean(step: str) -> np.ndarray:
         """Mean shape on one image with all patches, then without each, `(P + 1, 2)`."""

@@ -11,13 +11,15 @@ checkout), ``config`` (its run config, passed through) and ``outdir``, and needs
 every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
 ``cond["nthreads"]`` cores draw and coadd the images (default 1).
-``cond["images_dir"]`` keeps the drawn images there; by default they are deleted.
+``cond["images_dir"]`` keeps the drawn images there; by default they are drawn in ``$SLURM_TMPDIR``
+or ``$TMPDIR`` and deleted.
 
 Returns length-``n`` NumPy arrays aligned to ``c`` matching
 `narcissus.observe.emulated.observe`: ``ra``, ``dec``, ``p_det``, ``weight``,
 ``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"`` and ``"metadetect"``
-detect on each metacalibrated image: these arrays are then the unsheared image's, and
-``measured`` holds the catalogues of all five, for `measure.response.mean_response`.
+detect on each metacalibrated image: these arrays are then the unsheared image's, without the
+rows whose shape fit failed. ``measured`` holds the catalogues of all five, for
+`measure.response.mean_response`, and ``meas_id`` names each object's row in it (-1 for none).
 Not differentiable: takes an integer ``seed``.
 """
 
@@ -26,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import contextlib
 import dataclasses
+import os
 import tempfile
 from typing import Any
 import warnings
@@ -182,7 +185,9 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     )
     for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
     kept = cond.get("images_dir")
-    with contextlib.nullcontext(kept) if kept else tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
+    with contextlib.nullcontext(kept) if kept else tempfile.TemporaryDirectory(
+        prefix="narcissus_pixels_", dir=os.environ.get("SLURM_TMPDIR")
+    ) as tmp:
         cset = coaddition.coadd(
             image_set,
             seeded_survey,
@@ -201,7 +206,9 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
 
     five_images = "mdet_step" in measured.column_names
     galaxies = (
-        dataclasses.replace(measured, table=measured.table.filter(pc.field("mdet_step") == "noshear"))
+        dataclasses.replace(
+            measured, table=measured.table.filter((pc.field("mdet_step") == "noshear") & (pc.field("flags") == 0))
+        )
         if five_images
         else measured
     )
@@ -235,7 +242,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     }
 
     if five_images:
-        out["measured"] = measured
+        out |= {"measured": measured, "meas_id": np.asarray(matched["meas_id"])}
     sel: Mapping[str, tuple[Any, ...]] = cond.get("selection") or {}
     if sel:
         keep = det.copy()

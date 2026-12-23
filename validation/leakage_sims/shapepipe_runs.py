@@ -6,7 +6,8 @@ ShapePipe does everything from here: star selection with 10% held out, PSF fit, 
 coadd, metacalibration; with --per-image it detects again on each metacalibrated image. The PSF
 settings are those of the v2.1.0 release candidate, whose galaxies get the fit to every star, the
 held-out ones included; with --galaxies-held-out they get the fit without them, the model those
-stars' residuals refer to. Configs and products go to OUT, or to OUT/NAME. The survey's manual mask, which vetoes PSF stars
+stars' residuals refer to. Configs and products go to OUT, or to OUT/NAME; ShapePipe's postage stamps go to
+OUT/tile-store. The survey's manual mask, which vetoes PSF stars
 near defects of the real sky, is replaced by an empty map: the simulated sky has none of them."""
 import argparse
 import json
@@ -40,7 +41,7 @@ if __name__ == "__main__":
         yaml.safe_dump(dict(
             run="_".join(filter(None, ("leak", a.block.stem, a.into, arm))), input_type="image_sims", machine="candide", tile_list=f"{out}/tiles.txt", retrieve="symlink",
             inputs=dict(tiles=f"{images}/SP_tiles", exposures=f"{images}/SP_exp", masks=f"{out}/no_masks"),
-            container=f"{K}/sif/sandbox", outputs=dict(products_dir=str(out / a.into / "runs" / arm)), shards=dict(publish_exp=True),
+            container=f"{K}/sif/sandbox", tile_store_root=str(out / "tile-store"), outputs=dict(products_dir=str(out / a.into / "runs" / arm)), shards=dict(publish_exp=True),
             clean=True, clean_tiles=True, persist_exp=["psf_model", "psfex_cat"], single_epoch=False,
             psf_model="psfex", psf_star_selection="star_selection_hsm_gaia_90", gaia_binary_cat=f"{out}/no_binaries.npz",
             psfex_reg_prior="joint_stars", psfex_reg_lambda=120, psfex_reg_lambda_lin=40, psf_reserve_ref_n=12, stamp_phase=True,
