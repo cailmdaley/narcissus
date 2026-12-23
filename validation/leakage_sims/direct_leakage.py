@@ -1,0 +1,87 @@
+"""Leakage read off directly, from the true and the fitted PSF each galaxy had.
+
+    direct_leakage.py TRUTH.npz OUT [TRUTH.npz OUT ...]
+
+Regresses calibrated galaxy shapes, averaged over the four draws, on what the PSF did at the galaxy
+itself (`object_psfs.py`), averaged over its exposures with their weights:
+
+    e = alpha g_fit + beta (g_true - g_fit) + eta g_fit (T_true - T_fit) / T_fit + a constant
+
+No star enters, so this is the answer the star-based estimators should return. Galaxies are weighted
+equally; errors come from a bootstrap over 6' cells."""
+import sys
+
+import h5py
+import numpy as np
+
+from pairing_scatter import read_arm
+from truth import ARMS, tangent_plane
+
+NAMES = ("alpha", "beta", "eta")
+
+
+def galaxy_psfs(out, arm, rows, fit="fit"):
+    """Exposure-averaged (g1, g2, T) of the true and the fitted PSF of catalog rows."""
+    with h5py.File(f"{out}/object_psfs.h5") as h:
+        o = {k: h[f"{arm}/objects/{k}"][:] for k in ("row", "weight", "true", fit)}
+    ok = np.isfinite(o["true"]).all(1) & np.isfinite(o[fit]).all(1)
+    n = max(o["row"].max(), rows.max()) + 1
+    total = np.bincount(o["row"][ok], o["weight"][ok], n)
+    mean = lambda v: np.stack([np.bincount(o["row"][ok], (o["weight"] * v[:, j])[ok], n) for j in range(3)], 1)[rows] / total[rows, None]
+    with np.errstate(invalid="ignore"):
+        return mean(o["true"]), mean(o[fit])
+
+
+def predictors(true, fit):
+    d = true - fit
+    return np.stack([fit[:, :2], d[:, :2], fit[:, :2] * (d[:, 2] / fit[:, 2])[:, None]], 2)  # (N, component, 3)
+
+
+def matched(truth, out):
+    """Galaxies selected in all four draws: mean shape, mean predictors, S/N, size and 6' cell."""
+    arms = {a: read_arm(out, a, truth) for a in ARMS}
+    first = {a: np.unique(c["id"], return_index=True) for a, c in arms.items()}
+    common = sorted(set.intersection(*(set(v[0]) for v in first.values())))
+    pick = {a: first[a][1][np.searchsorted(first[a][0], common)] for a in ARMS}
+    e = np.mean([arms[a]["e"][pick[a]] for a in ARMS], 0)
+    x = np.mean([predictors(*galaxy_psfs(out, a, arms[a]["row"][pick[a]])) for a in ARMS], 0)
+    mean = lambda k: np.mean([arms[a][k][pick[a]] for a in ARMS], 0)
+    sky = tangent_plane(*truth["centre"]).all_world2pix(np.stack([mean("XWIN_WORLD"), mean("YWIN_WORLD")], 1), 0) * 10
+    ok = np.isfinite(x).all((1, 2))
+    return dict(e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+                cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
+
+
+def regress(e, x, cell, n_boot=500, seed=1):
+    """Coefficients common to both components, each component with its own constant, and bootstrap errors."""
+    n = len(e)
+    design = np.concatenate([np.concatenate([x[:, k], np.eye(2)[np.full(n, k)]], 1) for k in (0, 1)])
+    y = np.concatenate([e[:, 0], e[:, 1]])
+    c = np.concatenate([cell, cell])
+    m = cell.max() + 1
+    ata = np.stack([np.stack([np.bincount(c, design[:, i] * design[:, j], m) for j in range(design.shape[1])], 1) for i in range(design.shape[1])], 1)
+    aty = np.stack([np.bincount(c, design[:, i] * y, m) for i in range(design.shape[1])], 1)
+    draws = np.random.default_rng(seed).multinomial(m, np.full(m, 1 / m), n_boot)
+    solve = lambda w: np.linalg.solve(np.tensordot(w, ata, 1), w @ aty)
+    return solve(np.ones(m))[:3], np.std([solve(w) for w in draws], 0)[:3]
+
+
+if __name__ == "__main__":
+    parts, last = [], 0
+    for truth, out in zip(sys.argv[1::2], sys.argv[2::2]):
+        g = matched(dict(np.load(truth)), out)
+        g["cell"] += last
+        last = g["cell"].max() + 1
+        parts.append(g)
+    g = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    print(len(g["e"]), "galaxies in all four draws; rms of fitted PSF g", g["x"][:, :, 0].std(0).round(4), "of true - fitted", g["x"][:, :, 1].std(0).round(5))
+
+    def show(name, m):
+        cell = np.unique(g["cell"][m], return_inverse=True)[1]
+        c, s = regress(g["e"][m], g["x"][m], cell)
+        print(f"{name:20s} {m.sum():7d}  " + "  ".join(f"{k} {v:+.3f} +- {u:.3f}" for k, v, u in zip(NAMES, c, s)))
+
+    show("all", np.ones(len(g["e"]), bool))
+    for key, edges in (("snr", (10, 15, 25, 50, 500)), ("size", (0.4, 0.7, 1, 1.5, 3, 9))):
+        for lo, hi in zip(edges, edges[1:]):
+            show(f"{key} {lo}-{hi}", (g[key] >= lo) & (g[key] < hi))

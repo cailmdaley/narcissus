@@ -17,12 +17,23 @@ Run every step in a Slurm allocation on Candide through `candide.sh`, which adds
 | 3 | `truth.py` | Input galaxies and stars, and the arms to draw them in |
 | 4 | `draw.py` | Exposures and coadds of every arm, and the true PSF of every exposure |
 | 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image) |
-| 6 | `slice_catalogues.py` | For slices: every detection of every image, with true redshifts attached |
-| 7 | `slice_responses.py` | For slices: response of each redshift bin to shear in each slice |
 
-For slices, `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time.
+Then for PSF leakage:
 
-Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores.
+| Step | Script | Result |
+|---|---|---|
+| 6 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
+| 7 | `object_psfs.py` | True and fitted PSF of every galaxy and held-out star, per exposure |
+| 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
+
+And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time:
+
+| Step | Script | Result |
+|---|---|---|
+| 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
+| 7 | `slice_responses.py` | Response of each redshift bin to shear in each slice |
+
+Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 The simulations leave out chromatic and brighter-fatter effects, cosmic rays, and the photon noise of the objects themselves.
 
@@ -31,3 +42,6 @@ The simulations leave out chromatic and brighter-fatter effects, cosmic rays, an
 - Stars brighter than r = 20 in a drawn exposure recover the PSF error put in, with slopes of 0.995 and 1.008 for the two ellipticity components and 0.989 for size.
 - `tests/test_paired_draws.py` compares the per-object renderer with GalSim and the conditional draws with their prior, and checks that the slices' changes add up to the all-sheared sky and leave every other galaxy in place.
 - The four arms of one exposure agree between a drawer that sums layers and one that draws each arm whole, within 0.003 ADU (the noise is 12 ADU).
+- On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
+- The fitted PSF that `object_psfs.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
+- On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.

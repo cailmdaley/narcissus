@@ -21,6 +21,7 @@ from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_
 R_ANCHOR, R_MAX = 24.5, 27.0
 SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges of slices 1 to 4; slice 0 is every galaxy outside them
 SHEAR = 0.025  # of both components
+ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 
 
 def tangent_plane(ra, dec):
@@ -60,7 +61,7 @@ def quarter_turns(x, y, e1, e2, flux, mag, z):
     x90, y90 = quarter_turn(x, y, flux, group)
     columns = dict(X90=x90, Y90=y90, G1_90=-e1, G2_90=-e2)
     layers = {"0": (["X0", "Y0", "G1", "G2"], None), "90": (["X90", "Y90", "G1_90", "G2_90"], None)}
-    return group, columns, layers, dict(r0p=(["0"], 1), r0m=(["0"], -1), r9p=(["90"], 1), r9m=(["90"], -1))
+    return group, columns, layers, {arm: ([angle], sign) for arm, (angle, sign) in ARMS.items()}
 
 
 def slices(x, y, e1, e2, flux, mag, z):
