@@ -457,7 +457,7 @@ def _fit_response_and_coupling(
     coupling = transfer.fit_shear_coupling(
         measurement,
         shapes,
-        {k: v[sub] for k, v in inp_det.items()},
+        {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,
