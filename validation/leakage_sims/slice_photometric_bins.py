@@ -4,7 +4,9 @@
 
 The 3x2pt analysis averages the table of `slice_responses.py`, T[a, s], over the true slices a with a photometric
 bin's shares. That holds if the bin takes the galaxies of a slice whatever their neighbors. Here every row gets
-a photometric bin, T[i, a, s] is measured on the rows of bin i that are truly in slice a, and the two are compared.
+a photometric bin, T[i, a, s] is measured on the rows of bin i that are truly in slice a, and the two are compared:
+directly, and with `slice_neighbors.py`'s pooled response summed over the neighbors of those rows, which is quieter
+but assumes that a pair responds alike in every photometric bin.
 
 Only r is drawn, so u, g, i and z are the true magnitudes of the galaxies nearest to the tile's object (within
 1.5 arcsec, where they were drawn) with a real object's Tractor noise, which belongs to the brightest of them and
@@ -23,6 +25,7 @@ import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
 from slice_catalogues import drawn_positions
+from slice_neighbors import Table, one_tile
 from slice_responses import N, POWER, SHEARED, STEP, load
 from truth import SHEAR, tangent_plane
 
@@ -55,7 +58,8 @@ def photometric_bins(task):
     error = model["ereal"][np.clip(near, 0, len(model["mreal"]) - 1)]
     noise = error * rng.standard_normal(error.shape)
 
-    t = {k: v.to_numpy() for k, v in zip(names := ["ra", "dec", "flux", "flags", "image", "slot", "tile_row"], pq.read_table(path, columns=names).columns)}
+    names = ["ra", "dec", "flux", "flags", "image", "slot", "tile_row"]
+    t = {k: v.to_numpy() for k, v in zip(names, pq.read_table(path, columns=names).columns)}
     order = np.lexsort((t["slot"], t["image"], t["flags"] != 0, t["tile_row"]))  # an object's good row on the unsheared image first
     objects, first, row_object = np.unique(t["tile_row"][order], return_index=True, return_inverse=True)
     first, of_row = order[first], np.empty(len(order), int)
@@ -96,6 +100,12 @@ def pieces(s):
     return weight, top
 
 
+def growth(share):
+    """Signal of each sheared slice over that of a bin with these shares of the true slices, minus one; rows a, none for a = s."""
+    signal = share @ POWER
+    return (signal / (signal @ share) - 1) * (1 - np.eye(N))
+
+
 def compare(every, binned):
     """For each photometric bin: its response to other slices weighted by the signal's growth, measured, averaged, and the difference; and T[i, a, s] and the shares."""
     weight, top = pieces(every)
@@ -105,14 +115,35 @@ def compare(every, binned):
         w, t = pieces(s)
         share = w / w.sum(1, keepdims=True)
         shares[i] = share.mean((0, 2))
-        signal = shares[i] @ POWER  # of each slice in this bin
-        other = (signal / (signal @ shares[i]) - 1) * (1 - np.eye(N))  # rows a, sheared slice s, none for a = s
+        other = growth(shares[i])
         measured = (t / w.sum(1, keepdims=True) * other).sum((1, 2)).mean()
         averaged = (share * table * other).sum((1, 2)).mean()
         out[:, i] = measured, averaged, measured - averaged
         with np.errstate(all="ignore"):
             own[i] = (t / w).mean(0)
     return out, own, shares
+
+
+def pooled(every, binned, k=-1):
+    """The same three numbers and tables as `compare`, from the pooled response and each bin's own neighbors, without patch of sky ``k``."""
+    table, out, own, shares = every.pooled(k), np.empty((3, N_BINS)), np.empty((N_BINS, N, N)), np.empty((N_BINS, N))
+    for i, t in enumerate(binned):
+        w = t.bins(t.kept(k)[0]) * t.calibration
+        shares[i] = w / w.sum()
+        own[i] = every.pooled(k, t.shares(k))
+        measured, averaged = (shares[i] @ (v * growth(shares[i])).sum(1) for v in (own[i], table))
+        out[:, i] = measured, averaged, measured - averaged
+    return out, own, shares
+
+
+def neighbors(task):
+    folder, i = task
+    return one_tile(folder, dict(np.load(folder.parent / "truth.npz")), None if i is None else lambda f: np.load(f.with_suffix(".bins.npy")) == i)
+
+
+def jackknifed(whole, left):
+    """Deviations of each output with one patch left out, scaled so that their products sum to the covariance."""
+    return [(d - d.mean(0)) * np.sqrt((len(d) - 1) / len(d)) for d in (np.array([v[q] for v in left]) for q in range(len(whole)))]
 
 
 if __name__ == "__main__":
@@ -126,7 +157,7 @@ if __name__ == "__main__":
     for index, *m in parts:
         magnitudes[index] = np.column_stack(m)
     MAGNITUDES.append(magnitudes)
-    paths = sorted(a.catalogues.rglob("z*.parquet"))
+    paths = sorted(a.catalogues.rglob("*.parquet"))
     with ProcessPoolExecutor(a.j) as pool:
         list(pool.map(photometric_bins, [(f, f.parents[1] / "truth.npz", a.model, int(f.parts[-3])) for f in paths]))
 
@@ -135,12 +166,20 @@ if __name__ == "__main__":
     whole = [{k: v.sum(-1) for k, v in s.items()} for s in (every, *binned)]
     result, own, shares = compare(whole[0], whole[1:])
     n = every["z0p"].shape[-1]
-    left = [compare(*(lambda s: (s[0], s[1:]))([{k: w[k] - v[..., c] for k, v in s.items()} for w, s in zip(whole, (every, *binned))])) for c in range(n)]
-    dev = [np.array([d[q] for d in left]) for q in range(3)]
-    dev = [(d - d.mean(0)) * np.sqrt((n - 1) / n) for d in dev]
-    np.savez(a.out, result=result, result_deviations=dev[0], table=own, table_deviations=dev[1], shares=shares, tiles=tiles)
-    error = np.sqrt((dev[0] ** 2).sum(0))
-    print(f"{tiles} tiles; shear at other redshifts than a galaxy's own, times the signal's growth, in 4 photometric bins; x 1e-3")
-    for name, v, e in zip(("measured", "averaged from the slices", "difference"), result, error):
-        print(f"{name:>26} " + " ".join(f"{1e3 * x:7.2f}±{1e3 * y:5.2f}" for x, y in zip(v, e)))
+    dev = jackknifed((result, own, shares), [compare(*(lambda s: (s[0], s[1:]))([{k: w[k] - v[..., c] for k, v in s.items()} for w, s in zip(whole, (every, *binned))])) for c in range(n)])
+
+    folders = sorted({f.parent for f in paths})
+    with ProcessPoolExecutor(a.j) as pool:
+        parts = list(pool.map(neighbors, [(f, i) for i in (None, *range(N_BINS)) for f in folders]))
+    tables = [Table(np.concatenate([s for s, _ in q], 1), sum(h for _, h in q)) for q in (parts[k : k + len(folders)] for k in range(0, len(parts), len(folders)))]
+    quiet = pooled(tables[0], tables[1:])
+    quiet_dev = jackknifed(quiet, [pooled(tables[0], tables[1:], k) for k in range(tables[0].n)])
+
+    np.savez(a.out, result=result, result_deviations=dev[0], table=own, table_deviations=dev[1], shares=shares, tiles=tiles,
+             pooled_result=quiet[0], pooled_result_deviations=quiet_dev[0], pooled_table=quiet[1], pooled_table_deviations=quiet_dev[1])
+    print(f"{tiles} tiles; shear at other redshifts than a galaxy's own, times the signal's growth, in {N_BINS} photometric bins; x 1e-3")
+    for title, v, d in (("each bin directly", result, dev[0]), ("pooled response, each bin's own neighbors", quiet[0], quiet_dev[0])):
+        print(title)
+        for name, x, e in zip(("measured", "averaged from the slices", "difference"), v, np.sqrt((d**2).sum(0))):
+            print(f"{name:>26} " + " ".join(f"{1e3 * q:7.2f}±{1e3 * y:5.2f}" for q, y in zip(x, e)))
     print("share of each true slice (rows: photometric bins)\n", np.round(shares, 3))
