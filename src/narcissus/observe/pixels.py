@@ -10,6 +10,8 @@ measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextracto
 checkout), ``config`` (its run config, passed through) and ``outdir``, and needs the 40 chips of
 every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
+``cond["images_dir"]`` keeps the drawn images there; by default they are deleted.
+
 Returns length-``n`` NumPy arrays aligned to ``c`` matching
 `narcissus.observe.emulated.observe`: ``ra``, ``dec``, ``p_det``, ``weight``,
 ``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"`` and ``"metadetect"``
@@ -21,6 +23,7 @@ Not differentiable: takes an integer ``seed``.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import contextlib
 import dataclasses
 import tempfile
 from typing import Any
@@ -174,7 +177,8 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
 
     image_set = injection.inject(truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band)
     for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
-    with tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
+    kept = cond.get("images_dir")
+    with contextlib.nullcontext(kept) if kept else tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
         cset = coaddition.coadd(
             image_set,
             seeded_survey,
