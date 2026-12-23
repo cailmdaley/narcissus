@@ -48,6 +48,7 @@ BOX = {"log_snr": (np.log(10.0), np.log(500.0)), "log_size": (np.log(0.4), np.lo
 STEP = 0.01
 Z_EDGES = np.array([0.1, 0.38, 0.55, 0.75, 1.2])
 CLIP = 4.0
+RESULTS = Path("validation/results")
 
 
 def typical_shape_error(log_snr, log_size):
@@ -349,14 +350,15 @@ def figure(args) -> None:
     """Mean ``|e|^2 / 2`` against each measured quantity, and its ratio to the measurement."""
     import matplotlib.pyplot as plt
 
+    values = RESULTS / f"{args.out.stem}.json"
     if args.model:
-        args.out.with_suffix(".json").write_text(json.dumps(shape_variance_curves(args), indent=1) + "\n")
-    curves = json.loads(args.out.with_suffix(".json").read_text())
+        values.write_text(json.dumps(shape_variance_curves(args), indent=1) + "\n")
+    curves = json.loads(values.read_text())
     plt.style.use("docs/assets/narcissus.mplstyle")
     fig, axes = plt.subplots(2, 3, figsize=(10, 5), sharex="col", sharey="row", height_ratios=(2, 1), layout="constrained")
-    titles = {"log_snr": "Signal-to-noise", "log_size": "Size [PSF units]", "log_shape_error": "Shape error"}
-    styles = {"true_only": ("C1", "--", "shape given true properties only"),
-              "repaired": ("C0", "-", "shape given true and measured"), "drawn": ("C2", ":", "the same, drawn catalog")}
+    labels = {"log_snr": "measured signal-to-noise", "log_size": "measured size [PSF units]", "log_shape_error": "measured shape error"}
+    styles = {"true_only": ("C1", "--", "emulator, shape given true properties only"),
+              "repaired": ("C0", "-", "emulator, shape given true and measured"), "drawn": ("C2", ":", "catalog drawn from the latter")}
     for (name, c), (top, low) in zip(curves.items(), axes.T):
         m, err = np.array(c["measured"]), np.array(c["error"])
         top.errorbar(c["x"], m, err, fmt="o", color="0.15", ms=4, label="ShapePipe", zorder=5)
@@ -364,11 +366,11 @@ def figure(args) -> None:
         for kind, (color, line, label) in styles.items():
             top.plot(c["x"], c[kind], line, color=color, lw=2, label=label)
             low.plot(c["x"], np.array(c[kind]) / m, line, color=color, lw=2)
-        top.set(title=titles[name], xscale="log")
-        low.set(xlabel=titles[name].split(" [")[0].lower(), ylim=(0.8, 1.2))
+        top.set(xscale="log")
+        low.set(xlabel=labels[name], ylim=(0.8, 1.2))
     axes[0, 0].set_ylabel(r"mean $|e|^2/2$")
     axes[1, 0].set_ylabel("ratio to ShapePipe")
-    axes[0, 0].legend(fontsize=8)
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside upper center", ncols=4, fontsize=8)
     fig.savefig(args.out)
 
 
