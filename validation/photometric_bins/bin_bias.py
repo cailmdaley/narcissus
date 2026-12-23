@@ -42,8 +42,8 @@ def with_photoz(d, z, flux="FLUX_SW"):
     return np.where(ok, d[z], np.nan)
 
 
-def load(folder, tiles, z):
-    """Every object under every shear, with its photo-z in the simulation of opposite shear."""
+def load(folder, tiles, z, also=()):
+    """Every object under every shear, with its photo-z, and the columns ``also``, in the simulation of opposite shear."""
     pieces = []
     for tile in tiles:
         for pair in PAIRS:
@@ -56,7 +56,7 @@ def load(folder, tiles, z):
                 there = other[other["order"] == 0].set_index("main")
                 i = there.index.get_indexer(d["main"])
                 matched = (d["order"] == 0).to_numpy() & (i >= 0)
-                for k in ("z", "P1", "P2", "W", "neighbor", "snr", "size"):
+                for k in ("z", "P1", "P2", "W", "neighbor", "snr", "size", *also):
                     d[f"{k}_other"] = np.where(matched, there[k].to_numpy()[i], np.nan)
                 d["matched"] = matched
                 d["fixed"] = np.where(matched, (d["z"] + d["z_other"]) / 2, d["z"])  # in a bin in both, or in none
@@ -199,6 +199,7 @@ if __name__ == "__main__":
         line({"own": "bins from each simulation's photo-z", "fixed": "bins from the mean of the two photo-z"}.get(name, "difference: what crossing costs"), v, e)
         record[name] = [v.tolist(), e.tolist()]
     R = np.array([s["fixed", k][0][1] for k in range(4)])
+    record["responses"] = R.tolist()
     print(f"  responses {R.round(3)}\n\nThe same difference, edges averaged within {NEAR_EDGE}")
     for name, (v, e) in crossing(d, edges, R, len(tiles) * CELLS**2).items():
         line(name, v, e)

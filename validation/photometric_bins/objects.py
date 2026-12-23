@@ -7,7 +7,8 @@ A galaxy that per-image detection finds in an object takes that object's bin, so
 each object: P1, P2 (weight times shape) and W (weight), with the cuts, shapes and weights of sp_validation's image-simulation
 config, away from simulated stars. Rows of the metacalibrated images don't enter here; `bin_bias.py` takes the response from
 them. OUT/<tile>_<shear>.parquet also has the true galaxy (`main`, the brightest within 1") with its shape before shear, and
-the distance to its nearest neighbor brighter than r = 25."""
+the distance to its nearest neighbor brighter than r = 25; `next_object` is the distance to the next detected object, which a
+real tile has too."""
 import argparse
 import json
 import os
@@ -77,6 +78,7 @@ def one(job):
     for k in ("G1", "G2", "Z", "MAG"):
         d[f"true_{k}"] = np.where(d["main"] >= 0, truth[f"gal_{k}"][d["main"]], np.nan)
     d["star"] = cKDTree(stars).query(at)[0] < 1
+    d["next_object"] = cKDTree(at).query(at, k=2)[0][:, 1]
     d.to_parquet(out / f"{tile}_{shear}.parquet")
     return tile, shear, int(on.sum())
 
