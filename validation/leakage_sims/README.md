@@ -40,9 +40,10 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_responses.py` | Response of each redshift bin to shear in each slice |
-| 8 | `slice_figure.py` | The same as a figure |
-| 9 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
+| 7 | `slice_neighbors.py` | How much of its shear a galaxy takes from a neighbor, by separation and brightness, and each redshift bin's response to shear in each slice from that |
+| 8 | `slice_responses.py` | The same responses read directly from each bin: noisier, and the check |
+| 9 | `slice_figure.py` | The direct responses as a figure |
+| 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
 
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
