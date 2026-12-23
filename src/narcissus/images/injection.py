@@ -14,9 +14,13 @@ Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4,
 from __future__ import annotations
 
 from collections.abc import Mapping
+from concurrent.futures import ProcessPoolExecutor
+import dataclasses
 from dataclasses import dataclass, field
 from enum import IntFlag, StrEnum
+import functools
 import hashlib
+import multiprocessing
 from pathlib import Path
 from typing import Any
 import warnings
@@ -1212,24 +1216,7 @@ def inject_arms(
         flags[missed] |= np.uint32(InjectionFlag.OUT_OF_BOUNDS)
         injected = hits > 0
 
-        stats = {
-            "n_total": int(n_obj),
-            "n_injected": int(np.count_nonzero(injected)),
-            "n_zero_flux": int(np.count_nonzero(flags & np.uint32(InjectionFlag.ZERO_FLUX))),
-            "n_out_of_bounds": int(np.count_nonzero(flags & np.uint32(InjectionFlag.OUT_OF_BOUNDS))),
-            "n_fft_size_error": int(np.count_nonzero(flags & np.uint32(InjectionFlag.FFT_SIZE_ERROR))),
-            "n_wcs_fold_error": int(np.count_nonzero(flags & np.uint32(InjectionFlag.WCS_FOLD_ERROR))),
-            "n_render_error": int(np.count_nonzero(flags & np.uint32(InjectionFlag.RENDER_ERROR))),
-            "n_saturated_objects": int(np.count_nonzero(flags & np.uint32(InjectionFlag.SATURATED))),
-            "n_masked_objects": int(np.count_nonzero(flags & np.uint32(InjectionFlag.MASKED))),
-            "n_edge_buffer": int(np.count_nonzero(flags & np.uint32(InjectionFlag.EDGE_BUFFER))),
-            "n_ccds": len(arm_exposures[name]),
-            "n_saturated_pixels": int(
-                sum(e.n_saturated_pixels for e in arm_exposures[name].values())
-            ),
-            "dedup_total_requests": int(dedup_total_requests),
-            "dedup_unique_renders": int(dedup_unique_renders),
-        }
+        stats = _injection_stats(flags, injected, arm_exposures[name], dedup_total_requests, dedup_unique_renders)
         results[name] = ImageSet(
             exposures=arm_exposures[name],
             object_ids=ref_ids.copy(),
@@ -1243,6 +1230,49 @@ def inject_arms(
             stats=stats,
         )
     return results
+
+
+def _injection_stats(
+    flags: np.ndarray, injected: np.ndarray, exposures: Mapping[Any, InjectedExposure], requests: int, renders: int
+) -> dict[str, int]:
+    def flagged(bit: InjectionFlag) -> int:
+        return int(np.count_nonzero(flags & np.uint32(bit)))
+
+    return {
+        "n_total": len(flags),
+        "n_injected": int(np.count_nonzero(injected)),
+        "n_zero_flux": flagged(InjectionFlag.ZERO_FLUX),
+        "n_out_of_bounds": flagged(InjectionFlag.OUT_OF_BOUNDS),
+        "n_fft_size_error": flagged(InjectionFlag.FFT_SIZE_ERROR),
+        "n_wcs_fold_error": flagged(InjectionFlag.WCS_FOLD_ERROR),
+        "n_render_error": flagged(InjectionFlag.RENDER_ERROR),
+        "n_saturated_objects": flagged(InjectionFlag.SATURATED),
+        "n_masked_objects": flagged(InjectionFlag.MASKED),
+        "n_edge_buffer": flagged(InjectionFlag.EDGE_BUFFER),
+        "n_ccds": len(exposures),
+        "n_saturated_pixels": int(sum(e.n_saturated_pixels for e in exposures.values())),
+        "dedup_total_requests": int(requests),
+        "dedup_unique_renders": int(renders),
+    }
+
+
+def _merge_ccds(parts: list[ImageSet]) -> ImageSet:
+    """One `ImageSet` from the sets of single CCDs drawn from the same truth."""
+    exposures = {key: exp for part in parts for key, exp in part.exposures.items()}
+    all_flags = np.stack([part.injection_flags for part in parts])
+    # An object is out of bounds when no CCD holds it; every other flag stands if any CCD raised it.
+    outside = np.uint32(InjectionFlag.OUT_OF_BOUNDS)
+    hits = np.sum([part.n_exposures_hit for part in parts], axis=0, dtype=np.int32)
+    flags = np.bitwise_or.reduce(all_flags & ~outside) | (np.bitwise_and.reduce(all_flags) & outside)
+    dedup = (sum(part.stats[k] for part in parts) for k in ("dedup_total_requests", "dedup_unique_renders"))
+    return dataclasses.replace(
+        parts[0],
+        exposures=exposures,
+        injected=hits > 0,
+        injection_flags=flags,
+        n_exposures_hit=hits,
+        stats=_injection_stats(flags, hits > 0, exposures, *dedup),
+    )
 
 
 def inject(
@@ -1265,11 +1295,15 @@ def inject(
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
     arm_name: str = "default",
+    nproc: int = 1,
 ) -> ImageSet:
-    """Inject one `TruthCatalog` into single exposures using C++ GalSim."""
-    return inject_arms(
+    """Inject one `TruthCatalog` into single exposures using C++ GalSim.
+
+    `nproc` processes draw one CCD each. Noise is seeded per CCD, so the pixels do not depend on it.
+    """
+    draw = functools.partial(
+        inject_arms,
         {arm_name: truth},
-        cond,
         bg=bg,
         noise_cancellation=noise_cancellation,
         dark=dark,
@@ -1285,4 +1319,12 @@ def inject(
         update_variance_plane=update_variance_plane,
         clip_saturation=clip_saturation,
         apply_lensing_mu=apply_lensing_mu,
-    )[arm_name]
+    )
+    if nproc == 1:
+        return draw(cond)[arm_name]
+    exps = cond.exposures
+    ccds = [
+        dataclasses.replace(cond, exposures=ExposureTable(exps.table.slice(i, 1), exps.metadata)) for i in range(len(exps))
+    ]
+    with ProcessPoolExecutor(nproc, mp_context=multiprocessing.get_context("spawn")) as pool:
+        return _merge_ccds([arms[arm_name] for arms in pool.map(draw, ccds)])

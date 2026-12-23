@@ -492,6 +492,24 @@ def test_non_crashing_skip_bookkeeping_zero_silent_skips() -> None:
     assert bool(fft_set.injection_flags[0] & int(InjectionFlag.FFT_SIZE_ERROR))
 
 
+def test_ccds_drawn_in_parallel_are_identical() -> None:
+    """Drawing one CCD per process gives the same pixels, flags and counts as one process."""
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128, n_exp=3)
+    ra_in, dec_in = wcs.all_pix2world([64.0, 30.0], [64.0, 30.0], 1)
+    # A bright galaxy that saturates, a faint one, one off every chip, and one without a position.
+    truth = _make_truth(
+        np.array([*ra_in, ra_in[0] + 5.0, np.nan]), np.array([*dec_in, dec_in[0] + 5.0, np.nan]), np.array([1e4, 5.0, 5.0, 5.0])
+    )
+    one, three = (inject(truth, cond, bg="synthetic", nproc=n) for n in (1, 3))
+    assert one.stats["n_saturated_objects"] > 0 and one.stats["n_out_of_bounds"] == 1
+    assert list(three.exposures) == list(one.exposures) and three.stats == one.stats
+    np.testing.assert_array_equal(three.injection_flags, one.injection_flags)
+    np.testing.assert_array_equal(three.n_exposures_hit, one.n_exposures_hit)
+    for key, exp in one.exposures.items():
+        np.testing.assert_array_equal(three.exposures[key].science, exp.science)
+        np.testing.assert_array_equal(three.exposures[key].weight, exp.weight)
+
+
 def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
     """Rung 2 Gate 2: noiseless blank canvas recovers centroid <0.02 px, flux <1%, PSF shear <1e-4."""
     scale = 0.187

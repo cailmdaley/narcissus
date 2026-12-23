@@ -1,20 +1,24 @@
-"""Narrow ShapePipe container adapter returning `narcissus.contracts.MeasuredCatalog`.
+"""Run ShapePipe, the UNIONS shape pipeline, on simulated tiles and read its catalogues.
 
-Invokes the UNIONS v2 / `pos0p7` ShapePipe Snakemake workflow staged on Nibi inside
-node-local `$SLURM_TMPDIR` without forking ShapePipe internals, and converts the
-resulting `final_cat-<tile>.hdf5` (or FITS) catalogue into `MeasuredCatalog`.
+`run_shapepipe` hands a directory of tiles and exposures to ShapePipe's own workflow
+(`workflow/bin/sp run --in-allocation`) with the run config you give it. This module knows none of
+ShapePipe's settings: the config is ShapePipe's, passed through unchanged.
+
+`read_final_cat` reads a tile's `final_cat` as the five catalogues it holds, one per metacalibrated
+image, stacked with the image's name in `mdet_step`. With per-image detection the five images of a
+row need not show the same galaxy, so nothing may be differenced along a row; the shear response is
+a difference of mean shapes, `narcissus.measure.response.mean_response`.
+
+Not differentiable: external codes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 import os
 from pathlib import Path
-import shutil
 import subprocess
-import tempfile
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
@@ -26,13 +30,9 @@ from narcissus.contracts import (
     Spin2Convention,
 )
 
-from .sextractor import (
-    _clean_subprocess_env,
-    _pixel_scale_from_header,
-    default_staging_root,
-    resolve_container,
-)
+from .metadetect import MdetStep
 
+__all__ = ["read_final_cat", "run_shapepipe", "split_images"]
 
 # ShapePipe metacal shear step (ngmix_package/ngmix.py: metacal_pars['step'] = 0.01).
 # @sc [decision:images_and_psf.measurement_matching_and_response]
@@ -42,482 +42,155 @@ SHAPEPIPE_METACAL_STEP = 0.01
 DEFAULT_SHAPE_NOISE_SIGMA = 0.26
 
 
-@dataclass(frozen=True)
-class ShapePipeConfig:
-    """Configuration for a single-tile ShapePipe measurement run."""
+def run_shapepipe(
+    tiles_dir: str | Path,
+    exposures_dir: str | Path,
+    tile_ids: Sequence[str],
+    config: Mapping[str, Any],
+    outdir: str | Path,
+    *,
+    shapepipe: str | Path,
+) -> dict[str, Path]:
+    """Run ShapePipe's workflow on simulated tiles; return each tile's `final_cat`.
 
-    tile_id: str
-    tiles_dir: Path
-    exposures_dir: Path
-    shapepipe_repo: Path
-    snakemake_env: Path
-    masks_dir: Path | None = None
-    container: Path | str | None = None
-    input_type: Literal["data", "image_sims"] = "data"
-    tile_detection: Literal["sextractor", "unions_catalogue"] = "sextractor"
-    psf_model: Literal["psfex", "fake"] = "psfex"
-    psfex_config: str = "default_0p7.psfex"
-    blend_handling: Literal["uberseg", "noisefill"] = "uberseg"
-    defect_fill: str | None = None
-    defect_weighting: str | None = None
-    psf_dict: Path | None = None
-    ngmix_chunks: int = 8
-    cores: int = 8
-    mem_mb: int = 64000
-    band: str = "cfis_megacam_r"
-    detection_bands: tuple[str, ...] | None = None
-    zeropoint: float = 30.0
-    pixel_scale_arcsec: float | None = None
-    workdir: Path | None = None
-    keep_workdir: bool = False
-    seed_manifest: Mapping[str, int] | None = None
-    adapter_version: str = "shapepipe-unions-v2-pos0p7"
+    Call it on a compute node, inside a Slurm allocation and outside any container. ShapePipe works
+    on the node's local disk with all of the allocation's cores.
 
+    Parameters
+    ----------
+    tiles_dir, exposures_dir
+        Directories in ShapePipe's `image_sims` layout, as `narcissus.images.coadd` writes it with
+        `shapepipe_naming=True` and `exp_outdir`: `CFIS_simu_{image,weight}-253-246.fits`, and
+        `simu_{image,weight,flag}-<exposure>.fits` with 40 chips each.
+    tile_ids
+        Tiles to measure, such as `["253.246"]`.
+    config
+        ShapePipe run config, written to `<outdir>/run.yaml` as it is. Only the paths of this run
+        are filled in: `run`, `input_type`, `retrieve`, `tile_list`, `inputs.tiles`,
+        `inputs.exposures` and `outputs.products_dir`. `machine` selects ShapePipe's profile.
+    outdir
+        Where ShapePipe publishes its products, on a disk that outlives the job.
+    shapepipe
+        ShapePipe checkout to run. `SP_SNAKEMAKE_ENV` in the environment names its Snakemake.
+    """
+    import yaml
 
-def _read_shapepipe_final_cat(cat_path: Path, *, hdu: int = 1) -> dict[str, np.ndarray]:
-    """Read a ShapePipe per-tile `final_cat` HDF5 or FITS file into a dict of 1D/ND arrays."""
-    path = Path(cat_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"ShapePipe final catalogue not found: {path}")
-
-    with open(path, "rb") as fh:
-        magic = fh.read(8)
-
-    if magic == b"\x89HDF\r\n\x1a\n":
-        import h5py
-
-        with h5py.File(path, "r") as f:
-            if "patches" in f:
-                # Campaign-merged HDF5: pick the single tile dataset if present.
-                datasets = []
-                for patch in f["patches"]:
-                    for tid in f["patches"][patch]:
-                        datasets.append(f["patches"][patch][tid][()])
-                if len(datasets) != 1:
-                    raise ValueError(
-                        f"Expected 1 tile dataset in merged HDF5 {path}, found {len(datasets)}"
-                    )
-                arr = datasets[0]
-                return {name: np.asarray(arr[name]) for name in arr.dtype.names}
-            return {key: np.asarray(f[key][()]) for key in f.keys()}
-
-    from astropy.io import fits
-
-    with fits.open(path, memmap=False) as hdul:
-        data = hdul[hdu].data
-        return {name: np.asarray(data[name]) for name in data.columns.names}
+    out = Path(outdir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "tiles.txt").write_text("".join(f"{t}\n" for t in tile_ids))
+    run = {
+        **config,
+        "run": out.name,
+        "input_type": "image_sims",
+        "retrieve": "symlink",
+        "tile_list": str(out / "tiles.txt"),
+        "inputs": {
+            **config.get("inputs", {}),
+            "tiles": str(Path(tiles_dir).resolve()),
+            "exposures": str(Path(exposures_dir).resolve()),
+        },
+        "outputs": {"products_dir": str(out)},
+    }
+    (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+    done = subprocess.run(
+        [str(Path(shapepipe) / "workflow/bin/sp"), "run", "--in-allocation", "-c", str(out / "run.yaml")],
+        env={**os.environ, "SP_PROFILE": str(config["machine"])},
+        check=False,
+    )
+    # ShapePipe writes COMPLETE.json when every tile has its catalogue.
+    if done.returncode or not (out / "COMPLETE.json").exists():
+        raise RuntimeError(f"ShapePipe did not finish; see {out / 'logs/sp.log'}")
+    return {t: out / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5" for t in tile_ids}
 
 
-def shapepipe_cat_to_measured_catalog(
-    cat_path: str | Path,
+def split_images(raw: Mapping[str, np.ndarray]) -> dict[str, dict[str, np.ndarray]]:
+    """Split `final_cat` columns into one catalogue per metacalibrated image.
+
+    A column `NGMIX_<X>_<IMAGE>` goes to its image's catalogue as `NGMIX_<X>`; the columns of the
+    tile's own detection go to all five. With per-image detection (`NGMIX_SLOT`), an image keeps
+    only the rows it detected.
+    """
+    images = {step.value: f"_{step.value.upper()}" for step in MdetStep}
+    shared = [name for name in raw if not name.endswith(tuple(images.values()))]
+    out = {}
+    for step, suffix in images.items():
+        cat = {name: raw[name] for name in shared}
+        cat |= {name.removesuffix(suffix): raw[name] for name in raw if name.endswith(suffix)}
+        if "NGMIX_SLOT" in raw:
+            cat = {name: col[cat["NGMIX_DETECTED"] == 1] for name, col in cat.items()}
+        out[step] = cat
+    return out
+
+
+def read_final_cat(
+    path: str | Path,
     *,
     band: str = "cfis_megacam_r",
-    detection_bands: tuple[str, ...] | None = None,
     zeropoint: float = 30.0,
-    pixel_scale_arcsec: float = 0.1857,
     shape_noise_sigma: float = DEFAULT_SHAPE_NOISE_SIGMA,
-    spin2: Spin2Convention = Spin2Convention.IAU,
-    reddening: Reddening = Reddening.EXTINCTED,
-    adapter_version: str = "shapepipe-unions-v2-pos0p7",
     seed_manifest: Mapping[str, int] | None = None,
 ) -> MeasuredCatalog:
-    """Convert a ShapePipe `final_cat` HDF5/FITS file into a `MeasuredCatalog`."""
-    raw = _read_shapepipe_final_cat(Path(cat_path))
-    if not raw:
-        raise ValueError(f"Empty ShapePipe catalogue: {cat_path}")
+    """Read a tile's `final_cat-<tile>.hdf5` as five stacked catalogues.
 
-    n = len(next(iter(raw.values())))
-    det_bands = (band,) if detection_bands is None else tuple(detection_bands)
-    flux_scale = float(10.0 ** (0.4 * (22.5 - float(zeropoint))))
+    `mdet_step` names the metacalibrated image (`noshear`, `1p`, `1m`, `2p`, `2m`) a row was
+    measured on; select `noshear` for the galaxies themselves. Position, shape, size, flux, S/N,
+    flag and weight are that image's own. `weight` is `1 / (shape_noise_sigma^2 + e_err^2)`, and
+    zero where the fit failed. ShapePipe's other one-dimensional columns follow in lower case,
+    those of the tile's detection repeated on every image and its `FLAGS` as `sex_flags`.
 
-    if "TILE_UNIQUE_ID" in raw:
-        meas_id = np.asarray(raw["TILE_UNIQUE_ID"], dtype=np.int64)
-    elif "NUMBER" in raw:
-        meas_id = np.asarray(raw["NUMBER"], dtype=np.int64)
-    else:
-        meas_id = np.arange(1, n + 1, dtype=np.int64)
+    A catalogue detected once on the tile also has `r11` and `r22` per object on its `noshear`
+    rows, where all five images show the same galaxy.
+    """
+    import h5py
 
-    ra = np.asarray(raw["XWIN_WORLD"], dtype=np.float64)
-    dec = np.asarray(raw["YWIN_WORLD"], dtype=np.float64)
-
-    e1 = np.asarray(raw["NGMIX_G1_NOSHEAR"], dtype=np.float32)
-    e2 = np.asarray(raw["NGMIX_G2_NOSHEAR"], dtype=np.float32)
-
-    mcal_flags = (
-        np.asarray(raw["NGMIX_MCAL_FLAGS"], dtype=np.int32)
-        if "NGMIX_MCAL_FLAGS" in raw
-        else np.asarray(raw.get("NGMIX_FLAGS_NOSHEAR", np.zeros(n)), dtype=np.int32)
+    with h5py.File(path) as f:
+        raw = {name: np.asarray(f[name]) for name in f}
+    flux_scale = 10.0 ** (0.4 * (22.5 - zeropoint))
+    stacked = []
+    for step, cat in split_images(raw).items():
+        per_image = "NGMIX_SLOT" in cat
+        n = len(cat["NUMBER"])
+        e_err = np.sqrt(0.5 * (cat["NGMIX_G1_ERR"] ** 2 + cat["NGMIX_G2_ERR"] ** 2))
+        good = cat["NGMIX_FLAGS"] == 0
+        size = np.where(good, cat["NGMIX_T"], np.nan)
+        cols = {
+            "ra": cat["NGMIX_RA"] if per_image else cat["XWIN_WORLD"],
+            "dec": cat["NGMIX_DEC"] if per_image else cat["YWIN_WORLD"],
+            "mdet_step": np.full(n, step, dtype=object),
+            "e1": cat["NGMIX_G1"],
+            "e2": cat["NGMIX_G2"],
+            "e_err": e_err,
+            "weight": np.where(good, 1.0 / (shape_noise_sigma**2 + e_err**2), 0.0),
+            "T": size,
+            # Half-light radius of a round Gaussian with T = 2 sigma^2.
+            "hlr_obs": np.sqrt(np.maximum(size, 0.0) * np.log(2.0)),
+            "snr": cat["NGMIX_SNR"],
+            "psf_e1": cat["NGMIX_G1_PSF_ORIG"],
+            "psf_e2": cat["NGMIX_G2_PSF_ORIG"],
+            "psf_T": cat["NGMIX_T_PSF_ORIG"],
+            "flags": cat["NGMIX_FLAGS"].astype(np.int32),
+            f"flux_{band}": cat["NGMIX_FLUX"] * flux_scale,
+            f"flux_err_{band}": cat["NGMIX_FLUX_ERR"] * flux_scale,
+        }
+        if not per_image:
+            for i in (1, 2):
+                r = (raw[f"NGMIX_G{i}_{i}P"] - raw[f"NGMIX_G{i}_{i}M"]) / (2.0 * SHAPEPIPE_METACAL_STEP)
+                keep = (step == "noshear") & (raw["NGMIX_MCAL_FLAGS"] == 0)
+                cols[f"r{i}{i}"] = np.where(keep, r, np.nan)
+        extra = {name.lower(): col for name, col in cat.items() if col.ndim == 1}
+        extra["sex_flags"] = extra.pop("flags")  # SExtractor's, on the tile
+        stacked.append(extra | cols)
+    columns = {name: np.concatenate([c[name] for c in stacked]) for name in stacked[0]}
+    columns["meas_id"] = np.arange(len(columns["ra"]))
+    return MeasuredCatalog.from_arrays(
+        columns,
+        metadata=CatalogMetadata(
+            spin2=Spin2Convention.IAU,
+            ellipticity_type=EllipticityType.SHEAR,
+            reddening=Reddening.EXTINCTED,
+            bands=(band,),
+            detection_bands=(band,),
+            adapter_version="shapepipe",
+            seed_manifest=seed_manifest,
+        ),
     )
-
-    g1_err = np.asarray(raw.get("NGMIX_G1_ERR_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-    g2_err = np.asarray(raw.get("NGMIX_G2_ERR_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-    e_err = np.sqrt(0.5 * (g1_err * g1_err + g2_err * g2_err)).astype(np.float32)
-
-    good_shape = (
-        (mcal_flags == 0)
-        & np.isfinite(e1)
-        & np.isfinite(e2)
-        & np.isfinite(e_err)
-        & (e_err >= 0.0)
-    )
-    weight = np.where(
-        good_shape,
-        1.0 / (float(shape_noise_sigma) ** 2 + e_err.astype(np.float64) ** 2),
-        0.0,
-    ).astype(np.float32)
-
-    if "FLUX_AUTO" in raw:
-        flux = (np.asarray(raw["FLUX_AUTO"], dtype=np.float64) * flux_scale).astype(np.float32)
-        flux_err = (
-            np.asarray(raw.get("FLUXERR_AUTO", np.full(n, np.nan)), dtype=np.float64) * flux_scale
-        ).astype(np.float32)
-    else:
-        flux = (
-            np.asarray(raw["NGMIX_FLUX_NOSHEAR"], dtype=np.float64) * flux_scale
-        ).astype(np.float32)
-        flux_err = (
-            np.asarray(raw.get("NGMIX_FLUX_ERR_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-            * flux_scale
-        ).astype(np.float32)
-
-    t_noshear = np.asarray(raw.get("NGMIX_T_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-    # Circularized Gaussian HLR from T = 2 * sigma^2 -> r_1/2 = sqrt(T * ln(2)).
-    valid_t = (mcal_flags == 0) & np.isfinite(t_noshear) & (t_noshear > 0.0)
-    hlr_from_t = np.where(valid_t, np.sqrt(np.maximum(t_noshear, 0.0) * np.log(2.0)), np.nan)
-    if "FLUX_RADIUS" in raw:
-        fr_px = np.asarray(raw["FLUX_RADIUS"], dtype=np.float64)
-        if fr_px.ndim == 2:
-            fr_px = fr_px[:, 0]
-        hlr_fallback = np.where(np.isfinite(fr_px) & (fr_px > 0.0), fr_px * pixel_scale_arcsec, np.nan)
-        hlr_obs = np.where(np.isfinite(hlr_from_t), hlr_from_t, hlr_fallback).astype(np.float32)
-    else:
-        hlr_obs = hlr_from_t.astype(np.float32)
-
-    if "SNR_WIN" in raw:
-        snr = np.asarray(raw["SNR_WIN"], dtype=np.float32)
-    else:
-        ng_f = np.asarray(raw.get("NGMIX_FLUX_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-        ng_fe = np.asarray(raw.get("NGMIX_FLUX_ERR_NOSHEAR", np.full(n, np.nan)), dtype=np.float64)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            snr = np.where(ng_fe > 0.0, ng_f / ng_fe, np.nan).astype(np.float32)
-
-    cols: dict[str, np.ndarray] = {
-        "meas_id": meas_id,
-        "ra": ra,
-        "dec": dec,
-        "e1": e1,
-        "e2": e2,
-        "weight": weight,
-        "hlr_obs": hlr_obs,
-        "snr": snr,
-        "flags": mcal_flags,
-        f"flux_{band}": flux,
-        f"flux_err_{band}": flux_err,
-        "e_err": e_err,
-        "T": t_noshear.astype(np.float32),
-    }
-
-    # Metacal shear responses R11, R22 (dg = 2 * step = 0.02).
-    dg = 2.0 * SHAPEPIPE_METACAL_STEP
-    if "NGMIX_G1_1P" in raw and "NGMIX_G1_1M" in raw:
-        g1_1p = np.asarray(raw["NGMIX_G1_1P"], dtype=np.float64)
-        g1_1m = np.asarray(raw["NGMIX_G1_1M"], dtype=np.float64)
-        cols["r11"] = np.where(good_shape, (g1_1p - g1_1m) / dg, np.nan).astype(np.float32)
-    if "NGMIX_G2_2P" in raw and "NGMIX_G2_2M" in raw:
-        g2_2p = np.asarray(raw["NGMIX_G2_2P"], dtype=np.float64)
-        g2_2m = np.asarray(raw["NGMIX_G2_2M"], dtype=np.float64)
-        cols["r22"] = np.where(good_shape, (g2_2p - g2_2m) / dg, np.nan).astype(np.float32)
-
-    if "NGMIX_G1_PSF_ORIG_NOSHEAR" in raw:
-        cols["psf_e1"] = np.asarray(raw["NGMIX_G1_PSF_ORIG_NOSHEAR"], dtype=np.float32)
-    if "NGMIX_G2_PSF_ORIG_NOSHEAR" in raw:
-        cols["psf_e2"] = np.asarray(raw["NGMIX_G2_PSF_ORIG_NOSHEAR"], dtype=np.float32)
-    if "NGMIX_T_PSF_ORIG_NOSHEAR" in raw:
-        cols["psf_T"] = np.asarray(raw["NGMIX_T_PSF_ORIG_NOSHEAR"], dtype=np.float32)
-
-    # Aperture photometry in nanomaggies (NaN for invalid/failed apertures, used by Balrog match).
-    if "FLUX_APER" in raw:
-        f_aper = np.asarray(raw["FLUX_APER"], dtype=np.float64)
-        if f_aper.ndim == 2:
-            f_aper = f_aper[:, 0]
-        f_aper_nmgy = f_aper * flux_scale
-        if "FLUXERR_APER" in raw:
-            fe_aper = np.asarray(raw["FLUXERR_APER"], dtype=np.float64)
-            if fe_aper.ndim == 2:
-                fe_aper = fe_aper[:, 0]
-            fe_aper_nmgy = fe_aper * flux_scale
-            bad_aper = (~np.isfinite(f_aper_nmgy)) | (~np.isfinite(fe_aper_nmgy)) | (fe_aper_nmgy <= 0.0)
-            f_aper_nmgy = np.where(bad_aper, np.nan, f_aper_nmgy)
-            cols[f"flux_err_aper_{band}"] = fe_aper_nmgy.astype(np.float32)
-        cols[f"flux_aper_{band}"] = f_aper_nmgy.astype(np.float32)
-
-    # Carry flat survey/ShapePipe extras needed by downstream science and diagnostics.
-    extra_map: tuple[tuple[str, str, Any], ...] = (
-        ("TILE_ID", "tile_id", np.float64),
-        ("NUMBER", "number", np.int64),
-        ("TILE_UNIQUE_ID", "tile_unique_id", np.int64),
-        ("FLAGS", "sex_flags", np.int32),
-        ("NGMIX_MCAL_FLAGS", "ngmix_mcal_flags", np.int32),
-        ("NGMIX_FLAGS_NOSHEAR", "ngmix_flags_noshear", np.int32),
-        ("NGMIX_MCAL_TYPES_FAIL", "ngmix_mcal_types_fail", np.int32),
-        ("NGMIX_NEIGHBOUR_FLAG", "ngmix_neighbour_flag", np.int32),
-        ("N_EPOCH", "n_epoch", np.int32),
-        ("NGMIX_N_EPOCH", "ngmix_n_epoch", np.int32),
-        ("NGMIX_N_EPOCH_FAILED", "ngmix_n_epoch_failed", np.int32),
-        ("NGMIX_G1_1P", "ngmix_g1_1p", np.float32),
-        ("NGMIX_G2_1P", "ngmix_g2_1p", np.float32),
-        ("NGMIX_G1_1M", "ngmix_g1_1m", np.float32),
-        ("NGMIX_G2_1M", "ngmix_g2_1m", np.float32),
-        ("NGMIX_G1_2P", "ngmix_g1_2p", np.float32),
-        ("NGMIX_G2_2P", "ngmix_g2_2p", np.float32),
-        ("NGMIX_G1_2M", "ngmix_g1_2m", np.float32),
-        ("NGMIX_G2_2M", "ngmix_g2_2m", np.float32),
-        ("NGMIX_T_1P", "ngmix_t_1p", np.float32),
-        ("NGMIX_T_1M", "ngmix_t_1m", np.float32),
-        ("NGMIX_T_2P", "ngmix_t_2p", np.float32),
-        ("NGMIX_T_2M", "ngmix_t_2m", np.float32),
-        ("NGMIX_T_PSF_RECONV_NOSHEAR", "ngmix_t_psf_reconv_noshear", np.float32),
-        ("NGMIX_FLUX_NOSHEAR", "ngmix_flux_noshear", np.float32),
-        ("NGMIX_FLUX_ERR_NOSHEAR", "ngmix_flux_err_noshear", np.float32),
-        ("MAG_AUTO", "mag_auto", np.float32),
-        ("MAGERR_AUTO", "magerr_auto", np.float32),
-        ("MAG_WIN", "mag_win", np.float32),
-        ("MAGERR_WIN", "magerr_win", np.float32),
-        ("FLUX_RADIUS", "flux_radius_px", np.float32),
-        ("FWHM_IMAGE", "fwhm_image", np.float32),
-        ("FWHM_WORLD", "fwhm_world", np.float32),
-    )
-    for src_name, dst_name, dtype in extra_map:
-        if src_name in raw:
-            arr = np.asarray(raw[src_name])
-            if arr.ndim == 2 and arr.shape[1] == 1:
-                arr = arr[:, 0]
-            if arr.ndim == 1:
-                cols[dst_name] = arr.astype(dtype, copy=False)
-
-    # Preserve UNIONS sky-fixed MASK_* boolean columns verbatim.
-    for key, arr in raw.items():
-        if key.startswith("MASK_") and np.asarray(arr).ndim == 1:
-            cols[key.lower()] = np.asarray(arr, dtype=np.bool_)
-
-    metadata = CatalogMetadata(
-        spin2=spin2,
-        ellipticity_type=EllipticityType.SHEAR,
-        reddening=reddening,
-        bands=(band,),
-        detection_bands=det_bands,
-        adapter_version=adapter_version,
-        seed_manifest=seed_manifest,
-    )
-    return MeasuredCatalog.from_arrays(cols, metadata=metadata)
-
-
-def _format_sp_run_yaml(
-    cfg: ShapePipeConfig,
-    *,
-    run_name: str,
-    tile_list_path: Path,
-    run_dir: Path,
-    products_dir: Path,
-    index_db: Path,
-    tile_store_root: Path | None,
-    container_path: Path,
-) -> str:
-    """Render a minimal ShapePipe `sp_run.yaml` matching `workflow/config.yaml`."""
-    lines = [
-        f"run: {run_name}",
-        f"input_type: {cfg.input_type}",
-        "machine: nibi",
-        f"tile_detection: {cfg.tile_detection}",
-        f"psf_model: {cfg.psf_model}",
-        f"blend_handling: {cfg.blend_handling}",
-        f"tile_list: {tile_list_path}",
-        "retrieve: symlink",
-        f"ngmix_chunks: {int(cfg.ngmix_chunks)}",
-        "clean: false",
-        "clean_tiles: false",
-        f"container: {container_path}",
-    ]
-    if tile_store_root is not None:
-        lines.append(f"tile_store_root: {tile_store_root}")
-    if cfg.psf_model == "psfex" and cfg.psfex_config:
-        lines.append(f"psfex_config: {cfg.psfex_config}")
-    if cfg.psf_model == "fake" and cfg.psf_dict is not None:
-        lines.append(f"psf_dict: {cfg.psf_dict}")
-    if cfg.defect_fill:
-        lines.append(f"defect_fill: {cfg.defect_fill}")
-    if cfg.defect_weighting:
-        lines.append(f"defect_weighting: {cfg.defect_weighting}")
-
-    lines.extend(
-        [
-            "inputs:",
-            f"  tiles: {Path(cfg.tiles_dir).resolve()}",
-            f"  exposures: {Path(cfg.exposures_dir).resolve()}",
-        ]
-    )
-    if cfg.input_type == "data":
-        if cfg.masks_dir is None:
-            raise ValueError("masks_dir is required for ShapePipe input_type='data'.")
-        lines.append(f"  masks: {Path(cfg.masks_dir).resolve()}")
-
-    lines.extend(
-        [
-            "outputs:",
-            f"  run_dir: {run_dir}",
-            f"  products_dir: {products_dir}",
-            f"  index_db: {index_db}",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
-def _resolve_shapepipe_staging_root(workdir: Path | None) -> Path:
-    """Select node-local NVMe staging root visible to Apptainer."""
-    if workdir is not None:
-        root = Path(workdir).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        return root
-    # On Nibi compute nodes, `$SLURM_TMPDIR` is node-local NVMe (and `/local/scratch`
-    # is the container bind target in ShapePipe's Nibi profile).
-    return default_staging_root(None).resolve()
-
-
-def run_shapepipe(
-    config: ShapePipeConfig,
-    *,
-    copy_final_cat_to: str | Path | None = None,
-) -> MeasuredCatalog:
-    """Run ShapePipe on a single tile inside `$SLURM_TMPDIR` and return `MeasuredCatalog`."""
-    container_path = resolve_container(config.container)
-    if container_path is None:
-        raise FileNotFoundError(
-            "ShapePipe requires an Apptainer container image; set config.container or SP_CONTAINER."
-        )
-    sp_bin = Path(config.shapepipe_repo) / "workflow" / "bin" / "sp"
-    if not sp_bin.is_file():
-        raise FileNotFoundError(f"ShapePipe launcher not found: {sp_bin}")
-
-    staging_root = _resolve_shapepipe_staging_root(config.workdir)
-    stage_dir = Path(
-        tempfile.mkdtemp(prefix=f"narcissus-sp-{config.tile_id}-", dir=staging_root)
-    ).resolve()
-    run_dir = stage_dir / "sp_run"
-    products_dir = stage_dir / "sp_products"
-    state_dir = stage_dir / "sp_state"
-    tile_store_root = stage_dir / "tilestore"
-    cache_dir = stage_dir / "sp-cache"
-    for d in (run_dir, products_dir, state_dir, tile_store_root, cache_dir):
-        d.mkdir(parents=True, exist_ok=True)
-
-    # On Nibi, $SLURM_TMPDIR resolves inside /local/scratch; mounting tile_store_root
-    # onto /local/scratch would shadow stage_dir inside Apptainer. Only override
-    # /local/scratch when stage_dir lives outside /local/scratch.
-    stage_under_local_scratch = str(stage_dir).startswith("/local/scratch/")
-    sp_tile_store = None if stage_under_local_scratch else tile_store_root
-
-    tile_list_path = stage_dir / "tiles.txt"
-    tile_list_path.write_text(f"{config.tile_id}\n")
-
-    run_name = f"narcissus_{config.tile_id.replace('.', '_')}"
-    sp_cfg_path = stage_dir / "sp_run.yaml"
-    sp_cfg_path.write_text(
-        _format_sp_run_yaml(
-            config,
-            run_name=run_name,
-            tile_list_path=tile_list_path,
-            run_dir=run_dir,
-            products_dir=products_dir,
-            index_db=products_dir / "index" / "run_index.sqlite",
-            tile_store_root=sp_tile_store,
-            container_path=container_path,
-        )
-    )
-
-    env = _clean_subprocess_env(cache_dir)
-    env["SP_PROFILE"] = "nibi"
-    env["SP_CONTAINER"] = str(container_path)
-    env["SP_STATE_DIR"] = str(state_dir)
-    env["SP_SNAKEMAKE_ENV"] = str(config.snakemake_env)
-
-    # Ensure both /local/scratch and stage_dir are visible inside Apptainer.
-    if stage_under_local_scratch:
-        local_binds = "--bind /local"
-    else:
-        local_binds = f"--bind {tile_store_root}:/local/scratch --bind {stage_dir}"
-    apptainer_args = (
-        f"--cleanenv --env OMP_NUM_THREADS=1 --env MALLOC_ARENA_MAX=2 "
-        f"--env SP_CACHE_DIR={cache_dir} "
-        f"--env PYTHONPATH={state_dir / 'code' / 'src'} "
-        f"--home {Path.home()} "
-        f"--bind /project --bind /scratch {local_binds}"
-    )
-
-    cmd = [
-        str(sp_bin),
-        "run",
-        "-c",
-        str(sp_cfg_path),
-        "--executor",
-        "local",
-        "--cores",
-        str(int(config.cores)),
-        "--jobs",
-        str(int(config.cores)),
-        "--resources",
-        f"mem_mb={int(config.mem_mb)}",
-        "--rerun-triggers",
-        "mtime",
-        "--apptainer-args",
-        apptainer_args,
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"ShapePipe failed for tile {config.tile_id} (rc={proc.returncode}):\n"
-                f"CMD: {' '.join(cmd)}\n"
-                f"STDERR (tail):\n{proc.stderr[-4000:]}\n"
-                f"STDOUT (tail):\n{proc.stdout[-4000:]}"
-            )
-
-        shard = config.tile_id[:2]
-        final_cat = products_dir / "tiles" / shard / config.tile_id / f"final_cat-{config.tile_id}.hdf5"
-        if not final_cat.is_file():
-            raise FileNotFoundError(f"Expected ShapePipe output missing: {final_cat}")
-
-        if copy_final_cat_to is not None:
-            dst = Path(copy_final_cat_to)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(final_cat, dst)
-
-        pix_scale = config.pixel_scale_arcsec
-        if pix_scale is None:
-            tile_fits = Path(config.tiles_dir) / f"CFIS.{config.tile_id}.r.fits"
-            if tile_fits.is_file():
-                from astropy.io import fits
-
-                with fits.open(tile_fits, memmap=False) as hdul:
-                    pix_scale = _pixel_scale_from_header(hdul[0].header)
-        if pix_scale is None:
-            pix_scale = 0.185768
-
-        return shapepipe_cat_to_measured_catalog(
-            final_cat,
-            band=config.band,
-            detection_bands=config.detection_bands,
-            zeropoint=config.zeropoint,
-            pixel_scale_arcsec=pix_scale,
-            adapter_version=config.adapter_version,
-            seed_manifest=config.seed_manifest,
-        )
-    finally:
-        if not config.keep_workdir:
-            shutil.rmtree(stage_dir, ignore_errors=True)

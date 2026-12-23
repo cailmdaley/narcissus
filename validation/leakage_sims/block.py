@@ -56,6 +56,14 @@ def describe(tiles, density, seed, patch, rms):
                 skills=f"{K}/kit/skills/skills_v07Ds_input_part*.feather", star_magnitudes=f"{K}/kit/trial/stars_r.npz")
 
 
+def part(cfg, tiles):
+    """The same block with only some of its tiles, to draw and measure apart: same seed, same galaxies."""
+    exps = sorted({e for t in tiles for e in cfg["tile_exposures"][t]})
+    keep = {k: {e: cfg[k][e] for e in exps} for k in ("exposure_corners", "rms")}
+    return dict(cfg, tiles=list(tiles), tile_centres=[cfg["tile_centres"][cfg["tiles"].index(t)] for t in tiles],
+                tile_exposures={t: cfg["tile_exposures"][t] for t in tiles}, **keep)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("out")

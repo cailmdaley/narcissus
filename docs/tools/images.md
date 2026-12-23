@@ -28,6 +28,7 @@ tile = coadd(images["noshear"], cond, outdir="coadds/", container=sif)    # scie
 To inject into a simulated sky instead of the real one, pass `bg="synthetic"`.
 To run every step while injecting nothing, as a null, pass `dark=True`.
 `inject` flags objects it can't render and never drops them.
+Pass `nproc` to draw that many chips at once; the pixels stay the same.
 On the JAX backend, set `fft_size` to a fixed power of two; for galaxies with a half-light radius above 1 arcsec, use at least 128.
 
 ## Validation

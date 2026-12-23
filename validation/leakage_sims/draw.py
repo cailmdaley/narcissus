@@ -11,8 +11,9 @@ brighter than r = 22.5, so the PSF fits agree.
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
 star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps what `true_psf` needs to
-evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's; the noise is
-Gaussian at the chip's sky rms."""
+evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is Gaussian,
+with the variance of the chip's sky plus that of each arm's own light at the amplifier's gain; every
+pixel has one random number, shared by all arms."""
 import argparse
 import json
 import os
@@ -35,6 +36,7 @@ from fit_residual_prior import load
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
+from narcissus.survey.surveys.unions_conditions import parse_amp_gains
 from truth import tangent_plane
 
 MARGIN = 128  # pixels off the chip from which objects still leave light on it
@@ -175,7 +177,9 @@ def draw_chip(task):
     mag = TRUTH["star_MAG"][i]
     sky = np.zeros((NY, NX), np.float32)
     drawer.add(sky, sx, sy, flux(mag), np.zeros(len(i), int))
-    noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(0.0, cfg["rms"][exp][ccd], (NY, NX)).astype(np.float32)
+    unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
+    _, gains, split, _ = parse_amp_gains(header)
+    gain = np.where(np.arange(NX) < split, gains[0], gains[-1]).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
     drawn, n_gal = {}, 0
@@ -191,7 +195,9 @@ def draw_chip(task):
         drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
         n_gal += len(i)
     for arm, (parts, sign) in ARMS.items():
-        np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", sky + sum(drawn[p] for p in parts) + noise * signs[sign])
+        light = sky + sum(drawn[p] for p in parts)
+        noise = unit * signs[sign] * np.sqrt(cfg["rms"][exp][ccd] ** 2 + np.maximum(light, 0) / gain)
+        np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", (light + noise).astype(np.float32))
     return exp, ccd, n_gal, int(bright.sum())
 
 
