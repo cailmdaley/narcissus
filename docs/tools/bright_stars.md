@@ -40,5 +40,5 @@ If you have no real image of an exposure, draw `halo` from `HALOS`, and take `wi
 
 - The reflection has no central hole and no shadows of the spider's arms, which show around stars brighter than about r = 9.
 - The halo is 10% to 17% stronger per degree toward the north of the field. The model leaves this out: it doesn't change the score.
-- The spikes are an average. Their light changes by a factor of 5 between exposures, and by up to 4 between the rows and the columns of one exposure.
+- The spikes are an average. Their light changes by a factor of 5 between exposures, and by up to 8 between the rows and the columns of one exposure.
 - All 19 exposures are in the r band.
