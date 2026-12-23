@@ -130,7 +130,7 @@ nav:
           - selection: tools/selection.md
       - Redshift:
           - frostz: tools/frostz.md
-          - calibration: tools/calibration.md
+          - som: tools/som.md
       - Full shape:
           - Overview: fullshape.md
           - eft: tools/fullshape_eft.md

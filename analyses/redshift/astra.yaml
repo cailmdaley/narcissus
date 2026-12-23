@@ -24,19 +24,19 @@ outputs:
       command: >-
         narcissus-validate validate_tomographic_weights.py --artifact docs/figures/tomographic_weights.png --out {output}
 
-  redshift_validation:
+  som_validation:
     label: Self-organising maps against sp_validation and DES's NoiseSOM
     type: metric
     format: json
     description: >-
       Compares training, assignment and grouping with the Euclidean distance
       against `sp_validation.nz.calibration`, and assignment with the asinh
-      distance against DES's `sompz_y6` (`validation/results/redshift_validation.json`).
+      distance against DES's `sompz_y6` (`validation/results/som_validation.json`).
     decisions:
       - som_distance
     recipe:
       command: >-
-        narcissus-validate validate_redshift.py --artifact validation/results/redshift_validation.json --out {output}
+        narcissus-validate validate_som.py --artifact validation/results/som_validation.json --out {output}
 
 decisions:
   photo_z:

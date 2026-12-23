@@ -1,4 +1,4 @@
-"""Check `narcissus.redshift.calibration` against two independent codes.
+"""Check `narcissus.redshift.som` against two independent codes.
 
   1. Training, assignment and grouping with the Euclidean distance against
      `sp_validation.nz.calibration`, from the same starting map.
@@ -6,7 +6,7 @@
      (`AndresaCampos/sompz_y6`).
 
 Both are read from checkouts under `$REDSHIFT_REF_ROOT`; `NoiseSOM.py` imports pandas.
-Writes `validation/results/redshift_validation.json`.
+Writes `validation/results/som_validation.json`.
 """
 
 from __future__ import annotations
@@ -22,10 +22,10 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus.redshift.calibration import SOM, assign_som, group_som_cells, train_som
+from narcissus.redshift.som import SOM, assign_som, group_som_cells, train_som
 
 REF_ROOT = Path(os.environ.get("REDSHIFT_REF_ROOT", "/scratch/cdaley/redshift-scope-repos"))
-OUT = Path(__file__).resolve().parent / "results" / "redshift_validation.json"
+OUT = Path(__file__).resolve().parent / "results" / "som_validation.json"
 
 
 def load_module(path: Path):

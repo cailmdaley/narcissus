@@ -81,7 +81,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 **Redshift** (`narcissus.redshift`): photometric redshifts of simulated galaxies, and groups of similar objects. To calibrate a measured $n(z)$, call `sp_validation.nz`.
 
 - [`frostz`](tools/frostz.md): differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$, plus tomographic weights from any code's $p(z)$ and their correlated shot noise.
-- [`calibration`](tools/calibration.md): self-organizing maps with a plain or a noise-aware flux distance.
+- [`som`](tools/som.md): self-organizing maps with a plain or a noise-aware flux distance.
 
 **Full shape** (`narcissus.fullshape`): three-dimensional clustering in redshift space.
 

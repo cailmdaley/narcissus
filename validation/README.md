@@ -41,7 +41,7 @@ Subdirectories:
 | `validate_neighbours.py` | Neighbour mask against an exhaustive search, companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_response.py` | Shear and selection response against closed forms and in image simulations with sheared and unsheared companions | [`response`](../docs/tools/response.md), [`contracts`](../docs/tools/contracts.md) |
 | `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
-| `validate_redshift.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`calibration`](../docs/tools/calibration.md) |
+| `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
 | `run_desy6_som.py` | DES Y6 deep-field and wide-field self-organising maps, and the cells of the Balrog detections, read by `validate_selection_optimise.py` | [Selection optimization](../docs/studies/selection-optimisation.md) |
 | `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
 | `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/tools/nbody.md) |

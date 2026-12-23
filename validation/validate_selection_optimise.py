@@ -123,7 +123,7 @@ def _assign_des_w_grid(s2n, t_ratio, w_grid):
 
 
 def _load_wide_som():
-    from narcissus.redshift.calibration import SOM
+    from narcissus.redshift.som import SOM
     import jax.numpy as jnp
 
     wsom_code = np.load(DESY6_SOM / "wide_som_des_rec.npy")
@@ -141,7 +141,7 @@ def _load_wide_som():
 
 
 def _assign_som_bins(som, cell_to_bin, flux, flux_err):
-    from narcissus.redshift.calibration import assign_som
+    from narcissus.redshift.som import assign_som
 
     assign_kw = dict(min_error=0.02, ln_scale_sigma=0.4, ln_scale_step=0.03, max_sigma=3.0)
     n = len(flux)

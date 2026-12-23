@@ -102,7 +102,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
 | `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
-| `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `calibration` |
+| `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
 | `inference` | Optional samplers (NUTS, MCLMC, Nautilus), box transforms, and NPE | `transforms`, `sample`, `posterior` |
 

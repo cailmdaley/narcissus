@@ -58,7 +58,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 
 
-# @sc [decision:redshift_calibration.photo_z]
+# @sc [decision:redshift.photo_z]
 def make_zgrid(
     zmax: float = 3.5,
     step: float = 0.008,
@@ -424,7 +424,7 @@ def template_fluxes(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
     return phi * jnp.exp(params.g)[None, None, :]
 
 
-# @sc [decision:redshift_calibration.photo_z,label:adjoint] frostz-masked-ad-guard
+# @sc [decision:redshift.photo_z,label:adjoint] frostz-masked-ad-guard
 # A jnp.where before and after the arithmetic keeps NaN and inf in masked bands out of the reverse-mode gradients.
 def prepare_photometry(
     flux: jax.Array,
@@ -729,7 +729,7 @@ def tomographic_nz(
     return nz_bins, bin_weights
 
 
-# @sc [decision:redshift_calibration.photo_z]
+# @sc [decision:redshift.photo_z]
 def tomographic_weights(pz: ArrayLike, zg: ArrayLike, bin_edges: ArrayLike | Sequence[float]) -> jax.Array:
     """Probability of each galaxy to lie in each tomographic bin, ``w_gb = int_bin p_g(z) dz``.
 

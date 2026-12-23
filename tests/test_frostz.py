@@ -12,7 +12,7 @@ import pytest
 import narcissus
 from narcissus.redshift import frostz
 
-pytestmark = pytest.mark.decision("redshift_calibration.photo_z")
+pytestmark = pytest.mark.decision("redshift.photo_z")
 
 jax.config.update("jax_enable_x64", True)
 

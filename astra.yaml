@@ -61,8 +61,8 @@ analyses:
     path: analyses/images_and_psf
   observe_and_transfer:
     path: analyses/observe_and_transfer
-  redshift_calibration:
-    path: analyses/redshift_calibration
+  redshift:
+    path: analyses/redshift
   fullshape_clustering:
     path: analyses/fullshape_clustering
   end_to_end_studies:
@@ -290,8 +290,8 @@ universes:
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
       observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl
-      redshift_calibration.photo_z: frostz_single_prior
-      redshift_calibration.som_distance: euclidean_standardised
+      redshift.photo_z: frostz_single_prior
+      redshift.som_distance: euclidean_standardised
       fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir
       fullshape_clustering.fullshape_window_and_cov: wilson_gaunt_fftlog_ssc
       end_to_end_studies.inference_sampler: exact_mcmc

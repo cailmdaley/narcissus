@@ -1,7 +1,7 @@
-# `calibration`: self-organizing maps
+# `som`: self-organizing maps
 
 A self-organizing map (SOM) is a two-dimensional grid of cells, each with its own typical features, in which neighboring cells resemble each other.
-`narcissus.redshift.calibration` trains one on a feature matrix and assigns each object to its nearest cell, so you can group objects by many features at once.
+`narcissus.redshift.som` trains one on a feature matrix and assigns each object to its nearest cell, so you can group objects by many features at once.
 
 `narcissus` uses the maps for two jobs:
 
@@ -13,7 +13,7 @@ To calibrate the redshift distribution of a measured sample with a map, call `sp
 ## Usage
 
 ```python
-from narcissus.redshift.calibration import assign_som, group_som_cells, train_som
+from narcissus.redshift.som import assign_som, group_som_cells, train_som
 
 som = train_som(features, (32, 32), key=key)          # features: (n_obj, n_features)
 cells, dsq = assign_som(som, features)                # nearest cell and squared distance
@@ -39,7 +39,7 @@ The [API reference](../api/redshift.md) lists the other arguments.
 | Assignment and grouping of 20,000 objects | `sp_validation.nz.calibration` | same cell for all objects, same group for all cells |
 | Assignment, asinh distance | DES `sompz_y6` `NoiseSOM` | same cell for all 500 objects; squared distance within $1.8 \times 10^{-14}$ relative |
 
-`validation/validate_redshift.py` computes the numbers.
+`validation/validate_som.py` computes the numbers.
 
 ## Limitations
 

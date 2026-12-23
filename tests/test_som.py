@@ -1,4 +1,4 @@
-"""Unit tests for `narcissus.redshift.calibration`."""
+"""Unit tests for `narcissus.redshift.som`."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-from narcissus.redshift.calibration import SOM, _init_som_code, assign_som, train_som
+from narcissus.redshift.som import SOM, _init_som_code, assign_som, train_som
 
-pytestmark = pytest.mark.decision("redshift_calibration.som_distance")
+pytestmark = pytest.mark.decision("redshift.som_distance")
 
 
 def test_euclidean_som_train_and_assign_parity():

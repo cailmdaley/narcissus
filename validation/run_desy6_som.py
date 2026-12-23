@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.stats import norm
 
-from narcissus.redshift.calibration import SOM, assign_som, train_som
+from narcissus.redshift.som import SOM, assign_som, train_som
 
 SCRATCH_DIR = Path(os.environ.get("SCRATCH", "/scratch/cdaley")) / "desy6"
 STAGED_DIR = SCRATCH_DIR / "staged"

@@ -302,7 +302,7 @@ def _init_som_code(
     raise ValueError(f"Unknown init={init!r}; expected 'pca', 'sample', 'uniform', or an array.")
 
 
-# @sc [decision:redshift_calibration.som_distance]
+# @sc [decision:redshift.som_distance]
 def train_som(
     features: jax.Array | np.ndarray,
     shape: tuple[int, int],
