@@ -1,6 +1,6 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
-    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m]
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
 one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
@@ -12,7 +12,11 @@ The true PSF of each exposure is its real PSFEx model times one random draw of t
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
 star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps what `true_psf` needs to
 evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's; the noise is
-Gaussian at the chip's sky rms."""
+Gaussian at the chip's sky rms.
+
+--delivered draws exposures as CFHT delivers them (`narcissus.images.delivered`), with a sky level that
+explains the exposure's noise, and each arm a second time as ARM-rays, with cosmic rays from the library.
+The tile of ARM-rays is that of ARM: free of cosmic rays, as if the coadd had masked them all."""
 import argparse
 import json
 import os
@@ -32,6 +36,7 @@ from astropy.wcs import WCS
 
 from block import K, NX, NY, OVERSCAN, chip_header, tile_header
 from fit_residual_prior import load
+from narcissus.images.delivered import amplifiers, as_delivered, cosmic_rays, sky_level
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
@@ -41,6 +46,11 @@ MARGIN = 128  # pixels off the chip from which objects still leave light on it
 STAR_MAG, STAR_RADIUS = 22.5, 26
 CELLS = (4, 8)  # chip cells sharing one WCS Jacobian
 STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
+
+
+def exposure_sky(cfg, exp, heads):
+    """Sky level [ADU] of an exposure, zero for images without one: the median of what its chips' noise asks for."""
+    return float(np.median([sky_level(rms, *amplifiers(h)) for rms, h in zip(cfg["rms"][exp], heads)])) if cfg["rays"] else 0.0
 
 
 def read_psfex(raw):
@@ -166,16 +176,17 @@ def arms_of(truth, wanted=None):
 def draw_chip(task):
     exp, ccd, cfg, out = task
     psf = dict(np.load(out / f"truepsf/{exp}.npz"))
-    header = chip_header(np.load(f"{K}/kit/exp/{exp}.npz")["heads"][ccd + 1])
+    heads = [chip_header(t) for t in np.load(f"{K}/kit/exp/{exp}.npz")["heads"][1:]]
+    header = heads[ccd]
     wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
     drawer = ChipDrawer(psf, ccd, header)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
     mag = TRUTH["star_MAG"][i]
-    sky = np.zeros((NY, NX), np.float32)
-    drawer.add(sky, sx, sy, flux(mag), np.zeros(len(i), int))
-    noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(0.0, cfg["rms"][exp][ccd], (NY, NX)).astype(np.float32)
+    stars = np.zeros((NY, NX), np.float32)
+    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int))
+    noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).standard_normal((NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
     drawn, n_gal = {}, 0
@@ -190,8 +201,17 @@ def draw_chip(task):
         drawn[name] = np.zeros((NY, NX), np.float32)
         drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
         n_gal += len(i)
+    rms = cfg["rms"][exp][ccd]
+    if cfg["rays"]:
+        level, amps = exposure_sky(cfg, exp, heads), amplifiers(header)
+        rays = rms * cosmic_rays(np.load(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
-        np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", sky + sum(drawn[p] for p in parts) + noise * signs[sign])
+        light, save = stars + sum(drawn[p] for p in parts), lambda name, image: np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
+        if cfg["rays"]:
+            save(arm, as_delivered(light, level, *amps, noise * signs[sign]))
+            save(f"{arm}-rays", as_delivered(light, level, *amps, noise * signs[sign], rays))
+        else:
+            save(arm, light + rms * noise * signs[sign])
     return exp, ccd, n_gal, int(bright.sum())
 
 
@@ -226,8 +246,8 @@ def assemble(task):
 
 
 def coadd(task):
-    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is."""
-    tile, arm, out, threads = task
+    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, sky removed."""
+    tile, arm, out, threads, cfg = task
     header, exps = tile_header(tile)
     name = tile.replace(".", "-")
     tmp, sp = out / f"tmp/swarp-{name}-{arm}", out / f"{arm}/images"
@@ -237,8 +257,9 @@ def coadd(task):
     keys = "NAXIS NAXIS1 NAXIS2 EQUINOX RADESYS CTYPE1 CUNIT1 CRVAL1 CRPIX1 CD1_1 CD1_2 CTYPE2 CUNIT2 CRVAL2 CRPIX2 CD2_1 CD2_2".split()
     image.with_suffix(".head").write_text(fits.Header([(k, header[k]) for k in keys]).tostring(sep="\n", endcard=True) + "\n")
     files = lambda kind: ",".join(str(sp / f"SP_exp/simu_{kind}-{e}.fits") for e in exps)
+    skies = [exposure_sky(cfg, e, [chip_header(t) for t in np.load(f"{K}/kit/exp/{e}.npz")["heads"][1:]]) for e in exps]
     options = dict(IMAGEOUT_NAME=image, WEIGHTOUT_NAME=weight, WEIGHT_TYPE="MAP_WEIGHT", WEIGHT_IMAGE=files("weight"), COMBINE_TYPE="WEIGHTED",
-                   RESAMPLING_TYPE="LANCZOS3", SUBTRACT_BACK="N", FSCALE_KEYWORD="FSCALE", GAIN_KEYWORD="GAIN", COPY_KEYWORDS="OBJECT,FILTER",
+                   RESAMPLING_TYPE="LANCZOS3", SUBTRACT_BACK="Y", BACK_TYPE="MANUAL", BACK_DEFAULT=",".join(map(str, skies)), FSCALE_KEYWORD="FSCALE", GAIN_KEYWORD="GAIN", COPY_KEYWORDS="OBJECT,FILTER",
                    RESAMPLE_DIR=tmp, VMEM_DIR=tmp, MEM_MAX=4096, COMBINE_BUFSIZE=4096, NTHREADS=threads, WRITE_XML="N", VERBOSE_TYPE="QUIET")
     subprocess.run(["/softs/astromatic/bin/swarp", files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
                    check=True, cwd=tmp, env=dict(os.environ, LD_LIBRARY_PATH=f"{K}/lib"))  # SWarp's own cfitsio
@@ -249,6 +270,9 @@ def coadd(task):
             h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", str(line).strip()))
     for f in (weight, image):
         shutil.move(f, sp / "SP_tiles" / f.name)
+        if cfg["rays"]:
+            (out / f"{arm}-rays/images/SP_tiles").mkdir(parents=True, exist_ok=True)
+            os.link(sp / "SP_tiles" / f.name, out / f"{arm}-rays/images/SP_tiles" / f.name)
     shutil.rmtree(tmp)
 
 
@@ -262,13 +286,15 @@ if __name__ == "__main__":
     p.add_argument("block"), p.add_argument("truth"), p.add_argument("prior"), p.add_argument("out", type=Path)
     p.add_argument("-j", type=int, default=os.cpu_count())
     p.add_argument("--arms", nargs="+", help="draw only these")
+    p.add_argument("--delivered", default="", metavar="RAYS.npz", help="exposures as CFHT delivers them; arms without and with these cosmic rays")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
     a = p.parse_args()
-    cfg = json.load(open(a.block))
+    cfg = json.load(open(a.block)) | dict(rays=a.delivered)
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
         (a.out / d).mkdir(parents=True, exist_ok=True)
-    arms = list(arms_of(np.load(a.truth), a.arms)[1])
+    clean = list(arms_of(np.load(a.truth), a.arms)[1])
+    arms = clean + [f"{arm}-rays" for arm in clean if a.delivered]
     (a.out / "arms.txt").write_text("".join(f"{arm}\n" for arm in arms))
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
@@ -280,6 +306,6 @@ if __name__ == "__main__":
                 print("exposure %s drawn (last chip: %d galaxies in all layers, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
         list(pool.map(assemble, [(e, part, arms, a.out) for e in exps for part in ("weight", "flag", *arms)]))
         if not a.exposures:
-            list(pool.map(coadd, [(t, arm, a.out, 4) for t in cfg["tiles"] for arm in arms]))
+            list(pool.map(coadd, [(t, arm, a.out, 4, cfg) for t in cfg["tiles"] for arm in clean]))
     shutil.rmtree(a.out / "tmp")
     print("done", flush=True)

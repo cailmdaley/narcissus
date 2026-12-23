@@ -9,6 +9,7 @@
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
 - `injection`: sources added to single exposures.
 - `coaddition`: injected exposures coadded with SWarp.
+- `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
 
 The functions of `rendering`, `injection` and `coaddition` are also available from the package itself.
 """
@@ -17,7 +18,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "injection", "coaddition"],
+    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "injection", "coaddition", "delivered"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
@@ -41,5 +42,6 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "inject_arms",
         ],
         "coaddition": ["CoaddSet", "coadd", "coadd_psf_stamps"],
+        "delivered": ["amplifiers", "as_delivered", "cosmic_rays", "sky_level"],
     },
 )
