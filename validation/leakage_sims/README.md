@@ -37,6 +37,7 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
 | 7 | `slice_responses.py` | Response of each redshift bin to shear in each slice |
+| 8 | `slice_figure.py` | The same as a figure |
 
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
