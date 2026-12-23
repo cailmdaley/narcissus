@@ -44,10 +44,14 @@ STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
 
 
 def read_psfex(raw):
-    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate)."""
+    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate).
+
+    None for a chip with so few stars that PSFEx lowered the polynomial's degree; those fail the gate too."""
     hdu = fits.HDUList.fromstring(raw.tobytes())[1]
     h = hdu.header
-    assert h["PSF_SAMP"] == 1.0 and h["POLDEG1"] == 2
+    if h["POLDEG1"] != 2:
+        return None
+    assert h["PSF_SAMP"] == 1.0
     basis = np.asarray(hdu.data["PSF_MASK"][0], np.float32)
     frame = [h["POLZERO1"] - OVERSCAN, h["POLSCAL1"], h["POLZERO2"], h["POLSCAL2"]]
     return basis, frame, h["ACCEPTED"] >= 22 and h["CHI2"] <= 2
