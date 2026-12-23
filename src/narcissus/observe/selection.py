@@ -1003,7 +1003,7 @@ def selected_sample(
     - ``z_mid``: redshift bin centres ``(n_z,)``;
     - ``R_gamma``, ``R_sel``, ``R_total``: mean per-object shear response,
       selection response, and their sum, each ``(n_bins,)``. With a shear-coupling layer
-      shear moves the measured quantities by ``kappa_k (e . gamma)``, which carries
+      shear moves each measured quantity in proportion to ``e . gamma``, which carries
       probability and shape variance across cuts and weight gradients; without one it
       changes detection and the measured quantities through the lensed true properties;
     - ``magnification_slope``, ``alpha_mag``, ``s_mag``: ``d ln N / d kappa``,
@@ -1076,6 +1076,7 @@ def selected_sample(
         transfer._measured_inputs(model.shapes, model.measurement)
         or transfer._measured_inputs(model.response, model.measurement)
         or transfer._measured_inputs(model.coupling, model.measurement)
+        or (model.coupling is not None and any(limit is not None for limit in model.coupling.limits))
     )
     box_only = weight_fn is None and summary_fn is None and not shapes_see_y
 
@@ -1098,10 +1099,13 @@ def selected_sample(
             return var_e, r
 
         def _shift(y: dict[str, Array]) -> dict[str, Array]:
-            """Shift ``kappa_k(x, y)`` of each integrated quantity per unit shear along the measured ellipticity."""
+            """Shift ``dy_k`` of each integrated quantity per unit shear along the measured ellipticity."""
             cols = {**inp_y, **transfer._measured_columns(model.coupling, model.measurement, y)}
-            kappa = transfer._evaluate(model.coupling, cols).astype(dtype)
-            return {k: kappa[..., i] for i, k in enumerate(model.coupling.output_names) if k in outputs}
+            layer = model.coupling
+            kappa = transfer._shift_per_shear(layer, cols).astype(dtype)
+            return {k: kappa[..., i] if limit is None else kappa[..., i] * transfer._shift_slope(
+                        transfer._in_fitted_range(model.measurement, k, y[k]), limit)
+                    for i, (k, limit) in enumerate(zip(layer.output_names, layer.limits)) if k in outputs}
 
         def _shear_flow(y: dict[str, Array]) -> Array:
             """``-div(p v kappa) / p`` over the measured quantities: the change of ``p v`` at ``y`` per unit shear."""

@@ -25,7 +25,7 @@ chooses):
   quantities, so the model is ``P(detected | x) p(y | x) p(e | x, y)`` and a
   weight or cut on the measured ``y`` also selects on shape, as it does in data.
 - `fit_shear_coupling`: how far each measured quantity moves when a galaxy is
-  sheared along its own measured ellipticity, ``dy_k = kappa_k(x, y) (e . gamma)``.
+  sheared along its own measured ellipticity, ``kappa_k(x, y) (e . gamma)``.
 
 A shape, shear-response or shear-coupling input is read as measured when its name is an output
 of the measurement layer and not one of that layer's inputs; a name that is both
@@ -205,13 +205,18 @@ class ShearResponse:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class ShearCoupling:
-    """Shift of measured quantities under shear, ``dy_k = kappa_k(inputs) (e . gamma)``.
+    """Shift of measured quantities under shear, ``kappa_k(inputs) (e . gamma)``.
 
     ``e`` is the object's own measured ellipticity: shear along it makes the
     object look, for example, larger, and shear across it does nothing at first order.
     This is the whole effect of shear on the measured quantities and on the cuts applied to
     them. In a model with this layer the detection and measurement layers see the unsheared
     true properties, and an output not listed in ``output_names`` does not move.
+
+    A catalogue often stores a quantity ``q`` that it requires to exceed a limit as
+    ``y = log10(q - limit)``, which runs to minus infinity at the limit. For such an output
+    ``kappa`` is the shift of ``ln q``, which is smooth across the limit, and the network sees
+    ``ln q`` where ``y`` is an input. For any other output ``kappa`` is the shift of ``y`` itself.
 
     Attributes
     ----------
@@ -221,6 +226,8 @@ class ShearCoupling:
         Input standardisation, shape ``(D,)``.
     input_names, output_names
         Names of the ``D`` input columns and of the measured outputs that shift.
+    limits
+        For each output, the ``limit`` in ``y = log10(q - limit)``, or None.
     """
 
     params: Params
@@ -228,6 +235,7 @@ class ShearCoupling:
     scale: jax.Array
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
     output_names: tuple[str, ...] = field(metadata=dict(static=True))
+    limits: tuple[float | None, ...] = field(metadata=dict(static=True))
 
 
 @jax.tree_util.register_dataclass
@@ -1043,13 +1051,14 @@ def fit_shear_coupling(
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
     weight_decay: float = 3e-5,
-    huber_delta: float | None = None,
+    limits: Mapping[str, float] | None = None,
 ) -> ShearCoupling:
     """Fit how far measured quantities move when an object is sheared along its measured ellipticity.
 
     With ``xi_k = 0.5 (dy_k / dgamma) . e`` from the sheared arms and
     ``v = 0.5 |e|^2``, the fitted ``kappa_k`` satisfies
-    ``E[xi_k | inputs] = kappa_k(inputs) E[v | inputs]``.
+    ``E[xi_k | inputs] = kappa_k(inputs) E[v | inputs]``, with ``ln q_k`` in place of
+    ``y_k`` for the outputs in ``limits``.
 
     Parameters
     ----------
@@ -1075,14 +1084,17 @@ def fit_shear_coupling(
         MLP architecture and Adam settings.
     weight_decay
         L2 regularisation on MLP weight matrices.
-    huber_delta
-        Optional Huber scale, in units of ``xi / sqrt(v)`` (the shift per unit
-        shear along ``e``). It limits the pull of an output whose transform
-        diverges at a cut, and biases ``kappa`` when the shifts have broad tails.
+    limits
+        ``{name: limit}`` for the outputs stored as ``log10(q - limit)`` because the
+        catalogue requires ``q > limit``. Give zero weight to rows within a few shifts of a
+        limit: there both sheared arms exist only when the shift is small, so the pairs
+        understate it.
     """
     names, out_names = tuple(inputs), tuple(y_plus)
     ep, em = np.asarray(e_plus, dtype=np.float64), np.asarray(e_minus, dtype=np.float64)
-    yp, ym = (np.stack([np.asarray(y[k], dtype=np.float64) for k in out_names], axis=-1) for y in (y_plus, y_minus))
+    limit = tuple((limits or {}).get(k) for k in out_names)
+    yp, ym = (np.stack([np.asarray(_shift_coordinate(jnp.asarray(y[k], dtype=jnp.float64), lim))
+                        for k, lim in zip(out_names, limit)], axis=-1) for y in (y_plus, y_minus))
     dy = (yp - ym) / (2.0 * step)
     e_mid = 0.5 * (ep + em)
     ok = np.isfinite(e_mid) & np.isfinite(dy).all(axis=-1)
@@ -1093,22 +1105,25 @@ def fit_shear_coupling(
     root_v = np.sqrt(np.sum(e_mid**2, axis=1) / count + 1e-12)
 
     cols = {k: jnp.asarray(inputs[k], dtype=jnp.float32)[rows] for k in names}
-    x = _stack(cols, names)
+    x = _stack(_shift_inputs(cols, out_names, limit), names)
     mean, scale = _moments(x)
-    target = (xi / root_v[:, None]).astype(np.float32)
     w = (np.ones(len(rows)) if weight is None else np.asarray(weight, dtype=np.float64)[rows]) * 0.5 * count
+    target = xi / root_v[:, None]
+    spread = np.sqrt(np.sum(w[:, None] * target**2, axis=0) / np.sum(w))  # so that every output counts equally
     xs = (x - mean) / scale
     whiten = _whitening(xs)
     k_init, k_fit = jax.random.split(key)
     params = _init_mlp(k_init, (x.shape[1], *hidden, len(out_names)))
     start = np.sum(w[:, None] * xi, axis=0) / np.sum(w * root_v**2)
-    params = [*params[:-1], (params[-1][0] * 0.1, jnp.asarray(start, jnp.float32))]
+    params = [*params[:-1], (params[-1][0] * 0.1, jnp.asarray(start / spread, jnp.float32))]
     params = _adam(
-        partial(_coupling_loss, delta=huber_delta, weight_decay=float(weight_decay)), params,
-        (xs @ whiten, target, root_v.astype(np.float32), w.astype(np.float32)),
+        partial(_coupling_loss, weight_decay=float(weight_decay)), params,
+        (xs @ whiten, (target / spread).astype(np.float32), root_v.astype(np.float32), w.astype(np.float32)),
         key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
     )
-    return ShearCoupling(params=_unwhiten(params, whiten), mean=mean, scale=scale, input_names=names, output_names=out_names)
+    last = tuple(p * jnp.asarray(spread, jnp.float32) for p in params[-1])
+    return ShearCoupling(params=_unwhiten([*params[:-1], last], whiten), mean=mean, scale=scale, input_names=names,
+                         output_names=out_names, limits=limit)
 
 
 def sample_shapes(
@@ -1200,7 +1215,9 @@ def apply(
     Each object's measured quantities are drawn first, then its ellipticity given
     them, then its detection; with a shear-coupling layer the measured quantities
     then shift by ``kappa (e . gamma)``, so cuts on a sheared catalogue carry
-    their selection response.
+    their selection response. An object that shear takes below the limit of a quantity
+    stored as ``log10(q - limit)`` gets ``weight = 0``; objects that shear would bring
+    above it are not drawn, so cut further from the limit than the shift.
 
     Objects are processed ``chunk_size`` at a time under `jax.lax.map`, so
     peak memory is set by the chunk, not by ``N``, and draws are independent
@@ -1275,9 +1292,15 @@ def apply(
         out["p_det"] = p_det
         out["weight"] = (ext["u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
         if model.coupling is not None:
-            shift = _evaluate(model.coupling, {**cols, **measured}) * jnp.sum(out["e"] * ext["gamma"], axis=-1, keepdims=True)
-            for k, name in enumerate(model.coupling.output_names):
-                out[name] = out[name] + shift[:, k]
+            layer = model.coupling
+            shift = _shift_per_shear(layer, {**cols, **measured}) * jnp.sum(out["e"] * ext["gamma"], axis=-1, keepdims=True)
+            for k, (name, limit) in enumerate(zip(layer.output_names, layer.limits)):
+                if limit is None:
+                    out[name] = out[name] + shift[:, k]
+                else:
+                    above = (limit + 10.0 ** out[name]) * jnp.exp(shift[:, k]) - limit
+                    out["weight"] = jnp.where(above > 0, out["weight"], 0.0)
+                    out[name] = jnp.log10(jnp.maximum(above, 1e-6))
         return out
 
     if n_chunks == 1:
@@ -1445,6 +1468,26 @@ def _evaluate(layer, columns: Mapping[str, jax.Array]) -> jax.Array:
     return _mlp(layer.params, (_stack(columns, layer.input_names) - layer.mean) / layer.scale)
 
 
+def _shift_coordinate(y: jax.Array, limit: float | None) -> jax.Array:
+    """The quantity whose shift a shear-coupling layer gives: ``ln q`` for ``y = log10(q - limit)``, else ``y``."""
+    return y if limit is None else jnp.log(limit + 10.0**y)
+
+
+def _shift_slope(y: jax.Array, limit: float | None) -> jax.Array:
+    """``dy / d(_shift_coordinate)``."""
+    return jnp.ones_like(y) if limit is None else (1.0 + limit * 10.0 ** (-y)) / math.log(10.0)
+
+
+def _shift_inputs(columns: Mapping[str, jax.Array], names: Sequence[str], limits: Sequence[float | None]) -> dict[str, jax.Array]:
+    """Input columns of a shear-coupling layer, with ``ln q`` for the outputs that have a limit."""
+    return {**columns, **{n: _shift_coordinate(columns[n], lim) for n, lim in zip(names, limits) if n in columns}}
+
+
+def _shift_per_shear(layer: ShearCoupling, columns: Mapping[str, jax.Array]) -> jax.Array:
+    """``kappa (..., K)`` at named columns: the shift of each output's `_shift_coordinate` per ``e . gamma``."""
+    return _evaluate(layer, _shift_inputs(columns, layer.output_names, layer.limits))
+
+
 def _noise_variance(log_sigma: jax.Array) -> jax.Array:
     """Variance per component of `_disc_noise`: ``sigma^2 / (1 + 2 sigma^2)``, below the disc's limit of 1/2."""
     return 0.5 * jax.nn.sigmoid(2.0 * log_sigma + math.log(2.0))
@@ -1466,9 +1509,12 @@ def _measured_inputs(layer, measurement: Measurement | None) -> tuple[str, ...]:
 
 def _measured_columns(layer, measurement: Measurement | None, y: Mapping[str, jax.Array]) -> dict[str, jax.Array]:
     """The measured inputs of ``layer`` taken from ``y``, held inside the range the layers were fitted on."""
-    index = {} if measurement is None else {n: i for i, n in enumerate(measurement.output_names)}
-    return {n: jnp.clip(y[n], measurement.out_min[index[n]], measurement.out_max[index[n]])
-            for n in _measured_inputs(layer, measurement)}
+    return {n: _in_fitted_range(measurement, n, y[n]) for n in _measured_inputs(layer, measurement)}
+
+
+def _in_fitted_range(measurement: Measurement, name: str, y: jax.Array) -> jax.Array:
+    k = measurement.output_names.index(name)
+    return jnp.clip(y, measurement.out_min[k], measurement.out_max[k])
 
 
 def _moments(x: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -1587,14 +1633,8 @@ def _shape_loss(theta, xb, ei, ep, eo, wb):
     return jnp.sum(wb * nll) / jnp.sum(wb)
 
 
-def _huber(r: jax.Array, delta: float) -> jax.Array:
-    abs_r = jnp.abs(r)
-    return jnp.where(abs_r <= delta, 0.5 * r * r, delta * (abs_r - 0.5 * delta))
-
-
-def _coupling_loss(params, xb, tb, sb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
-    diff = _mlp(params, xb) * sb[:, None] - tb
-    err = jnp.mean(0.5 * diff * diff if delta is None else _huber(diff, float(delta)), axis=-1)
+def _coupling_loss(params, xb, tb, sb, wb, *, weight_decay: float = 0.0):
+    err = jnp.mean(0.5 * (_mlp(params, xb) * sb[:, None] - tb) ** 2, axis=-1)
     return jnp.sum(wb * err) / jnp.sum(wb) + weight_decay * sum(jnp.sum(w * w) for w, _ in params)
 
 
@@ -1734,6 +1774,8 @@ def _layer_meta(layer) -> dict:
         meta["noise"] = "unit disc"
     if isinstance(layer, (Measurement, ShearCoupling)):
         meta["output_names"] = list(layer.output_names)
+    if isinstance(layer, ShearCoupling):
+        meta["limits"] = list(layer.limits)
     return meta
 
 
@@ -1756,6 +1798,7 @@ def _layer_skeleton(name: str, meta: dict):
             raise ValueError("this file's shape layer gives sigma for unbounded Gaussian noise; refit it with fit_shapes")
         return Shapes(params=params, mean=d, scale=d, additive=jnp.zeros(2), input_names=names)
     if name == "coupling":
-        return ShearCoupling(params=params, mean=d, scale=d, input_names=names,
-                             output_names=tuple(meta["output_names"]))
+        out_names = tuple(meta["output_names"])
+        return ShearCoupling(params=params, mean=d, scale=d, input_names=names, output_names=out_names,
+                             limits=tuple(meta.get("limits", [None] * len(out_names))))
     return ShearResponse(params=params, mean=d, scale=d, selection=jnp.zeros(()), input_names=names)

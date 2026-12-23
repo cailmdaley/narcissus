@@ -61,7 +61,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
         response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
                                           input_names=("x",))
     coupling = transfer.ShearCoupling(params=_linear([[-K1 * SLOPE], [K1]], [K0]), **std(2), input_names=("x", "y"),
-                                      output_names=("y",))
+                                      output_names=("y",), limits=(None,))
     return transfer.TransferModel(detection, measurement, shapes, response, coupling)
 
 
@@ -143,6 +143,40 @@ def test_shear_acts_only_through_the_shift_of_measured_quantities():
     out = [selection.selected_sample({"y": (0.2, None)}, m, pop, _cond())["R_sel"][0] for m in (round_, sized)]
     assert float(out[0]) > 0.01
     np.testing.assert_allclose(out[1], out[0], rtol=1e-10)
+
+
+def test_shift_of_a_quantity_stored_relative_to_its_limit():
+    """For ``y = log10(q - limit)`` the shift of ``ln q`` is recovered from sheared arms and crosses a cut on ``q`` whole."""
+    limit, k0, n, h = 0.5, 1.5, 200_000, 0.01
+    k = jax.random.split(jax.random.key(8), 4)
+    model = _survey(shapes_see_y=True)
+    x = jnp.tile(_population()["x"], n // 64)
+    y = SLOPE * x + S * jax.random.normal(k[0], x.shape)
+    e = 0.2 * jax.random.normal(k[1], (len(x), 2))
+
+    def arm(sign):
+        return {"y": jnp.log10((limit + 10 ** y[:, None]) * jnp.exp(sign * h * k0 * e) - limit)}
+
+    fitted = transfer.fit_shear_coupling({"x": x, "y": y}, e_plus=e, e_minus=e, y_plus=arm(1), y_minus=arm(-1), step=h,
+                                         weight=y > -1.0, limits={"y": limit}, key=k[2], hidden=(16,), steps=1000)
+    model = dataclasses.replace(model, coupling=fitted)
+    cut = 0.75
+    edge = math.log10(cut - limit)
+    out = selection.selected_sample({"y": (edge, None)}, model, _population(), _cond())
+    d = edge - SLOPE * np.asarray(_population()["x"])
+    density = np.exp(-0.5 * (d / S) ** 2) / (S * math.sqrt(2 * math.pi)) / ((cut - limit) * math.log(10))
+    passing = np.mean([0.5 * math.erfc(v / S / math.sqrt(2)) for v in d])
+    r_sel = np.mean(density * cut * k0 * _variance(d)) / passing
+    np.testing.assert_allclose(out["R_sel"][0], r_sel, rtol=0.02)
+
+    zeros = jnp.zeros((len(x), 2))
+    latents = transfer.draw_latents(k[3], model, len(x), dtype=jnp.float64)
+    mean_e = []
+    for g in (0.02, -0.02):
+        cat = transfer.apply(model, {"x": x}, latents, e_int=zeros, e_psf=zeros, gamma=zeros.at[:, 0].set(g))
+        w = cat["weight"] * (cat["y"] > edge)
+        mean_e.append(float(jnp.sum(w * cat["e"][:, 0]) / jnp.sum(w)))
+    np.testing.assert_allclose((mean_e[0] - mean_e[1]) / 0.04, out["R_total"][0], rtol=0.02)
 
 
 def test_drawn_catalogue_carries_shape_noise_and_selection_response():

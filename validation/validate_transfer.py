@@ -39,6 +39,8 @@ ZP = 30.0
 SOFT_TRUE = 1.0      # luptitude softening for true fluxes (counts at zero point 30, i.e. mag 30)
 SOFT_MEAS = 10.0     # luptitude softening for measured fluxes (mag 27.5)
 STEP = 0.01          # metadetect applied shear per arm
+LIMITS = {"log_s2n": 10.0, "log_T_ratio": 0.5}  # the DES catalogue keeps s2n and T_ratio above these
+LIMIT_MARGIN = 0.06  # the shift under shear is fitted this far above the limits, where pairs of arms are complete
 MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 SP_NAMES = {
@@ -452,6 +454,7 @@ def _fit_response_and_coupling(
         sub = pair_idx
     det_rows = np.flatnonzero(det)[sub]
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
+    clear = np.all([lim + 10.0 ** y_det[k][sub] > (1 + LIMIT_MARGIN) * lim for k, lim in LIMITS.items()], axis=0)
     coupling = transfer.fit_shear_coupling(
         {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
@@ -459,10 +462,10 @@ def _fit_response_and_coupling(
         y_plus=y_plus,
         y_minus=y_minus,
         step=STEP,
-        weight=w_det[sub],
+        weight=np.where(clear, w_det[sub], 0.0),
         hidden=(32, 32),
         steps=min(steps, 25_000),
-        huber_delta=2.0,
+        limits=LIMITS,
         key=key_coup,
     )
     return response, coupling, int(has_pair.sum())

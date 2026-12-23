@@ -307,6 +307,7 @@ def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passe
         scale=base.response.scale,
         input_names=base.response.input_names,
         output_names=("snr", "hlr"),
+        limits=(None, None),
     )
     model = transfer.TransferModel(base.detection, base.measurement, base.shapes, base.response, coup)
     z_edges = jnp.linspace(0.0, 1.6, 17, dtype=jnp.float64)
