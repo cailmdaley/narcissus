@@ -50,6 +50,9 @@ Drawing two tiles (seven exposures) in all four arms takes about two minutes on 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.
 With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
 
+The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's stars of r = 7 to 17.5 over a block, and `draw.py --smooth-wings --bright-stars STARS.npz` adds them with their halos, spikes, and bled charge.
+The same file is ShapePipe's `gaia_star_cat`, which marks the objects inside the survey's star masks.
+
 The simulations leave out chromatic and brighter-fatter effects.
 
 ## Checks
