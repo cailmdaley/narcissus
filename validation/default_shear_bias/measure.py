@@ -78,11 +78,13 @@ def fill(run, against):
         subprocess.run([sys.executable, HERE / "score.py", run.parents[1], run.name, *against], stdout=out, stderr=out, env=os.environ | {"SLURM_CPUS_PER_TASK": "8"})
 
 
-ENVIRONMENT = "ulimit -Su hard; export MPLCONFIGDIR=/scratch/$USER/$SLURM_JOB_ID"
+def environment(run):
+    """A job's first line. Every job shares matplotlib's font cache, which takes minutes to build."""
+    return f"ulimit -Su hard; export PYTHONPATH={os.environ.get('PYTHONPATH', '')} MPLCONFIGDIR={run.parents[1]}/matplotlib"
 
 
 def sbatch(run, name, options, *command):
-    script = f"#!/bin/bash\n{ENVIRONMENT} PYTHONPATH={os.environ.get('PYTHONPATH', '')}\nexec {sys.executable} {' '.join(map(str, command))}\n"
+    script = f"#!/bin/bash\n{environment(run)}\nexec {sys.executable} {' '.join(map(str, command))}\n"
     done = subprocess.run(["sbatch", "--parsable", f"--job-name={name}", *SLURM, *options], input=script, text=True, capture_output=True, check=True)
     return done.stdout.strip().split(";")[0]
 
@@ -105,7 +107,7 @@ def submit(run, a):
         command = [sys.executable, HERE / "measure.py", a.set, run.name, *against, "--fill"]
         step = ["srun", f"--jobid={a.allocation}", "--overlap", "--cpu-bind=none", "--nodes=1", "--ntasks=1", "--mem=0", f"--job-name=tiles-{run.name}", "--chdir=/scratch"]
         with open(run / "logs/fill.out", "w") as log:
-            subprocess.Popen([*step, "bash", "-c", f"{ENVIRONMENT}; exec {' '.join(map(str, command))}"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+            subprocess.Popen([*step, "bash", "-c", f"{environment(run)}; exec {' '.join(map(str, command))}"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
         return print(f"a step of {a.allocation}: {len(missing(run))} pairs of tiles, then {run}/score.txt")
     todo, after = missing(run), []
     if todo:
