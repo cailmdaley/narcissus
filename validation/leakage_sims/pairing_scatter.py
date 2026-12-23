@@ -1,10 +1,9 @@
 """How much scatter per shape component survives averaging the four draws.
 
-    pairing_scatter.py TRUTH.npz OUT
+    pairing_scatter.py TRUTH.npz OUT/every_star
 
 Prints the scatter of calibrated shapes for one draw, for each pair of draws and for all four, with the
 galaxies matched across draws, and the leftover variance that selection adds when they are not."""
-import glob
 import sys
 
 import h5py
@@ -14,20 +13,10 @@ from scipy.spatial import cKDTree
 
 from truth import ARMS, tangent_plane
 
-COLUMNS = ["XWIN_WORLD", "YWIN_WORLD", "FLAGS", "NGMIX_MCAL_FLAGS", "NGMIX_N_EPOCH", "NGMIX_SNR_NOSHEAR", "NGMIX_T_NOSHEAR",
-           "NGMIX_T_PSF_RECONV_NOSHEAR", "NGMIX_G1_PSF_ORIG_NOSHEAR", "NGMIX_G2_PSF_ORIG_NOSHEAR", "TILE_ID"] + \
-          [f"NGMIX_G{i}_{k}" for i in (1, 2) for k in ("NOSHEAR", "1P", "1M", "2P", "2M")]
-
-
 def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
-    """Selected objects of one arm: catalog columns, response-corrected shapes, matched input galaxy, row in the catalogs."""
-    parts = []
-    for f in sorted(glob.glob(f"{out}/runs/{arm}/products/tiles/*/*/final_cat-*.hdf5")):
-        with h5py.File(f) as h:
-            found = {}
-            h.visititems(lambda n, o: found.__setitem__(n.split("/")[-1], o) if isinstance(o, h5py.Dataset) else None)
-            parts.append({k: found[k][:] for k in COLUMNS})
-    c = {k: np.concatenate([p[k] for p in parts]) for k in COLUMNS}
+    """Selected objects of one arm: catalog columns, response-corrected shapes, matched input galaxy, row in `catalog`."""
+    with h5py.File(f"{out}/catalog.h5") as h:
+        c = {k: v[:] for k, v in h[f"{arm}/catalog"].items()}
     angle = ARMS[arm][0]
     bright = np.flatnonzero(truth["gal_MAG"] < mag_match)
     x, y = tangent_plane(*truth["centre"]).all_world2pix(np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1), 0).T * 3600

@@ -16,15 +16,16 @@ Run every step in a Slurm allocation on Candide through `candide.sh`, which adds
 | 2 | `block.py` | One block: tiles, exposures, sky noise, star density |
 | 3 | `truth.py` | Input galaxies and stars, and the arms to draw them in |
 | 4 | `draw.py` | Exposures and coadds of every arm, and the true PSF of every exposure |
-| 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image) |
+| 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image, `--galaxies-held-out` keeps the held-out stars out of the galaxies' PSF) |
 
-Then for PSF leakage:
+Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a star density each, and `run_block.sh` runs steps 4 to 6 on half a block as a batch job:
 
 | Step | Script | Result |
 |---|---|---|
-| 6 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
-| 7 | `object_psfs.py` | True and fitted PSF of every galaxy and held-out star, per exposure |
+| 6 | `collect.py` | One file: catalogs, held-out stars, and the true and fitted PSF of each, per exposure |
+| 7 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
+| 9 | `star_estimators.py` | The same from the held-out stars, with three choices of the ρ template |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time:
 
@@ -43,5 +44,6 @@ The simulations leave out chromatic and brighter-fatter effects, cosmic rays, an
 - `tests/test_paired_draws.py` compares the per-object renderer with GalSim and the conditional draws with their prior, and checks that the slices' changes add up to the all-sheared sky and leave every other galaxy in place.
 - The four arms of one exposure agree between a drawer that sums layers and one that draws each arm whole, within 0.003 ADU (the noise is 12 ADU).
 - On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
-- The fitted PSF that `object_psfs.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
+- The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
 - On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.
+- `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.
