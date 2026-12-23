@@ -12,6 +12,20 @@ from scipy.spatial import cKDTree
 
 from truth import ARMS, tangent_plane
 
+
+def snr_of(c):
+    """S/N as the survey's catalogs define and cut it: flux over its error.
+
+    ShapePipe scales the error by the chi2 of the fit, so this is about 1.4 to 1.6 times `NGMIX_SNR`, differently in each field."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return c["NGMIX_FLUX_NOSHEAR"] / c["NGMIX_FLUX_ERR_NOSHEAR"]
+
+
+def size_of(c):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
+
+
 def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
     """Selected objects of one arm: catalog columns, response-corrected shapes, matched input galaxy, row in `catalog`."""
     with h5py.File(f"{out}/catalog.h5") as h:
@@ -22,8 +36,8 @@ def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
     xt, yt = truth[f"gal_X{angle}"][bright], truth[f"gal_Y{angle}"][bright]
     d, i = cKDTree(np.c_[xt, yt]).query(np.c_[x, y])
     star, _ = cKDTree(np.c_[truth["star_X"], truth["star_Y"]]).query(np.c_[x, y])
-    size = c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
-    ok = (c["FLAGS"] <= 2) & (c["NGMIX_MCAL_FLAGS"] == 0) & (c["NGMIX_SNR_NOSHEAR"] > 10) & (c["NGMIX_SNR_NOSHEAR"] < 500)
+    size, snr = size_of(c), snr_of(c)
+    ok = (c["FLAGS"] <= 2) & (c["NGMIX_MCAL_FLAGS"] == 0) & (snr > 10) & (snr < 500)
     ok &= (size > 0.4) & (size < 9) & (d < r_match) & (star > 1.0)
     c = {k: v[ok] for k, v in c.items()}
     c["row"] = np.flatnonzero(ok)
@@ -56,7 +70,7 @@ if __name__ == "__main__":
     show("noise pair (r0p, r0m), halved diff", (e["r0p"] - e["r0m"]) / 2)
     four = sum(e.values()) / 4
     show("all four", four)
-    mag, snr = truth["gal_MAG"][common], arms["r0p"]["NGMIX_SNR_NOSHEAR"][first["r0p"][1][np.searchsorted(first["r0p"][0], common)]]
+    mag, snr = truth["gal_MAG"][common], snr_of(arms["r0p"])[first["r0p"][1][np.searchsorted(first["r0p"][0], common)]]
     for lo, hi in ((10, 15), (15, 25), (25, 50), (50, 500)):
         m = (snr >= lo) & (snr < hi)
         show(f"  all four, S/N {lo}-{hi} ({m.mean():.2f})", four[m])
