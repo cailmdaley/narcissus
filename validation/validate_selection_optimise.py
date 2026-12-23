@@ -943,7 +943,7 @@ def _weight_poly_np(mag_i, s2n, t_ratio, phi):
     return np.exp(6.0 * np.tanh(log_w / 6.0))
 
 
-def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_size: int = 4096):
+def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_size: int = 1024):
     import jax.numpy as jnp
 
     cond = {
@@ -959,7 +959,7 @@ def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_
     return cond
 
 
-def _make_weight_cond(density_scale: float, budget, *, n_quad: int = 4, chunk_size: int = 4096):
+def _make_weight_cond(density_scale: float, budget, *, n_quad: int = 4, chunk_size: int = 1024):
     import jax.numpy as jnp
 
     fid_cut = jnp.asarray(FIDUCIAL_CUT, dtype=jnp.float64)
@@ -1174,7 +1174,7 @@ def gradcheck() -> None:
     # Use 20k objects for fast 32-draw Monte Carlo hard-cut scanning, exact same subset for smooth check.
     n_sub = 20_000
     pop_s = {k: v[:n_sub] for k, v in pop.items()}
-    cond = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond["cache"] = selection.prepare_sample_cache(model, pop_s, cond)
     fisher_fn = _make_fisher_fn()
 
@@ -1379,10 +1379,10 @@ def optimise() -> None:
     budget = _load_budget()
     pop, density_scale = _load_pop(WORK / "opt_pop.npz")
     density_scale = _ensure_density_scale(model, pop, density_scale)
-    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cache_opt = selection.prepare_sample_cache(model, pop, cond_cut)
     cond_cut["cache"] = cache_opt
-    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond_w["cache"] = cache_opt
     fisher_fn = _make_fisher_fn()
 
@@ -1768,10 +1768,10 @@ def closure() -> None:
     budget = _load_budget()
     density_scale = float(res["setup"]["density_scale_arcmin2"])
     pop_te, _ = _load_pop(WORK / "emu_test_pop.npz")
-    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_cut = _make_cut_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cache_te = selection.prepare_sample_cache(model, pop_te, cond_cut)
     cond_cut["cache"] = cache_te
-    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=4096)
+    cond_w = _make_weight_cond(density_scale, budget=budget, n_quad=4, chunk_size=1024)
     cond_w["cache"] = cache_te
     fisher_jit = jax.jit(_make_fisher_fn())
     sample_cut_jit = jax.jit(lambda phi: selection.selected_sample(phi, model, pop_te, cond_cut))
