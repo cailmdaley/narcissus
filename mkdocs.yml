@@ -118,7 +118,6 @@ nav:
           - psf: tools/psf.md
           - rendering, injection & coaddition: tools/images.md
           - fast_jax Sérsic rendering: tools/fast_jax.md
-          - 6-band UNIONS colors and PSFs: tools/multiband.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md

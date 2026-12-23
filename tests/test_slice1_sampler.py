@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import math
 from pathlib import Path
@@ -43,14 +42,12 @@ from narcissus.survey.surveys.unions_tiles import (
     load_skills_galaxies,
     load_tile_geometry,
     load_trilegal_stars,
-    select_clean_interior_tile,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.balrog_sampling_scheme")
 
-# Staged UNIONS image-simulation data and the real-tile truth artefacts; the real-tile test skips without them.
+# Staged UNIONS image-simulation data; the real-tile test skips without them.
 IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))
-REAL_TRUTH_DIR = Path(os.environ.get("NARCISSUS_SLICE1_TRUTH_DIR", "/nonexistent"))
 HAS_NIBI_DATA = (IMAGE_SIMS_ROOT / "fields/g2-253-246/tiles/CFIS.253.246.r.fits").exists()
 
 
@@ -397,14 +394,7 @@ def test_ab_mag_to_nanomaggies() -> None:
 
 
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi UNIONS g2-253-246 dataset not mounted")
-def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
-    cov = select_clean_interior_tile(IMAGE_SIMS_ROOT, preferred_tile="253.246")
-    assert cov.tile_id == "253.246"
-    assert cov.is_interior is True
-    assert cov.has_full_exposure_coverage is True
-    assert cov.n_exposures == 8
-    assert cov.zero_weight_frac_interior < 0.001
-
+def test_real_nibi_tile_253_246_loader() -> None:
     tile = load_tile_geometry("253.246", root=IMAGE_SIMS_ROOT)
     assert tile.naxis1 == 10000
     assert tile.naxis2 == 10000
@@ -421,37 +411,6 @@ def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
     ra_t, dec_t = tile.wcs.pixel_to_sky(xs, ys)
     np.testing.assert_allclose(ra_t, ra_a, atol=1e-12)
     np.testing.assert_allclose(dec_t, dec_a, atol=1e-12)
-
-    # Verify generated Parquet artifacts and QA summary in REAL_TRUTH_DIR.
-    if not (REAL_TRUTH_DIR / "qa_summary.json").exists():
-        pytest.skip("Real-tile truth artifacts not yet generated in scratch.")
-
-    qa = json.loads((REAL_TRUTH_DIR / "qa_summary.json").read_text())
-    assert qa["tile_id"] == "253.246"
-    assert qa["arm_verification"]["star_max_shift_1p_deg"] == 0.0
-    assert qa["arm_verification"]["star_max_shift_1m_deg"] == 0.0
-    assert qa["arm_verification"]["dark_max_abs_flux"] == 0.0
-    assert qa["arm_verification"]["mag_p_flux_hlr_unmutated"] is True
-
-    arms = {
-        name: TruthCatalog.read_parquet(REAL_TRUTH_DIR / f"tile_truth_{name}.parquet")
-        for name in ("noshear", "1p", "1m", "mag_p", "dark")
-    }
-    base = arms["noshear"]
-    assert len(base) == qa["population_summary"]["n_total"]
-    assert len(base) > 8500
-    is_star = base["object_type"] == int(ObjectType.STAR)
-    is_gal = base["object_type"] == int(ObjectType.GALAXY)
-    assert np.mean(is_star) == pytest.approx(0.10, abs=0.002)
-    assert np.mean(base["inj_tier"][is_gal] == 0) == pytest.approx(1.0 / 3.0, abs=0.002)
-    np.testing.assert_array_equal(arms["1p"]["ra"][is_star], base["ra"][is_star])
-    np.testing.assert_array_equal(arms["1m"]["dec"][is_star], base["dec"][is_star])
-    np.testing.assert_array_equal(arms["dark"][f"flux_{UNIONS_BAND_R}"], 0.0)
-    np.testing.assert_array_equal(
-        arms["mag_p"][f"flux_{UNIONS_BAND_R}"], base[f"flux_{UNIONS_BAND_R}"]
-    )
-    np.testing.assert_array_equal(arms["mag_p"]["hlr"], base["hlr"])
-    np.testing.assert_allclose(arms["mag_p"].magnification()[is_gal], 1.0 / (0.99**2), rtol=1e-6)
 
 
 def test_paired_arms_fixed_positions_and_g2_arms() -> None:

@@ -6,7 +6,7 @@ It uses C++ GalSim by default, JAX-GalSim, or [`fast_jax`](fast_jax.md) for batc
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
 It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), 600 times faster.
-For colors and PSFs in the six UNIONS bands, see [`images.multiband`](multiband.md).
+For fluxes in the six UNIONS bands, see [`images.multiband_sampling`](sampling.md#draw-six-bands).
 `coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
 
 ## Usage
