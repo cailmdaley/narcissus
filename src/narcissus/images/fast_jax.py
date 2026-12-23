@@ -21,6 +21,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+from jax.typing import ArrayLike
 import numpy as np
 from scipy.fft import fht, fhtoffset, set_workers
 from scipy.special import gammaincinv, gammaln
@@ -256,7 +257,7 @@ def _sersic_kspace(flux, hlr, sersic_n, g1, g2, mu, dx, dy, *, nx, ny, fft_size,
     return gal_k
 
 
-def psf_basis_kspace(basis: jax.Array, wcs_jacobian: jax.Array, fft_size: int) -> jax.Array:
+def psf_basis_kspace(basis: ArrayLike, wcs_jacobian: ArrayLike, fft_size: int) -> jax.Array:
     """Transforms of a linear PSF model's basis images and of their small distortions.
 
     ``basis`` is ``(B, P, P)`` on the pixel grid (a PSFEx model's images, pixel response included).

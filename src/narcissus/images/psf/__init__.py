@@ -21,6 +21,7 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   `fit_predict_poly_ccd`, `fit_predict_fp6_gp8`).
 - `residual_draw`: random draws of a chip-wise PSF model's error over an exposure, conditional on
   its held-out stars (`ResidualPrior`, `fit_residual_prior`, `draw_residual_grids`).
+- `wings`: a fitted model's images with the same core and noiseless wings (`smooth_wings`).
 - `benchmark`: progressive difficulty ladder and held-out pathology benchmark harness
   (`benchmark`, `BENCHMARK_LEVELS`, `HELDOUT_LEVEL`, `generate_benchmark_case`,
   `evaluate_benchmark_case`).
@@ -152,6 +153,7 @@ from .residual_draw import (
     fit_residual_prior,
     residual_pairs,
 )
+from .wings import smooth_wings
 from .wrappers import (
     PiffPsfField,
     PsfExField,

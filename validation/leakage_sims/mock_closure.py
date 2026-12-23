@@ -109,6 +109,7 @@ if __name__ == "__main__":
         (a, sa, _), (b, sb, _) = results["images"], results["mock"]
         err = [jackknife_error(v) if len(v) else np.full((2, 3), np.nan) for v in (sa.get(k, ()), sb.get(k, ()), sb[k] - sa[k] if k in sa else ())]
         keep |= {f"images_{k}": a[k], f"mock_{k}": b[k], f"images_{k}_err": err[0], f"mock_{k}_err": err[1]}
+        keep |= {f"{kind}_{k}_minus_direct_err": jackknife_error(v[k] - v["direct"]) if v else np.full((2, 3), np.nan) for kind, v in (("images", sa), ("mock", sb))}
         for i, shapes in enumerate(("measured", "noiseless")):
             print(f"{k:12s} {shapes:9s} " + "  ".join(f"{q} images {a[k][i, j]:+.4f} mock {b[k][i, j]:+.4f} (difference +- {err[2][i, j]:.4f})" for j, q in enumerate(("alpha", "beta", "eta"))))
     for kind in results:
