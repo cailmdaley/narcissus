@@ -42,6 +42,13 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
 | 7 | `slice_responses.py` | Response of each redshift bin to shear in each slice |
 
+To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
+
+| Script | Result |
+|---|---|
+| `draw_coadd.py` | The block's tiles in u, g, i and z, with the PSF and noise of a real tile |
+| `photometry_check.py` | Measured colors, flux errors, and photometric bins against what was drawn |
+
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.

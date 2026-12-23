@@ -9,9 +9,9 @@ and Pan-STARRS i with a weight, Hyper Suprime-Cam (HSC) g and z with a mask and 
 
 A real tile, the donor, gives each band what the sky gave it, pixel for pixel:
 - the PSF at every object: HSC's own coadd PSF for g and z, a smooth fit to stacked stars for u and i;
-- the depth across the tile, unusable pixels, and how the noise of neighbouring pixels is correlated;
+- the depth across the tile, unusable pixels, and how the noise of neighboring pixels is correlated;
 - photon noise of the objects, and what the survey's weights make of bright pixels: nothing in u, their photon noise in
-  g and z, and far more than that in i, where Pan-STARRS weights drop a hundredfold in the core of a bright source.
+  g and z, and far more than that in i, where Pan-STARRS weights drop wherever the image is steep, up to 200-fold in a star.
 The noise is the same in every arm. Galactic extinction is left out, so run the photometry with `dust_scale: 0`."""
 import argparse
 import glob
@@ -27,7 +27,7 @@ import galsim
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from scipy.ndimage import binary_dilation, gaussian_filter
+from scipy.ndimage import binary_dilation, gaussian_filter, gaussian_gradient_magnitude, gaussian_laplace
 
 from block import K, tile_header
 from draw import arms_of
@@ -94,6 +94,11 @@ def pixel_correlation(image, sky, n=3):
     return near[0, 0], {k: c / near[0, 0] for k, c in near.items()}
 
 
+def steepness(image):
+    """Slope and curvature of an image, in counts per pixel: the variance in Pan-STARRS weights follows it, for stars and galaxies alike."""
+    return np.hypot(gaussian_gradient_magnitude(image, 1.0), gaussian_laplace(image, 1.0))
+
+
 def read_donor(real, tile, band, catalogue):
     """Depth, unusable pixels, noise correlation, photon noise and PSF of one real coadd."""
     import h5py
@@ -129,6 +134,14 @@ def read_donor(real, tile, band, catalogue):
     pixels = [~bad & (level > a) & (level < b) for a, b in zip(steps, steps[1:])]
     counts, added = (np.array([0, *(np.median(v[k]) for k in pixels)]) for v in (image, excess))
     per_count = 1 / gain if band == "u" else (added[1:] / counts[1:]).min()
+    if band == "i":
+        steep, cores = steepness(image), np.zeros((N, N), bool)
+        clean = (cat["FLAGS"] == 0) & (cat["MAG_AUTO"] > 18) & (cat["MAG_AUTO"] < 23)
+        cores[np.clip(np.rint(y[clean]).astype(int), 0, N - 1), np.clip(np.rint(x[clean]).astype(int), 0, N - 1)] = True
+        cores = binary_dilation(cores, iterations=5) & ~bad
+        steps = [4, 7, 12, 20, 35, 60, 100, 170, 1000]
+        pixels = [cores & (steep > a) & (steep < b) for a, b in zip(steps, steps[1:])]
+        counts, added = (np.array([0, *(np.median(v[k]) for k in pixels)]) for v in (steep, excess))
     scale, correlation = pixel_correlation(np.clip(image / np.sqrt(depth), -5, 5), sky)
     return dict(path=str(path), psf=psf, depth=depth.astype("f4"), bad=bad, scale=scale, correlation=correlation, per_count=per_count, in_weight=(counts, added))
 
@@ -164,7 +177,7 @@ def galaxy_magnitudes(index, bands):
 
 
 def star_magnitudes(r, bands, cfg):
-    """Each star's colours are those of a TRILEGAL star of its r magnitude, from the field its magnitude came from."""
+    """Each star's colors are those of a TRILEGAL star of its r magnitude, from the field its magnitude came from."""
     import pyarrow.feather as feather
 
     pops = np.load(cfg["star_magnitudes"])
@@ -328,7 +341,7 @@ if __name__ == "__main__":
         donor = read_donor(a.real, a.donor, band, a.catalogue)
         print(f"{band}: {Path(donor['path']).name}, sky rms {np.median(donor['depth']) ** 0.5:.3f} in the weights, {donor['scale'] ** 0.5:.3f} times that in the pixels, "
               f"correlation with the next pixel {donor['correlation'][0, 1]:.3f}, photon noise {donor['per_count']:.4f} per count, "
-              f"variance added at {np.round(donor['in_weight'][0], 1)} counts: {np.round(donor['in_weight'][1], 3)}, unusable {donor['bad'].mean():.4f}", flush=True)
+              f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor['in_weight'][0], 1)}: {np.round(donor['in_weight'][1], 3)}, unusable {donor['bad'].mean():.4f}", flush=True)
         with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start, initargs=(donor["psf"],)) as pool:
             for k, tile in enumerate(cfg["tiles"]):
                 header, light, n = draw_light(pool, cfg, k, truth, arms, layers, gal_mag[band], star_mag[band], band)
@@ -336,7 +349,8 @@ if __name__ == "__main__":
                 sky = correlated_noise(rng, donor["correlation"]) * np.sqrt(donor["depth"] * donor["scale"])
                 photons = rng.standard_normal((N, N), "f4")
                 for arm in arms:
+                    steps = steepness(light[arm]) if band == "i" else light[arm]
                     noise = sky + photons * np.sqrt(np.maximum(light[arm], 0) * donor["per_count"])
                     write(a.out / arm / "bands", tile, band, header, (light[arm] + noise).astype("f4"), donor,
-                          (donor["depth"] + np.interp(light[arm], *donor["in_weight"])).astype("f4"))
+                          (donor["depth"] + np.interp(steps, *donor["in_weight"])).astype("f4"))
                 print(f"{band} {tile}: {n} galaxies in {len(arms)} arms", flush=True)
