@@ -118,7 +118,7 @@ READ_NOISE = 4.0  # electrons
 DEFAULT_GAIN = GAIN  # the name `sp_validation` imports
 PSFEX_PATTERN = "star_split_ratio_80"
 # @sc [decision:images_and_psf.usable_psf_models]
-LIGHT_SHARE_TOLERANCE = 0.2  # departure of a usable PSF model's `light_share` from its exposure's median
+LIGHT_SHARE_TOLERANCE = 0.15  # departure of a usable PSF model's `light_share` from its exposure's median
 
 DEFAULT_FIELD = "g2-253-246"
 DEFAULT_SEED_MANIFEST: dict[str, int] = {

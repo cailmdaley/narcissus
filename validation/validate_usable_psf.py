@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, OVERSCAN_X, PsfExModel, trim_megacam_header, usable_chips
+from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, LIGHT_SHARE_TOLERANCE, OVERSCAN_X, PsfExModel, trim_megacam_header, usable_chips
 
 COLUMNS = ["EXPOSURE", "CCD_NB", "X", "Y", "HSM_T_STAR", "HSM_G1_STAR", "HSM_G2_STAR"]
 
@@ -90,7 +90,7 @@ if __name__ == "__main__":
     worst = np.take_along_axis(departure, np.abs(departure).argmax(2)[..., None], 2)[..., 0]
     left.hist(np.clip(worst, -0.6, 0.6).ravel(), np.linspace(-0.6, 0.6, 61))
     left.set(yscale="log", xlabel="largest departure of a chip's light share\nfrom its exposure's median", ylabel="PSFEx models")
-    [left.axvline(v, color="k", lw=1, ls=":") for v in (-0.2, 0.2)]
+    [left.axvline(v, color="k", lw=1, ls=":") for v in (-LIGHT_SHARE_TOLERANCE, LIGHT_SHARE_TOLERANCE)]
     bins = np.linspace(-1, 0.6, 81)
     for rule, name in ((1, "nearest passing ShapePipe's gate"), (2, "nearest usable model")):
         right.hist(np.clip(star[sharp, 0] / (scale * psf[rule][sharp, 0]) - 1, -1, 0.6), bins, histtype="step", label=name)

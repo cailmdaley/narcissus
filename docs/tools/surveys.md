@@ -23,7 +23,7 @@ PSF stamps already include the pixel response, so [`images`](images.md) draws th
 
 Some PSFEx models of real exposures are broken: fits to compact galaxies, two to three times too large in area, or polynomials that run away toward an edge of the chip.
 `PsfExField` gives such a chip the model of the nearest usable one.
-`usable_chips` decides: the share of a model's light within 12 pixels that falls within 4 must stay within 0.2 of the exposure's median, at 12 places from edge to edge of the chip.
+`usable_chips` decides: the share of a model's light within 12 pixels that falls within 4 must stay within 0.15 of the exposure's median, at 12 places from edge to edge of the chip.
 ShapePipe's own cuts, 22 stars and a chi² of 2, don't find these models, and in the sharpest seeing they reject half the good ones.
 
 `noise_var` is the variance of a chip's white noise in ADU², from the clipped differences between blank pixels and the ones above them.
@@ -42,7 +42,7 @@ We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_i
 | Check | Reference | Agreement |
 |---|---|---|
 | `PsfExField` stamp on a real CCD | ShapePipe's `PSFExInterpolator.interpsfex` | within $10^{-6}$ relative, $10^{-7}$ absolute per pixel |
-| Size of the PSF drawn on 849 exposures, with `usable_chips` | 210,860 real stars on 727 of them | off by over 10% for 2.6% of the stars, and for 4.2% in the sharpest exposures; with ShapePipe's cuts, for 3.9% and 19.6% |
+| Size of the PSF drawn on 849 exposures, with `usable_chips` | 210,860 real stars on 727 of them | off by over 10% for 2.6% of the stars, and for 4.1% in the sharpest exposures; with ShapePipe's cuts, for 3.9% and 19.6% |
 | Exposure conditions | the coadd's own history | 8 exposures, 58 overlapping CCDs, correct overscan trim and saturation on every CCD |
 | `noise_var` of 84 real chips | the measured sky at 1.53 electrons per ADU and 4 electrons of read noise | predicts 0.997 of the sky on average, with 3% scatter between chips |
 | `noise_var` of a chip drawn with galaxies, stars, and known noise | the noise drawn | within 0.2%, with and without masked pixels |

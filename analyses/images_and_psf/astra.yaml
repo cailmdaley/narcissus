@@ -142,11 +142,11 @@ decisions:
       of the chip. ShapePipe's cuts on star count and chi2 don't find them, and
       in the sharpest seeing they reject half the good models, for having few
       stars. A model is usable when the share of its light within 12 pixels that
-      falls within 4 stays within 0.2 of the exposure's median at 12 places of
+      falls within 4 stays within 0.15 of the exposure's median at 12 places of
       the chip (`usable_chips`); other chips take the nearest usable model. Real
       stars of 727 exposures agree: a chip's own model with fewer than 22 stars
       gives their size with a median error of 2.5%, a neighbor's 5.1%.
-      Values: LIGHT_SHARE_TOLERANCE = 0.2.
+      Values: LIGHT_SHARE_TOLERANCE = 0.15.
     options:
       as_concentrated_as_the_exposure:
         label: Own model, unless its concentration departs from the exposure's
