@@ -22,7 +22,6 @@ __all__ = ["MARGIN", "STAMPS", "ChipDrawer", "pin_worker", "stamp_index"]
 
 STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
 MARGIN = 128  # pixels off the chip from which objects still leave light on it
-CELLS = (4, 8)  # chip cells in x and y that share one WCS Jacobian
 
 
 def stamp_index(mag: np.ndarray, hlr: np.ndarray) -> np.ndarray:
@@ -31,8 +30,10 @@ def stamp_index(mag: np.ndarray, hlr: np.ndarray) -> np.ndarray:
 
 
 def pin_worker() -> None:
-    """Keep a pool's worker on one core, as its initializer. JAX would otherwise open a thread per core of the node in each."""
-    os.environ.setdefault("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1")
+    """Keep a pool's worker on one core, as its initializer. JAX would otherwise open a thread per core of the node in each.
+
+    NumPy opens its threads on import, before this runs: set OMP_NUM_THREADS and OPENBLAS_NUM_THREADS to 1 yourself."""
+    os.environ.setdefault("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false")
     cores = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
 
@@ -56,15 +57,18 @@ class ChipDrawer:
         self.frame, self.basis_flux = frame, basis.sum((1, 2))
         wcs = galsim.GSFitsWCS(header=header)
         jacobian = lambda x, y: wcs.local(galsim.PositionD(x, y)).getMatrix()
-        self.jac = np.array([[jacobian((i + 0.5) * self.nx / CELLS[0], (j + 0.5) * self.ny / CELLS[1])
-                              for i in range(CELLS[0])] for j in range(CELLS[1])], np.float32)
+        # The WCS Jacobian at any pixel: a quadratic through nine places on the chip.
+        self.half = (self.nx / 2, self.nx / 2, self.ny / 2, self.ny / 2)
+        x, y = (g.ravel() for g in np.meshgrid([0, self.nx / 2, self.nx], [0, self.ny / 2, self.ny]))
+        self.jac = np.linalg.lstsq(psfex_terms(self.half, x, y, 6), [jacobian(*p).ravel() for p in zip(x, y)])[0]
         middle = jacobian(self.nx / 2, self.ny / 2)
         self.basis_k = {fft: psf_basis_kspace(basis, middle, fft) for _, fft in STAMPS}
 
     def psf_coefficients(self, x: np.ndarray, y: np.ndarray, distortion: np.ndarray | None = None) -> np.ndarray:
         """The PSFs at 1-based pixels ``x, y`` as coefficients on ``basis_k``, for `render_batch_psf_basis`."""
         terms = psfex_terms(self.frame, x, y, len(self.basis_flux))
-        distortion = np.zeros((len(terms), 3)) if distortion is None else distortion
+        if distortion is None:  # without the images of the model's distortions, which follow its own in ``basis_k``
+            return psf_basis_coefficients(self.basis_flux, terms, np.zeros((len(terms), 3)))[:, : terms.shape[1]].astype(np.float32)
         return psf_basis_coefficients(self.basis_flux, terms, distortion).astype(np.float32)
 
     def stamps(
@@ -84,23 +88,23 @@ class ChipDrawer:
         ``distortion`` ``(N, 3)`` shears each object's PSF by ``(g1, g2)`` and grows its area by ``dT/T``."""
         coef = self.psf_coefficients(x, y, distortion)
         ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
-        cell = (np.clip((y / self.ny * CELLS[1]).astype(int), 0, CELLS[1] - 1), np.clip((x / self.nx * CELLS[0]).astype(int), 0, CELLS[0] - 1))
-        jac = self.jac[cell]
+        jac = (psfex_terms(self.half, x, y, 6) @ self.jac).reshape(-1, 2, 2).astype(np.float32)
         for s, (side, fft) in enumerate(STAMPS):
-            todo = np.flatnonzero(size == s)
+            half = side // 2
+            reaches = (ix > -half) & (ix <= self.nx + half) & (iy > -half) & (iy <= self.ny + half)
+            todo = np.flatnonzero((size == s) & reaches)
             nb = batch >> (2 * s)
             for k in range(0, len(todo), nb):
                 i = todo[k : k + nb]
                 j = np.resize(i, nb)  # a fixed batch length compiles once; the repeats are dropped below
                 f = lambda v: np.asarray(v[j], np.float32)
-                drawn = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft],
+                drawn = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft][: coef.shape[1]],
                                                None if sersic is None else tuple(f(v) for v in sersic), jac[j],
                                                nx=side, ny=side, fft_size=fft)
                 for obj, light in zip(i, np.asarray(drawn)):
-                    x0, y0 = ix[obj] - 1 - side // 2, iy[obj] - 1 - side // 2
+                    x0, y0 = ix[obj] - 1 - half, iy[obj] - 1 - half
                     xl, xh, yl, yh = max(0, x0), min(self.nx, x0 + side), max(0, y0), min(self.ny, y0 + side)
-                    if xl < xh and yl < yh:
-                        yield obj, (slice(yl, yh), slice(xl, xh)), light[yl - y0 : yh - y0, xl - x0 : xh - x0]
+                    yield obj, (slice(yl, yh), slice(xl, xh)), light[yl - y0 : yh - y0, xl - x0 : xh - x0]
 
     def add(self, canvas: np.ndarray, *objects, **options) -> None:
         """Add the light of the objects of `stamps` to ``canvas``."""

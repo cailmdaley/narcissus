@@ -1,37 +1,30 @@
 import numpy as np
 
-from narcissus.images.delivered import CEILING, amplifiers, as_delivered, cosmic_rays, sky_level
-
-HEADER = dict(GAINA=1.5, GAINB=1.7, RDNOISEA=3.0, RDNOISEB=6.0)
+from narcissus.images.delivered import CEILING, GAIN, READ_NOISE, as_delivered, cosmic_rays, sky_level
 
 
 def chip(light=0.0, rays=0.0, rms=13.0, shape=(1000, 2048)):
-    gain, read_noise = amplifiers(HEADER)
     normal = np.random.default_rng(1).standard_normal(shape)
-    sky = sky_level(rms, gain, read_noise)
-    return as_delivered(np.full(shape, light), sky, gain, read_noise, normal, rays), sky
+    return as_delivered(np.full(shape, light), rms, sky_level(rms), normal, rays)
 
 
 def test_noise_has_the_asked_rms_and_grows_with_light():
-    blank, sky = chip()
+    blank = chip()
     assert blank.dtype == np.int16
-    a, b = blank[:, :1024], blank[:, 1024:]
-    assert abs(blank.mean() - sky) < 0.05
-    assert abs(np.sqrt((a.var() + b.var()) / 2) / 13 - 1) < 3e-3
-    np.testing.assert_allclose([a.var(), b.var()], [sky / 1.5 + 4, sky / 1.7 + (6 / 1.7) ** 2], rtol=6e-3)
-    bright, _ = chip(light=1000.0)
-    assert abs(bright[:, :1024].var() - a.var() - 1000 / 1.5) < 8
+    assert abs(blank.std() / 13 - 1) < 3e-3
+    np.testing.assert_allclose(blank.mean() / GAIN + (READ_NOISE / GAIN) ** 2, 13**2, rtol=1e-3)
+    assert abs(chip(light=1000.0).var() - blank.var() - 1000 / GAIN) < 8
 
 
 def test_ceiling():
-    assert (chip(light=1e5)[0] == CEILING).all()
+    assert (chip(light=1e5) == CEILING).all()
 
 
 def test_same_noise_under_another_image():
     # A ray adds its own light and leaves the noise.
     rays = np.zeros((1000, 2048))
     rays[10, 20] = 500
-    difference = chip(rays=rays)[0].astype(int) - chip()[0]
+    difference = chip(rays=rays).astype(int) - chip()
     assert difference[10, 20] == 500
     assert np.count_nonzero(difference) == 1
 

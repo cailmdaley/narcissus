@@ -12,7 +12,8 @@ every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
 ``cond["renderer"]`` draws the sources: ``"batched"`` (default), or ``"galsim"`` for other profiles than
 Sérsic and other PSFs than a `PsfExField` (`images.injection.Renderer`).
-``cond["nthreads"]`` cores draw and coadd the images (default 1).
+``cond["nthreads"]`` cores draw and coadd the images (default 1); set OMP_NUM_THREADS and
+OPENBLAS_NUM_THREADS to 1 first, or every worker opens a thread per core.
 ``cond["images_dir"]`` keeps the drawn images there; by default they are drawn in ``$SLURM_TMPDIR``
 or ``$TMPDIR`` and deleted.
 

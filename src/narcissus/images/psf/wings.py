@@ -11,7 +11,12 @@ import numpy as np
 # @sc [decision:images_and_psf.drawn_psf_wings]
 WING_SLOPE = 3.6667  # 11/3
 _KNOTS = np.array([4.0, 5.5, 7.5, 10.0])  # pixels
-_FIT, _BLEND = (4.0, 18.0), (5.0, 9.0)  # pixels
+_FIT, _BLEND, _FADE = (4.0, 18.0), (5.0, 9.0), (6.0, 9.0)  # pixels
+
+
+def _step(r: np.ndarray, start: float, stop: float) -> np.ndarray:
+    w = np.clip((r - start) / (stop - start), 0, 1)
+    return w * w * (3 - 2 * w)
 
 
 def _wing_terms(side: int) -> tuple[np.ndarray, np.ndarray]:
@@ -26,18 +31,21 @@ def _wing_terms(side: int) -> tuple[np.ndarray, np.ndarray]:
 def smooth_wings(basis, side: int = 65) -> np.ndarray:
     """The basis images of a linear PSF model with the same core and noiseless wings, ``(B, side, side)``.
 
-    ``basis`` is ``(B, P, P)`` with odd ``P``, about one image pixel per sample (a UNIONS PSFEx
-    model). Beyond 9 pixels from the center each image becomes ``r**(-11/3)``, the wing of
-    atmospheric turbulence, times an offset, a dipole and a quadrupole in angle; inside 5 pixels it
-    is untouched, and between them the two are blended. The fit uses 4 to 18 pixels and lets the
-    slope differ from 11/3 inside 10. The operation is linear, so smoothing the images smooths the
-    PSF at every position. Not differentiable."""
+    ``basis`` is ``(B, P, P)`` with odd ``P``, about one image pixel per sample, and its first image
+    is the PSF at the middle of the chip (a UNIONS PSFEx model). Beyond 9 pixels from the center that
+    image becomes ``r**(-11/3)``, the wing of atmospheric turbulence, times an offset, a dipole and a
+    quadrupole in angle; inside 5 pixels it is untouched, and between them the two are blended. The
+    fit uses 4 to 18 pixels and lets the slope differ from 11/3 inside 10. The other images, how the
+    PSF changes across the chip, fade to zero between 6 and 9 pixels: beyond them real stars show no
+    change, and the images hold only noise. Not differentiable."""
     basis = np.asarray(basis, float)
     n = basis.shape[-1]
     r, terms = _wing_terms(n)
     k = (r >= _FIT[0]) & (r < _FIT[1])
-    coefficients = np.linalg.lstsq(terms[:, k].T, basis[:, k].T, rcond=None)[0]
+    coefficients = np.linalg.lstsq(terms[:, k].T, basis[0, k], rcond=None)[0]
     r, terms = _wing_terms(side)
-    w = np.clip((r - _BLEND[0]) / (_BLEND[1] - _BLEND[0]), 0, 1)
-    w = w * w * (3 - 2 * w)
-    return (1 - w) * np.pad(basis, ((0, 0), *[((side - n) // 2,) * 2] * 2)) + w * np.tensordot(coefficients.T, terms, 1)
+    out = np.pad(basis, ((0, 0), *[((side - n) // 2,) * 2] * 2))
+    w = _step(r, *_BLEND)
+    out[0] = (1 - w) * out[0] + w * np.tensordot(coefficients, terms, 1)
+    out[1:] *= 1 - _step(r, *_FADE)
+    return out

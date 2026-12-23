@@ -4,10 +4,11 @@
     truth.py BLOCK.json OUT.npz --slices   one true-redshift slice sheared at a time, + and -
 
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
+``--counts TABLE`` shifts their magnitudes to a deep field's counts in each redshift slice (`deep_counts.py`).
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
 turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
-4", and a slice's galaxies are sheared in shape and in position about their group's centre while its
-other members stay put. Positions are arcsec toward West and North on
+4" and 0.01 in redshift, and a slice's galaxies are sheared in shape and in position about their group's
+centre while its other members stay put. Positions are arcsec toward West and North on
 the tangent plane at ``centre``, good to 1 mas. Stars are uniform at the block's density, with TRILEGAL magnitudes."""
 import argparse
 import glob
@@ -19,7 +20,8 @@ from astropy.wcs import WCS
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 
 R_ANCHOR, R_MAX = 24.5, 27.0
-SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges of slices 1 to 4; slice 0 is every galaxy outside them
+SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges; slice 0 lies below them, slice 5 above
+N_SLICES = len(SLICES) + 1
 SHEAR = 0.025  # of both components
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 
@@ -55,6 +57,28 @@ def read_skills(pattern, patch, half):
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
+def like_deep_counts(g, x, y, table, rng):
+    """SKiLLS galaxies with the number of a deep field at each r magnitude and redshift.
+
+    In a redshift slice the n-th brightest galaxy keeps its position and takes the magnitude at which the deep field
+    has as many (``table``, from `deep_counts.py`), with the size and profile of the SKiLLS galaxy of the slice nearest
+    to that magnitude. So the clustering stays, and galaxies pushed beyond SKiLLS's limit drop out. SKiLLS ends at
+    z = 2.5: galaxies beyond are copies of its z = 1.5 to 2.5 ones, turned by 180 degrees about the patch's centre."""
+    far = (g["Z"] > 1.5) & (rng.uniform(size=len(x)) < np.interp(g["MAG"], table["mag"], table["far"]))
+    beyond = {k: v[far] for k, v in g.items()} | {"Z": rng.choice(table["far_z"], far.sum())}
+    own, donor = [], []
+    slices = np.digitize(g["Z"], table["z"][1:-1])
+    for k in range(len(table["z"]) - 1):
+        i = np.flatnonzero(slices == k)
+        i = i[np.argsort(g["MAG"][i])]
+        nearest = np.searchsorted(g["MAG"][i], g["MAG"][i] + np.interp(g["MAG"][i], table["mag"], table["shift"][:, k]))
+        keep = nearest < len(i)
+        own.append(i[keep]), donor.append(i[nearest[keep]])
+    own, donor = np.concatenate(own), np.concatenate(donor)
+    out = {k: np.concatenate([v[donor if k in ("MAG", "RE", "Q", "N") else own], beyond[k]]) for k, v in g.items()}
+    return out, np.concatenate([x[own], -x[far]]), np.concatenate([y[own], -y[far]])
+
+
 def quarter_turns(x, y, e1, e2, flux, mag, z):
     """Galaxies as catalogued and turned by 90 degrees, each under sky noise and its negative."""
     group = friends_of_friends(x, y, 2.5, anchor=mag < R_ANCHOR)
@@ -65,10 +89,10 @@ def quarter_turns(x, y, e1, e2, flux, mag, z):
 
 
 def slices(x, y, e1, e2, flux, mag, z):
-    """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z4m`) and all of them (`allp`, `allm`)."""
-    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
-    columns = dict(SLICE=np.digitize(z, SLICES) % len(SLICES))
-    layers, n = {}, range(len(SLICES))
+    """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z5m`) and all of them (`allp`, `allm`)."""
+    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR, z=z)
+    columns = dict(SLICE=np.digitize(z, SLICES))
+    layers, n = {}, range(N_SLICES)
     for name, g in (("p", SHEAR), ("m", -SHEAR)):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
@@ -78,7 +102,7 @@ def slices(x, y, e1, e2, flux, mag, z):
     return group, columns, layers, arms | {f"all{name}": ([f"{t}{name}" for t in n], 1) for name in "pm"}
 
 
-def main(cfg, out, make_arms):
+def main(cfg, out, make_arms, counts=None):
     centre = np.mean(cfg["tile_centres"], 0)
     plane, patch = tangent_plane(*centre), tangent_plane(*cfg["patch_centre"])
     chips = [np.array(c) for c in cfg["exposure_corners"].values()]
@@ -86,6 +110,8 @@ def main(cfg, out, make_arms):
 
     g = read_skills(cfg["skills"], cfg["patch_centre"], half)
     x, y = patch.all_world2pix(np.stack([g.pop("ra"), g.pop("dec")], 1), 0).T
+    if counts:
+        g, x, y = like_deep_counts(g, x, y, np.load(counts), np.random.default_rng([cfg["seed"], 2]))
     keep = near_exposures(plane, x, y, chips)
     g = {k: v[keep] for k, v in g.items()}
     x, y = x[keep] * 3600, y[keep] * 3600
@@ -113,5 +139,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("out")
     p.add_argument("--slices", action="store_true")
+    p.add_argument("--counts", help="table of deep_counts.py")
     a = p.parse_args()
-    main(json.load(open(a.block)), a.out, slices if a.slices else quarter_turns)
+    main(json.load(open(a.block)), a.out, slices if a.slices else quarter_turns, a.counts)
