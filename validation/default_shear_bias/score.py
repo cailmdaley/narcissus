@@ -17,6 +17,8 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+os.environ.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")  # the workers share the node
+
 import h5py
 import numpy as np
 import yaml
