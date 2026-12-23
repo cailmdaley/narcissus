@@ -52,6 +52,7 @@ With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time
 
 The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's stars of r = 7 to 17.5 over a block, and `draw.py --smooth-wings --bright-stars STARS.npz` adds them with their halos, spikes, and bled charge.
 The same file is ShapePipe's `gaia_star_cat`, which marks the objects inside the survey's star masks.
+`around_stars.py` counts false rows and completeness against the distance from those stars.
 
 The simulations leave out chromatic and brighter-fatter effects.
 

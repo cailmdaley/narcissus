@@ -103,6 +103,8 @@ class Chip:
         self.flux = 10 ** (-0.4 * (self.r - self.header["PHOTZP"]))
         self.cells, self.usable = cells(image), np.isfinite(image)
         self.free = np.isfinite(self.cells)
+        for h in hdus:
+            del h[ccd + 1].data  # astropy would keep every chip of the exposure in memory
         self.mask = {}
         for i in np.flatnonzero((self.r < 19) & (self.x > -260) & (self.x < NX + 260) & (self.y > -260) & (self.y < NY + 260)):
             self.mask[i] = np.hypot(XX - self.x[i], YY - self.y[i]) < min(8 * 1.5 ** max(19 - self.r[i], 0), 250) + 4
@@ -132,21 +134,22 @@ def rings(values, place, arm=None):
 
 
 def two_numbers(chips):
-    """Wing and halo of an exposure from the rings of its stars of r = 8 to 12."""
-    seen, parts = [], []
-    for chip in chips:
-        for i in chip.on(8, 12):
-            place = chip.around(chip.x[i], chip.y[i], (i,))
-            if place is None:
-                continue
-            light = lambda wing, halo: rings(star_light(place[2], place[3], wing, halo, tuple(chip.center - [chip.x[i], chip.y[i]])) * 1e8, place)
-            rest = light(0, 0)
-            parts.append((light(1, 0) - rest, light(0, 1) - rest))
-            seen.append(rings(chip.cells, place) / chip.flux[i] * 1e8 - rest)
-    seen, basis = np.array(seen), np.nanmedian(parts, 0)
+    """Wing and halo of an exposure from the rings of its stars of r = 8 to 12.
+
+    A ring's median is not linear in the light: which cells it picks depends on how the round light
+    compares with the spikes' tails. So the fit is repeated around its own result."""
+    stars = [(chip, i, place) for chip in chips for i in chip.on(8, 12) if (place := chip.around(chip.x[i], chip.y[i], (i,))) is not None]
+    seen = np.array([rings(chip.cells, place) / chip.flux[i] * 1e8 for chip, i, place in stars])
     y = np.nanmedian(seen, 0)
     error = np.hypot(1.25 * np.nanstd(seen, 0) / len(seen) ** 0.5, 0.02 * (y + 1))
-    return np.linalg.lstsq((basis / error).T, y / error, rcond=None)[0]
+    numbers = np.array([100.0, 15.0])
+    for _ in range(3):
+        step = 0.05 * numbers
+        light = lambda wing, halo: np.array([rings(star_light(p[2], p[3], wing, halo, tuple(c.center - [c.x[i], c.y[i]])) * 1e8, p) for c, i, p in stars])
+        now, *more = light(*numbers), light(numbers[0] + step[0], numbers[1]), light(numbers[0], numbers[1] + step[1])
+        slope = np.array([np.nanmedian(m - now, 0) / s for m, s in zip(more, step)])
+        numbers = np.maximum(numbers + np.linalg.lstsq((slope / error).T, np.nanmedian(seen - now, 0) / error, rcond=None)[0], 0.1)
+    return numbers
 
 
 def draw(chip, wing, halo):

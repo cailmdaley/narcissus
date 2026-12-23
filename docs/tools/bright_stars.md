@@ -3,6 +3,8 @@
 Use `narcissus.images.bright_stars` to add stars brighter than about r = 17.5 to a drawn chip.
 A PSF model ends about 30 pixels from the star. A bright star's light goes on for hundreds of pixels, and its charge bleeds along the column.
 
+![Part of a real MegaCam chip, and the same part drawn with its Gaia stars and simulated galaxies](../figures/bright_stars.png)
+
 ## Usage
 
 ```python
@@ -33,8 +35,16 @@ If you have no real image of an exposure, draw `halo` from `HALOS`, and take `wi
 
 `validation/validate_bright_stars.py` draws every bright Gaia star of a real exposure and measures what is left in rings from 40 to 320 pixels around stars of r = 8 to 12, in units of the pixel noise.
 
-- **Six exposures, 197 stars**: the median leftover is 0.038, from 0.032 to 0.052 per exposure, against 0.32 for the light itself and 0.025 at random places. These exposures are among the 19 that the shared shapes were fitted to.
-- **Shapes from another field.** Fitted to the rings of 11 exposures of one field and tested on eight elsewhere, with the neighbors' light left in, the formula leaves 0.048 to 0.050. The circular profile of half of an exposure's own stars leaves 0.045 around the other half.
+- **Six exposures, 197 stars.** The median leftover is 0.037, from 0.030 to 0.049 per exposure, against 0.32 for the light itself and 0.025 at random places. These exposures are among the 19 that the shared shapes were fitted to.
+- **Shapes from another field.** With the slope of the halo and the shelf fitted to another field alone, the same test gives 0.037 again. The reflection, the spikes, and the full well still come from these exposures among others.
+- **Saturated rows.** Stars of r = 9 to 13 saturate as many rows as real ones, to within 5%.
+- **Every star on one curve.** The rings of 508 stars of r = 8 to 12 in 19 exposures follow the formula to 5% on average from 35 to 280 pixels, with no trend in magnitude.
+
+To repeat the first test, give the script a work folder and each exposure with its PSFEx models:
+
+```bash
+python validation/validate_bright_stars.py WORK 2236653p.fits.fz 2236653.tar
+```
 
 ## Limitations
 
