@@ -99,7 +99,7 @@ def fit(args) -> None:
     transfer.save(dataclasses.replace(base, measurement=measurement, shapes=shapes, response=response, coupling=coupling), args.model)
 
 
-def _no_lensing(inputs, kappa, shear_u, e_abs):
+def _no_lensing(inputs, kappa):
     """The truth table has no intrinsic ellipticity or true size to lens."""
     return dict(inputs)
 
@@ -231,10 +231,10 @@ def emulated_information(args, d, mean, scale):
     model, pop = transfer.load(args.model), population(d)
     cond = conditions(MEASURED[: len(mean)], mean, scale, args.n_quad)
     cache = selection.prepare_sample_cache(model, pop, cond)
-    fixed = {k: cache.pop(k) for k in ("outputs", "dtype", "n_chunks", "chunk_size", "n_bins")}
+    outputs = cache.pop("outputs")
 
     def log_information(phi, cache):
-        s = selection.selected_sample(phi, model, {}, {**cond, "cache": {**fixed, **cache}})
+        s = selection.selected_sample(phi, model, {}, {**cond, "cache": {"outputs": outputs, **cache}})
         return jnp.log(s["n_eff"][0] * (s["R_total"][0] / s["sigma_e"][0]) ** 2)
 
     return log_information, cache
