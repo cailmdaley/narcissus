@@ -21,15 +21,21 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 
-def friends_of_friends(x, y, link: float, anchor=None) -> np.ndarray:
+def friends_of_friends(x, y, link: float, anchor=None, z=None, dz: float = 0.01) -> np.ndarray:
     """Group number of each point, joining any two points closer than ``link``.
 
     With ``anchor`` (a boolean per point), only pairs with at least one anchor are joined: in a deep
     catalogue the galaxies bright enough to be measured then gather their neighbours, and the many
-    faint ones do not chain them into large groups."""
+    faint ones do not chain them into large groups.
+
+    With redshifts ``z``, only pairs closer than ``dz`` are joined. Galaxies at unrelated redshifts lie at
+    random with respect to one another, before a shear and after it, so moving one of them relative to
+    the other changes no average and adds noise."""
     pairs = cKDTree(np.column_stack([x, y])).query_pairs(link, output_type="ndarray")
     if anchor is not None:
         pairs = pairs[np.asarray(anchor)[pairs].any(axis=1)]
+    if z is not None:
+        pairs = pairs[np.abs(np.diff(np.asarray(z, float)[pairs], axis=1)[:, 0]) < dz]
     n = len(x)
     graph = coo_matrix((np.ones(len(pairs), bool), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
     return connected_components(graph, directed=False)[1]

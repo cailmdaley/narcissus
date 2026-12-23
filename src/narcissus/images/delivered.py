@@ -1,7 +1,7 @@
 """Turn a noise-free drawn chip into one like those CFHT delivers.
 
 A delivered MegaCam chip is a map of integers in ADU: the sources on a sky of a few hundred ADU,
-photon noise at the gain of each half of the chip, read noise, cosmic rays, and a ceiling. Pipelines
+photon noise, read noise, cosmic rays, and a ceiling. Pipelines
 that find cosmic rays and build weight maps themselves need all of these.
 
 All randomness comes from the arguments, one normal deviate per pixel, so images of the same sky with
@@ -14,20 +14,26 @@ from collections.abc import Mapping
 
 import numpy as np
 
-__all__ = ["CEILING", "amplifiers", "as_delivered", "cosmic_rays", "sky_level"]
+__all__ = ["CEILING", "GAIN", "READ_NOISE", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level"]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAINA and GAINB are those of the raw images
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+READ_NOISE = 4.0  # electrons
 
 
-def amplifiers(header: Mapping, nx: int = 2048) -> tuple[np.ndarray, np.ndarray]:
-    """Gain [electrons/ADU] and read noise [electrons] of every column of a trimmed MegaCam chip."""
-    half = nx // 2
-    return tuple(np.repeat([float(header[key + amp]) for amp in "AB"], half) for key in ("GAIN", "RDNOISE"))
+def sky_level(rms: float) -> float:
+    """Sky [ADU] whose photon noise, with the read noise, gives blank pixels the noise ``rms`` [ADU]."""
+    return GAIN * rms**2 - READ_NOISE**2 / GAIN
 
 
-def sky_level(rms: float, gain: np.ndarray, read_noise: np.ndarray) -> float:
-    """Sky [ADU] whose photon noise, with the read noise, gives a chip the noise ``rms`` [ADU]."""
-    return float((rms**2 - np.mean((read_noise / gain) ** 2)) / np.mean(1 / gain))
+def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:
+    """Noise [ADU] of pixels with the light ``light`` [ADU] of sources, on a chip whose blank pixels have ``rms``.
+
+    ``rms`` is the white noise alone, from differences of neighboring pixels: the scatter of blank
+    pixels themselves also contains the galaxies too faint to detect."""
+    return np.sqrt(rms**2 + np.maximum(light, 0) / GAIN)
 
 
 def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, shape: tuple[int, int] = (4612, 2048)) -> np.ndarray:
@@ -56,24 +62,20 @@ def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, sha
     return out
 
 
-def as_delivered(
-    light: np.ndarray, sky: float, gain: np.ndarray, read_noise: np.ndarray, normal: np.ndarray, rays: np.ndarray | float = 0.0
-) -> np.ndarray:
+def as_delivered(light: np.ndarray, rms: float, sky: float, normal: np.ndarray, rays: np.ndarray | float = 0.0) -> np.ndarray:
     """The delivered chip, in integer ADU, of sources with the noise-free ``light`` [ADU].
 
     Parameters
     ----------
     light : (ny, nx) array
         The drawn sources [ADU].
+    rms : float
+        Noise of the chip's blank pixels [ADU], as in `pixel_noise`.
     sky : float
-        Sky level [ADU], for example from `sky_level`.
-    gain, read_noise : (nx,) arrays
-        Per column, from `amplifiers`.
+        Sky level [ADU], for example `sky_level` of the exposure's median ``rms``.
     normal : (ny, nx) array
         Unit normal deviates; reuse them to repeat the noise.
     rays : (ny, nx) array, optional
-        Light of the cosmic rays [ADU]: `cosmic_rays` times the sky noise.
+        Light of the cosmic rays [ADU]: `cosmic_rays` times ``rms``.
     """
-    expected = light + sky
-    noise = np.sqrt(np.maximum(expected, 0) / gain + (read_noise / gain) ** 2)
-    return np.clip(np.rint(expected + noise * normal + rays), 0, CEILING).astype(np.int16)
+    return np.clip(np.rint(light + sky + pixel_noise(light, rms) * normal + rays), 0, CEILING).astype(np.int16)

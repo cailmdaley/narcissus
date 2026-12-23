@@ -117,6 +117,7 @@ nav:
           - sampling: tools/sampling.md
           - psf: tools/psf.md
           - rendering, injection & coaddition: tools/images.md
+          - bright stars: tools/bright_stars.md
           - fast_jax Sérsic rendering: tools/fast_jax.md
           - 6-band UNIONS colors and PSFs: tools/multiband.md
           - a simulated tile in u, g, i and z: tools/bands.md
