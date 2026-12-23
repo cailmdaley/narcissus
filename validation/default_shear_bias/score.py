@@ -3,7 +3,8 @@
     score.py SET RUN [--against RUN2]
 
 m is sp_validation's `shear_bias(across=True)`: the response of each shear component comes from the
-simulations sheared along the other one. Every number is given twice: with the cuts and weights of
+simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
+it is off by about 0.5e-3, the same for every run, and its difference between two runs is less noisy. Every number is given twice: with the cuts and weights of
 sp_validation's image-simulation config, and with S/N 10 to 500, size 0.4 to 9 PSF sizes and equal weights.
 Both leave out the surroundings of simulated stars and count each galaxy in one tile only.
 A redshift bin holds, on each metacalibrated image, the rows whose brightest true galaxy within 1" lies in it.
@@ -100,9 +101,12 @@ def one(job):
 def numbers(sims, extra, table):
     """All the scored numbers from the sums of the four simulations."""
     out = response.shear_bias({0: sims[:2], 1: sims[2:]}, G, table, across=True)
-    out = {"m": (out["m1"] + out["m2"]) / 2} | out
     est = [response.estimate(s, table) for s in sims]
-    R = np.mean([np.trace(e["joint"]) / 2 for e in est])
+    shared = np.mean([e["joint"] for e in est], 0)
+    g = [np.linalg.solve(shared, e["c_e"]) for e in est]
+    quiet = ((g[0] - g[1])[0] + (g[2] - g[3])[1]) / (4 * G) - 1
+    out = {"m": (out["m1"] + out["m2"]) / 2, "m, one response": quiet} | out
+    R = np.trace(shared) / 2
     out |= {"response": R, "galaxies": sum(e["counts"]["ns"] for e in est) / 4}
     if extra is not None:
         psf, snr = extra
