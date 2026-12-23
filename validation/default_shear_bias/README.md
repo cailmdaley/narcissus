@@ -18,5 +18,6 @@ Repeat the command to resubmit failed jobs or to score again.
 |---|---|
 | `blocks.py SET` | Describes ten pairs of tiles in ten areas of the survey and ten star densities |
 | `sbatch draw.sh SET CHECKOUT` | Draws them with a Narcissus checkout, whose commit goes to `SET/commits.txt` |
-| `measure.py` | Runs ShapePipe |
+| `gaia.py SET` | Writes the simulated stars as the Gaia files ShapePipe's star selection and star masks read |
+| `measure.py` | Runs ShapePipe, in new Slurm jobs or, with `--allocation JOBID`, on every core of one that exists |
 | `score.py SET RUN [--against RUN2]` | Scores |
