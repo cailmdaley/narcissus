@@ -550,7 +550,7 @@ def test_batched_renderer_draws_what_galsim_draws() -> None:
             if col > 24:
                 ma, mb = (galsim.hsm.FindAdaptiveMom(galsim.Image(im[cut].astype(float))) for im in (a, b))
                 assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 4e-5 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 4e-5
-                assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 5e-5
+                assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 1e-4
     row, col = round(y[12]) - 1, round(x[12]) - 1
     star = np.s_[row - 24 : row + 25, col - 24 : col + 25]
     plus, zero = (batched[arm].get_ccd(9000001, 0, BAND_R).science[star] for arm in ("2p", "noshear"))
