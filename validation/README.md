@@ -32,7 +32,6 @@ Subdirectories:
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
 | `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh`, `plot_galaxies.py` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`clustering`](../docs/tools/clustering.md), [galaxy sampling](../docs/tools/clustering.md) |
 | `validate_closure_3x2pt.py`, `plot_closure_3x2pt.py` | End-to-end 3×2pt closure: mock lens and source catalogues, NaMaster bandpowers and analytic covariance, NUTS fits to `spectra`, scale cuts and two mis-specified controls | [3×2pt closure](../docs/studies/closure.md) |
-| `validate_redshift_clustering.py` | Clustering redshifts against `yet_another_wizz` and 12-sky mock closure with bias, magnification and scale-cut ablations | [`redshift_clustering`](../docs/tools/redshift_clustering.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
 | `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`images`](../docs/tools/images.md) |
@@ -41,10 +40,8 @@ Subdirectories:
 | `plot_render.py` | Figures for the rendering section | [`images`](../docs/tools/images.md) |
 | `validate_neighbours.py` | Companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_bright_stars.py` | Light left around real bright stars after drawing them, along their rows and columns too, and rows of saturated pixels | [`bright_stars`](../docs/tools/bright_stars.md) |
-| `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`calibration`](../docs/tools/calibration.md) |
-| `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`calibration`](../docs/tools/calibration.md) |
-| `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/studies/des-y6.md) |
-| `validate_unions_photometry.py` | UNIONS DR6 `ugriz` + CANFAR `zensus/20261122` SOM direct calibration, ZP autodiff, WL-modes, and SDSS/DESI clustering-redshift ablations | [UNIONS photometry](../docs/studies/unions-photometry.md) |
+| `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
+| `run_desy6_som.py` | DES Y6 deep-field and wide-field self-organising maps, and the cells of the Balrog detections, read by `validate_selection_optimise.py` | [Selection optimization](../docs/studies/selection-optimisation.md) |
 | `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
 | `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/tools/nbody.md) |
 | `plot_nbody.py` | Figures for the `nbody` and particle-lightcone pages | [`nbody`](../docs/tools/nbody.md), [particle lightcones](../docs/tools/nbody.md) |

@@ -7,8 +7,8 @@ and SDSS DR17/BOSS/eBOSS overlap).
 
 Downloads sequentially from CANFAR using ~/.ssl/cadcproxy.pem, records exact
 URIs, byte sizes, row counts, and SHA-256 checksums, and writes compact Parquet
-files under $SCRATCH/unions-nz/staged/ so downstream JAX/TreeCorr compute jobs
-need only numpy + pyarrow.
+files under $SCRATCH/unions-nz/staged/ so that compute jobs need only numpy
+and pyarrow.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import ssl
 import time
 import urllib.request

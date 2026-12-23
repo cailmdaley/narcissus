@@ -121,6 +121,7 @@ outputs:
       Balrog oracle (`validation/results/selection_optimisation.json`).
     inputs:
       - root.desy6_balrog
+      - root.desy6_sompz_data
       - transfer_validation
     decisions:
       - observation_layer

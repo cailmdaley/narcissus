@@ -61,8 +61,8 @@ analyses:
     path: analyses/images_and_psf
   observe_and_transfer:
     path: analyses/observe_and_transfer
-  redshift_calibration:
-    path: analyses/redshift_calibration
+  redshift:
+    path: analyses/redshift
   fullshape_clustering:
     path: analyses/fullshape_clustering
   end_to_end_studies:
@@ -159,13 +159,13 @@ outputs:
           python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
         done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
   desy6_sompz_data:
-    label: DES Y6 public SOMPZ deep/wide/Balrog/COSMOS2020/WZ catalogues
+    label: DES Y6 public deep-field, wide-field, Balrog and COSMOS2020 catalogues
     type: data
     format: dir
     description: >-
-      21.47 GB DES Y6 public redshift calibration datasets staged via
+      About 14 GB of DES Y6 public catalogues staged via
       `validation/staging/desy6/stage_data.py` steps (deep fields, wide
-      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues, BOSS/eBOSS WZ).
+      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues).
     recipe:
       command: >-
         for s in deep wide balrog cosmos2020 specz manifest; do
@@ -292,8 +292,8 @@ universes:
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
       observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl
-      redshift_calibration.photometric_nz_method: som_direct_3sdir
-      redshift_calibration.clustering_redshift_likelihood: marginalised_powerlaw_hartlap
+      redshift.photo_z: frostz_single_prior
+      redshift.som_distance: euclidean_standardised
       fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir
       fullshape_clustering.fullshape_window_and_cov: wilson_gaunt_fftlog_ssc
       end_to_end_studies.inference_sampler: exact_mcmc

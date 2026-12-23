@@ -127,9 +127,8 @@ nav:
           - transfer: tools/transfer.md
           - selection: tools/selection.md
       - Redshift:
-          - calibration: tools/calibration.md
-          - redshift_clustering: tools/redshift_clustering.md
           - frostz: tools/frostz.md
+          - som: tools/som.md
       - Full shape:
           - Overview: fullshape.md
           - eft: tools/fullshape_eft.md
@@ -155,8 +154,6 @@ nav:
       - 3x2pt closure to cosmology: studies/closure.md
       - Selection optimization: studies/selection-optimisation.md
       - Shape noise of a weighted sample: studies/shape-noise-of-weights.md
-      - DES Y6 source redshifts: studies/des-y6.md
-      - UNIONS photometry & spec-z: studies/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
       - Born against ray tracing: studies/born-vs-raytrace.md
       - Intrinsic alignments beyond two points: studies/ia-higher-order.md

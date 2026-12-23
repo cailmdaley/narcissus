@@ -40,7 +40,7 @@ Each stage subpackage loads on first use:
 - [`images`](https://cailmdaley.github.io/narcissus/tools/images/): true PSFs, from physics or from real PSF models with drawn errors (`psf`), paired truth sampling (`sampling`), rendering (`rendering`), single-exposure injection (`injection`), and coaddition (`coaddition`).
 - [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): the UNIONS shape pipeline run on simulated tiles (`shapepipe`), a stand-in for quick tests (`sep`), truth matching (`match`), and the companions that a detection catalog didn't deblend (`neighbours`).
 - [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
-- [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): SOM calibration (`calibration`), clustering redshifts (`redshift_clustering`), and differentiable template photo-$z$ (`frostz`).
+- [`redshift`](https://cailmdaley.github.io/narcissus/tools/frostz/): differentiable template photo-$z$ and shares in tomographic bins (`frostz`), and self-organizing maps (`som`).
 - [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and joint 3D×2D forecasts (`joint`).
 - [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) (optional extra): smooth box transforms (`transforms`), one `sample` adapter over NUTS, MCLMC, and Nautilus, and conditional normalizing flows for neural posterior estimation and coverage checks (`posterior`).
 
@@ -117,8 +117,7 @@ pip install -e ".[jax-galsim]"   # optional differentiable JAX renderer
 pip install -e ".[measure]"      # measurement adapters
 pip install -e ".[emulators]"    # Equinox, Optax, and FlowJAX for transfer and population emulators
 pip install -e ".[inference]"    # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE
-pip install -e ".[clustering]"   # TreeCorr correlation functions
-pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy), beartype, and pytest
+pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy, TreeCorr), beartype, and pytest
 ```
 
 To install on an offline HPC cluster or run the tests through Slurm, see [development](https://cailmdaley.github.io/narcissus/development/).
