@@ -10,5 +10,5 @@ ulimit -Su hard
 run() { apptainer exec --cleanenv --bind /n17data,/n08data,/softs,/dev/shm $K/sif/shapepipe-develop.sif python -W ignore "$@"; }
 mkdir -p "$S/truth" "$S/images"
 run "$L/truth.py" "$S/blocks/$B.json" "$S/truth/$B.npz" --shears
-run "$L/draw.py" "$S/blocks/$B.json" "$S/truth/$B.npz" $K/results/residual_prior.npz "$S/images/$B" -j "$SLURM_CPUS_PER_TASK"
+run "$L/draw.py" "$S/blocks/$B.json" "$S/truth/$B.npz" $K/results/residual_prior.npz "$S/images/$B" --smooth-wings -j "$SLURM_CPUS_PER_TASK"
 echo "$B $(git -C "$N" rev-parse HEAD)" >> "$S/commits.txt"
