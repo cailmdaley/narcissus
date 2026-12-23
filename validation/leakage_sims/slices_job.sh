@@ -4,6 +4,7 @@
 #   sbatch slices_job.sh BLOCK.json OUT [z0p z0m z1p ...]
 # Works on the node's own disks: ShapePipe's work area in memory (/dev/shm), images and software on /scratch.
 # As many arms at a time as fit in memory: each takes 7.8 GB per exposure and about 10 GB for its tiles.
+# A block that names a table of $K/kit as "counts" has its galaxies corrected to a deep field's counts (`truth.py --counts`).
 # A finished arm leaves OUT/<block>/<tile>/<arm>.parquet, and a rerun skips it. $K holds the inputs.
 set -eo pipefail
 BLOCK=$1; OUT=$2; shift 2
@@ -19,9 +20,11 @@ while read -r e; do cp "$KIT/kit/exp/$e.npz" "$K/kit/exp/"; done < "$MEM/exposur
 export SP=$K/shapepipe LOCAL=$MEM/sp MEM_MB=${MEM_MB:-260000} BINDS=$(dirname "$K"),$MEM,$KIT,$OUT
 cp "$BLOCK" "$K/$NAME.json"; BLOCK=$K/$NAME.json
 cd "$K/narcissus/validation/leakage_sims"
-[ -f "$OUT/$NAME/truth.npz" ] || { ./candide.sh python truth.py "$BLOCK" "$MEM/truth.npz" --slices; mv "$MEM/truth.npz" "$OUT/$NAME/truth.npz"; }
+COUNTS=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1])).get('counts', ''))" "$BLOCK")
+[ -f "$OUT/$NAME/truth.npz" ] || { ./candide.sh python truth.py "$BLOCK" "$MEM/truth.npz" --slices ${COUNTS:+--counts "$KIT/kit/$COUNTS"}; mv "$MEM/truth.npz" "$OUT/$NAME/truth.npz"; }
 cp "$OUT/$NAME/truth.npz" "$K/truth.npz"
 git -C "$KIT/narcissus" log -1 --format="narcissus %H" > "$OUT/$NAME/commits.txt"; git -C "$KIT/shapepipe" log -1 --format="shapepipe %H" >> "$OUT/$NAME/commits.txt"
+echo "galaxies SKiLLS ${COUNTS:+corrected with $COUNTS}" >> "$OUT/$NAME/commits.txt"
 tiles=$(grep -o '^{"tiles": \[[^]]*' "$BLOCK" | grep -o '[0-9]\{3\}\.[0-9]\{3\}')
 todo=()
 for arm in "$@"; do for t in $tiles; do [ -f "$OUT/$NAME/$t/$arm.parquet" ] || { todo+=("$arm"); break; }; done; done

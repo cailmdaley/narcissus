@@ -48,7 +48,8 @@ def photometric_bins(task):
         return
     truth, model = dict(np.load(truth_path)), pickle.load(open(model_path, "rb"))
     index = truth["gal_SKILLS_INDEX"]
-    flux = 10 ** (0.4 * (23.9 - MAGNITUDES[0][index]))
+    own = MAGNITUDES[0][index]
+    flux = 10 ** (0.4 * (23.9 - own - (truth["gal_MAG"] - own[:, 2])[:, None]))  # the galaxy's colors at the r magnitude it was drawn with
     rng = np.random.default_rng(seed)  # one per block, so that a galaxy's noise is the same in every arm and tile
     near = np.searchsorted(model["mreal"], truth["gal_MAG"]) + rng.integers(-50, 50, len(index))
     error = model["ereal"][np.clip(near, 0, len(model["mreal"]) - 1)]
