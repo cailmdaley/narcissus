@@ -86,7 +86,7 @@ def test_shapes_recover_coefficients(fitted):
     a, alpha, log_sigma = transfer._evaluate(fitted["shapes"], fitted["inp"]).T
     assert float(jnp.mean(jnp.abs(a - fitted["a_true"]))) < 0.02
     assert abs(float(jnp.median(alpha)) - 0.05) < 0.05
-    assert float(jnp.mean(jnp.abs(jnp.exp(log_sigma) / fitted["sigma_true"] - 1))) < 0.05
+    assert float(jnp.mean(jnp.abs(jnp.sqrt(transfer._noise_variance(log_sigma)) / fitted["sigma_true"] - 1))) < 0.05
 
 
 def test_shear_response_recovers_mean_response(fitted):

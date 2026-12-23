@@ -1203,7 +1203,7 @@ def gradcheck() -> None:
         """Shape variance per component and shear response at the drawn measured quantities."""
         cols = {**inp_s, **y}
         a, _, log_sig = transfer._evaluate(model.shapes, cols).T
-        return 0.5 * (a * inp_s["e_abs"]) ** 2 + jnp.exp(2 * log_sig), transfer._evaluate(model.response, cols)[:, 0]
+        return 0.5 * (a * inp_s["e_abs"]) ** 2 + transfer._noise_variance(log_sig), transfer._evaluate(model.response, cols)[:, 0]
 
     samp_fn = jax.jit(lambda u, z: transfer.sample_measurement(model.measurement, inp_s, u, z))
     k_out = len(model.measurement.output_names)

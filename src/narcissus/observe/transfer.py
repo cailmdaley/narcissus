@@ -19,7 +19,7 @@ chooses):
   mixture of full-covariance Gaussians whose weights, means and covariances are
   neural-network functions of the inputs (a mixture density network).
 - `fit_shapes` / `fit_shear_response` / `sample_shapes`: an explicit spin-2
-  layer ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n`` whose spin-0
+  layer ``e_obs = A e_int + R gamma + alpha e_psf + c + n(sigma)`` whose spin-0
   coefficients are functions of the inputs, with the shear response ``R``
   fitted from paired sheared measurement arms. Their inputs can include measured
   quantities, so the model is ``P(detected | x) p(y | x) p(e | x, y)`` and a
@@ -152,7 +152,11 @@ class Measurement:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class Shapes:
-    """Spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + sigma n``.
+    """Spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + n(sigma)``.
+
+    The isotropic noise ``n(sigma)`` stays inside the unit disc: ``|n|^2 = 1 - exp(-sigma^2 |z|^2)``
+    for a unit-normal pair ``z``, which is ``sigma z`` when ``sigma`` is small and has variance
+    ``sigma^2 / (1 + 2 sigma^2)`` per component for any ``sigma``.
 
     Attributes
     ----------
@@ -356,7 +360,10 @@ def fit_measurement(
     standardised outputs, and is trained by minimising the weighted negative
     log-likelihood. Outputs should be transformed by the caller to an
     unbounded, roughly symmetric scale (for example magnitude differences, or
-    ``log(s/n - threshold)`` for a quantity cut at a threshold).
+    ``log(s/n - threshold)`` for a quantity cut at a threshold). When one output
+    follows the others along a tight curved relation, give its excess over that
+    relation instead: Gaussian components are flat, so they blur a thin curved
+    sheet, and with it anything that depends on the position across the sheet.
 
     Parameters
     ----------
@@ -761,13 +768,15 @@ def fit_shapes(
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
 ) -> Shapes:
-    """Fit the spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + sigma n``.
+    """Fit the spin-2 shape transfer ``e_obs = A e_int + alpha e_psf + c + n(sigma)``.
 
     ``A``, ``alpha`` and ``sigma`` are spin-0 functions of the inputs (a small
-    network), ``c`` is a constant spin-2 offset and ``n`` a unit isotropic
-    Gaussian, so the layer is rotation-equivariant by construction: rotating
+    network), ``c`` is a constant spin-2 offset and ``n(sigma)`` isotropic noise
+    (see `Shapes`), so the layer is rotation-equivariant by construction: rotating
     ``e_int`` and ``e_psf`` by an angle rotates the predicted ``e_obs`` by the
-    same angle. Fitted by maximum likelihood on detected objects.
+    same angle. Fitted on detected objects by maximising a Gaussian likelihood with
+    the noise's variance, which recovers the mean and variance of ``e_obs``
+    whatever the shape of its distribution.
 
     Parameters
     ----------
@@ -972,7 +981,7 @@ def fit_shear_selection(
         + coef[..., 1:2] * jnp.asarray(e_psf, dtype=jnp.float64)[:, None]
         + shapes.additive.astype(jnp.float64)
     )
-    noise = jnp.exp(coef[..., 2:3]) * jax.random.normal(key, (n, half_mc, 2), dtype=jnp.float64)
+    noise = _disc_noise(coef[..., 2:3], jax.random.normal(key, (n, half_mc, 2), dtype=jnp.float64))
     e0_mc = jnp.concatenate([mu0 + noise, mu0 - noise], axis=1)
     e_sq_0 = jnp.sum(e0_mc ** 2, axis=-1)
     e_sq_ref = float(jnp.mean(e_sq_0))
@@ -1186,7 +1195,10 @@ def sample_shapes(
     response: ShearResponse | None = None,
     gamma: Float[ArrayLike, " n 2"] | None = None,
 ) -> Float[Array, " n 2"]:
-    """Map explicit unit-normal noise to measured ellipticities ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n``.
+    """Map explicit unit-normal latents to measured ellipticities ``e_obs = A e_int + R gamma + alpha e_psf + c + n(sigma)``.
+
+    The noise has the right variance at each input but not the full distribution of
+    ``|e|``, which is narrower than drawn when a measured quantity nearly determines it.
 
     Parameters
     ----------
@@ -1198,7 +1210,7 @@ def sample_shapes(
     e_int, e_psf
         Intrinsic and PSF ellipticities, shape ``(N, 2)``.
     z_shapes
-        Unit-normal noise ``n``, shape ``(N, 2)``.
+        Unit-normal latents ``z`` of the noise, shape ``(N, 2)``.
     response, gamma
         Fitted `ShearResponse` and the true reduced shear at each object, shape
         ``(N, 2)``; both or neither.
@@ -1211,7 +1223,7 @@ def sample_shapes(
     """
     a, alpha, log_sigma = jnp.moveaxis(_evaluate(shapes, inputs), -1, 0)
     e = a[:, None] * jnp.asarray(e_int) + alpha[:, None] * jnp.asarray(e_psf) + shapes.additive
-    e = e + jnp.exp(log_sigma)[:, None] * jnp.asarray(z_shapes, dtype=e.dtype)
+    e = e + _disc_noise(log_sigma[:, None], jnp.asarray(z_shapes, dtype=e.dtype))
     if response is not None:
         e = e + _evaluate(response, inputs)[:, :1] * jnp.asarray(gamma)
     return e
@@ -1507,6 +1519,18 @@ def _evaluate(layer, columns: Mapping[str, jax.Array]) -> jax.Array:
     return _mlp(layer.params, (_stack(columns, layer.input_names) - layer.mean) / layer.scale)
 
 
+def _noise_variance(log_sigma: jax.Array) -> jax.Array:
+    """Variance per component of `_disc_noise`: ``sigma^2 / (1 + 2 sigma^2)``, below the disc's limit of 1/2."""
+    return 0.5 * jax.nn.sigmoid(2.0 * log_sigma + math.log(2.0))
+
+
+def _disc_noise(log_sigma: jax.Array, z: jax.Array) -> jax.Array:
+    """Isotropic noise inside the unit disc along ``z (..., 2)``, with ``|n|^2 = 1 - exp(-sigma^2 |z|^2)``."""
+    sigma = jnp.exp(log_sigma)
+    q = sigma**2 * jnp.sum(z**2, axis=-1, keepdims=True) + 1e-30
+    return sigma * z * jnp.sqrt(-jnp.expm1(-q) / q)
+
+
 def _measured_inputs(layer, measurement: Measurement | None) -> tuple[str, ...]:
     """Inputs of ``layer`` that are measured quantities: outputs of ``measurement`` that are not also its inputs."""
     if layer is None or measurement is None:
@@ -1625,7 +1649,8 @@ def _shape_loss(theta, xb, ei, ep, eo, wb):
     params, c = theta
     a, alpha, log_sigma = _mlp(params, xb).T
     r = eo - a[:, None] * ei - alpha[:, None] * ep - c
-    nll = 0.5 * jnp.sum(r**2, axis=1) * jnp.exp(-2 * log_sigma) + 2 * log_sigma
+    variance = _noise_variance(log_sigma)
+    nll = 0.5 * jnp.sum(r**2, axis=1) / variance + jnp.log(variance)
     return jnp.sum(wb * nll) / jnp.sum(wb)
 
 

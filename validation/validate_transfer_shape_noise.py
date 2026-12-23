@@ -6,8 +6,12 @@ one row per preselected object, split by sky block into training, validation and
 the true and condition inputs, the measured log signal-to-noise, log size and log shape error in the
 unsheared and the four sheared arms, and the measured ellipticities.
 
+The emulator models the shape error through its excess over a fixed cubic in log signal-to-noise and log
+size. The shape error follows the other two along a curved sheet only 0.09 thick, and the position across
+the sheet tells how elliptical the measured galaxy is.
+
 Subcommands:
-  fit       fit the shape, shear-response and shear-coupling layers onto a model's detection and measurement layers
+  fit       fit every layer but detection, which comes from ``--base``
   check     predicted and measured statistics of weighted samples, on the same rows
   optimise  optimise a quadratic log-weight through the emulator
   figure    shape variance against each measured quantity: measured, predicted and drawn
@@ -35,17 +39,27 @@ from narcissus.observe import selection, transfer
 
 TRUE_INPUTS = ("mag_true", "z_true", "is_blend", "flux_frac", "seeing", "depth", "log_density", "log_t_psf",
                "e_psf_amp", "n_epoch")
-MEASURED = ("log_snr", "log_size", "log_g_err")
-ARM_COLUMN = {"log_snr": "snr", "log_size": "size", "log_g_err": "gerr"}
+MEASURED = ("log_snr", "log_size", "shape_error_excess")
+ARM_COLUMN = {"log_snr": "snr", "log_size": "size", "shape_error_excess": "excess"}
 BOX = {"log_snr": (np.log(10.0), np.log(500.0)), "log_size": (np.log(0.4), np.log(9.0))}
 STEP = 0.01
 Z_EDGES = np.array([0.1, 0.38, 0.55, 0.75, 1.2])
 CLIP = 4.0
 
 
+def typical_shape_error(log_snr, log_size):
+    """Log shape error typical of a signal-to-noise and size: a cubic fitted to the training tiles."""
+    a, b = (log_snr - 3.0728) / 0.8610, (log_size + 0.1398) / 0.9726
+    return (-2.6959 - 0.3708 * b + 0.0033 * b**2 + 0.0093 * b**3
+            + a * (-0.6425 - 0.1403 * b + 0.0299 * b**2) + a**2 * (-0.0852 + 0.0194 * b) + 0.0083 * a**3)
+
+
 def load_table(data: Path, split: str, rows: int | None = None, seed: int | None = None) -> dict[str, np.ndarray]:
     """One split of the matched table; ``rows`` keeps the first rows, or a random subset when ``seed`` is given."""
     d = dict(np.load(data / f"emu_{split}.npz"))
+    d["shape_error_excess"] = d["log_g_err"] - typical_shape_error(d["log_snr"], d["log_size"])
+    for arm in ("plus", "minus"):
+        d[f"y_{arm}_excess"] = d[f"y_{arm}_gerr"] - typical_shape_error(d[f"y_{arm}_snr"], d[f"y_{arm}_size"])
     n = len(d["detected"])
     if rows is None or rows >= n:
         return d
@@ -60,9 +74,12 @@ def fit(args) -> None:
     x = {k: jnp.asarray(d[k][det], jnp.float32) for k in TRUE_INPUTS}
     xy = {**x, **{k: jnp.asarray(d[k][det], jnp.float32) for k in MEASURED}}
     e_obs, e_psf, e_plus, e_minus = (jnp.asarray(d[k][det], jnp.float32) for k in ("e_obs", "e_psf", "e_plus", "e_minus"))
-    keys = jax.random.split(jax.random.key(args.seed), 3)
+    keys = jax.random.split(jax.random.key(args.seed), 4)
 
     t = time.time()
+    measurement = transfer.fit_measurement(x, {k: xy[k] for k in MEASURED}, key=keys[3], n_components=args.components,
+                                           hidden=(64, 64), steps=args.steps)
+    print(f"measurement {time.time() - t:.0f}s", flush=True)
     shapes = transfer.fit_shapes(xy, jnp.zeros_like(e_obs), e_psf, e_obs, key=keys[0], hidden=(16, 16),
                                  steps=args.steps)
     print(f"shapes {time.time() - t:.0f}s", flush=True)
@@ -70,12 +87,12 @@ def fit(args) -> None:
                                            steps=args.steps, weight_decay=3e-5)
     print(f"response {time.time() - t:.0f}s", flush=True)
     coupling = transfer.fit_shear_coupling(
-        base.measurement, shapes, x, e_plus=e_plus, e_minus=e_minus,
+        measurement, shapes, x, e_plus=e_plus, e_minus=e_minus,
         y_plus={k: d[f"y_plus_{v}"][det] for k, v in ARM_COLUMN.items()},
         y_minus={k: d[f"y_minus_{v}"][det] for k, v in ARM_COLUMN.items()},
         step=STEP, key=keys[2], lensing_fn=_no_lensing, steps=args.steps)
     print(f"coupling {time.time() - t:.0f}s", flush=True)
-    transfer.save(dataclasses.replace(base, shapes=shapes, response=response, coupling=coupling), args.model)
+    transfer.save(dataclasses.replace(base, measurement=measurement, shapes=shapes, response=response, coupling=coupling), args.model)
 
 
 def _no_lensing(inputs, kappa, shear_u, e_abs):
@@ -84,9 +101,12 @@ def _no_lensing(inputs, kappa, shear_u, e_abs):
 
 
 def quadratic_weight(y, phi, mean, scale):
-    """``exp(C tanh(q / C))`` with ``q`` a quadratic in the standardised ``y`` of shape ``(..., D)``."""
+    """``exp(C tanh(q / C))``, ``q`` a quadratic in standardised log signal-to-noise, log size and, for D = 3, log shape error."""
     d = mean.shape[0]
-    u = (y - mean) / scale
+    columns = [y["log_snr"], y["log_size"]]
+    if d == 3:
+        columns.append(y["shape_error_excess"] + typical_shape_error(*columns))
+    u = (jnp.stack(columns, axis=-1) - mean) / scale
     rows, cols = np.triu_indices(d)
     upper = jnp.zeros((d, d), u.dtype).at[rows, cols].set(phi[d:])
     b = upper + upper.T - jnp.diag(jnp.diag(upper))
@@ -104,15 +124,13 @@ def load_weight(path: Path):
 
 def measured_statistics(d, phi, mean, scale) -> dict[str, float]:
     """Statistics of the weighted sample from the table's own sheared arms, with a 100-block jackknife."""
-    names = MEASURED[: len(mean)]
-
     def weight(y_all, ok):
-        y = np.stack([y_all[k] for k in names], axis=-1).astype(np.float64)
-        ok = ok & np.isfinite(y).all(axis=-1)
+        ok = ok & np.all([np.isfinite(y_all[k]) for k in MEASURED], axis=0)
         for k, (lo, hi) in BOX.items():
             with np.errstate(invalid="ignore"):
                 ok &= (y_all[k] > lo) & (y_all[k] < hi)
-        return np.where(ok, np.asarray(quadratic_weight(jnp.asarray(np.where(ok[..., None], y, 0.0)), phi, mean, scale)), 0.0)
+        y = {k: jnp.asarray(np.where(ok, v, 0.0), jnp.float64) for k, v in y_all.items()}
+        return np.where(ok, np.asarray(quadratic_weight(y, phi, mean, scale)), 0.0)
 
     n = len(d["detected"])
     w = weight({k: d[k] for k in MEASURED}, d["detected"].astype(bool))
@@ -152,7 +170,7 @@ def conditions(names, mean, scale, n_quad: int) -> dict:
     mean, scale = jnp.asarray(mean), jnp.asarray(scale)
     return {
         "outputs": names, "z_edges": Z_EDGES, "cuts_fn": lambda phi, inp: BOX, "lensing_fn": _no_lensing,
-        "weight_fn": lambda y, phi, inp: quadratic_weight(jnp.stack([y[k] for k in names], axis=-1), phi, mean, scale),
+        "weight_fn": lambda y, phi, inp: quadratic_weight(y, phi, mean, scale),
         "n_quad": n_quad, "chunk_size": 4096,
     }
 
@@ -173,17 +191,16 @@ def drawn_statistics(model, d, phi, mean, scale, seed: int = 0) -> dict[str, flo
     for c, sign in ((0, 0), (0, 1), (0, -1), (1, 1), (1, -1)):
         gamma = zeros.at[:, c].set(sign * STEP)
         cat = transfer.apply(model, inputs, latents, e_int=zeros, e_psf=jnp.asarray(d["e_psf"], jnp.float64), gamma=gamma)
-        w = cat["weight"] * quadratic_weight(jnp.stack([cat[k] for k in MEASURED[: len(mean)]], -1), phi, mean, scale)
+        w = cat["weight"] * quadratic_weight(cat, phi, mean, scale)
         for k, (lo, hi) in BOX.items():
             w = w * ((cat[k] > lo) & (cat[k] < hi))
         mean_e[c, sign] = float(jnp.sum(w * cat["e"][:, c]) / jnp.sum(w))
         if sign == 0:
             v = 0.5 * jnp.sum(cat["e"] ** 2, axis=1)
             n_eff, sigma_e = jnp.sum(w) ** 2 / jnp.sum(w**2) / n, jnp.sqrt(jnp.sum(w**2 * v) / jnp.sum(w**2))
-            above_one = float(jnp.sum((w > 0) & (v > 0.5)) / jnp.sum(w > 0))
     r_total = 0.5 * sum((mean_e[c, 1] - mean_e[c, -1]) / (2 * STEP) for c in (0, 1))
     return dict(n_eff=float(n_eff), sigma_e=float(sigma_e), R_total=r_total,
-                information=float(n_eff * r_total**2 / sigma_e**2), fraction_above_one=above_one)
+                information=float(n_eff * r_total**2 / sigma_e**2))
 
 
 def check(args) -> None:
@@ -201,8 +218,6 @@ def check(args) -> None:
                 print(f"  {k:12s} measured {v:8.4f} +- {row['measured']['err'][k]:.4f}   " + "   ".join(
                     f"{kind} {row[kind][k]:8.4f} ({100 * (row[kind][k] / v - 1):+5.1f}%)"
                     for kind in ("predicted", "drawn") if k in row.get(kind, {})), flush=True)
-        if "drawn" in row:
-            print(f"  drawn galaxies with |e| > 1: {row['drawn']['fraction_above_one']:.2e}", flush=True)
     if args.out:
         args.out.write_text(json.dumps(results, indent=1) + "\n")
 
@@ -252,7 +267,8 @@ def main() -> None:
     p.add_argument("--weights", type=Path, nargs="*", default=[])
     p.add_argument("--like", type=Path, help="optimise: weight file that sets the family and its standardisation")
     p.add_argument("--rows", type=int, default=None)
-    p.add_argument("--steps", type=int, default=12_000)
+    p.add_argument("--steps", type=int, default=15_000)
+    p.add_argument("--components", type=int, default=16, help="fit: Gaussian components of the measurement layer")
     p.add_argument("--n-quad", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=Path)

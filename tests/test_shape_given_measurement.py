@@ -1,10 +1,11 @@
 """Shape noise, shear response and selection response when shape depends on the measured quantities.
 
-A made-up survey with closed-form answers. At true property ``x`` a galaxy is measured at
-``y ~ N(m(x), S^2)``; its ellipticity then has variance ``v = V0 exp(B (y - m))`` per
-component and shear response ``R = R0 + R1 (y - m)``; and shear moves ``y`` by ``KAPPA (e . gamma)``.
-Every function is linear or log-linear, so one-layer networks represent the survey exactly
-and any disagreement is an error in how the model is integrated or drawn.
+A made-up survey with known answers. At true property ``x`` a galaxy is measured at
+``y = m(x) + d`` with ``d ~ N(0, S^2)``; its shape noise then has ``sigma^2 = V0 exp(B d)``,
+its shear response is ``R = R0 + R1 d``, and shear moves ``y`` by ``KAPPA (e . gamma)``.
+One-layer networks represent the survey exactly, and the statistics of any sample are
+one-dimensional integrals over ``d``, so any disagreement is an error in how the model is
+integrated or drawn.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
     detection = transfer.Detection(params=_linear([[0.0]], [40.0]), **std(1), calibration=jnp.array([1.0, 0.0]),
                                    input_names=("x",))
     log_sigma0 = 0.5 * math.log(V0)
+    v_mean = _average(_variance)
     if shapes_see_y:
         shapes = transfer.Shapes(
             params=_linear([[0.0, 0.0, -0.5 * B * SLOPE], [0.0, 0.0, 0.5 * B]], [0.0, 0.0, log_sigma0]), **std(2),
@@ -53,7 +55,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
         response = transfer.ShearResponse(params=_linear([[-R1 * SLOPE], [R1]], [R0]), **std(2),
                                           selection=jnp.zeros(()), input_names=("x", "y"))
     else:  # the same survey with v and R averaged over y at fixed x
-        shapes = transfer.Shapes(params=_linear([[0.0, 0.0, 0.0]], [0.0, 0.0, log_sigma0 + 0.25 * (B * S) ** 2]),
+        shapes = transfer.Shapes(params=_linear([[0.0, 0.0, 0.0]], [0.0, 0.0, 0.5 * math.log(v_mean / (1 - 2 * v_mean))]),
                                  **std(1), additive=jnp.zeros(2), input_names=("x",))
         response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
                                           input_names=("x",))
@@ -62,13 +64,25 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
     return transfer.TransferModel(detection, measurement, shapes, response, coupling)
 
 
+def _variance(d):
+    """Shape variance per component at ``y = m(x) + d``."""
+    sigma_sq = V0 * np.exp(B * d)
+    return sigma_sq / (1 + 2 * sigma_sq)
+
+
+def _average(f, t: float = 0.0, lo: float = -math.inf) -> float:
+    """Mean of ``f(d)`` over ``d ~ N(0, S^2)`` above ``lo``, weighted by ``exp(t d)``."""
+    d = np.linspace(max(lo, -10 * S), 10 * S, 40_001)
+    w = np.exp(-0.5 * (d / S) ** 2 + t * d)
+    return float(np.trapezoid(w * f(d), d) / np.trapezoid(w, d))
+
+
 def _exact(t: float = T) -> dict[str, float]:
-    """Statistics of the sample weighted by ``exp(t y)``: ``y - m`` is Gaussian, tilted by the weight."""
-    v_w = V0 * math.exp(t * B * S**2 + 0.5 * (B * S) ** 2)  # E[w v] / E[w]
+    """Statistics of the sample weighted by ``exp(t y)``."""
     return {
-        "sigma_e": math.sqrt(V0 * math.exp(2 * t * B * S**2 + 0.5 * (B * S) ** 2)),
+        "sigma_e": math.sqrt(_average(_variance, 2 * t)),
         "R_gamma": R0 + R1 * t * S**2,
-        "R_sel": KAPPA * t * v_w,
+        "R_sel": KAPPA * t * _average(_variance, t),
     }
 
 
@@ -102,11 +116,11 @@ def test_expected_statistics_of_a_cut_sample():
     """A lower cut's selection response is the flux of ``v`` across the cut edge."""
     cut = 0.2
     pop = _population()
-    u = (cut - SLOPE * np.asarray(pop["x"])) / S
-    phi, tail = np.exp(-0.5 * u**2) / math.sqrt(2 * math.pi), lambda q: 0.5 * jax.scipy.special.erfc(q / math.sqrt(2))
-    total = float(jnp.sum(tail(u)))
-    var = float(jnp.sum(V0 * math.exp(0.5 * (B * S) ** 2) * tail(u - B * S))) / total
-    r_sel = float(np.sum(KAPPA * phi / S * V0 * np.exp(B * S * u))) / total
+    edge = cut - SLOPE * np.asarray(pop["x"])
+    passing = np.array([0.5 * math.erfc(d / S / math.sqrt(2)) for d in edge])
+    var = np.sum(passing * [_average(_variance, lo=d) for d in edge]) / passing.sum()
+    density = np.exp(-0.5 * (edge / S) ** 2) / (S * math.sqrt(2 * math.pi))
+    r_sel = np.sum(KAPPA * density * _variance(edge)) / passing.sum()
     out = selection.selected_sample({"y": (cut, None)}, _survey(shapes_see_y=True), pop, _cond())
     np.testing.assert_allclose(out["sigma_e"][0], math.sqrt(var), rtol=1e-3)
     np.testing.assert_allclose(out["R_sel"][0], r_sel, rtol=5e-3)
@@ -140,12 +154,7 @@ def test_smooth_cut_on_a_drawn_catalogue_selects_on_shape():
     cond = {"transfer": model, "e_psf": jnp.zeros(2), "selection": {"y": (0.5, None, 1e-3)}}
     cat = emulated.observe(c, cond, transfer.draw_latents(jax.random.key(1), model, n, dtype=jnp.float64))
     var = jnp.sum(cat["weight"] * jnp.sum(cat["e"] ** 2, axis=1) / 2) / jnp.sum(cat["weight"])
-
-    def tail(q):
-        return 0.5 * math.erfc(q / math.sqrt(2))
-
-    expected = V0 * math.exp(0.5 * (B * S) ** 2) * tail(0.5 / S - B * S) / tail(0.5 / S)
-    np.testing.assert_allclose(var, expected, rtol=0.03)
+    np.testing.assert_allclose(var, _average(_variance, lo=0.5), rtol=0.03)
 
 
 def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):
@@ -155,7 +164,7 @@ def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):
     x = jax.random.normal(k[0], (n,))
     y = SLOPE * x + S * jax.random.normal(k[1], (n,))
     dy = y - SLOPE * x
-    e = jnp.sqrt(V0 * jnp.exp(B * dy))[:, None] * jax.random.normal(k[2], (n, 2))
+    e = transfer._disc_noise(0.5 * jnp.log(V0 * jnp.exp(B * dy))[:, None], jax.random.normal(k[2], (n, 2)))
     r = (R0 + R1 * dy)[:, None]
     fit = dict(hidden=(16,), steps=3000, batch_size=2048)
     shapes = transfer.fit_shapes({"x": x, "y": y}, jnp.zeros((n, 2)), jnp.zeros((n, 2)), e, key=k[3], **fit)
@@ -198,6 +207,14 @@ def test_ellipticity_dependent_detection_is_calibrated_with_drawn_measurements()
         detection, truth.shapes, truth.response, inputs, zeros, zeros, column(sel, 1), column(sel, -1),
         column(e, 1), column(e, -1), step=h, key=jax.random.key(5), measurement=truth.measurement)
     np.testing.assert_allclose(fitted.ellipticity_slope[0], beta, rtol=0.15)
+
+
+def test_drawn_noise_stays_in_the_unit_disc_with_the_modeled_variance():
+    z = jax.random.normal(jax.random.key(6), (400_000, 2), dtype=jnp.float64)
+    for log_sigma in map(jnp.asarray, (-3.0, -1.0, 0.5)):
+        n = transfer._disc_noise(log_sigma, z)
+        assert float(jnp.max(jnp.sum(n**2, axis=1))) <= 1.0
+        np.testing.assert_allclose(jnp.mean(n**2), transfer._noise_variance(log_sigma), rtol=0.01)
 
 
 def test_more_than_three_measured_quantities_is_an_error():

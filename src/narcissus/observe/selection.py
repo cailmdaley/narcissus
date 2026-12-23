@@ -1085,7 +1085,7 @@ def selected_sample(
             if model.shapes is not None:
                 cols = {**inp_y, **{k: y[k] for k in transfer._measured_inputs(model.shapes, model.measurement)}}
                 a, alpha, log_sig = jnp.moveaxis(transfer._evaluate(model.shapes, cols).astype(dtype), -1, 0)
-                var_e = a**2 * var_e + 0.5 * alpha**2 * c_e_psf_sq[:, None, None] + jnp.exp(2.0 * log_sig)
+                var_e = a**2 * var_e + 0.5 * alpha**2 * c_e_psf_sq[:, None, None] + transfer._noise_variance(log_sig)
             if model.response is not None:
                 cols = {**inp_y, **{k: y[k] for k in transfer._measured_inputs(model.response, model.measurement)}}
                 r = transfer._evaluate(model.response, cols)[..., 0].astype(dtype)
