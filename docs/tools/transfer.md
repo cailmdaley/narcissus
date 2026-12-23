@@ -49,7 +49,7 @@ The layer keeps the shift of the lowest row it was fitted on.
 The inputs are whatever named per-object columns you fit on: true properties, survey-property maps at each position, and three local-blending features from `neighbour_features`.
 At apply time, `transfer.apply`, `sample_measurement`, and `sample_shapes` take explicit uniform and normal latent arrays rather than PRNG keys, so samplers and finite-difference checks can hold the randomness fixed.
 With `apply(..., selection="expected")`, `transfer` weights every object by its detection probability instead of drawing, and the result is differentiable.
-To run a fitted model under the shared observation signature `observe(c, cond, latents)`, use [`observe.emulated`](observe.md); to wrap it for [`selection.selection_function`](selection.md), use `transfer.observer(model, features)`.
+To run a fitted model under the shared observation signature `observe(c, cond, latents)`, which [`selection.selection_function`](selection.md) also takes, use [`observe.emulated`](observe.md).
 `transfer.save` writes models as plain `.npz` with JSON metadata.
 
 ## Validation

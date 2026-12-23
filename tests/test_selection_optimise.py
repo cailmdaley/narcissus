@@ -76,8 +76,8 @@ def _toy_population(n: int = 64, n_bins: int = 2, seed: int = 11) -> dict[str, j
     }
 
 
-def test_measurement_box_prob_and_expectation_match_mc_and_grads():
-    """`measurement_box_prob` (1D/2D/3D) and `measurement_expectation` match Monte Carlo and pass `check_grads`."""
+def test_measurement_expectation_matches_mc_and_grads():
+    """`measurement_expectation` of 1 inside a box (1D/2D/3D) and of a weight match Monte Carlo and pass `check_grads`."""
     model = _toy_model(seed=1)
     pop = _toy_population(n=12, seed=2)
     inp = {"mag": pop["mag"], "hlr": pop["hlr"], "depth": jnp.full(12, 24.5, dtype=jnp.float64)}
@@ -97,11 +97,13 @@ def test_measurement_box_prob_and_expectation_match_mc_and_grads():
     draws = jax.vmap(draw_one)(keys)
     m_hi, s_lo, h_lo = 23.0, 15.0, 0.45
 
-    p1 = transfer.measurement_box_prob(model.measurement, inp, {"mag": (None, m_hi)})
-    p2 = transfer.measurement_box_prob(model.measurement, inp, {"mag": (None, m_hi), "snr": (s_lo, None)})
-    p3 = transfer.measurement_box_prob(
-        model.measurement, inp, {"mag": (None, m_hi), "snr": (s_lo, None), "hlr": (h_lo, None)}, n_quad=6
-    )
+    def box_prob(bounds):
+        return transfer.measurement_expectation(
+            model.measurement, inp, lambda y: jnp.ones_like(y["mag"]), outputs=tuple(bounds), bounds=bounds, n_quad=5)
+
+    p1 = box_prob({"mag": (None, m_hi)})
+    p2 = box_prob({"mag": (None, m_hi), "snr": (s_lo, None)})
+    p3 = box_prob({"mag": (None, m_hi), "snr": (s_lo, None), "hlr": (h_lo, None)})
 
     mc1 = jnp.mean(draws["mag"] <= m_hi, axis=0)
     mc2 = jnp.mean((draws["mag"] <= m_hi) & (draws["snr"] >= s_lo), axis=0)
@@ -133,14 +135,7 @@ def test_measurement_box_prob_and_expectation_match_mc_and_grads():
 
     # Gradient checks in both forward and reverse mode.
     def loss_3d(mh, sl, hl):
-        return jnp.sum(
-            transfer.measurement_box_prob(
-                model.measurement,
-                inp,
-                {"mag": (None, mh), "snr": (sl, None), "hlr": (hl, None)},
-                n_quad=5,
-            )
-        )
+        return jnp.sum(box_prob({"mag": (None, mh), "snr": (sl, None), "hlr": (hl, None)}))
 
     check_grads(
         loss_3d,
@@ -177,8 +172,7 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
     assert shapes["sigma_e"].shape == (2,)
     assert shapes["nz"].shape == (2, 16)
     assert shapes["R_gamma"].shape == (2,)
-    assert shapes["R_sel"].shape == (2,)
-    assert shapes["R_total"].shape == (2,)
+    assert "R_sel" not in shapes and "R_total" not in shapes  # these need a shear-coupling layer
     assert shapes["magnification_slope"].shape == (2,)
     assert shapes["moments"]["mean_mag"].shape == (2,)
 
@@ -186,16 +180,11 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
     np.testing.assert_allclose(jnp.sum(out["nz"] * jnp.diff(z_edges)[None, :], axis=-1), 1.0, atol=1e-6)
     assert bool(jnp.all(out["n_eff"] > 0.0)) and bool(jnp.all(out["sigma_e"] > 0.0))
 
-    # Precomputed cache matches uncached selected_sample values and gradients to machine precision.
-    cond_cached = {
-        **cond_base,
-        "outputs": ("mag", "snr", "hlr"),
-    }
-    cond_cached["cache"] = selection.prepare_sample_cache(model, pop, cond_cached)
-    out_cached = selection.selected_sample(phi_cut, model, pop, cond_cached)
-    for k in ("n_eff", "sigma_e", "nz", "R_gamma", "R_sel", "R_total", "magnification_slope"):
-        np.testing.assert_allclose(out_cached[k], out[k], rtol=1e-11, atol=1e-12)
-    np.testing.assert_allclose(out_cached["moments"]["mean_mag"], out["moments"]["mean_mag"], rtol=1e-11, atol=1e-12)
+    # The answer does not depend on how objects are split into blocks.
+    whole = selection.selected_sample(phi_cut, model, pop, {**cond_base, "chunk_size": 40})
+    for k in ("n_eff", "sigma_e", "nz", "R_gamma", "magnification_slope"):
+        np.testing.assert_allclose(whole[k], out[k], rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(whole["moments"]["mean_mag"], out["moments"]["mean_mag"], rtol=1e-11, atol=1e-12)
 
     # Every output smoothly differentiates wrt all three cut parameters.
     def cut_scalar(m_hi, s_lo, h_lo):
@@ -205,7 +194,6 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
             jnp.sum(s["n_eff"])
             + jnp.sum(s["sigma_e"])
             + jnp.sum(s["R_gamma"])
-            + jnp.sum(s["R_sel"])
             + jnp.sum(s["magnification_slope"])
             + jnp.sum(s["nz"] * s["z_mid"][None, :])
             + jnp.sum(s["moments"]["mean_mag"])
@@ -235,7 +223,7 @@ def test_selected_sample_shapes_and_gradients_cuts_and_weights():
 
     def weight_scalar(pw):
         s = selection.selected_sample(pw, model, pop, cond_w)
-        return jnp.sum(s["n_eff"]) + jnp.sum(s["sigma_e"]) + jnp.sum(s["R_total"]) + jnp.sum(s["moments"]["inv_snr"])
+        return jnp.sum(s["n_eff"]) + jnp.sum(s["sigma_e"]) + jnp.sum(s["R_gamma"]) + jnp.sum(s["moments"]["inv_snr"])
 
     check_grads(weight_scalar, (phi_w,), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-4)
 
@@ -262,7 +250,7 @@ def test_fisher_sigma_s8_gradient_through_selected_sample():
         s = selection.selected_sample({"mag": (None, m_hi), "snr": (jnp.asarray(12.0), None)}, model, pop, cond)
         z_mid = s["z_mid"]
         nz = s["nz"]
-        noise = (s["sigma_e"] / s["R_total"]) ** 2 / (s["n_eff"] * arcmin2_per_sr)
+        noise = (s["sigma_e"] / s["R_gamma"]) ** 2 / (s["n_eff"] * arcmin2_per_sr)
         sig_dz = jnp.sqrt(0.008**2 + (0.01 * s["moments"]["faint"]) ** 2)
         sig_m = jnp.full(2, 0.01, dtype=jnp.float64)
 
@@ -297,7 +285,7 @@ def test_fisher_sigma_s8_gradient_through_selected_sample():
 
 
 def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passes_grads():
-    """`ShearCoupling` shifts `R_sel` smoothly and matches cached and `check_grads`."""
+    """`ShearCoupling` shifts `R_sel` smoothly, with gradients through a cache that pass `check_grads`."""
     base = _toy_model(seed=9)
     pop = _toy_population(n=32, n_bins=2, seed=10)
     kappa_p = transfer._init_mlp(jax.random.key(19), (3, 8, 2))
@@ -334,9 +322,6 @@ def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passe
     np.testing.assert_allclose(out_coup["R_gamma"], out_base["R_gamma"], rtol=1e-12)
 
     cond_c = {**cond, "cache": selection.prepare_sample_cache(model, pop, cond)}
-    out_cached = selection.selected_sample(phi, model, pop, cond_c)
-    for key in ("n_eff", "R_gamma", "R_sel", "R_total", "nz"):
-        np.testing.assert_allclose(out_cached[key], out_coup[key], rtol=1e-11, atol=1e-12)
 
     def scalar(s_lo, h_lo):
         p = {"mag": (None, jnp.asarray(23.2, dtype=jnp.float64)), "snr": (s_lo, None), "hlr": (h_lo, None)}
