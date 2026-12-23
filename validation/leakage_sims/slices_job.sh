@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --partition=pscomp --exclude=n17,n36 --nodes=1 --exclusive --time=16:00:00
+#SBATCH --partition=pscomp --exclude=n17,n36 --nodes=1 --exclusive --mem=0 --time=03:00:00
 # Draw one block a redshift slice at a time, run ShapePipe on it and keep the catalogues.
 #   sbatch slices_job.sh BLOCK.json OUT ["z0p z0m" "z1p z1m" ...]
 # Works on the node's own disks: images and ShapePipe's work area in memory (/dev/shm), software on /scratch.
@@ -25,7 +25,7 @@ for arms in "$@"; do
     rm -rf "$MEM/draw" "$MEM/sp"
     ./candide.sh python -W ignore draw.py "$BLOCK" "$K/truth.npz" "$K/results/residual_prior.npz" "$MEM/draw" -j "$(nproc)" --arms $arms | tail -n 1
     echo "$(date -u +%T) $arms drawn"
-    ./candide.sh python shapepipe_runs.py "$BLOCK" "$MEM/draw" --per-image
+    ./candide.sh python shapepipe_runs.py "$BLOCK" "$MEM/draw" --per-image --pixel-psf
     ./run_shapepipe.sh "$MEM/draw"
     ./candide.sh python slice_catalogues.py "$BLOCK" "$K/truth.npz" "$MEM/draw" "$OUT/$NAME" --arms $arms
     for a in $arms; do mkdir -p "$OUT/$NAME/logs"; cp "$MEM/draw/$a.log" "$MEM/draw/runs/$a/STATUS.json" "$OUT/$NAME/logs/" 2> /dev/null && mv "$OUT/$NAME/logs/STATUS.json" "$OUT/$NAME/logs/$a.json"; done
