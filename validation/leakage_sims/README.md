@@ -75,3 +75,4 @@ The simulations leave out chromatic and brighter-fatter effects.
 - At equal size and signal-to-noise, the simulated galaxies' mean shear response is within 9% of real ones in one patch in every cell, and within 3% above a signal-to-noise of 40 except for the smallest.
 - `response_fit.py` finds the same response to a PSF error in five half-blocks, 1.15 to 1.21 with errors of 0.02, though the seeing is even in one and varies twofold in another, because `leakage_terms` weighs each exposure by its shape information.
 - `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.
+- On mocks of one block, true star shapes in ρ and the average over both signs of the PSF ellipticity take the scatter of β from about 0.4 to 0.1. Before, one block returned β = 0.2 to 0.5 where the answer is 1, because noise in ρ pulls a fit toward zero.

@@ -18,7 +18,7 @@ import numpy as np
 from block import NX, NY
 from direct_leakage import predictors
 from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms
-from star_estimators import THETA, compare, jackknife_error, read_block, ready, star_and_model, star_quantities
+from star_estimators import THETA, compare, jackknife_error, read_block, ready, star_and_model
 
 jax.config.update("jax_enable_x64", True)
 FLOOR = 0.02  # ellipticity noise below which PSFEx gives a star no more weight; matches the size of its fit errors
@@ -84,8 +84,8 @@ def remade(coefficients, seed):
         x = predictors(*(np.asarray(average_exposures(v, w, galaxy, count)) for v in (o["true"][used], psf)))
         rest = g["e"] - np.einsum("nkj,j->nk", g["x"], c["mean"])
         star, model = s["true"] + z[len(chip_t):], fitted(training, xy(s), chip_s)
-        pdq = np.where(on[:, None, None], star_quantities(star, model), star_quantities(*star_and_model(s)))
-        return dict(g, x=x, e=leaked + rng.permutation(rest)), pdq
+        star, model = (np.where(on[:, None], a, b) for a, b in zip((star, model), star_and_model(s)))
+        return dict(g, x=x, e=leaked + rng.permutation(rest)), star, model
 
     return remake
 
