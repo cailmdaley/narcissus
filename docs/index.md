@@ -63,7 +63,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 - [`sampling`](tools/sampling.md): paired truth catalogs for a UNIONS tile.
 - [`psf`](tools/psf.md): true PSFs, from atmosphere, optics, and detector (`PhysicalPsfField`, `pixel_sim`) or from the survey's PSF models with drawn errors (`residual_draw`).
-- [`images`](tools/images.md): image rendering, single-exposure injection, and coaddition.
+- [`images`](tools/images.md): batched chip drawing, single-exposure injection, and coaddition.
 
 **Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 

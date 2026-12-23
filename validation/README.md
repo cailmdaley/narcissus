@@ -34,10 +34,6 @@ Subdirectories:
 | `validate_closure_3x2pt.py`, `plot_closure_3x2pt.py` | End-to-end 3×2pt closure: mock lens and source catalogues, NaMaster bandpowers and analytic covariance, NUTS fits to `spectra`, scale cuts and two mis-specified controls | [3×2pt closure](../docs/studies/closure.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `plot_catalog.py` | Painting scaling figure | [`catalog`](../docs/tools/catalog.md) |
-| `validate_render.py` | JAX-GalSim against C++ GalSim: pixels, shapes, gradients, CPU throughput | [`images`](../docs/tools/images.md) |
-| `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`images`](../docs/tools/images.md) |
-| `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`images`](../docs/tools/images.md) |
-| `plot_render.py` | Figures for the rendering section | [`images`](../docs/tools/images.md) |
 | `validate_neighbours.py` | Companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_bright_stars.py` | Light left around real bright stars after drawing them, along their rows and columns too, and rows of saturated pixels | [`bright_stars`](../docs/tools/bright_stars.md) |
 | `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
@@ -87,7 +83,6 @@ Subdirectories:
 | `validate_psf_site_metadata.py` | `PhysicalPsfField` with real airmass, DIMM, and MASS seeing against the stars of five UNIONS exposures | [PSF simulators](../docs/studies/psf-simulators.md) |
 | `validate_shapepipe_psf.py` | ShapePipe's default PSF fit against the true PSF of `psf.pixel_sim` exposures, at held-out stars and galaxies | [PSF simulators](../docs/studies/psf-simulators.md) |
 | [`leakage_sims/`](leakage_sims/README.md) | UNIONS tiles with realistic PSF-model errors, drawn several times: galaxies turned by 90° and noise sign flipped, for PSF leakage, or one redshift slice sheared at a time, for blending across redshift | [`psf`](../docs/tools/psf.md) |
-| `validate_fast_jax.py` | Pixel/shape parity, paired REGAUSS shear response (analytic and image PSF), and CPU/GPU throughput of `render_batch(backend="fast_jax")` against untruncated C++ GalSim | [`images.fast_jax`](../docs/tools/fast_jax.md) |
 | `validate_bias_closure.py`, `validate_bias_closure_halos.py` | PM and `jax_nbody_emulator` N-body lightcone closure of `hybrid_bias` against both Poisson-shell (`sample_halo_galaxies`) and real particle-found N-body halo (`populate_halos_hod`) HOD oracles | [hybrid bias closure](../docs/studies/bias-closure.md) |
 | `validate_field_coverage.py`, `plot_field_coverage.py` | 100-trial `nside = 32` field-level simulation-based coverage calibration of `recipes.shear` with MCLMC ($\Omega_m$, $\sigma_8$, $S_8$, and $\kappa$ map reconstruction) | [`inference`](../docs/tools/inference.md), [`recipes`](../docs/recipes.md) |
 | `validate_subgrid.py`, `plot_subgrid.py`, `bench_nbody_gpu_gradients.py` | $512^3$ GPU validation of `nbody.emulator_shells`, `pm_shells`, and PGD against Takahashi et al. (2017) and HMcode-2020, plus forward and reverse-mode GPU memory benchmarks | [`nbody` beyond the mesh](../docs/tools/nbody-subgrid.md) |

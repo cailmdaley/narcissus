@@ -11,7 +11,7 @@
 - `focal_plane`: chip pixels to focal-plane positions (`FocalPlaneLayout`).
 - `residual_draw`: random draws of a chip-wise PSF model's error over an exposure, conditional on
   its held-out stars (`draw_residual_grids`).
-- `star_residuals`: grids of such errors, and a PSFEx model that carries them (`ResidualPsfExField`).
+- `star_residuals`: grids of such errors, and the pattern common to all exposures.
 - `wings`: a fitted model's images with the same core and noiseless wings (`smooth_wings`).
 
 ShapePipe fits PSF models to stars; `survey.surveys.unions_conditions.PsfExField` evaluates its PSFEx
@@ -99,7 +99,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
         ],
         "focal_plane": ["FocalPlaneLayout"],
         "residual_draw": ["ResidualPrior", "draw_residual_grids", "fit_residual_prior", "residual_pairs"],
-        "star_residuals": ["ResidualPsfExField", "interp_grid", "static_residual_grids"],
+        "star_residuals": ["interp_grid", "static_residual_grids"],
         "wings": ["smooth_wings"],
     },
 )

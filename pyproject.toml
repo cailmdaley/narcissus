@@ -41,18 +41,6 @@ pixel = [
     "hpgeom>=1.7.1",
     "h5py>=3.16.0",
 ]
-jax-galsim = [
-    "galsim>=2.8.5",
-    "jax-galsim>=2026.11.0",
-    "equinox>=0.13.8",
-    "quadax>=0.3.1",
-]
-pixel-jax = [
-    "galsim>=2.8.5",
-    "jax-galsim>=2026.11.0",
-    "equinox>=0.13.8",
-    "quadax>=0.3.1",
-]
 measure = [
     "astropy>=7.2.0",
     "galsim>=2.8.5",
