@@ -2,8 +2,8 @@
 
 A PSF model fitted chip by chip as a low-order polynomial misses two things: structure smaller than
 a chip (mostly the atmosphere's), and its own fit noise. Both are described here as Gaussian fields
-over the focal plane, for the ellipticity error ``(de1, de2)`` and the size error ``dT/T`` (the
-quantities `star_residuals` measures):
+over the focal plane, for the ellipticity error ``(de1, de2)`` and the size error ``dT/T`` (star
+minus model, in the chip's pixel frame):
 
     error = static chip pattern + (1 - P) Matérn-5/6 field + chip polynomial noise + star noise
 
@@ -11,7 +11,7 @@ quantities `star_residuals` measures):
 `fit_residual_prior` finds the amplitudes and correlation length from held-out stars;
 `draw_residual_grids` draws one realization per exposure that agrees with that exposure's held-out
 stars within their noise and has the prior's small-scale power everywhere else. A posterior mean
-(`star_residuals.gp8_residual_grids`) lacks that power between the stars.
+lacks that power between the stars.
 
 A draw is evaluated anywhere with `star_residuals.interp_grid`. Not differentiable.
 """
@@ -24,12 +24,24 @@ import numpy as np
 from scipy.linalg import cho_factor, cho_solve
 from scipy.ndimage import map_coordinates
 from scipy.optimize import nnls
-
-from .atmosphere_gp import matern_5_6
+from scipy.special import gamma, kv
 
 CHIP_NX, CHIP_NY = 2048, 4612
 _PROJ_X, _PROJ_Y = 6, 13  # nodes per chip on which the polynomial projection is integrated
 _FFT_STEP = 0.15  # arcmin
+
+_NU = 5.0 / 6.0
+_LOG_R_GRID = np.linspace(np.log(1e-5), np.log(60.0), 4000)
+_MATERN_GRID = (
+    (2.0 ** (1.0 - _NU) / gamma(_NU)) * np.exp(_LOG_R_GRID) ** _NU * kv(_NU, np.exp(_LOG_R_GRID))
+)
+
+
+def matern_5_6(r: np.ndarray | float) -> np.ndarray:
+    """Unit-variance Matérn correlation with index 5/6, von Kármán turbulence's, at scaled radius `r`."""
+    r_arr = np.asarray(r, dtype=np.float64)
+    out = np.interp(np.log(np.maximum(r_arr, 1e-5)), _LOG_R_GRID, _MATERN_GRID, right=0.0)
+    return np.where(r_arr <= 1e-5, 1.0, out)
 
 
 @dataclass(frozen=True)

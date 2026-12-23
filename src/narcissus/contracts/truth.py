@@ -507,7 +507,7 @@ class TruthCatalog(_ColumnarCatalog):
 
     Photometry (`flux_<band>`) and circularized half-light radii (`hlr`, `bulge_hlr`)
     are pre-magnification quantities, matching pre-shear `e1_int` and `e2_int`;
-    `images.rendering` applies both shear and magnification from `(gamma1, gamma2, kappa)`.
+    `images.injection` applies both shear and magnification from `(gamma1, gamma2, kappa)`.
     """
 
     _catalog_type: ClassVar[str] = "truth"

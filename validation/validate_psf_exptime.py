@@ -1,4 +1,4 @@
-"""Exposure-time scaling study for the physical PSF oracle: 20 s, 60 s, and 200 s.
+"""Exposure-time scaling of the physical PSF: 20 s, 60 s, and 200 s.
 
 Measures how atmospheric PSF ellipticity and size variance, 2D angular power spectra, and
 the crossing scale against the MegaCam star-noise floor move from 20 s exposures to real
@@ -35,7 +35,6 @@ from narcissus.images.psf import (
     PhysicalPsfConfig,
     PhysicalPsfField,
     SiteConfig,
-    angular_power_spectrum,
     megacam_layout,
     unweighted_moments,
 )
@@ -92,6 +91,34 @@ def _eval_atmosphere_exposure(args: tuple) -> tuple[int, float, np.ndarray]:
         )
         moms[i] = unweighted_moments(st.image, cfg.site.pixel_scale_arcsec)
     return e, float(exptime_s), moms
+
+
+def angular_power_spectrum(
+    exp_idx: np.ndarray, u: np.ndarray, v: np.ndarray, values: np.ndarray, *, area: float, k_edges: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Mean wavenumber [1/arcmin] of each bin and power [arcmin^2] of each column of `values` there.
+
+    Sums over scattered stars at the Fourier modes of the field's bounding box, without the stars'
+    own noise, `A / (N (N - 1)) (|sum f exp(-i k.x)|^2 - sum f^2)`, averaged over exposures."""
+    n = np.arange(-14, 15)
+    kx, ky = (k.ravel() for k in np.meshgrid(2 * np.pi * n / np.ptp(u), 2 * np.pi * n / np.ptp(v)))
+    kmag = np.hypot(kx, ky)
+    keep = ((ky > 0) | ((ky == 0) & (kx > 0))) & (kmag >= k_edges[0]) & (kmag < k_edges[-1])
+    kx, ky, kmag = kx[keep], ky[keep], kmag[keep]
+    power = 0.0
+    exposures = np.unique(exp_idx)
+    for e in exposures:
+        m = exp_idx == e
+        f = values[m] - values[m].mean(axis=0)
+        ft = np.exp(-1j * (np.outer(kx, u[m]) + np.outer(ky, v[m]))) @ f
+        power = power + area / (m.sum() * (m.sum() - 1)) * (np.abs(ft) ** 2 - np.sum(f * f, axis=0))
+    bins = np.digitize(kmag, k_edges) - 1
+    members = [bins == b for b in range(len(k_edges) - 1)]
+    return (
+        np.array([kmag[b].mean() if b.any() else np.nan for b in members]),
+        np.array([power[b].mean(axis=0) if b.any() else np.full(values.shape[1], np.nan) for b in members])
+        / len(exposures),
+    )
 
 
 def _crossing(k_arr: np.ndarray, p_arr: np.ndarray, floor: float) -> tuple[float, float]:
@@ -203,13 +230,9 @@ def main() -> None:
         exp_mean_e_arr = np.asarray(exp_mean_e)
 
         et_arr = np.column_stack([dt_rel, de1, de2])
-        ps = angular_power_spectrum(
-            exp_idx, uv[:, 0], uv[:, 1], et_arr, area_arcmin2=area, k_edges_inv_arcmin=k_edges, n_modes_per_axis=14
-        )
-        p_arr = np.asarray(ps["power_arcmin2"], dtype=np.float64)
+        k_arr, p_arr = angular_power_spectrum(exp_idx, uv[:, 0], uv[:, 1], et_arr, area=area, k_edges=k_edges)
         p_t = p_arr[:, 0]
         p_e = p_arr[:, 1] + p_arr[:, 2]
-        k_arr = np.asarray(ps["k_inv_arcmin"], dtype=np.float64)
         kc_e, tc_e = _crossing(k_arr, p_e, p_noise_e)
         kc_t, tc_t = _crossing(k_arr, p_t, p_noise_t)
 
@@ -229,8 +252,8 @@ def main() -> None:
             "exp_mean_e_rms": float(np.sqrt(np.mean(exp_mean_e_arr**2))),
             "P_e_at_14arcmin": float(p_e[0]),
             "P_T_at_14arcmin": float(p_t[0]),
-            "theta_arcmin": ps["theta_arcmin"],
-            "k_inv_arcmin": ps["k_inv_arcmin"],
+            "theta_arcmin": (np.pi / k_arr).tolist(),
+            "k_inv_arcmin": k_arr.tolist(),
             "P_atmosphere_e": p_e.tolist(),
             "P_atmosphere_T": p_t.tolist(),
             "k_cross_e_inv_arcmin": kc_e,

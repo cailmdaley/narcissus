@@ -7,17 +7,14 @@ import pytest
 
 from narcissus.images.psf.pixel_sim import (
     PixelPsfSimConfig,
-    WingAndFourthMomentConfig,
     is_megacam_top_ccd,
     measure_higher_moments,
     megacam_40_layout,
-    noll_zernikes_extended,
     pupil_optical_otf,
-    simulate_galaxy_stamps,
+    score_pixel_model_on_exposure,
     simulate_pixel_exposure,
-    simulate_pixel_survey,
 )
-from narcissus.images.psf.physical import OpticsConfig, SiteConfig, unweighted_moments
+from narcissus.images.psf.physical import SiteConfig
 
 
 def test_megacam_40_layout_geometry():
@@ -176,21 +173,27 @@ def test_simulate_pixel_exposure_physics_switches():
         assert dt_bin > dt_bright
 
 
-def test_simulate_pixel_survey_and_galaxy_stamps():
-    cfg = PixelPsfSimConfig(
-        full_megacam_40=False,
-        nx_ccd=2,
-        ny_ccd=1,
-        train_per_ccd_range=(12, 14),
-        stamp_size=33,
-        pad_size=48,
-        n_pupil=64,
-    )
-    survey = simulate_pixel_survey(7, n_exp=3, config=cfg, measure_hsm=False)
-    assert len(survey) == 3
-    gals = simulate_galaxy_stamps(survey, n_galaxies=10, shear=(0.03, -0.02), seed=11)
-    assert gals["stamps_noisy"].shape == (10, 3, 33, 33)
-    assert gals["true_psf_stamps"].shape == (10, 3, 33, 33)
-    # Shape-noise-cancelled pairs have opposite intrinsic ellipticities.
-    np.testing.assert_allclose(gals["e1_intrinsic"][0::2], -gals["e1_intrinsic"][1::2])
-    np.testing.assert_allclose(gals["e2_intrinsic"][0::2], -gals["e2_intrinsic"][1::2])
+def test_score_is_zero_for_the_truth_and_finds_a_known_shear():
+    """The truth itself scores zero, and a truth sheared by 0.01 has that ellipticity error."""
+    galsim = pytest.importorskip("galsim")
+    cfg = PixelPsfSimConfig(full_megacam_40=False, nx_ccd=2, ny_ccd=1, train_per_ccd_range=(28, 32), n_pupil=64)
+    exp = simulate_pixel_exposure(7, config=cfg, measure_hsm=False)
+    n = 12
+    truth = exp.eval_true_psf_at(np.arange(n) % 2, np.linspace(200, 1800, n), np.linspace(400, 4200, n), gi_color=0.5)
+
+    score = score_pixel_model_on_exposure(exp, truth["stamps"], truth=truth, post_var=np.full((n, 3), 1e-4))
+    assert score["n_scored"] == n
+    for key in ("true_var_e_per_comp", "true_rms_dT_over_T", "true_rms_dM4_0", "true_rms_dM4_2", "pixel_rel_l2", "posterior_chi2_e"):
+        assert abs(score[key]) < 1e-12
+    held_out = np.flatnonzero(exp.is_reserve)
+    score = score_pixel_model_on_exposure(exp, exp.stamps_true_psf[held_out])
+    assert score["true_var_e_per_comp"] < 1e-20 and score["obs_var_e_per_comp"] > 1e-6
+
+    sheared = np.stack([
+        galsim.InterpolatedImage(galsim.Image(im.copy(), scale=1.0)).shear(g1=0.01)
+        .drawImage(nx=33, ny=33, scale=1.0, method="no_pixel").array
+        for im in truth["stamps"]
+    ])
+    score = score_pixel_model_on_exposure(exp, sheared, truth=truth)
+    assert abs(score["true_var_e_per_comp"] / (0.5 * 0.01**2) - 1) < 0.05
+    assert abs(score["true_rho1_same_0p5_5"] / 0.01**2 - 1) < 0.05

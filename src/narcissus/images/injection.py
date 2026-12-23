@@ -3,21 +3,22 @@
 Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4, §5.4, §6):
 - Single-exposure injection only (no coadd-level injection).
 - Strict noise ordering for `bg="real"`: render onto zero buffer, add Poisson shot noise
-  using per-amplifier/empirical gain with exposure+CCD CRN seeds, add real CCD science
-  image last, update variance/weight planes, and clip saturation on injected pixels.
+  at the chip's gain with exposure+CCD CRN seeds, add real CCD science image last,
+  update variance/weight planes, and clip saturation on injected pixels.
 
 A `Renderer` draws the light; what follows is the same for both. ``"galsim"`` draws one object at a time
 with C++ GalSim, for any profile and any PSF. ``"batched"`` draws point sources and untruncated Sérsic
 galaxies with PSFEx models through `images.chip`, about 600 times faster. With GalSim:
-- `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, `Lanczos(15)` PSF stamp
-  interpolation, `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp bounds with a sub-pixel offset.
-- Shear-branch deduplication across paired arms (`noshear`/`1p`/`1m`/`mag_p`) with fixed
-  unsheared stamp sizes and zero silent skips (`InjectionFlag` bitmask).
+- `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, PSF stamps interpolated with their field's own
+  kernel (`Lanczos(3)` for PSFEx models), `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp
+  bounds with a sub-pixel offset.
+- One stamp size per object, from the unsheared galaxy, in all paired arms (`noshear`/`1p`/`1m`/`mag_p`), and
+  zero silent skips (`InjectionFlag` bitmask).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor
 import dataclasses
 from dataclasses import dataclass, field
@@ -179,24 +180,6 @@ def _draw_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndar
     """
     z = rng.standard_normal(size=lam.shape)
     return np.where(lam > 0.0, z * np.sqrt(np.maximum(lam, 0.0)), 0.0)
-
-
-def _build_gain_map(
-    ny: int,
-    nx: int,
-    gain: float,
-    amp_gains: list[float] | np.ndarray | None,
-    amp_split_x: int | None,
-) -> np.ndarray:
-    """Build per-pixel gain map [e-/ADU] supporting 1-amp and 2-amp MegaCam CCDs."""
-    g_map = np.full((ny, nx), float(gain), dtype=np.float64)
-    if amp_gains is not None and len(amp_gains) >= 2:
-        ga, gb = float(amp_gains[0]), float(amp_gains[1])
-        if ga > 0.0 and gb > 0.0:
-            split = int(amp_split_x) if (amp_split_x is not None and 0 < int(amp_split_x) < nx) else (nx // 2)
-            g_map[:, :split] = ga
-            g_map[:, split:] = gb
-    return g_map
 
 
 def _to_galsim_shear(
@@ -503,7 +486,7 @@ def _exposure_row_dict(exposures: ExposureTable, idx: int) -> dict[str, Any]:
     return {col: exposures.table[col][idx].as_py() for col in exposures.column_names}
 
 
-def _evaluate_ccd_psfs(
+def _ccd_psfs(
     psf_field: PsfField,
     exp_id: int,
     ccd_id: int,
@@ -514,17 +497,11 @@ def _evaluate_ccd_psfs(
     y_1based: np.ndarray,
     locals_: list[galsim.LocalWCS],
     gsparams: galsim.GSParams,
-) -> tuple[list[galsim.GSObject], str]:
-    """Evaluate sky-frame GalSim PSF objects for all candidate objects on one CCD."""
-    n = len(locals_)
-    if n == 0:
-        draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
-        return [], draw_method
-
+) -> Iterator[tuple[galsim.GSObject, str]]:
+    """Yield each object's sky-frame PSF and GalSim draw method, one at a time: a PSF caches its transform."""
     if hasattr(psf_field, "eval_at_pixels"):
-        out: list[galsim.GSObject] = []
         interp = _make_galsim_interpolant(psf_field.interpolant)
-        for k in range(0, n, PSF_EVAL_CHUNK):
+        for k in range(0, len(locals_), PSF_EVAL_CHUNK):
             sl = slice(k, k + PSF_EVAL_CHUNK)
             stamps = psf_field.eval_at_pixels(x_1based[sl], y_1based[sl], exp_id=exp_id, ccd_id=ccd_id)
             for st, lw in zip(stamps, locals_[sl]):
@@ -534,24 +511,11 @@ def _evaluate_ccd_psfs(
                     x_interpolant=interp,
                     gsparams=gsparams,
                 )
-                out.append(lw.toWorld(pix_obj))
-        return out, "no_pixel"
-
-    out = []
-    draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
+                yield lw.toWorld(pix_obj), "no_pixel"
+        return
     for r, d, lw in zip(ra, dec, locals_):
-        val = psf_field.eval(
-            float(r),
-            float(d),
-            exp_id=exp_id,
-            ccd_id=ccd_id,
-            band=band,
-            render_mode=RenderMode.POSITION,
-        )
-        obj, dm = _psf_to_gsobject(val, lw, pixel_frame=False, gsparams=gsparams)
-        out.append(obj)
-        draw_method = dm
-    return out, draw_method
+        val = psf_field.eval(float(r), float(d), exp_id=exp_id, ccd_id=ccd_id, band=band, render_mode=RenderMode.POSITION)
+        yield _psf_to_gsobject(val, lw, pixel_frame=False, gsparams=gsparams)
 
 
 # @sc [decision:images_and_psf.injection_domain_and_noise,label:ordering] single-exposure-real-bg-noise-order
@@ -577,14 +541,13 @@ def inject_arms(
     apply_lensing_mu: bool = True,
     renderer: str | Renderer = Renderer.GALSIM,
 ) -> dict[str, ImageSet]:
-    """Inject one or more paired `TruthCatalog` arms into single exposures with deduplication.
+    """Inject one or more paired `TruthCatalog` arms into single exposures.
 
     All arms must share the same `object_id` ordering (e.g. `noshear`, `1p`, `1m`, `mag_p`).
-    Stars and any objects whose sky position, flux, shear, and convergence are identical
-    across arms are rendered once per CCD and accumulated onto every matching arm, using
-    a fixed unsheared stamp size per object.
+    An object keeps one stamp size in all of them, set by its unsheared profile in the first.
 
-    ``renderer="batched"`` needs a `PsfExField`, and draws only point sources and Sérsic galaxies without truncation.
+    ``renderer="batched"`` needs a `PsfExField`, and draws only point sources and Sérsic galaxies without
+    truncation. It has its own stamp sizes, and ignores ``stamp_max`` and ``gsparams``.
     """
     if not arms:
         raise ValueError("arms must be a non-empty mapping of arm_name -> TruthCatalog.")
@@ -686,9 +649,6 @@ def inject_arms(
             zero_mask = arms[name][flux_col] <= 0.0
             arm_flags[name][zero_mask] |= np.uint32(InjectionFlag.ZERO_FLUX)
 
-    dedup_total_requests = 0
-    dedup_unique_renders = 0
-
     # Pre-extract per-arm NumPy views once.
     arm_cols = {
         name: {
@@ -726,8 +686,6 @@ def inject_arms(
         noise_var = float(row["noise_var"])
         blank_var_ratio = float(row.get("blank_sky_var_ratio", 1.0))
         gain = float(row["gain"])
-        amp_gains = row.get("amp_gains")
-        amp_split_x = row.get("amp_split_x")
         sat_adu = float(row["saturation_adu"])
         if cond.instrument is not None and np.isfinite(cond.instrument.saturation_adu):
             sat_adu = min(sat_adu, float(cond.instrument.saturation_adu))
@@ -751,7 +709,6 @@ def inject_arms(
                 flg_orig = None
                 has_real_wht = False
 
-        gain_map = _build_gain_map(ny, nx, gain, amp_gains, amp_split_x)
         flux_scale = 10.0 ** (0.4 * (zp - NANOMAGGY_ZP))
 
         # Project all arms to CCD pixel coordinates (pre-filtering to CCD sky bbox + 0.3 deg
@@ -766,7 +723,6 @@ def inject_arms(
         pad_ra = pad_dec / cos_dec
 
         arm_xy: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        candidate_mask = np.zeros(n_obj, dtype=bool)
         for name in arm_names:
             cols = arm_cols[name]
             if n_obj == 0:
@@ -800,315 +756,100 @@ def inject_arms(
                     arm_flags[name][near_idx[bad_wcs]] |= np.uint32(InjectionFlag.WCS_FOLD_ERROR)
                 x[near_idx] = xn
                 y[near_idx] = yn
-                on_near = (~bad_wcs) & (xn > 1.0 - margin) & (xn < nx + margin) & (yn > 1.0 - margin) & (yn < ny + margin)
-                candidate_mask[near_idx[on_near]] = True
             arm_xy[name] = (x, y)
 
-        cand_indices = np.flatnonzero(candidate_mask)
         syn_bufs = {name: np.zeros((ny, nx), dtype=np.float64) for name in arm_names}
         inj_masks = {name: np.zeros((ny, nx), dtype=np.uint8) for name in arm_names}
         n_rendered = {name: 0 for name in arm_names}
         rendered_pixels: dict[str, list[tuple[int, tuple[slice, slice]]]] = {name: [] for name in arm_names}
 
-        def deposit(names: list[str], oi: int, pixels: tuple[slice, slice], light: np.ndarray, xi: float, yi: float) -> None:
-            """Add one object's light to the buffers of these arms and record where it fell."""
+        def deposit(name: str, oi: int, pixels: tuple[slice, slice], light: np.ndarray) -> None:
+            """Add one object's light to an arm's buffer and record where it fell."""
             peak = float(np.max(light))
             inj_pix = light > (1e-5 * peak) if peak > 0.0 else np.zeros(light.shape, dtype=bool)
             core_pix = light >= (0.05 * peak) if peak > 0.0 else np.zeros(light.shape, dtype=bool)
 
-            ix = int(round(xi)) - 1
-            iy = int(round(yi)) - 1
-            center_masked = False
-            if 0 <= ix < nx and 0 <= iy < ny:
-                if wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0):
-                    center_masked = True
+            syn_bufs[name][pixels] += light
+            inj_masks[name][pixels][inj_pix] |= np.uint8(InjectionMask.INJECTED)
+            inj_masks[name][pixels][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
+            arm_hits[name][oi] += 1
+            n_rendered[name] += 1
+            rendered_pixels[name].append((oi, pixels))
+            ix, iy = (int(round(float(v[oi]))) - 1 for v in arm_xy[name])
+            if 0 <= ix < nx and 0 <= iy < ny and (wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0)):
+                arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
 
-            for name in names:
-                syn_bufs[name][pixels] += light
-                inj_masks[name][pixels][inj_pix] |= np.uint8(InjectionMask.INJECTED)
-                inj_masks[name][pixels][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
-                arm_hits[name][oi] += 1
-                n_rendered[name] += 1
-                rendered_pixels[name].append((oi, pixels))
-                if center_masked:
-                    arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
+        # Objects to draw in each arm.
+        drawn = {}
+        for name in arm_names:
+            x, y = arm_xy[name]
+            inside = (x > 1.0 - margin) & (x < nx + margin) & (y > 1.0 - margin) & (y < ny + margin)
+            drawn[name] = np.flatnonzero(inside & (arm_cols[name]["flux"] > 0.0) & (not dark))
 
-        if dark or cand_indices.size == 0:
-            pass
-        elif renderer is Renderer.BATCHED:
+        if renderer is Renderer.BATCHED and any(len(i) for i in drawn.values()):
             from narcissus.images.chip import ChipDrawer, stamp_index
 
             model = psf_field.get_model(exp_id, ccd_id)
             basis = _resample_psfex_to_native(model.basis, model.psf_samp) if psf_field.vary else psf_field.center_stamp(exp_id, ccd_id)[None]
             drawer = ChipDrawer(hdr, basis, model.frame)
-            drawn = {name: _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu) for name in arm_names}
+            first = arm_cols[arm_names[0]]  # its flux and size fix the stamp in every arm
+            with np.errstate(divide="ignore"):
+                size = stamp_index(NANOMAGGY_ZP - 2.5 * np.log10(first["flux"]), first["hlr"])
             for name in arm_names:
                 x, y = arm_xy[name]
-                drawn[name] |= {"x": x, "y": y, "on": (
-                    (arm_cols[name]["flux"] > 0.0) & (x > 1.0 - margin) & (x < nx + margin) & (y > 1.0 - margin) & (y < ny + margin)
-                )}
-            first = drawn[arm_names[0]]
-            # What is the same in every arm is drawn once. Every arm keeps the first one's stamp sizes.
-            same = np.all([np.equal(c[k], first[k]) for c in drawn.values() for k in first], axis=0)
-            with np.errstate(divide="ignore"):
-                size = stamp_index(NANOMAGGY_ZP - 2.5 * np.log10(arm_cols[arm_names[0]]["flux"]), arm_cols[arm_names[0]]["hlr"])
-            size[first["point"]] = 0
-            for names, mine in [(arm_names, same), *(([name], ~same) for name in arm_names)]:
-                c = drawn[names[0]]
-                for point in (True, False):
-                    i = np.flatnonzero(mine & c["on"] & (c["point"] == point))
-                    dedup_total_requests += len(names) * len(i)
-                    dedup_unique_renders += len(i)
-                    sersic = None if point else tuple(c[k][i] for k in ("hlr", "n", "g1", "g2"))
-                    for k, pixels, light in drawer.stamps(c["x"][i], c["y"][i], c["flux"][i], size[i], sersic):
-                        deposit(names, int(i[k]), pixels, light, c["x"][i[k]], c["y"][i[k]])
-        else:
-            # Stream candidate objects in chunks of PSF_EVAL_CHUNK so per-object
-            # `galsim.InterpolatedImage` PSF objects (and their cached k-space FFTs)
-            # are built on demand and freed after each object rather than held for
-            # the entire CCD.
-            img_bounds = galsim.BoundsI(1, nx, 1, ny)
-            is_psfex = isinstance(psf_field, PsfExField)
-            psfex_interp = _make_galsim_interpolant(psf_field.interpolant) if is_psfex else None
-            const_psfex_pix = (
-                galsim.InterpolatedImage(
-                    galsim.Image(
-                        np.ascontiguousarray(psf_field.center_stamp(exp_id, ccd_id), dtype=np.float64),
-                        scale=1.0,
-                    ),
-                    normalization="flux",
-                    x_interpolant=psfex_interp,
-                    gsparams=gs_params,
-                )
-                if (type(psf_field) is PsfExField and not psf_field.vary)
-                else None
-            )
-            draw_method = "no_pixel" if psf_field.includes_pixel else "auto"
-
-            for chunk_start in range(0, cand_indices.size, PSF_EVAL_CHUNK):
-                chunk_cands = cand_indices[chunk_start : chunk_start + PSF_EVAL_CHUNK]
-                eval_keys: list[tuple[int, float, float]] = []
-                eval_key_to_idx: dict[tuple[int, float, float], int] = {}
-                eval_ra: list[float] = []
-                eval_dec: list[float] = []
-                eval_x: list[float] = []
-                eval_y: list[float] = []
-                eval_locals: list[galsim.LocalWCS] = []
-                eval_bad_wcs: set[int] = set()
-                arm_obj_eval: dict[tuple[int, str], int] = {}
-
-                for obj_idx in chunk_cands:
-                    for name in arm_names:
-                        cols = arm_cols[name]
-                        if cols["flux"][obj_idx] <= 0.0:
-                            continue
-                        xi = float(arm_xy[name][0][obj_idx])
-                        yi = float(arm_xy[name][1][obj_idx])
-                        if not (
-                            np.isfinite(xi)
-                            and np.isfinite(yi)
-                            and (1.0 - margin < xi < nx + margin)
-                            and (1.0 - margin < yi < ny + margin)
-                        ):
-                            continue
-                        pos_key = (int(obj_idx), round(xi, 7), round(yi, 7))
-                        eidx = eval_key_to_idx.get(pos_key)
-                        if eidx is None:
-                            eidx = len(eval_keys)
-                            eval_key_to_idx[pos_key] = eidx
-                            eval_keys.append(pos_key)
-                            eval_ra.append(float(cols["ra"][obj_idx]))
-                            eval_dec.append(float(cols["dec"][obj_idx]))
-                            eval_x.append(xi)
-                            eval_y.append(yi)
-                            try:
-                                lw = gwcs.local(galsim.PositionD(xi, yi))
-                                min_scale = float(lw.minLinearScale())
-                                if not np.isfinite(min_scale) or min_scale <= 0.0:
-                                    raise ValueError("degenerate local WCS")
-                                eval_locals.append(lw)
-                            except Exception:
-                                eval_bad_wcs.add(eidx)
-                                eval_locals.append(galsim.PixelScale(float(row["pixel_scale"])))
-                        arm_obj_eval[(int(obj_idx), name)] = eidx
-
-                valid_eval_indices = [i for i in range(len(eval_keys)) if i not in eval_bad_wcs]
-                psf_stamp_by_eval: dict[int, np.ndarray] = {}
-                psf_obj_by_eval: dict[int, galsim.GSObject] = {}
-                if valid_eval_indices:
-                    if const_psfex_pix is not None:
-                        draw_method = "no_pixel"
-                    elif is_psfex:
-                        v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
-                        v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
-                        stamps = psf_field.eval_at_pixels(v_x, v_y, exp_id=exp_id, ccd_id=ccd_id)
-                        for eidx, st in zip(valid_eval_indices, stamps):
-                            psf_stamp_by_eval[eidx] = st
-                        draw_method = "no_pixel"
-                    else:
-                        v_ra = np.array([eval_ra[i] for i in valid_eval_indices], dtype=np.float64)
-                        v_dec = np.array([eval_dec[i] for i in valid_eval_indices], dtype=np.float64)
-                        v_x = np.array([eval_x[i] for i in valid_eval_indices], dtype=np.float64)
-                        v_y = np.array([eval_y[i] for i in valid_eval_indices], dtype=np.float64)
-                        v_lw = [eval_locals[i] for i in valid_eval_indices]
-                        psfs, draw_method = _evaluate_ccd_psfs(
-                            psf_field, exp_id, ccd_id, band, v_ra, v_dec, v_x, v_y, v_lw, gs_params
-                        )
-                        for eidx, psf_obj in zip(valid_eval_indices, psfs):
-                            psf_obj_by_eval[eidx] = psf_obj
-
-                def _get_psf_obj(eidx: int, obj_psf_cache: dict[int, galsim.GSObject]) -> galsim.GSObject:
-                    cached = obj_psf_cache.get(eidx)
-                    if cached is not None:
-                        return cached
-                    if const_psfex_pix is not None:
-                        obj = eval_locals[eidx].toWorld(const_psfex_pix)
-                    elif is_psfex:
-                        pix_obj = galsim.InterpolatedImage(
-                            galsim.Image(np.ascontiguousarray(psf_stamp_by_eval[eidx], dtype=np.float64), scale=1.0),
-                            normalization="flux",
-                            x_interpolant=psfex_interp,
-                            gsparams=gs_params,
-                        )
-                        obj = eval_locals[eidx].toWorld(pix_obj)
-                    else:
-                        obj = psf_obj_by_eval[eidx]
-                    obj_psf_cache[eidx] = obj
-                    return obj
-
-                for obj_idx in chunk_cands:
-                    oi = int(obj_idx)
-                    active_arms = [name for name in arm_names if (oi, name) in arm_obj_eval]
-                    if not active_arms:
-                        continue
-
-                    ok_arms: list[str] = []
-                    for name in active_arms:
-                        eidx = arm_obj_eval[(oi, name)]
-                        if eidx in eval_bad_wcs:
-                            arm_flags[name][oi] |= np.uint32(InjectionFlag.WCS_FOLD_ERROR)
-                        else:
-                            ok_arms.append(name)
-                    if not ok_arms:
-                        continue
-
-                    obj_psf_cache: dict[int, galsim.GSObject] = {}
-                    ref_arm = ok_arms[0]
-                    rc = arm_cols[ref_arm]
-                    ref_eidx = arm_obj_eval[(oi, ref_arm)]
-                    ref_lw = eval_locals[ref_eidx]
-                    ref_psf = _get_psf_obj(ref_eidx, obj_psf_cache)
-                    ref_flux_adu = float(rc["flux"][oi]) * flux_scale
-
+                c = _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu)
+                stars, galaxies = (drawn[name][c["point"][drawn[name]] == point] for point in (True, False))
+                for i, stamp, sersic in (
+                    (stars, np.zeros(len(stars), int), None),
+                    (galaxies, size[galaxies], tuple(c[k][galaxies] for k in ("hlr", "n", "g1", "g2"))),
+                ):
+                    for k, pixels, light in drawer.stamps(x[i], y[i], c["flux"][i], stamp, sersic):
+                        deposit(name, int(i[k]), pixels, light)
+        elif renderer is Renderer.GALSIM:
+            stamp_sizes: dict[int, int] = {}  # from the unsheared galaxy of the first arm that draws it
+            for name in arm_names:
+                c = arm_cols[name]
+                x, y = arm_xy[name]
+                locals_ = [gwcs.local(galsim.PositionD(x[oi], y[oi])) for oi in drawn[name]]
+                psfs = _ccd_psfs(psf_field, exp_id, ccd_id, band, c["ra"][drawn[name]], c["dec"][drawn[name]],
+                                 x[drawn[name]], y[drawn[name]], locals_, gs_params)
+                for oi, lw, (psf, draw_method) in zip(drawn[name].tolist(), locals_, psfs):
+                    kind = dict(object_type=int(c["object_type"][oi]), morph_type=int(c["morph_type"][oi]), spin2=c["spin2"])
                     try:
                         with warnings.catch_warnings():
                             warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
-                            base_prof = _build_base_profile(
-                                object_type=int(rc["object_type"][oi]),
-                                morph_type=int(rc["morph_type"][oi]),
-                                flux_adu=ref_flux_adu,
-                                hlr=float(rc["hlr"][oi]),
-                                sersic_n=float(rc["sersic_n"][oi]),
-                                bulge_frac=float(rc["bulge_frac"][oi]),
-                                bulge_hlr=float(rc["bulge_hlr"][oi]),
-                                e1_int=float(rc["e1_int"][oi]),
-                                e2_int=float(rc["e2_int"][oi]),
-                                spin2=rc["spin2"],
-                                ellipticity_type=rc["ellipticity_type"],
+                            prof = _build_base_profile(
+                                **kind,
+                                flux_adu=float(c["flux"][oi]) * flux_scale,
+                                **{k: float(c[k][oi]) for k in ("hlr", "sersic_n", "bulge_frac", "bulge_hlr", "e1_int", "e2_int")},
+                                ellipticity_type=c["ellipticity_type"],
                                 gsparams=gs_params,
                                 trunc_hlr=trunc_hlr,
                                 flux_untruncated=flux_untruncated,
                             )
-                            unsheared_conv = galsim.Convolve([base_prof, ref_psf], gsparams=gs_params)
-                            stamp_n = min(
-                                max(int(unsheared_conv.getGoodImageSize(ref_lw.minLinearScale())), 16),
-                                int(stamp_max),
+                            if oi not in stamp_sizes:
+                                good = galsim.Convolve([prof, psf], gsparams=gs_params).getGoodImageSize(lw.minLinearScale())
+                                stamp_sizes[oi] = min(max(int(good), 16), int(stamp_max))
+                            lensed = _apply_lensing(
+                                prof, **kind, **{k: float(c[k][oi]) for k in ("gamma1", "gamma2", "kappa")}, apply_lensing_mu=apply_lensing_mu,
+                            )
+                            # A point source is its PSF. A convolution would cut the light beyond the PSF's maxk.
+                            point = isinstance(lensed, galsim.DeltaFunction)
+                            seen = psf * lensed.flux if point else galsim.Convolve([lensed, psf], gsparams=gs_params)
+                            stamp_im = seen.drawImage(
+                                nx=stamp_sizes[oi], ny=stamp_sizes[oi], wcs=lw, center=galsim.PositionD(x[oi], y[oi]),
+                                method=draw_method, dtype=np.float64,
                             )
                     except _FFT_SIZE_EXCEPTIONS:
-                        for name in ok_arms:
-                            arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
+                        arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
                         continue
                     except galsim.GalSimError:
-                        for name in ok_arms:
-                            arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
+                        arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
                         continue
-
-                    groups: dict[tuple[Any, ...], list[str]] = {}
-                    for name in ok_arms:
-                        c = arm_cols[name]
-                        eidx = arm_obj_eval[(oi, name)]
-                        is_star = int(c["object_type"][oi]) == int(ObjectType.STAR)
-                        sig = (
-                            eidx,
-                            float(c["flux"][oi]),
-                            0.0 if is_star else float(c["gamma1"][oi]),
-                            0.0 if is_star else float(c["gamma2"][oi]),
-                            0.0 if is_star else float(c["kappa"][oi]),
-                        )
-                        groups.setdefault(sig, []).append(name)
-
-                    for sig, group_arms in groups.items():
-                        dedup_total_requests += len(group_arms)
-                        dedup_unique_renders += 1
-                        eidx, flux_nmgy, g1, g2, kappa = sig
-                        rep_arm = group_arms[0]
-                        c = arm_cols[rep_arm]
-                        lw = eval_locals[eidx]
-                        psf_here = _get_psf_obj(eidx, obj_psf_cache)
-                        pos = galsim.PositionD(eval_x[eidx], eval_y[eidx])
-                        flux_adu = flux_nmgy * flux_scale
-
-                        try:
-                            with warnings.catch_warnings():
-                                warnings.simplefilter("error", galsim.GalSimFFTSizeWarning)
-                                if flux_adu == ref_flux_adu:
-                                    prof = base_prof
-                                else:
-                                    prof = base_prof.withFlux(flux_adu)
-                                lensed = _apply_lensing(
-                                    prof,
-                                    object_type=int(c["object_type"][oi]),
-                                    morph_type=int(c["morph_type"][oi]),
-                                    gamma1=g1,
-                                    gamma2=g2,
-                                    kappa=kappa,
-                                    spin2=c["spin2"],
-                                    apply_lensing_mu=apply_lensing_mu,
-                                )
-                                conv = (
-                                    unsheared_conv
-                                    if (
-                                        eidx == ref_eidx
-                                        and flux_adu == ref_flux_adu
-                                        and g1 == 0.0
-                                        and g2 == 0.0
-                                        and kappa == 0.0
-                                    )
-                                    else galsim.Convolve([lensed, psf_here], gsparams=gs_params)
-                                )
-                                stamp_im = conv.drawImage(
-                                    nx=stamp_n,
-                                    ny=stamp_n,
-                                    wcs=lw,
-                                    center=pos,
-                                    method=draw_method,
-                                    dtype=np.float64,
-                                )
-                        except _FFT_SIZE_EXCEPTIONS:
-                            for name in group_arms:
-                                arm_flags[name][oi] |= np.uint32(InjectionFlag.FFT_SIZE_ERROR)
-                            continue
-                        except galsim.GalSimError:
-                            for name in group_arms:
-                                arm_flags[name][oi] |= np.uint32(InjectionFlag.RENDER_ERROR)
-                            continue
-
-                        overlap = stamp_im.bounds & img_bounds
-                        if not overlap.isDefined():
-                            continue
-
+                    overlap = stamp_im.bounds & galsim.BoundsI(1, nx, 1, ny)
+                    if overlap.isDefined():
                         pixels = (slice(overlap.ymin - 1, overlap.ymax), slice(overlap.xmin - 1, overlap.xmax))
-                        deposit(group_arms, oi, pixels, stamp_im[overlap].array, eval_x[eidx], eval_y[eidx])
+                        deposit(name, oi, pixels, stamp_im[overlap].array)
 
         # Finalize each arm's CCD planes in strict noise order.
         var_0 = float(max(noise_var * blank_var_ratio, 0.0))
@@ -1144,9 +885,9 @@ def inject_arms(
                         rng_shot = np.random.default_rng(
                             [shot_seed, exp_id, ccd_id, _stable_arm_salt(name), arm_idx + 1]
                         )
-                    lam = np.maximum(syn, 0.0) * gain_map
+                    lam = np.maximum(syn, 0.0) * gain
                     shot_delta = (
-                        _draw_poisson_residual(lam, rng_shot) / gain_map
+                        _draw_poisson_residual(lam, rng_shot) / gain
                         if (apply_noise and include_shot_noise)
                         else 0.0
                     )
@@ -1164,7 +905,7 @@ def inject_arms(
                     ).astype(np.float32)
 
                     delta_var = (
-                        np.maximum(syn, 0.0) / gain_map
+                        np.maximum(syn, 0.0) / gain
                         if (update_variance_plane and include_shot_noise)
                         else np.zeros((ny, nx), dtype=np.float64)
                     )
@@ -1203,8 +944,8 @@ def inject_arms(
                         rng_bg = np.random.default_rng([bg_seed, exp_id, ccd_id, salt, arm_idx + 1])
                     sign = -1.0 if nc_mode is NoiseCancellation.INVERT else 1.0
                     if include_shot_noise:
-                        lam = np.maximum(syn, 0.0) * gain_map
-                        shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain_map)
+                        lam = np.maximum(syn, 0.0) * gain
+                        shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain)
                     else:
                         shot_delta = 0.0
                     sky_noise = (
@@ -1220,7 +961,7 @@ def inject_arms(
                 newly_sat = (total >= sat_adu) if do_sat else np.zeros((ny, nx), dtype=bool)
                 sci_out = (np.minimum(total, sat_adu) if do_sat else total).astype(np.float32)
                 delta_var = (
-                    (np.maximum(syn, 0.0) / gain_map)
+                    (np.maximum(syn, 0.0) / gain)
                     if (apply_noise and include_shot_noise and update_variance_plane)
                     else np.zeros((ny, nx), dtype=np.float64)
                 )
@@ -1281,7 +1022,7 @@ def inject_arms(
         flags[missed] |= np.uint32(InjectionFlag.OUT_OF_BOUNDS)
         injected = hits > 0
 
-        stats = _injection_stats(flags, injected, arm_exposures[name], dedup_total_requests, dedup_unique_renders)
+        stats = _injection_stats(flags, injected, arm_exposures[name])
         results[name] = ImageSet(
             exposures=arm_exposures[name],
             object_ids=ref_ids.copy(),
@@ -1298,7 +1039,7 @@ def inject_arms(
 
 
 def _injection_stats(
-    flags: np.ndarray, injected: np.ndarray, exposures: Mapping[Any, InjectedExposure], requests: int, renders: int
+    flags: np.ndarray, injected: np.ndarray, exposures: Mapping[Any, InjectedExposure]
 ) -> dict[str, int]:
     def flagged(bit: InjectionFlag) -> int:
         return int(np.count_nonzero(flags & np.uint32(bit)))
@@ -1316,8 +1057,6 @@ def _injection_stats(
         "n_edge_buffer": flagged(InjectionFlag.EDGE_BUFFER),
         "n_ccds": len(exposures),
         "n_saturated_pixels": int(sum(e.n_saturated_pixels for e in exposures.values())),
-        "dedup_total_requests": int(requests),
-        "dedup_unique_renders": int(renders),
     }
 
 
@@ -1329,14 +1068,13 @@ def _merge_ccds(parts: list[ImageSet]) -> ImageSet:
     outside = np.uint32(InjectionFlag.OUT_OF_BOUNDS)
     hits = np.sum([part.n_exposures_hit for part in parts], axis=0, dtype=np.int32)
     flags = np.bitwise_or.reduce(all_flags & ~outside) | (np.bitwise_and.reduce(all_flags) & outside)
-    dedup = (sum(part.stats[k] for part in parts) for k in ("dedup_total_requests", "dedup_unique_renders"))
     return dataclasses.replace(
         parts[0],
         exposures=exposures,
         injected=hits > 0,
         injection_flags=flags,
         n_exposures_hit=hits,
-        stats=_injection_stats(flags, hits > 0, exposures, *dedup),
+        stats=_injection_stats(flags, hits > 0, exposures),
     )
 
 

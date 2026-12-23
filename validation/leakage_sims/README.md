@@ -5,8 +5,12 @@ Each block is drawn four times: galaxies as cataloged and turned by 90°, each w
 Averaging a galaxy over the four draws cancels its shape and most of its noise.
 
 The same scripts also shear one slice of true redshift at a time, to measure how much of a redshift bin's mean shear comes from blended neighbors at other redshifts.
-With `truth.py --slices`, a block is drawn in 12 arms: each of five slices sheared by +0.025 and -0.025 in both components, and all galaxies sheared together.
-A slice's galaxies are sheared in shape and in position about the center of their close group (4" links), and everything else stays the same.
+With `truth.py --slices`, a block is drawn in 14 arms: each of six slices sheared by +0.025 and -0.025 in both components, and all galaxies sheared together.
+A slice's galaxies are sheared in shape and in position about the center of their close group (links of 4" and 0.01 in redshift), and everything else stays the same.
+
+SKiLLS has fewer faint galaxies than deep fields do: 0.78 of COSMOS2020's count at r = 24 to 25, too few beyond z = 1.2, none beyond 2.5, and twice too many at z = 0.38 to 0.55.
+With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnitude at which the deep fields have as many galaxies in its redshift slice, and galaxies beyond z = 2.5 are added.
+`deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
 
@@ -16,7 +20,7 @@ Run every step in a Slurm allocation on Candide through `candide.sh`, which adds
 | 2 | `block.py` | One block: tiles, exposures, sky noise, star density |
 | 3 | `truth.py` | Input galaxies and stars, and the arms to draw them in |
 | 4 | `draw.py` | Exposures and coadds of every arm, and the true PSF of every exposure |
-| 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image, `--galaxies-held-out` keeps the held-out stars out of the galaxies' PSF) |
+| 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image, `--galaxies-held-out` keeps the held-out stars out of the galaxies' PSF, `--pixel-psf` fits the PSF to the stars' pixels, all chips at once) |
 
 Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a star density each, and `run_block.sh` runs steps 4 to 6 on half a block as a batch job:
 
@@ -29,19 +33,33 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
 | 11 | `mock_closure.py` | The same estimators on a catalog-level mock of each block, beside the images |
 | 12 | `verdict_figure.py` | Each estimator's α and β minus the direct answer, on the images and on the mock |
-| 13 | `residual_check.py` | Residuals of the simulated held-out stars beside the real ones |
+| 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
-And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time:
+And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, as many arms at a time as fit in the node's memory:
 
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_responses.py` | Response of each redshift bin to shear in each slice |
+| 7 | `slice_neighbors.py` | How much of its shear a galaxy takes from a neighbor, by separation and brightness, and each redshift bin's response to shear in each slice from that |
+| 8 | `slice_responses.py` | The same responses read directly from each bin: noisier, and the check |
+| 9 | `slice_figure.py` | The direct responses as a figure |
+| 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
+
+To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
+
+| Script | Result |
+|---|---|
+| `draw_coadd.py` | The block's tiles in u, g, i and z, with the PSF and noise of a real tile |
+| `photometry_check.py` | Measured colors, flux errors, and photometric bins against what was drawn |
 
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.
 With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
+
+The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's stars of r = 7 to 17.5 over a block, and `draw.py --smooth-wings --bright-stars STARS.npz` adds them with their halos, spikes, and bled charge.
+The same file is ShapePipe's `gaia_star_cat`, which marks the objects inside the survey's star masks.
+`around_stars.py` counts false rows and completeness against the distance from those stars.
 
 The simulations leave out chromatic and brighter-fatter effects.
 
@@ -54,4 +72,5 @@ The simulations leave out chromatic and brighter-fatter effects.
 - On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
 - The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
 - On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.
+- `response_fit.py` finds the same response to a PSF error in a half-block with even seeing and in one where the seeing varies twofold (1.237 ± 0.013 and 1.199 ± 0.017), because `leakage_terms` weighs each exposure by its shape information. With sky weights alone the two differ by 14%.
 - `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.

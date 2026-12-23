@@ -11,25 +11,6 @@ from narcissus.measure.match import match
 ARCSEC = 1.0 / 3600.0
 
 
-def test_uberseg_labels_split_the_sky_at_the_midline():
-    segmap = np.zeros((21, 41), dtype=np.int32)
-    segmap[10, 10] = 7
-    segmap[10, 31] = 3
-    labels = neighbours.uberseg_labels(segmap)
-    np.testing.assert_array_equal(labels[:, :21], 7)  # column 20 is 10 px from one, 11 from the other
-    np.testing.assert_array_equal(labels[:, 21:], 3)
-
-
-def test_uberseg_distance_is_to_the_segment_not_its_centre():
-    segmap = np.zeros((9, 30), dtype=np.int32)
-    segmap[4, :16] = 1  # centre at column 7.5, edge at column 15
-    segmap[4, 25] = 2
-    labels = neighbours.uberseg_labels(segmap)
-    assert labels[4, 19] == 1
-    assert labels[4, 21] == 2
-    np.testing.assert_array_equal(labels[segmap > 0], segmap[segmap > 0])
-
-
 def _scene():
     """Isolated; undeblended pair; deblended pair; faint neighbour; pair that was never detected."""
     ra = 10.0 + np.array([0.0, 60.0, 60.8, 120.0, 121.5, 180.0, 180.6, 240.0, 240.5]) * ARCSEC

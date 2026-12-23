@@ -1,17 +1,21 @@
 """PSF leakage at catalog level: galaxy shapes that follow the PSF model and its error on every exposure.
 
 A galaxy's shape is measured with a PSF model fitted to noisy stars, one polynomial per chip and
-exposure, so it carries ``alpha p + beta (p_true - p) + eta p (T_true - T) / T``, with ``p`` and ``T`` the
-model's ellipticity and size averaged over the galaxy's exposures. The three functions follow that order:
+exposure, so each exposure leaks ``alpha p + beta (p_true - p) + eta p (T_true - T) / T`` into it, with ``p``
+and ``T`` the model's ellipticity and size there. The functions follow that order:
 
 - `fit_chips` fits the PSF model of every chip to its stars, all of them or without the held-out ones;
-- `average_exposures` averages the PSFs of a galaxy's exposures;
-- `leakage` adds up the three terms, with `coefficients` that depend on the galaxy's size and S/N.
+- `leakage_terms` averages the three terms over a galaxy's exposures as a joint shape fit weighs them;
+- `leakage` multiplies them by coefficients;
+- `average_exposures` gives the PSF ellipticity a catalog lists, a mean with the sky weights alone.
 
 PSFs are rows ``(g1, g2, T)``."""
 
 import jax.numpy as jnp
 from jax.ops import segment_sum
+
+SIZE_POWER = -0.8  # response to a PSF error against T_gal / T_psf, at high S/N
+INFORMATION_POWER = -3.0  # shape information of an exposure against T_gal + T_psf
 
 
 def _terms(xy, degree):
@@ -40,10 +44,27 @@ def average_exposures(psf, weight, galaxy, n_galaxies):
     return segment_sum(weight[:, None] * psf, galaxy, n_galaxies) / segment_sum(weight, galaxy, n_galaxies)[:, None]
 
 
-def leakage(fitted, true, alpha, beta, eta):
-    """What leaks into calibrated shapes, ``(n, 2)``, from the fitted and the true PSF averaged over exposures.
+def leakage_terms(fitted, true, weight, galaxy, size, snr):
+    """What a galaxy's shape can take from the PSFs of its exposures, ``(n, 2, 4)``, one column per coefficient.
 
-    The coefficients are scalars or one number per galaxy."""
-    p, d = fitted[:, :2], true - fitted
-    column = lambda c: jnp.broadcast_to(jnp.asarray(c), len(p))[:, None]
-    return column(alpha) * p + column(beta) * d[:, :2] + column(eta) * p * (d[:, 2] / fitted[:, 2])[:, None]
+    ``fitted`` and ``true`` are rows ``(g1, g2, T)`` of every object and exposure, ``weight`` the sky's inverse
+    variance there, and ``size = T_gal / T_psf`` and ``snr`` belong to the galaxies. The columns are the model's
+    ellipticity, its error times ``v`` and times ``v**2 * 10 / snr`` with ``v = (T_gal / T_i)**-0.8``, and the
+    ellipticity times the relative size error. Each is averaged over exposures as a joint fit does: an exposure
+    counts by its weight times the shape information it holds, ``(T_gal + T_i)**-3``, so the sharp ones count more,
+    while ``v`` makes a galaxy follow an error more in the exposures where the PSF is large."""
+    n, (p, t) = len(size), (fitted[:, :2], fitted[:, 2])
+    d, weight = true - fitted, jnp.asarray(weight)
+    mean = lambda x, w: segment_sum(w[:, None] * x, galaxy, n) / segment_sum(w, galaxy, n)[:, None]
+    t_gal = (jnp.asarray(size) * mean(t[:, None], weight)[:, 0])[galaxy]
+    v = ((t_gal / t) ** SIZE_POWER)[:, None]
+    columns = p, d[:, :2] * v, d[:, :2] * v**2 * (10 / jnp.asarray(snr))[galaxy][:, None], p * (d[:, 2] / t)[:, None]
+    return jnp.stack([mean(c, weight * (t_gal + t) ** INFORMATION_POWER) for c in columns], 2)
+
+
+def leakage(terms, coefficients, response=1.0):
+    """What leaks into calibrated shapes, ``(n, 2)``: `leakage_terms` times ``coefficients``.
+
+    ``coefficients`` is ``(4,)`` or ``(n, 4)`` and describes shapes before calibration; ``response`` is the mean
+    shear response the shapes are divided by."""
+    return jnp.einsum("nck,nk->nc", terms, jnp.broadcast_to(jnp.asarray(coefficients), (len(terms), 4))) / response

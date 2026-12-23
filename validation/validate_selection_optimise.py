@@ -123,13 +123,13 @@ def _assign_des_w_grid(s2n, t_ratio, w_grid):
 
 
 def _load_wide_som():
-    from narcissus.redshift import calibration as rz
+    from narcissus.redshift.som import SOM
     import jax.numpy as jnp
 
     wsom_code = np.load(DESY6_SOM / "wide_som_des_rec.npy")
     rwg = np.load(DESY6_STAGED / "wide" / "response_and_weight_grids.npz")
     cell_to_bin = np.argmax(rwg["pchat_des_wR"], axis=0).astype(np.int8)
-    som = rz.SOM(
+    som = SOM(
         code=jnp.asarray(wsom_code),
         shape=(32, 32),
         center=jnp.zeros(4, dtype=jnp.float32),
@@ -141,14 +141,14 @@ def _load_wide_som():
 
 
 def _assign_som_bins(som, cell_to_bin, flux, flux_err):
-    from narcissus.redshift import calibration as rz
+    from narcissus.redshift.som import assign_som
 
     assign_kw = dict(min_error=0.02, ln_scale_sigma=0.4, ln_scale_step=0.03, max_sigma=3.0)
     n = len(flux)
     out = np.empty(n, dtype=np.int8)
     for s in range(0, n, 250_000):
         e = min(s + 250_000, n)
-        c, _ = rz.assign_som(
+        c, _ = assign_som(
             som,
             np.asarray(flux[s:e], dtype=np.float32),
             errors=np.asarray(flux_err[s:e], dtype=np.float32),
@@ -407,7 +407,6 @@ def calibrate_budget() -> None:
     _jax()
     import jax.numpy as jnp
     from narcissus.cosmology import theory
-    from narcissus.redshift import calibration as rz
 
     rng = np.random.default_rng(2026)
 
@@ -421,7 +420,6 @@ def calibrate_budget() -> None:
 
     det_idx = np.load(DESY6_SOM / "det_idx.npy")
     full_to_det = np.load(DESY6_SOM / "full_to_det.npy")
-    dc_s0 = np.load(DESY6_SOM / "deep_cell_s0.npy").astype(np.int32)
     dc_zp100 = np.load(DESY6_SOM / "deep_cell_zp100.npy").astype(np.int32)
     bal_wc_des = np.load(DESY6_SOM / "balrog_wide_cell_des_rec.npy").astype(np.int32)
     des_cell_to_bin = np.argmax(grids["pchat_des_wR"], axis=0).astype(np.int8)

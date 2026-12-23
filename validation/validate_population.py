@@ -11,7 +11,7 @@ Stages (``--part``):
   - plots  : figures and ``validation/results/population_validation.json``.
   - all    : every stage in order.
 
-Data are read from ``$SCRATCH/unions-nz/staged`` (see docs/validation/unions-photometry.md);
+Data are read from ``$SCRATCH/unions-nz/staged`` (see validation/staging/unions_nz/README.md);
 intermediate products go to ``$SCRATCH/narcissus-campaign/population/work``.
 """
 

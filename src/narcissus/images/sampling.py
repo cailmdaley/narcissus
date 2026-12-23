@@ -10,15 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import json
 import math
-from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 import zlib
 
 import numpy as np
 import pyarrow as pa
-from scipy.spatial import cKDTree
 
 from narcissus.contracts import (
     CatalogMetadata,
@@ -33,7 +30,6 @@ from narcissus.survey.surveys.unions_tiles import (
     UNIONS_BAND_R,
     GalaxyParentPool,
     StarParentPool,
-    TileCoverage,
     TileGeometry,
 )
 
@@ -443,7 +439,7 @@ def make_paired_arms(
       is recorded (`0` inside the slice, `-1` outside/stars).
     - `2p` / `2m` (when `include_g2_arms=True`): orthogonal shear `(0, ±dg1)` for isotropic `m_iso`.
     - `mag_p`: extragalactic `dkappa` added while keeping pre-magnification `flux_<band>` and
-      `hlr` unmutated so `images.rendering` applies magnification once without double-counting.
+      `hlr` unmutated so `images.injection` applies magnification once without double-counting.
     - `dark`: zero flux in all bands with locked positions, IDs, and CRN `seed_manifest`.
     """
     g2_amp = dg1 if dg2 == 0.0 else dg2
@@ -569,236 +565,3 @@ def make_zslice_arms(
                     f"Unsupported background={background!r}; expected 'minus', 'zero', or 'noshear'."
                 )
     return arms
-
-
-def _pixel_bounds(tile: TileGeometry, truth: TruthCatalog) -> dict[str, float]:
-    x, y = tile.wcs.sky_to_pixel(truth["ra"], truth["dec"])
-    min_edge = float(
-        min(
-            np.min(x),
-            (tile.naxis1 - 1) - np.max(x),
-            np.min(y),
-            (tile.naxis2 - 1) - np.max(y),
-        )
-    )
-    return {
-        "x_min": float(np.min(x)),
-        "x_max": float(np.max(x)),
-        "y_min": float(np.min(y)),
-        "y_max": float(np.max(y)),
-        "min_edge_distance_px": min_edge,
-    }
-
-
-def build_qa_summary(
-    tile: TileGeometry,
-    arms: dict[str, TruthCatalog],
-    *,
-    galaxies: GalaxyParentPool | None = None,
-    stars: StarParentPool | None = None,
-    coverage: TileCoverage | None = None,
-    grid_spacing_arcsec: float = 20.0,
-    edge_buffer_px: int = 250,
-    dg1: float = 0.025,
-    dkappa: float = 0.01,
-) -> dict[str, Any]:
-    """Compute a JSON-serializable QA summary verifying geometry, population, and paired arms."""
-    base = arms["noshear"]
-    band = base.metadata.bands[0]
-    flux_col = f"flux_{band}"
-
-    obj_type = base["object_type"]
-    is_star = obj_type == int(ObjectType.STAR)
-    is_gal = obj_type == int(ObjectType.GALAXY)
-    n_total = len(base)
-    n_gal = int(np.sum(is_gal))
-    n_star = int(np.sum(is_star))
-
-    # Nearest-neighbor separation on the hex grid in tangent-plane arcsec.
-    x0, y0 = tile.wcs.sky_to_pixel(base["ra"], base["dec"])
-    tree = cKDTree(np.column_stack([x0, y0]))
-    dists_px, _ = tree.query(np.column_stack([x0, y0]), k=2)
-    min_sep_arcsec = float(np.min(dists_px[:, 1]) * tile.pixel_scale)
-    med_sep_arcsec = float(np.median(dists_px[:, 1]) * tile.pixel_scale)
-
-    mag_all = 22.5 - 2.5 * np.log10(np.maximum(base[flux_col].astype(np.float64), 1e-30))
-    tiers_summary: dict[str, dict[str, Any]] = {}
-    inj_tier = base["inj_tier"]
-    inj_weight = base["inj_weight"]
-    for t in sorted(int(v) for v in np.unique(inj_tier[is_gal])):
-        m = is_gal & (inj_tier == t)
-        tiers_summary[str(t)] = {
-            "count": int(np.sum(m)),
-            "galaxy_fraction": float(np.sum(m) / max(n_gal, 1)),
-            "inj_weight_min": float(np.min(inj_weight[m])),
-            "inj_weight_median": float(np.median(inj_weight[m])),
-            "inj_weight_max": float(np.max(inj_weight[m])),
-            "mag_r_q10_q50_q90": [float(v) for v in np.percentile(mag_all[m], [10, 50, 90])],
-            "z_true_median": float(np.median(base["z_true"][m])),
-        }
-
-    # Verify paired arms.
-    arm_1p = arms["1p"]
-    arm_1m = arms["1m"]
-    arm_mag = arms["mag_p"]
-    arm_dark = arms["dark"]
-
-    cos_dec = np.cos(np.deg2rad(base["dec"]))
-    shift_1p_arcsec = (
-        np.hypot((arm_1p["ra"] - base["ra"]) * cos_dec, arm_1p["dec"] - base["dec"]) * 3600.0
-    )
-    shift_1m_arcsec = (
-        np.hypot((arm_1m["ra"] - base["ra"]) * cos_dec, arm_1m["dec"] - base["dec"]) * 3600.0
-    )
-    star_max_1p_deg = float(
-        max(
-            np.max(np.abs(arm_1p["ra"][is_star] - base["ra"][is_star])),
-            np.max(np.abs(arm_1p["dec"][is_star] - base["dec"][is_star])),
-        )
-        if n_star
-        else 0.0
-    )
-    star_max_1m_deg = float(
-        max(
-            np.max(np.abs(arm_1m["ra"][is_star] - base["ra"][is_star])),
-            np.max(np.abs(arm_1m["dec"][is_star] - base["dec"][is_star])),
-        )
-        if n_star
-        else 0.0
-    )
-    mu_mag = arm_mag.magnification()
-
-    summary: dict[str, Any] = {
-        "tile_id": tile.tile_id,
-        "tile_geometry": {
-            "naxis1": tile.naxis1,
-            "naxis2": tile.naxis2,
-            "pixel_scale_arcsec": tile.pixel_scale,
-            "tangent_center_deg": list(tile.tangent_center),
-            "ra_bounds_deg": list(tile.ra_bounds),
-            "dec_bounds_deg": list(tile.dec_bounds),
-            "n_history_exposures": len(tile.exposure_ids),
-            "exposure_ids": list(tile.exposure_ids),
-        },
-        "sampling_config": {
-            "band": band,
-            "spin2": base.metadata.spin2.value,
-            "ellipticity_type": base.metadata.ellipticity_type.value,
-            "reddening": base.metadata.reddening.value,
-            "grid_spacing_arcsec": grid_spacing_arcsec,
-            "edge_buffer_px": edge_buffer_px,
-            "dg1": dg1,
-            "dkappa": dkappa,
-            "seed_manifest": dict(base.metadata.seed_manifest or {}),
-        },
-        "population_summary": {
-            "n_total": n_total,
-            "n_galaxies": n_gal,
-            "n_stars": n_star,
-            "star_fraction": float(n_star / max(n_total, 1)),
-            "unweighted_galaxy_fraction": float(np.mean(inj_tier[is_gal] == 0)) if n_gal else 0.0,
-            "min_pair_sep_arcsec": min_sep_arcsec,
-            "median_nn_sep_arcsec": med_sep_arcsec,
-            "galaxy_hlr_q05_q50_q95_arcsec": (
-                [float(v) for v in np.percentile(base["hlr"][is_gal], [5, 50, 95])]
-                if n_gal
-                else []
-            ),
-            "galaxy_mag_q05_q50_q95": (
-                [float(v) for v in np.percentile(mag_all[is_gal], [5, 50, 95])] if n_gal else []
-            ),
-            "star_mag_q05_q50_q95": (
-                [float(v) for v in np.percentile(mag_all[is_star], [5, 50, 95])] if n_star else []
-            ),
-            "tiers": tiers_summary,
-        },
-        "pixel_bounds": {
-            "noshear": _pixel_bounds(tile, base),
-            "1p": _pixel_bounds(tile, arm_1p),
-            "1m": _pixel_bounds(tile, arm_1m),
-        },
-        "arm_verification": {
-            "star_max_shift_1p_deg": star_max_1p_deg,
-            "star_max_shift_1m_deg": star_max_1m_deg,
-            "galaxy_median_shift_1p_arcsec": float(np.median(shift_1p_arcsec[is_gal])) if n_gal else 0.0,
-            "galaxy_max_shift_1p_arcsec": float(np.max(shift_1p_arcsec[is_gal])) if n_gal else 0.0,
-            "galaxy_max_shift_1m_arcsec": float(np.max(shift_1m_arcsec[is_gal])) if n_gal else 0.0,
-            "mag_p_galaxy_mu_median": float(np.median(mu_mag[is_gal])) if n_gal else 1.0,
-            "mag_p_star_mu_max_dev": (
-                float(np.max(np.abs(mu_mag[is_star] - 1.0))) if n_star else 0.0
-            ),
-            "mag_p_flux_hlr_unmutated": bool(
-                np.array_equal(arm_mag[flux_col], base[flux_col])
-                and np.array_equal(arm_mag["hlr"], base["hlr"], equal_nan=True)
-            ),
-            "dark_max_abs_flux": float(np.max(np.abs(arm_dark[flux_col]))),
-        },
-    }
-    if coverage is not None:
-        summary["tile_coverage"] = {
-            "is_interior": coverage.is_interior,
-            "has_full_exposure_coverage": coverage.has_full_exposure_coverage,
-            "n_exposures": coverage.n_exposures,
-            "n_staged_exposures": coverage.n_staged_exposures,
-            "n_psf_exposures": coverage.n_psf_exposures,
-            "zero_weight_frac_all": coverage.zero_weight_frac_all,
-            "zero_weight_frac_interior": coverage.zero_weight_frac_interior,
-            "median_weight_interior": coverage.median_weight_interior,
-        }
-    if galaxies is not None:
-        summary["galaxy_parent_pool"] = {
-            "n_rows": len(galaxies),
-            "source_files": list(galaxies.source_files),
-        }
-    if stars is not None:
-        summary["star_parent_pool"] = {
-            "n_rows": len(stars),
-            "source_file": stars.source_file,
-            "pointing_ra_deg": stars.pointing_ra,
-            "pointing_dec_deg": stars.pointing_dec,
-        }
-    return summary
-
-
-def write_tile_balrog_artifacts(
-    out_dir: str | Path,
-    tile: TileGeometry,
-    arms: dict[str, TruthCatalog],
-    *,
-    galaxies: GalaxyParentPool | None = None,
-    stars: StarParentPool | None = None,
-    coverage: TileCoverage | None = None,
-    grid_spacing_arcsec: float = 20.0,
-    edge_buffer_px: int = 250,
-    dg1: float = 0.025,
-    dkappa: float = 0.01,
-) -> dict[str, Any]:
-    """Write `tile_truth_{arm}.parquet` files and `qa_summary.json` into `out_dir`."""
-    dest = Path(out_dir)
-    dest.mkdir(parents=True, exist_ok=True)
-
-    files_info: dict[str, dict[str, Any]] = {}
-    for arm_name, catalog in arms.items():
-        fpath = dest / f"tile_truth_{arm_name}.parquet"
-        catalog.write_parquet(fpath)
-        files_info[arm_name] = {
-            "path": str(fpath),
-            "n_rows": len(catalog),
-            "size_bytes": fpath.stat().st_size,
-        }
-
-    qa = build_qa_summary(
-        tile,
-        arms,
-        galaxies=galaxies,
-        stars=stars,
-        coverage=coverage,
-        grid_spacing_arcsec=grid_spacing_arcsec,
-        edge_buffer_px=edge_buffer_px,
-        dg1=dg1,
-        dkappa=dkappa,
-    )
-    qa["artifacts"] = files_info
-    qa_path = dest / "qa_summary.json"
-    qa_path.write_text(json.dumps(qa, indent=2, sort_keys=True) + "\n")
-    return qa

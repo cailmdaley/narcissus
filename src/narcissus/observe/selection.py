@@ -1655,14 +1655,14 @@ def organised_visibility(
     -------
     `(npix,)` visibility with masked mean 1 (times `mask`). Not differentiable.
     """
-    from ..redshift import calibration
+    from ..redshift.som import assign_som, group_som_cells, train_som
 
     mask = np.asarray(mask, dtype=np.float64)
     pix = np.flatnonzero(mask > 0)
     features = np.asarray(templates, dtype=np.float64)[:, pix].T
-    som = calibration.train_som(features, som_shape, key=key)
-    cells, _ = calibration.assign_som(som, features)
-    groups = calibration.group_som_cells(som, n_groups)[np.asarray(cells)]
+    som = train_som(features, som_shape, key=key)
+    cells, _ = assign_som(som, features)
+    groups = group_som_cells(som, n_groups)[np.asarray(cells)]
     cnt = np.bincount(groups, weights=np.asarray(counts, dtype=np.float64)[pix], minlength=n_groups)
     area = np.bincount(groups, weights=mask[pix], minlength=n_groups)
     density = cnt / np.where(area > 0, area, 1.0)

@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.galaxies.catalog import inject_systematics
-from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage
+from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms
 
 RNG = np.random.default_rng(3)
 
@@ -42,14 +42,25 @@ def test_star_residuals_see_the_error_only_of_a_fit_without_them():
     assert rho.mean() > 6 * error(rho)
 
 
-def test_leakage_agrees_with_the_templates_of_inject_systematics():
+def test_with_equal_seeing_leakage_agrees_with_the_templates_of_inject_systematics():
     n = 50
     galaxy, weight = np.repeat(np.arange(n), 3), RNG.uniform(1, 2, 3 * n)
-    fitted, true = (np.asarray(average_exposures(RNG.normal(size=(3 * n, 3)) * 0.01 + [0, 0, 0.3], weight, galaxy, n)) for _ in range(2))
-    np.testing.assert_allclose(np.asarray(average_exposures(np.ones((3 * n, 3)), weight, galaxy, n)), 1)
-    alpha, beta = RNG.normal(size=(2, n))
-    d, size = true - fitted, (true - fitted)[:, 2] / fitted[:, 2]
-    pair = lambda v: tuple(jnp.asarray(v.T))
-    *_, e1, e2 = inject_systematics(jnp.zeros(n), jnp.zeros(n), psf=pair(fitted[:, :2]), alpha=jnp.asarray(alpha), psf_residual=pair(d[:, :2]),
-                                    beta=jnp.asarray(beta), psf_size_residual=pair(fitted[:, :2] * size[:, None]), eta=0.7)
-    np.testing.assert_allclose(np.asarray(leakage(fitted, true, alpha, beta, 0.7)), np.stack([e1, e2], 1), atol=1e-14)
+    fitted = np.concatenate([RNG.normal(size=(3 * n, 2)) * 0.01, np.full((3 * n, 1), 0.3)], 1)
+    true = fitted + RNG.normal(size=(3 * n, 3)) * 0.001
+    size, snr, (a, b0, b1, eta) = RNG.uniform(0.5, 3, n), RNG.uniform(10, 100, n), (0.02, 1.2, -0.4, 0.7)
+    p, t, dt = (np.asarray(average_exposures(x, weight, galaxy, n)) for x in (fitted, true, fitted[:, :2] * (true[:, 2:] / 0.3 - 1)))
+    v = size**-0.8
+    pair = lambda x: tuple(jnp.asarray(x.T))
+    *_, e1, e2 = inject_systematics(jnp.zeros(n), jnp.zeros(n), psf=pair(p[:, :2]), alpha=a, psf_residual=pair((t - p)[:, :2]),
+                                    beta=jnp.asarray(b0 * v + b1 * v**2 * 10 / snr), psf_size_residual=pair(dt), eta=eta)
+    got = leakage(leakage_terms(fitted, true, weight, galaxy, size, snr), [a, b0, b1, eta], response=0.8)
+    np.testing.assert_allclose(np.asarray(got), np.stack([e1, e2], 1) / 0.8, atol=1e-14)
+
+
+def test_the_sharp_exposure_counts_more_and_the_blurred_one_leaks_more():
+    """One galaxy, a PSF error in one of two exposures at a time."""
+    fitted, size, snr = np.array([[0, 0, 0.1], [0, 0, 0.3]]), np.array([1.5]), np.array([1e9])
+    seen = [float(leakage_terms(fitted, fitted + 0.001 * np.eye(2)[[i]].T * [1, 0, 0], np.ones(2), np.zeros(2, int), size, snr)[0, 0, 1]) / 0.001 for i in (0, 1)]
+    t_gal = 1.5 * 0.2
+    share = np.array([(t_gal + t) ** -3 for t in (0.1, 0.3)])
+    np.testing.assert_allclose(seen, share / share.sum() * np.array([(t_gal / t) ** -0.8 for t in (0.1, 0.3)]), rtol=1e-10)

@@ -2,26 +2,31 @@
 
 Composes single-exposure injection (`images.injection.inject`),
 coaddition (`images.coaddition.coadd` with explicit ``cond["coadd"]``), a
-measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextractor"``,
-``"sep"``, ``"metadetect"``, or ``"genshear"``), and Hungarian matching (`measure.match`).
+measurement (explicit ``cond["measure"]``: ``"shapepipe"`` or ``"sep"``), and Hungarian matching
+(`measure.match`).
 
 ``"shapepipe"`` runs the UNIONS pipeline itself, star selection and PSF fit included
 (`measure.run_shapepipe`). It takes ``cond["shapepipe"]``, a dict with ``repo`` (a ShapePipe
 checkout), ``config`` (its run config, passed through) and ``outdir``, and needs the 40 chips of
 every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
+``"sep"`` detects and measures in seconds, without a container (`measure.run_sep`). It is for quick
+tests of the machinery only, and is biased on blends.
+
 ``cond["renderer"]`` draws the sources: ``"batched"`` (default), or ``"galsim"`` for other profiles than
 Sérsic and other PSFs than a `PsfExField` (`images.injection.Renderer`).
-``cond["nthreads"]`` cores draw and coadd the images (default 1).
+``cond["nthreads"]`` cores draw and coadd the images (default 1); set OMP_NUM_THREADS and
+OPENBLAS_NUM_THREADS to 1 first, or every worker opens a thread per core.
 ``cond["images_dir"]`` keeps the drawn images there; by default they are drawn in ``$SLURM_TMPDIR``
 or ``$TMPDIR`` and deleted.
 
 Returns length-``n`` NumPy arrays aligned to ``c`` matching
 `narcissus.observe.emulated.observe`: ``ra``, ``dec``, ``p_det``, ``weight``,
-``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"`` and ``"metadetect"``
-detect on each metacalibrated image: these arrays are then the unsheared image's, without the
-rows whose shape fit failed. ``measured`` holds the catalogues of all five, for
-`measure.response.mean_response`, and ``meas_id`` names each object's row in it (-1 for none).
+``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"``
+detects on each metacalibrated image: these arrays are then the unsheared image's, without the
+rows whose shape fit failed. ``measured`` holds the catalogues of all five, and ``meas_id`` names
+each object's row in it (-1 for none). To calibrate a mean shear, call `sp_validation.response` on
+ShapePipe's `final_cat` in ``outdir``.
 Not differentiable: takes an integer ``seed``.
 """
 
@@ -33,25 +38,20 @@ import dataclasses
 import os
 import tempfile
 from typing import Any
-import warnings
 
-from astropy.wcs import FITSFixedWarning, WCS
 import numpy as np
 import pyarrow.compute as pc
 
 from narcissus.contracts import (
     BackgroundMode,
-    CatalogMetadata,
-    EllipticityType,
     ExposureTable,
     MeasuredCatalog,
-    Reddening,
-    Spin2Convention,
     SurveyConditions,
     TruthCatalog,
 )
 from narcissus.images import coaddition, injection
-from narcissus.measure import genshear, metadetect, sep, sextractor, shapepipe
+from narcissus.images.fast_jax import galaxy_psf
+from narcissus.measure import sep, shapepipe
 from narcissus.measure.match import match
 
 __all__ = ["observe"]
@@ -78,12 +78,10 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
             continue
         ra_c = 0.5 * (float(t["ra_min"][i].as_py()) + float(t["ra_max"][i].as_py()))
         dec_c = 0.5 * (float(t["dec_min"][i].as_py()) + float(t["dec_max"][i].as_py()))
-        arr = np.asarray(
-            psf_field.eval(
-                ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band
-            ).image,
-            dtype=np.float64,
-        )
+        psf = psf_field.eval(ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band)
+        arr = np.asarray(psf.image, dtype=np.float64)
+        if psf.interpolant == "lanczos3":  # samples of a PSFEx model
+            arr = galaxy_psf(arr)
         if stamps and arr.shape != stamps[0].shape:
             continue
         nv = float(t["noise_var"][i].as_py()) if "noise_var" in names else 1.0
@@ -101,8 +99,7 @@ def _measure(
     cset: coaddition.CoaddSet, survey: SurveyConditions, cond: Mapping[str, Any], band: str, seed_manifest: dict[str, int]
 ) -> MeasuredCatalog:
     method = str(cond["measure"]).lower()
-    header = cset.read_header()
-    zp = float(header.get("PHOTZP", 30.0))
+    zp = float(cset.read_header().get("PHOTZP", 30.0))
     if method == "shapepipe":
         sp = cond["shapepipe"]
         images = cset.science_path.parent
@@ -110,62 +107,10 @@ def _measure(
             images, images / "exposures", [cset.tile_id], sp["config"], sp["outdir"], shapepipe=sp["repo"]
         )
         return shapepipe.read_final_cat(cats[cset.tile_id], band=band, zeropoint=zp, seed_manifest=seed_manifest)
-    if method == "sextractor":
-        sex_params = dict(cond.get("sex_params") or {})
-        bg = cond.get("bg", BackgroundMode.SYNTHETIC)
-        if bg is BackgroundMode.SYNTHETIC or str(bg).lower() == "synthetic":
-            sex_params.setdefault("BACK_TYPE", "MANUAL")
-            sex_params.setdefault("BACK_VALUE", "0.0")
-        cfg = sextractor.SExtractorConfig(
-            band=band,
-            zeropoint=zp,
-            container=cond.get("container"),
-            sex_params=sex_params,
-            seed_manifest=seed_manifest,
-        )
-        return sextractor.run_sextractor(  # type: ignore[return-value]
-            cset.science_path,
-            cset.weight_path,
-            config=cfg,
-            psf_stamp=_psf_stamp(survey, band),
-        )
     if method == "sep":
         cfg = sep.SepConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
         return sep.run_sep(cset.science_path, cset.weight_path, config=cfg, psf_stamp=_psf_stamp(survey, band))
-    sci, wht = cset.read_science().astype(np.float64), cset.read_weight().astype(np.float64)
-    psf_stamp = _psf_stamp(survey, band)
-    good_w = np.isfinite(wht) & (wht > 0.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FITSFixedWarning)
-        wcs = WCS(header)
-    if method == "metadetect":
-        noise_sigma = float(np.median(1.0 / np.sqrt(wht[good_w])))
-        noise_img = np.random.default_rng(seed_manifest["measurement"]).normal(0.0, noise_sigma, size=sci.shape)
-        cfg = metadetect.MetadetectConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
-        return metadetect.run_metadetect_cell(
-            sci, noise_img, psf_stamp, pixel_scale=sextractor._pixel_scale_from_header(header) or 0.187,
-            noise_sigma=noise_sigma, config=cfg, seed=seed_manifest["measurement"], wcs=wcs,
-        )
-    if method == "genshear":
-        det = genshear.psf_matched_detect(sci, psf_stamp, np.where(good_w, 1.0 / np.where(good_w, wht, 1.0), 1e20))
-        n, fscale = len(det["x"]), float(10.0 ** (0.4 * (22.5 - zp)))
-        ra, dec = wcs.all_pix2world(det["x"], det["y"], 0)
-        nan = np.full(n, np.nan, dtype=np.float32)
-        meta = CatalogMetadata(
-            spin2=Spin2Convention.IAU, ellipticity_type=EllipticityType.SHEAR, reddening=Reddening.EXTINCTED,
-            bands=(band,), detection_bands=(band,), adapter_version="genshear-psf-detect-v1", seed_manifest=seed_manifest,
-        )
-        return MeasuredCatalog.from_arrays(
-            {
-                "meas_id": np.arange(1, n + 1, dtype=np.int64), "ra": np.asarray(ra, dtype=np.float64),
-                "dec": np.asarray(dec, dtype=np.float64), "e1": nan, "e2": nan, "weight": np.ones(n, dtype=np.float32),
-                "hlr_obs": nan, "snr": det["snr"].astype(np.float32), "flags": np.zeros(n, dtype=np.int32),
-                f"flux_{band}": (det["flux"] * fscale).astype(np.float32),
-                f"flux_err_{band}": (det["flux_err"] * fscale).astype(np.float32),
-            },
-            metadata=meta,
-        )
-    raise ValueError(f"cond['measure'] must be 'shapepipe', 'sextractor', 'sep', 'metadetect', or 'genshear'; got {method!r}.")
+    raise ValueError(f"cond['measure'] must be 'shapepipe' or 'sep'; got {method!r}.")
 
 
 # @sc [decision:observe_and_transfer.observation_layer]
@@ -174,7 +119,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     survey: SurveyConditions = cond["survey"]
     band = str(cond["band"])
     rng = np.random.default_rng(int(seed))
-    seed_manifest = {k: int(rng.integers(1, 2**31 - 1)) for k in ("shot_noise", "background", "measurement")}
+    seed_manifest = {k: int(rng.integers(1, 2**31 - 1)) for k in ("shot_noise", "background")}
     truth, phot_dtype = _to_truth_catalog(c, band, seed_manifest)
     exps = survey.exposures
     seeded_survey = dataclasses.replace(

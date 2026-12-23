@@ -1,10 +1,9 @@
 spec_version: "0.1.0"
-label: Image rendering, physical PSF oracle, single-exposure injection, coaddition, and measurement
+label: Image rendering, true PSFs, single-exposure injection, coaddition, and measurement
 description: >-
-  Physical optics/atmosphere PSF oracle and focal-plane/GP interpolators,
-  7-level CRN PSF benchmark ladder, Balrog 5-tier MIS sampling, single-exposure
-  injection and SWarp Lanczos-3 coaddition, JAX-GalSim vs C++ GalSim rendering,
-  and truth matching, neighbour masks, shear response, and blending calibration.
+  True PSFs from physics or from the survey's PSF models, Balrog 5-tier MIS sampling, single-exposure
+  injection and SWarp Lanczos-3 coaddition, and truth matching and
+  metacalibrated catalogues.
 
 analyses:
   root:
@@ -13,145 +12,65 @@ analyses:
     path: ../galaxies_and_survey
 
 outputs:
-  psf_closure_validation:
-    label: Physical PSF moment additivity and closure validation
-    type: metric
-    format: json
-    description: >-
-      Checks physical PSF moment additivity (0.33% RMS in T, 0.0014 in M/T)
-      and fp6/gp8 recovery (`validation/results/psf_closure_validation.json`).
-    decisions:
-      - psf_model
-    recipe:
-      command: >-
-        narcissus-validate validate_psf_closure.py --artifact validation/results/psf_closure_validation.json --out {output}
-
-  psf_benchmark_ladder:
-    label: 7-level CRN PSF benchmark ladder against pooled Wiener floor
-    type: table
-    format: json
-    description: >-
-      Evaluates PSF interpolators across six development levels plus disjoint
-      held-out level with chromaticity and brighter-fatter
-      (`validation/results/psf_benchmark_ladder.json`).
-    decisions:
-      - psf_model
-    recipe:
-      command: >-
-        narcissus-validate run_psf_benchmark_ladder.py --out {output} -- --out {output}
-
   psf_sky_floor_validation:
-    label: Calibrated 36-CCD UNIONS sky-floor PSF drift validation
+    label: Spatial structure of simulated star moments against real UNIONS stars
     type: metric
     format: json
     description: >-
-      Calibrates simulated 36-CCD 200 s focal-plane drift to real UNIONS sky
-      residuals (`validation/results/psf_sky_floor_validation.json`).
+      Compares the per-chip ellipticity field of 36-chip 200 s simulated
+      exposures, its noise, and its persistence with 5.4M real stars
+      (`validation/results/psf_sky_floor_validation.json`).
     decisions:
       - psf_model
     recipe:
       command: >-
         narcissus-validate validate_psf_sky_floor.py --out {output} -- --out {output}
 
-  psf_calibrated_ladder_fig:
-    label: Calibrated PSF closure benchmark ladder figure
+  psf_sky_calibration_fig:
+    label: Simulated star moments against the sky, by angular order
     type: figure
     format: png
     tags:
       - overview
     description: >-
-      Headline figure for `docs/studies/psf-closure.md`
-      (`docs/figures/psf_calibrated_ladder.png`).
+      Figure for `docs/studies/psf-simulators.md`
+      (`docs/figures/psf_sky_calibration.png`).
     inputs:
-      - psf_benchmark_ladder
       - psf_sky_floor_validation
     recipe:
       command: >-
-        narcissus-validate plot_psf_sky_calibration.py --artifact docs/figures/psf_calibrated_ladder.png --out {output}
+        narcissus-validate plot_psf_sky_calibration.py --artifact docs/figures/psf_sky_calibration.png --out {output}
 
-  psf_real_unions_validation:
-    label: Real UNIONS 200-exposure PSF validation (177k stars)
+  psf_site_metadata:
+    label: Physical PSF given real airmass and seeing, against real stars
     type: metric
     format: json
     description: >-
-      Validates fp6/gp8 against real UNIONS MegaCam held-out stars and compares
-      Piff versus PSFEx (`validation/results/psf_real_unions_validation.json`).
+      Compares the size and ellipticity of `PhysicalPsfField`, given the
+      airmass and the DIMM and MASS seeing of five exposures, with their stars
+      (`validation/results/psf_site_metadata.json`).
     inputs:
       - root.unions_real_exposures
     decisions:
       - psf_model
     recipe:
       command: >-
-        narcissus-validate validate_psf_real_unions.py --artifact validation/results/psf_real_unions_validation.json --out {output}
+        narcissus-validate validate_psf_site_metadata.py --artifact validation/results/psf_site_metadata.json --out {output}
 
-  render_audit_cpu:
-    label: JAX-GalSim versus C++ GalSim pixel and gradient audit (float64 CPU)
+  shapepipe_psf:
+    label: ShapePipe's default PSF fit against the true PSF of simulated exposures
     type: metric
     format: json
     description: >-
-      Compares JAX-GalSim against C++ GalSim 2.6.1 in float64 (pixels to
-      4.7e-10, HSM moments to 1.3e-6, gradients and CPU throughput)
-      (`validation/results/render_audit_cpu.json`).
+      Scores ShapePipe's `rung2_nonaffine`, with and without star colors, at
+      held-out stars and galaxies of 16 simulated 40-chip exposures
+      (`validation/results/shapepipe_psf.json`).
     decisions:
-      - injection_domain_and_noise
+      - psf_model
     recipe:
       command: >-
-        narcissus-validate validate_render.py --artifact validation/results/render_audit_cpu.json --out {output}
+        narcissus-validate validate_shapepipe_psf.py --out {output} -- --out {output}
 
-  render_audit_gpu:
-    label: JAX-GalSim float32 autodiff shear-response throughput on A100 GPU
-    type: metric
-    format: json
-    description: >-
-      Benchmarks JAX-GalSim float32 batched rendering and autodiff shear-
-      response throughput on an A100 MIG slice
-      (`validation/results/render_audit_gpu.json`).
-    decisions:
-      - injection_domain_and_noise
-    recipe:
-      command: >-
-        narcissus-validate bench_render_gpu.py --artifact validation/results/render_audit_gpu.json --out {output}
-
-  render_agreement_fig:
-    label: JAX-GalSim versus C++ GalSim rendering agreement figure
-    type: figure
-    format: png
-    description: >-
-      Figure for `docs/tools/images.md` (`docs/figures/render_agreement.png`).
-    inputs:
-      - render_audit_cpu
-    recipe:
-      command: >-
-        narcissus-validate plot_render.py --artifact docs/figures/render_agreement.png --out {output}
-
-  response_validation_fig:
-    label: Shear and selection response split validation figure
-    type: figure
-    format: png
-    description: >-
-      Validates 3-arm shear/selection response decomposition against closed
-      forms and sheared/unsheared companion image simulations
-      (`docs/figures/response_validation.png`).
-    decisions:
-      - root.spin2_convention
-      - measurement_matching_and_response
-    recipe:
-      command: >-
-        narcissus-validate validate_response.py --artifact docs/figures/response_validation.png --out {output}
-
-  blending_validation_fig:
-    label: Redshift-sliced blending calibration (m, n_eff(z)) parity figure
-    type: figure
-    format: png
-    description: >-
-      Verifies `measure.blending` parity against `sp_validation` (3.3e-16) and
-      synthetic (m, n_eff(z)) recovery (`docs/figures/blending_validation.png`).
-    decisions:
-      - balrog_sampling_scheme
-      - measurement_matching_and_response
-    recipe:
-      command: >-
-        narcissus-validate validate_blending.py --artifact docs/figures/blending_validation.png --out {output}
 
 decisions:
   injection_domain_and_noise:
@@ -196,25 +115,24 @@ decisions:
         label: Unweighted uniform random placement
 
   psf_model:
-    label: Physical PSF oracle and focal-plane/GP interpolation model
+    label: True PSF of a simulated exposure
     rationale: >-
-      The physical PSF oracle (`PhysicalPsfField`) models Maunakea atmosphere,
-      Noll Zernike optics, guiding jitter
-      (`DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857`,
-      `DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030`), chip non-flatness, and
-      chromaticity. Production focal-plane interpolation uses dilation-
-      preserving `fp6` (`static_shrinkage = 20.0`) plus `gp8` Matern-5/6 GP,
-      validated on the 7-level CRN benchmark and 200 real UNIONS MegaCam
-      exposures. Values: DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
-      DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030;
-      learn_fp6_prior::static_shrinkage = 20.0.
+      Tiles that imitate a real survey take each exposure's own PSFEx model
+      and add a random draw of that model's error
+      (`images.psf.residual_draw`), conditional on the exposure's held-out
+      stars: the PSF then has the real size and shape, and a fit to the
+      simulated stars errs as it does on the sky. The physical simulation
+      (`images.psf.physical`, and `images.psf.pixel_sim` for noisy star
+      stamps) knows the PSF at every position and color, so it tests PSF
+      fits. Its guiding jitter raises the ellipticity rms of an exposure from
+      0.0151 to the 0.0264 of real UNIONS exposures.
+      Values: DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
+      DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030.
     options:
-      fp6_gp8_interpolator:
-        label: Dilation-preserving fp6 focal-plane prior plus gp8 Matern-5/6 GP
+      psfex_with_drawn_errors:
+        label: The exposure's PSFEx model with a random draw of its error
       physical_optics_atmosphere:
-        label: Full physical optics and Maunakea atmosphere PSF oracle
-      poly_ccd_baseline:
-        label: Per-CCD polynomial baseline (PSFEx-like)
+        label: Phase screens, telescope optics, detector, and guiding jitter
 
   drawn_psf_wings:
     label: Wings of the PSF that simulated objects are drawn with
@@ -222,15 +140,77 @@ decisions:
       A fitted PSFEx model carries the pixel noise of its stars. Scaled up by a
       star of r = 17.5 it stands at more than twice the sky noise per pixel, out
       to the model's edge at 25 pixels, where real stars are smooth.
-      `psf.smooth_wings` keeps the core and continues each basis image as
+      `psf.smooth_wings` keeps the core and continues the mean image as
       turbulence predicts, r^(-11/3), which real MegaCam stars follow from 10 to
-      50 pixels. The leakage simulations draw with the model as fitted.
+      50 pixels. The wing is the same across a chip: in 1,931 real stars its
+      share of the light does not follow the pattern of the fitted model. The leakage simulations draw with the model as fitted.
       Values: WING_SLOPE = 3.6667.
     options:
       turbulence_power_law:
         label: Core of the fitted model, then an r^(-11/3) wing
       fitted_model:
         label: The fitted PSFEx model with its pixel noise
+
+  drawn_psf_between_pixels:
+    label: Value of the drawn PSF between the samples of its model
+    rationale: >-
+      A PSFEx model has about one sample per pixel, and PSFEx interpolates them
+      with a Lanczos-3 kernel (`INTERPTYPE` in its `vignet.h`) when it fits stars
+      between pixels. Drawing with the same kernel gives the star that the model
+      predicts. A Fourier shift rings along the star's row and column in sharp
+      seeing, by up to 1e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
+      real stars don't show, and draws stars up to 1.5% and galaxies' PSF up to
+      0.75% larger (adaptive-moment T) than the kernel does. Both renderers of
+      `images.inject` use the kernel. A galaxy is convolved with the interpolated
+      PSF, `fast_jax.galaxy_psf`, so measure with that and not with the samples.
+      Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3";
+      _resample_psfex_to_native::order = 3.
+    options:
+      lanczos_3:
+        label: Lanczos-3 interpolation of the samples, for stars and galaxies
+      fourier_shift:
+        label: Phase in Fourier space, as if the model had no light beyond the pixels' highest frequency
+
+  drawn_pixel_noise:
+    label: Noise of the pixels of a simulated chip
+    rationale: >-
+      One gain and one read noise turn light into noise on every MegaCam chip,
+      in `images.delivered.pixel_noise` and `images.injection.inject_arms`. The
+      headers' GAINA and GAINB belong to the raw images: on 480 delivered
+      amplifiers the ratio of a chip's two gains, measured from sky level and
+      noise, doesn't follow the header's (slope -0.05), and one gain predicts
+      the sky level from the noise to 0.3% on average and 3% per amplifier.
+      The noise of blank pixels is the white noise, from differences of blank
+      pixels and the ones above them (`unions_conditions.sky_stats`; neighbors
+      along a row are anticorrelated, by 1% on some chips). The scatter of the
+      pixels themselves is 3 to 10% higher in variance, because it contains the
+      galaxies too faint to detect, which a simulation draws itself.
+      Values: GAIN = 1.53; READ_NOISE = 4.0.
+    options:
+      one_gain_white_noise:
+        label: One gain for all chips, on top of the white noise
+      header_gains_pixel_scatter:
+        label: Header gain of each amplifier, on top of the scatter of blank pixels
+        excluded: >-
+          Counts the faint galaxies twice, and sets the noise of an amplifier
+          wrong by up to 14% in variance when it is drawn from the sky level.
+
+  bright_star_light:
+    label: Light of simulated stars beyond their PSF's core
+    rationale: >-
+      Per unit of flux, a star's light beyond 30 pixels is the same for every
+      star of an exposure, but on 19 real exposures it changes by up to a factor
+      of 2.5 between exposures. `images.bright_stars` gives each exposure two
+      numbers, the strength of the r^(-11/3) wing and of a halo, and shares the
+      rest: an exponential shelf, a reflection shifted toward the field's center,
+      and a cross of spikes. Charge above the full well bleeds along the column.
+      One fixed profile leaves twice as much light around stars of r = 8 to 12.
+      Values: HALO_SLOPE = 2.39; FULL_WELL = 1.3e5.
+    options:
+      two_numbers_per_exposure:
+        label: A wing and a halo for each exposure, all other shapes shared
+      one_profile:
+        label: One profile for all exposures
 
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
@@ -250,24 +230,24 @@ decisions:
         label: Bilinear image resampling kernel
 
   measurement_matching_and_response:
-    label: Hungarian truth matching, 3-arm shear/selection response, and UNIONS z-slice blending
+    label: Hungarian truth matching and shear response from metacalibrated images
     rationale: >-
-      `measure.match.match` defaults to connected-component 1-to-1 Hungarian
-      assignment (`mode = "assignment"`, `match_radius_arcsec = 0.5`,
-      `dmag_limit = 1.0`, outer-joining every truth row). Shear calibration
-      follows Sheldon & Huff (2017) 3-arm response decomposition (`response_split`,
-      `SHAPEPIPE_METACAL_STEP = 0.01`, `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`),
-      and redshift-sliced blending (`fit_blending_kernel`, `UNIONS_Z_SLICES`)
-      recovers `(m, n_eff(z))`. Values: match::mode = "assignment";
-      match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
+      `measure.match.match` runs connected-component 1-to-1 Hungarian
+      assignment (`match_radius_arcsec = 0.5`, `dmag_limit = 1.0`,
+      outer-joining every truth row). `measure.read_final_cat` reads ShapePipe's
+      five metacalibrated images (Sheldon & Huff 2017) as five catalogues, each
+      with its own detections and inverse-variance weights
+      (`SHAPEPIPE_METACAL_STEP = 0.01`, `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`), so
+      that a difference of their mean shapes includes the selection response.
+      Values: match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
       SHAPEPIPE_METACAL_STEP = 0.01; DEFAULT_SHAPE_NOISE_SIGMA = 0.26.
     options:
-      hungarian_3arm_response:
-        label: 1-to-1 Hungarian truth matching with 3-arm response split and z-slice blending
+      hungarian_metacal_response:
+        label: 1-to-1 Hungarian truth matching, and one catalogue per metacalibrated image
         insights:
           - sheldon17_metacal
       nearest_neighbour_no_selection:
-        label: Nearest-neighbour matching without selection-response split
+        label: Nearest-neighbour matching without selection response
         excluded: >-
           Conflates blended duplicates and omits shear-dependent selection
           response R_sel.
@@ -281,20 +261,19 @@ prior_insights:
       - doi: "10.3847/1538-4357/aa704b"
 
 findings:
-  psf_real_unions_closure:
+  simulated_psf_varies_as_on_the_sky:
     claim: >-
-      On 200 real UNIONS MegaCam exposures (177k stars), dilation-preserving
-      fp6 reduces mean PSF size residual delta T / T from -0.71% to -0.055%,
-      and physical PSF moment additivity holds to 0.33% RMS in T.
+      The part of a chip's PSF ellipticity field that the exposure's other
+      chips don't predict has a variance of (48.1 +- 3.6)e-6 in simulated
+      200 s exposures and 49.7e-6 on 5.4M real UNIONS stars, against
+      (8.0 +- 0.7)e-6 and 7.35e-6 of noise in a fit to the chip's own stars.
     evidence:
-      - artifact: psf_real_unions_validation#committed
-      - artifact: psf_closure_validation#committed
-  jax_galsim_exact_agreement:
+      - artifact: psf_sky_floor_validation#committed
+  shapepipe_psf_fit_against_truth:
     claim: >-
-      In float64 on CPU, JAX-GalSim agrees with C++ GalSim 2.6.1 to
-      2.1-4.7e-10 of peak pixel flux and 1.3e-6 in HSM moments; in float32 on
-      an A100 MIG slice it delivers 1,388 autodiff shear-response stamps/s.
+      ShapePipe's default PSF fit errs by (6.01 +- 0.24)e-6 in ellipticity
+      variance per component at galaxies of 16 simulated exposures, as its own
+      error estimate says (ratio 1.04 +- 0.07), and by -0.18% +- 0.03% in mean
+      size.
     evidence:
-      - artifact: render_audit_cpu#committed
-      - artifact: render_audit_gpu#committed
-      - artifact: render_agreement_fig#committed
+      - artifact: shapepipe_psf#committed

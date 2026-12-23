@@ -379,7 +379,7 @@ def instrument_drift_from_latents(
 
 @dataclass(frozen=True)
 class ChromaticConfig:
-    """Empirical chromatic PSF size law with a focal-plane colour-slope wedge.
+    """Empirical chromatic PSF size law with a focal-plane color-slope wedge.
 
     Default ``size_alpha = -0.73`` matches MegaCam quasar measurements (pure Kolmogorov is
     ``-0.40``), and ``focal_plane_slope`` tilts the exponent linearly across ``(u, v) / R_f``.
@@ -1007,7 +1007,6 @@ class PhysicalPsfField:
             gi = float(color)
         else:
             gi = cfg.default_gi_color
-        beta = float(sed_beta_from_gi(gi))
 
         zern = (
             noll_zernikes(
@@ -1756,12 +1755,8 @@ def simulate_star_moments(
     ra0_deg: float = 150.0,
     dec0_deg: float = 30.0,
     band: str = "cfis_megacam_r",
-    ccd_centers_arcmin: Float[ArrayLike, "n_ccd 2"] | None = None,
-    fine_cell: Int[ArrayLike, "n"] | None = None,
-    star_ids: Int[ArrayLike, "n"] | None = None,
     low_variance_sk: bool = True,
     optics_grid_n: int = 5,
-    _cache: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Simulate true per-component, total, and noisy measured PSF moments across exposures.
 
@@ -1788,8 +1783,6 @@ def simulate_star_moments(
     n_stars = int(exp.shape[0])
     n_exp = int(exp.max()) + 1 if n_stars > 0 else 0
     n_ccd = int(cc.max()) + 1 if n_stars > 0 else 0
-    sids = np.arange(n_stars, dtype=np.int64) if star_ids is None else np.asarray(star_ids, dtype=np.int64)
-    cache = _cache if _cache is not None else {}
 
     z_jit = np.asarray(latents["jitter"], dtype=np.float64)
     z_noise = np.asarray(latents["noise"], dtype=np.float64)
@@ -1911,67 +1904,54 @@ def simulate_star_moments(
                 include_dcr=False,
             )
         )
-        if "m_airy" in cache:
-            m_airy = cache["m_airy"]
-        else:
-            m_airy = unweighted_moments(
-                opt_field.eval_with_switches(
-                    0.0,
-                    0.0,
-                    exp_id=0,
-                    ccd_id=0,
-                    band=band,
-                    include_atmosphere=False,
-                    include_optics=False,
-                    include_ccd=False,
-                    include_chip_flatness=False,
-                    include_jitter=False,
-                    include_chromatic=False,
-                    include_diffusion=False,
-                    include_dcr=False,
-                    method="auto",
-                ).image,
-                site.pixel_scale_arcsec,
-            )
-            cache["m_airy"] = m_airy
+        m_airy = unweighted_moments(
+            opt_field.eval_with_switches(
+                0.0,
+                0.0,
+                exp_id=0,
+                ccd_id=0,
+                band=band,
+                include_atmosphere=False,
+                include_optics=False,
+                include_ccd=False,
+                include_chip_flatness=False,
+                include_jitter=False,
+                include_chromatic=False,
+                include_diffusion=False,
+                include_dcr=False,
+                method="auto",
+            ).image,
+            site.pixel_scale_arcsec,
+        )
 
         if include_optics:
-            if "m_opt_raw" in cache and cache["m_opt_raw"].shape[0] == n_stars:
-                m_opt_raw = cache["m_opt_raw"]
-            else:
-                m_opt_raw = _eval_optical_moments_per_ccd(
-                    opt_field,
-                    cc,
-                    u_am,
-                    v_am,
-                    exp_id=0,
-                    band=band,
-                    include_optics=True,
-                    include_ccd=False,
-                    grid_n=optics_grid_n,
-                )
-                cache["m_opt_raw"] = m_opt_raw
+            m_opt_raw = _eval_optical_moments_per_ccd(
+                opt_field,
+                cc,
+                u_am,
+                v_am,
+                exp_id=0,
+                band=band,
+                include_optics=True,
+                include_ccd=False,
+                grid_n=optics_grid_n,
+            )
             optics_mom[:] = m_opt_raw - m_airy[None, :]
         else:
             m_opt_raw = np.broadcast_to(m_airy, (n_stars, 3))
 
         if include_ccd:
-            ccd_cache_key = f"m_ccd_raw_{int(include_optics)}"
-            if ccd_cache_key in cache and cache[ccd_cache_key].shape[0] == n_stars:
-                m_ccd_raw = cache[ccd_cache_key]
-            else:
-                m_ccd_raw = _eval_optical_moments_per_ccd(
-                    opt_field,
-                    cc,
-                    u_am,
-                    v_am,
-                    exp_id=0,
-                    band=band,
-                    include_optics=include_optics,
-                    include_ccd=True,
-                    grid_n=optics_grid_n,
-                )
-                cache[ccd_cache_key] = m_ccd_raw
+            m_ccd_raw = _eval_optical_moments_per_ccd(
+                opt_field,
+                cc,
+                u_am,
+                v_am,
+                exp_id=0,
+                band=band,
+                include_optics=include_optics,
+                include_ccd=True,
+                grid_n=optics_grid_n,
+            )
             ccd_mom[:] = m_ccd_raw - m_opt_raw
             m_base_opt[:] = m_ccd_raw
         else:
@@ -1980,15 +1960,6 @@ def simulate_star_moments(
     # Per-exposure atmosphere + full total PSF sharing one screen build and common random numbers.
     eval_method = "phot" if include_atmosphere else "auto"
     use_lv = bool(low_variance_sk and include_atmosphere and not include_dcr)
-    atm_cached = (
-        include_atmosphere
-        and "atm_mom" in cache
-        and cache["atm_mom"].shape[0] == n_stars
-    )
-    if atm_cached:
-        atm_mom[:] = cache["atm_mom"]
-
-    screen_cache: dict[int, tuple[Any, Any, Any, Any, Any, Any]] = cache.setdefault("atm_screens", {})
 
     # Fast path when atmosphere is off and PSF does not vary across exposures: evaluate optics once per CCD.
     static_no_atm = (
@@ -2091,24 +2062,7 @@ def simulate_star_moments(
         )
         field = PhysicalPsfField(cfg)
         if include_atmosphere:
-            if e in screen_cache:
-                layers_e, screens_e, aper_e, r0_e, kmax_e, sk_cache_e = screen_cache[e]
-                field._layers = layers_e
-                field._screens = screens_e
-                field._aper = aper_e
-                field._r0_500 = r0_e
-                field._kmax = kmax_e
-                field._sk_ft_cache = sk_cache_e
-            else:
-                field._ensure_galsim_state(need_atmosphere=True)
-                screen_cache[e] = (
-                    field._layers,
-                    field._screens,
-                    field._aper,
-                    field._r0_500,
-                    field._kmax,
-                    field._sk_ft_cache,
-                )
+            field._ensure_galsim_state(need_atmosphere=True)
         wind_vec_uv[e] = field.mean_wind_uv
         if include_jitter:
             jit_mom[idx] = jitter_kernels[e].moments[None, :]
@@ -2169,46 +2123,45 @@ def simulate_star_moments(
             u_as = float(u_am[i] * 60.0)
             v_as = float(v_am[i] * 60.0)
             cid = int(cc[i])
-            skey = (int(atm_seeds[e]), e, int(sids[i]))
-            if not atm_cached:
-                if use_lv:
-                    atm_mom[i] = field.eval_moments_low_variance(
-                        u_as,
-                        v_as,
-                        exp_id=e,
-                        ccd_id=cid,
-                        band=band,
-                        color=float(gi_arr[i]),
-                        include_atmosphere=True,
-                        include_optics=False,
-                        include_ccd=False,
-                        include_chip_flatness=False,
-                        include_jitter=False,
-                        include_chromatic=False,
-                        include_diffusion=False,
-                        seed_key=skey,
-                    )
-                else:
-                    st_atm = field.eval_with_switches(
-                        u_as,
-                        v_as,
-                        exp_id=e,
-                        ccd_id=cid,
-                        band=band,
-                        color=float(gi_arr[i]),
-                        render_mode=RenderMode.CENTRED,
-                        include_atmosphere=include_atmosphere,
-                        include_optics=False,
-                        include_ccd=False,
-                        include_chip_flatness=False,
-                        include_jitter=False,
-                        include_chromatic=False,
-                        include_diffusion=False,
-                        include_dcr=False,
-                        method=eval_method,
-                        seed_key=skey,
-                    )
-                    atm_mom[i] = unweighted_moments(st_atm.image, site.pixel_scale_arcsec)
+            skey = (int(atm_seeds[e]), e, int(i))
+            if use_lv:
+                atm_mom[i] = field.eval_moments_low_variance(
+                    u_as,
+                    v_as,
+                    exp_id=e,
+                    ccd_id=cid,
+                    band=band,
+                    color=float(gi_arr[i]),
+                    include_atmosphere=True,
+                    include_optics=False,
+                    include_ccd=False,
+                    include_chip_flatness=False,
+                    include_jitter=False,
+                    include_chromatic=False,
+                    include_diffusion=False,
+                    seed_key=skey,
+                )
+            else:
+                st_atm = field.eval_with_switches(
+                    u_as,
+                    v_as,
+                    exp_id=e,
+                    ccd_id=cid,
+                    band=band,
+                    color=float(gi_arr[i]),
+                    render_mode=RenderMode.CENTRED,
+                    include_atmosphere=include_atmosphere,
+                    include_optics=False,
+                    include_ccd=False,
+                    include_chip_flatness=False,
+                    include_jitter=False,
+                    include_chromatic=False,
+                    include_diffusion=False,
+                    include_dcr=False,
+                    method=eval_method,
+                    seed_key=skey,
+                )
+                atm_mom[i] = unweighted_moments(st_atm.image, site.pixel_scale_arcsec)
 
             extra_dil = float(np.sqrt(max(1.0 + fresh_et[i, 0], 0.25))) if include_fresh_spatial else 1.0
             extra_sh = (float(fresh_et[i, 1]), float(fresh_et[i, 2])) if include_fresh_spatial else (0.0, 0.0)
@@ -2275,9 +2228,6 @@ def simulate_star_moments(
                 )
                 chrom_mom[i] = (r_c - 1.0) * (base_i + fresh_mom[i])
 
-    if include_atmosphere and not atm_cached and n_stars > 0:
-        cache["atm_mom"] = atm_mom.copy()
-
     comp_sum = (
         optics_mom
         + ccd_mom
@@ -2340,8 +2290,4 @@ def simulate_star_moments(
     }
     if drift_traj is not None:
         trace["drift_state"] = drift_traj
-    if ccd_centers_arcmin is not None:
-        trace["ccd_centers_arcmin"] = np.asarray(ccd_centers_arcmin, dtype=np.float64)
-    if fine_cell is not None:
-        trace["fine_cell"] = np.asarray(fine_cell, dtype=np.int64)
     return trace

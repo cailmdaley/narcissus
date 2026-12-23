@@ -1,0 +1,66 @@
+{
+  "n_exposures": 5,
+  "median_T_ratio_sim_over_real": 0.47785546895332276,
+  "exposures": [
+    {
+      "exp_id": 2075089,
+      "airmass": 1.322,
+      "dimm_arcsec": 0.64,
+      "mass_arcsec": 0.305,
+      "n_real_stars": 273,
+      "real_median_T_arcsec2": 0.34119147062301636,
+      "sim_median_T_arcsec2": 0.13676243546716677,
+      "T_ratio_sim_over_real": 0.40083779121863233,
+      "real_median_abs_e": 0.08078652620315552,
+      "sim_median_abs_e": 0.007594257115280056
+    },
+    {
+      "exp_id": 2075090,
+      "airmass": 1.33,
+      "dimm_arcsec": 0.655,
+      "mass_arcsec": 0.3,
+      "n_real_stars": 345,
+      "real_median_T_arcsec2": 0.30254366993904114,
+      "sim_median_T_arcsec2": 0.1445721472775798,
+      "T_ratio_sim_over_real": 0.47785546895332276,
+      "real_median_abs_e": 0.04853338375687599,
+      "sim_median_abs_e": 0.007701925344331204
+    },
+    {
+      "exp_id": 2075091,
+      "airmass": 1.329,
+      "dimm_arcsec": 0.64,
+      "mass_arcsec": 0.2,
+      "n_real_stars": 363,
+      "real_median_T_arcsec2": 0.28226593136787415,
+      "sim_median_T_arcsec2": 0.1364819778127788,
+      "T_ratio_sim_over_real": 0.4835226736410612,
+      "real_median_abs_e": 0.08703553676605225,
+      "sim_median_abs_e": 0.005682747292784963
+    },
+    {
+      "exp_id": 2075092,
+      "airmass": 1.327,
+      "dimm_arcsec": 0.64,
+      "mass_arcsec": 0.225,
+      "n_real_stars": 325,
+      "real_median_T_arcsec2": 0.2991960048675537,
+      "sim_median_T_arcsec2": 0.13787091990999523,
+      "T_ratio_sim_over_real": 0.4608046821047196,
+      "real_median_abs_e": 0.0957590639591217,
+      "sim_median_abs_e": 0.011344647699997384
+    },
+    {
+      "exp_id": 2075093,
+      "airmass": 1.33,
+      "dimm_arcsec": 0.64,
+      "mass_arcsec": 0.26,
+      "n_real_stars": 313,
+      "real_median_T_arcsec2": 0.2576963007450104,
+      "sim_median_T_arcsec2": 0.13547848265147555,
+      "T_ratio_sim_over_real": 0.5257292489640006,
+      "real_median_abs_e": 0.02445252612233162,
+      "sim_median_abs_e": 0.006929265260868892
+    }
+  ]
+}

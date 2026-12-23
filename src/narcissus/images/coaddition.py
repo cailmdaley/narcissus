@@ -29,6 +29,7 @@ from scipy.ndimage import map_coordinates
 
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
+from narcissus.survey.surveys.unions_conditions import GAIN
 
 __all__ = ["CoaddSet", "coadd", "coadd_psf_stamps", "resolve_swarp_launcher"]
 
@@ -156,7 +157,7 @@ def _exposure_phot_meta(cond: SurveyConditions) -> dict[tuple[int, int], tuple[f
         eid = int(t["exp_id"][i].as_py())
         cid = int(t["ccd_id"][i].as_py())
         zp = float(t["zeropoint"][i].as_py()) if "zeropoint" in names else 30.0
-        gain = float(t["gain"][i].as_py()) if "gain" in names else 1.6
+        gain = float(t["gain"][i].as_py())
         sat = float(t["saturation_adu"][i].as_py()) if "saturation_adu" in names else 50000.0
         meta[(eid, cid)] = (zp, gain, sat)
     return meta
@@ -168,7 +169,7 @@ def _infer_output_zeropoint(
     """Determine the common coadd zeropoint consistent with `PHOTZP` and `FSCALE`."""
     first = items[0]
     hdr0 = _parse_header(first.header)
-    zp0 = float(hdr0["PHOTZP"]) if "PHOTZP" in hdr0 else phot_meta.get((first.exp_id, first.ccd_id), (30.0, 1.6, 50000.0))[0]
+    zp0 = float(hdr0["PHOTZP"]) if "PHOTZP" in hdr0 else phot_meta.get((first.exp_id, first.ccd_id), (30.0, GAIN, 50000.0))[0]
     if "FSCALE" in hdr0 and float(hdr0["FSCALE"]) > 0.0:
         return float(zp0 + 2.5 * np.log10(float(hdr0["FSCALE"])))
     return float(zp0)
@@ -229,7 +230,7 @@ def _write_exposure_mefs(
             ]
             for ccd in ccds:
                 hdr = _strip_structural_cards(_parse_header(ccd.header))
-                zp_e, gain_e, sat_e = phot_meta.get((ccd.exp_id, ccd.ccd_id), (zp_out, 1.6, 50000.0))
+                zp_e, gain_e, sat_e = phot_meta.get((ccd.exp_id, ccd.ccd_id), (zp_out, GAIN, 50000.0))
                 if "PHOTZP" not in hdr:
                     hdr["PHOTZP"] = float(zp_e)
                 if "FSCALE" not in hdr:
@@ -361,7 +362,7 @@ def _coadd_python(
         wcs_out = WCS(out_hdr)
         for item in items:
             ehdr = _parse_header(item.header)
-            zp_e = float(ehdr["PHOTZP"]) if "PHOTZP" in ehdr else phot_meta.get((item.exp_id, item.ccd_id), (zp_out, 1.6, 50000.0))[0]
+            zp_e = float(ehdr["PHOTZP"]) if "PHOTZP" in ehdr else phot_meta.get((item.exp_id, item.ccd_id), (zp_out, GAIN, 50000.0))[0]
             fscale = float(ehdr["FSCALE"]) if "FSCALE" in ehdr else 10.0 ** (-0.4 * (zp_e - zp_out))
             sci_e = np.asarray(item.science, dtype=np.float64) * fscale
             wht_e = np.asarray(item.weight, dtype=np.float64) / (fscale * fscale)
