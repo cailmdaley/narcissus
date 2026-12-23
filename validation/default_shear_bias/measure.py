@@ -47,7 +47,7 @@ def measure(run, number):
     block, tiles, shear = task = tasks(run)[number]
     images = run.parents[1] / "images" / block / shear / "images"
     config = yaml.safe_load((run / "config.yaml").read_text()) or {}
-    os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}"
+    os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}/{run.name}"
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, {"machine": "candide"} | config, outdir(run, task), shapepipe=run / "shapepipe")
 
 
