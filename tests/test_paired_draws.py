@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
-from narcissus.images.pairing import friends_of_friends, noise_sign, quarter_turn
+from narcissus.images.pairing import friends_of_friends, noise_sign, quarter_turn, shear_in_groups
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids, fit_residual_prior, residual_pairs
 from narcissus.images.psf.star_residuals import interp_grid
 
@@ -82,6 +82,30 @@ def test_groups_form_around_anchors():
     assert len(np.unique(friends_of_friends(x, y, 1.1))) == 2
     g = friends_of_friends(x, y, 1.1, anchor=np.array([True, False, False, False, True]))
     assert g[0] == g[1] and len(np.unique(g)) == 4
+
+
+def test_shearing_one_slice_at_a_time():
+    """Only the slice moves, its members as GalSim shears them, and the slices' changes add up to the all-sheared sky."""
+    rng = np.random.default_rng(4)
+    n = 300
+    x, y, w, part = *rng.uniform(0, 60, (2, n)), rng.lognormal(size=n), rng.integers(0, 5, n)
+    e = rng.uniform(-0.4, 0.4, (2, n))
+    group = friends_of_friends(x, y, 2.0)
+    base = np.array([x, y, *e])
+    for g in ((0.025, 0.025), (-0.025, -0.025)):
+        sheared = lambda on: np.array(shear_in_groups(x, y, *e, w, group, g[0] * on, g[1] * on)) - base
+        whole = sheared(np.ones(n))
+        changes = [sheared(part == s) for s in range(5)]
+        for s, change in enumerate(changes):
+            assert (change[:, part != s] == 0).all() and (np.abs(change[2:, part == s]) > 1e-3).any(0).all()
+        np.testing.assert_allclose(np.sum(changes, 0), whole, atol=1e-14)
+        shear = galsim.Shear(g1=g[0], g2=g[1])
+        k = np.flatnonzero(np.bincount(group)[group] > 2)[0]
+        m = group == group[k]
+        centre = np.array([w[m] @ x[m], w[m] @ y[m]]) / w[m].sum()
+        np.testing.assert_allclose(whole[:2, k] + base[:2, k], centre + shear.getMatrix() @ (base[:2, k] - centre), atol=1e-12)
+        both = shear + galsim.Shear(g1=e[0, k], g2=e[1, k])
+        np.testing.assert_allclose(whole[2:, k] + e[:, k], [both.g1, both.g2], atol=1e-12)
 
 
 def test_noise_sign_spares_stars():
