@@ -79,7 +79,7 @@ def remade(coefficients, seed):
         used, count = o["galaxy"] >= 0, len(g["e"])
         psf, galaxy, w, c = fitted(weight if config == "fit" else training, xy(o), chip_o)[used], o["galaxy"][used], o["weight"][used], coefficients
         alpha = c["alpha"][0] + c["alpha"][1] * np.log(g["size"]) + c["alpha"][2] * 10 / g["snr"]
-        per_galaxy = np.stack([alpha, *np.broadcast_to(np.r_[c["beta"], c["eta"]][:, None], (3, count))], 1)
+        per_galaxy = np.stack([alpha, np.full(count, c["beta"]), np.full(count, c["eta"])], 1)
         leaked = np.asarray(leakage(leakage_terms(psf, o["true"][used], w, galaxy, g["size"], g["snr"]), per_galaxy, g["response"][:, None]))
         x = predictors(*(np.asarray(average_exposures(v, w, galaxy, count)) for v in (o["true"][used], psf)))
         rest = g["e"] - np.einsum("nkj,j->nk", g["x"], c["mean"])
@@ -94,5 +94,5 @@ if __name__ == "__main__":
     config, path, seed, out = sys.argv[1:5]
     fit = json.load(open(path))
     value = fit[f"matched_{config}"]["value"]
-    coefficients = dict(alpha=value[:3], beta=value[3] * np.array(fit["beta"]), eta=value[4], mean=fit[f"direct_{config}"])
+    coefficients = dict(alpha=value[:3], beta=value[3] * fit["beta"], eta=value[4], mean=fit[f"direct_{config}"])
     run(config, out, sys.argv[5:], remade(coefficients, int(seed)))

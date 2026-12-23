@@ -28,9 +28,9 @@ Twenty blocks are a small survey: noise in rho pulls beta toward zero, which it 
 square degrees. Two exact symmetries remove most of that noise and leave every expectation as it is:
 
 - rho uses the true shape of each star in place of the measured one, since two stars have independent noise. tau
-  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star. It enters p, d,
-  and q to first order. The second order gives q a mean of -<(noise of T / T)^2> g_star, which the survey's tau and
-  rho share, so it moves nothing; against a rho without noise it would.
+  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star. It enters
+  to first order and with a mean of zero in T: the second order, and the bias of a noisy star's T, add a multiple of
+  g_star to q, which the survey's tau and rho share, so it moves nothing; against a rho without noise it would.
 - Every template is averaged with the one for the opposite sign of the true PSF ellipticity (`flipped`), since the
   PSF error does not know that sign. This cancels chance alignments of the PSF with its error."""
 import glob
@@ -78,10 +78,11 @@ def star_quantities(star, model):
 
 
 def noisy_quantities(true, star, model):
-    """`star_quantities` of the measured stars, to first order in their noise."""
-    noise, ratio = star - true, (model[:, 2] / true[:, 2])[:, None]
-    zero = np.zeros_like(noise[:, :2])
-    return star_quantities(true, model) + np.stack([zero, noise[:, :2], noise[:, :2] * (1 - ratio) + true[:, :2] * ratio * noise[:, 2:] / true[:, 2:]], 2)
+    """`star_quantities` of the measured stars, to first order in noise that is zero on average."""
+    noise, ratio = star - true, model[:, 2] / true[:, 2]
+    size = ratio * noise[:, 2] / true[:, 2]
+    q = noise[:, :2] * (1 - ratio)[:, None] + true[:, :2] * (size - size.mean())[:, None]
+    return star_quantities(true, model) + np.stack([np.zeros_like(q), noise[:, :2], q], 2)
 
 
 def among(where, world, reach=0.5):
