@@ -434,6 +434,7 @@ def test_smooth_wings_remove_the_noise_and_keep_the_core():
         ring = (r >= lo) & (r < hi)
         assert abs(got[0][ring].mean() / truth[ring].mean() - 1) < 0.25  # turbulence reaches its power law slowly
         assert (got[0] - truth)[ring].std() < 1e-5  # the noise put in is 1e-4
+    assert not got[1][r > 9].any()  # the wing is the same across the chip
     moments = [galsim.hsm.FindAdaptiveMom(galsim.Image(im)) for im in (noisy[0].copy(), got[0].copy())]
     assert abs(moments[0].observed_shape.g1 - moments[1].observed_shape.g1) < 1e-4
     assert abs(moments[0].moments_sigma / moments[1].moments_sigma - 1) < 1e-3
