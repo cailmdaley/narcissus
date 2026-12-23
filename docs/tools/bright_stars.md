@@ -25,7 +25,7 @@ All lights are per unit of the star's flux, so every star of an exposure has the
 - **An exponential shelf**, 1.15 × 10⁻⁸ with a scale of 560 pixels.
 - **A reflection inside the camera**, a disc 265 pixels in radius, shifted by 0.0062 of the way to the field's center.
 - **A cross of spikes** along rows and columns.
-- **Bled charge.** A pixel holds 10⁵ ADU. The excess fills the column evenly upward and downward.
+- **Bled charge.** A pixel holds 1.3 × 10⁵ ADU. The excess fills the column evenly upward and downward.
 
 If you have no real image of an exposure, draw `halo` from `HALOS`, and take `wing` from `wing_of` and the PSF model's light at 30 pixels.
 
@@ -33,11 +33,12 @@ If you have no real image of an exposure, draw `halo` from `HALOS`, and take `wi
 
 `validation/validate_bright_stars.py` draws every bright Gaia star of a real exposure and measures what is left in rings from 40 to 320 pixels around stars of r = 8 to 12, in units of the pixel noise.
 
-- **Exposure 2236653**, 29 stars: the median leftover is 0.032, against 0.28 for the light itself and 0.024 at random places. Along the stars' rows and columns it is 0.35 and 0.32, where the light is about 1.
-- **Shapes from another field.** Fitted to 11 exposures of one field and tested on eight elsewhere, the rings' formula leaves 0.048 to 0.050. A profile measured on half of an exposure's own stars leaves 0.045 around the other half, so no profile common to an exposure can do much better.
+- **Six exposures, 197 stars**: the median leftover is 0.038, from 0.032 to 0.052 per exposure, against 0.32 for the light itself and 0.025 at random places. These exposures are among the 19 that the shared shapes were fitted to.
+- **Shapes from another field.** Fitted to the rings of 11 exposures of one field and tested on eight elsewhere, with the neighbors' light left in, the formula leaves 0.048 to 0.050. The circular profile of half of an exposure's own stars leaves 0.045 around the other half.
 
 ## Limitations
 
 - The reflection has no central hole and no shadows of the spider's arms, which show around stars brighter than about r = 9.
 - The halo is 10% to 17% stronger per degree toward the north of the field. The model leaves this out: it doesn't change the score.
+- The spikes are an average. Their light changes by a factor of 5 between exposures, and by up to 4 between the rows and the columns of one exposure.
 - All 19 exposures are in the r band.

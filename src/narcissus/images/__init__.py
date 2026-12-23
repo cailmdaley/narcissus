@@ -46,6 +46,6 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "inject_arms",
         ],
         "coaddition": ["CoaddSet", "coadd", "coadd_psf_stamps"],
-        "delivered": ["amplifiers", "as_delivered", "cosmic_rays", "sky_level"],
+        "delivered": ["as_delivered", "cosmic_rays", "pixel_noise", "sky_level"],
     },
 )
