@@ -1,12 +1,13 @@
 """Measure the fixed simulated tiles with a ShapePipe checkout and a run config, and score the shear bias.
 
-    measure.py SET RUN --shapepipe CHECKOUT --config CONFIG.yaml [--against RUN2] [--tiles 8]
+    measure.py SET RUN --shapepipe CHECKOUT --config CONFIG.yaml [--against RUN2] [--tiles 8] [--allocation JOBID]
 
 Submits one Slurm job per pair of tiles and shear, then one that writes SET/runs/RUN/score.txt (`score.py`).
 The same command again resubmits what is missing, or only scores when nothing is. CONFIG holds ShapePipe
 settings alone; the paths are filled in here. The checkout is copied when a run starts, so editing it
 afterwards changes nothing. `--tiles` takes the first so many tiles of the set;
-a later call without it adds the rest.
+a later call without it adds the rest. `--allocation` does it all in one step on every core of a Slurm
+allocation that exists, instead of new jobs.
 
 SET holds blocks/NAME.json, truth/NAME.npz and images/NAME/<shear>/images/{SP_tiles,SP_exp}, one per block
 (README.md says how they are drawn). `exposure_masking: weightmask` in CONFIG takes the images with cosmic
@@ -16,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
@@ -54,9 +56,33 @@ def measure(run, number):
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, {"machine": "candide"} | config, outdir(run, task), shapepipe=run / "shapepipe")
 
 
+def missing(run):
+    return [i for i, t in enumerate(tasks(run)) if not (outdir(run, t) / "COMPLETE.json").exists()]
+
+
+def fill(run, against):
+    """On a node: every missing job, as many at a time as fit in this step's cores, then the scores."""
+    cores = sorted(os.sched_getaffinity(0))
+    free = [cores[i : i + CORES] for i in range(0, len(cores) - CORES + 1, CORES)]
+
+    def one(number):
+        mine = free.pop()
+        with open(run / f"logs/{number}-{os.environ['SLURM_JOB_ID']}.out", "w") as log:
+            subprocess.run([sys.executable, __file__, run.parents[1], run.name, "--job", str(number)], stdout=log, stderr=log,
+                           env=os.environ | {"SLURM_CPUS_PER_TASK": str(CORES)}, preexec_fn=lambda: os.sched_setaffinity(0, mine))
+        free.append(mine)
+
+    with ThreadPoolExecutor(len(free)) as pool:
+        list(pool.map(one, missing(run)))
+    with open(run / "score.txt", "w") as out:
+        subprocess.run([sys.executable, HERE / "score.py", run.parents[1], run.name, *against], stdout=out, stderr=out, env=os.environ | {"SLURM_CPUS_PER_TASK": "8"})
+
+
+ENVIRONMENT = "ulimit -Su hard; export MPLCONFIGDIR=/scratch/$USER/$SLURM_JOB_ID"
+
+
 def sbatch(run, name, options, *command):
-    environment = f"ulimit -Su hard; export PYTHONPATH={os.environ.get('PYTHONPATH', '')} MPLCONFIGDIR=/scratch/$USER/$SLURM_JOB_ID"
-    script = f"#!/bin/bash\n{environment}\nexec {sys.executable} {' '.join(map(str, command))}\n"
+    script = f"#!/bin/bash\n{ENVIRONMENT} PYTHONPATH={os.environ.get('PYTHONPATH', '')}\nexec {sys.executable} {' '.join(map(str, command))}\n"
     done = subprocess.run(["sbatch", "--parsable", f"--job-name={name}", *SLURM, *options], input=script, text=True, capture_output=True, check=True)
     return done.stdout.strip().split(";")[0]
 
@@ -74,14 +100,19 @@ def submit(run, a):
     names = subprocess.run(["squeue", "--me", "-h", "-r", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
     if f"tiles-{run.name}" in names:
         sys.exit(f"{run.name} is still running; its jobs are called tiles-{run.name}")
-    todo = [i for i, t in enumerate(tasks(run)) if not (outdir(run, t) / "COMPLETE.json").exists()]
-    after = []
+    against = ["--against", a.against] if a.against else []
+    if a.allocation:
+        command = [sys.executable, HERE / "measure.py", a.set, run.name, *against, "--fill"]
+        step = ["srun", f"--jobid={a.allocation}", "--overlap", "--cpu-bind=none", "--nodes=1", "--ntasks=1", "--mem=0", f"--job-name=tiles-{run.name}", "--chdir=/scratch"]
+        with open(run / "logs/fill.out", "w") as log:
+            subprocess.Popen([*step, "bash", "-c", f"{ENVIRONMENT}; exec {' '.join(map(str, command))}"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        return print(f"a step of {a.allocation}: {len(missing(run))} pairs of tiles, then {run}/score.txt")
+    todo, after = missing(run), []
     if todo:
         job = sbatch(run, f"tiles-{run.name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
                                                 f"--output={run}/logs/%a-%A.out"], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
-    against = ["--against", a.against] if a.against else []
     job = sbatch(run, f"score-{run.name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
                  HERE / "score.py", a.set, run.name, *against)
     print(f"job {job} writes {run}/score.txt")
@@ -93,7 +124,13 @@ if __name__ == "__main__":
     p.add_argument("--shapepipe", type=Path), p.add_argument("--config", type=Path)
     p.add_argument("--against", help="the run to compare with, usually the accepted default's")
     p.add_argument("--tiles", type=int)
-    p.add_argument("--job", type=int, help=argparse.SUPPRESS)
+    p.add_argument("--allocation", help="Slurm job to run in")
+    p.add_argument("--job", type=int, help=argparse.SUPPRESS), p.add_argument("--fill", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args()
     run = a.set / "runs" / a.run
-    submit(run, a) if a.job is None else measure(run, a.job)
+    if a.job is not None:
+        measure(run, a.job)
+    elif a.fill:
+        fill(run, ["--against", a.against] if a.against else [])
+    else:
+        submit(run, a)
