@@ -6,7 +6,9 @@ Writes CATALOGUES/<tile>/<arm>.parquet. A row is one object ShapePipe detected o
 image (`image`: noshear, 1p, 1m, 2p, 2m), with that image's own position, shape, size, S/N and flags;
 nothing is matched across images and nothing is cut. Three true redshifts come from the galaxies
 within 1 arcsec, at the positions they were drawn at in that arm: `z_brightest`, `z_nearest` and
-`z_flux` (weighted by flux). They are NaN where there is none. `star_sep` is the distance in arcsec
+`z_flux` (weighted by flux). They are NaN where there is none. The same with `_unsheared` use the
+positions before any shear. `sep_slice0` to `sep_slice5` are the distances to the nearest galaxy of each
+slice, before any shear. `star_sep` is the distance in arcsec
 to the nearest true star and `star_mag` its magnitude."""
 import argparse
 import json
@@ -20,7 +22,7 @@ import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
 from draw import arms_of
-from truth import tangent_plane
+from truth import N_SLICES, tangent_plane
 
 IMAGES = ("noshear", "1p", "1m", "2p", "2m")
 RADIUS = 1.0  # arcsec
@@ -76,11 +78,15 @@ def collect(task):
     cat = stacked(out / f"runs/{arm}/products/tiles/{tile[:2]}/{tile}/final_cat-{tile}.hdf5")
     at = tangent_plane(*truth["centre"]).all_world2pix(np.column_stack([cat["ra"], cat["dec"]]), 0) * 3600
     cat |= redshifts(at, drawn_positions(truth, arm), truth["gal_MAG"], truth["gal_Z"])
+    unsheared = np.column_stack([truth["gal_X0"], truth["gal_Y0"]]).astype(float)
+    cat |= {f"{k}_unsheared": v for k, v in redshifts(at, unsheared, truth["gal_MAG"], truth["gal_Z"]).items() if k[0] == "z"}
+    cat |= {f"sep_slice{s}": cKDTree(unsheared[truth["gal_SLICE"] == s]).query(at)[0] for s in range(N_SLICES)}
     sep, k = cKDTree(np.column_stack([truth["star_X"], truth["star_Y"]])).query(at)
     cat |= dict(star_sep=sep.astype("f4"), star_mag=truth["star_MAG"][k].astype("f4"))
     path = catalogues / tile / f"{arm}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.table({k: v if k in ("ra", "dec") or v.dtype.kind in "iu" else v.astype("f4") for k, v in cat.items()}), path)
+    pq.write_table(pa.table({k: v if k in ("ra", "dec") or v.dtype.kind in "iu" else v.astype("f4") for k, v in cat.items()}), tmp := path.with_suffix(".tmp"))
+    tmp.rename(path)
     return tile, arm, len(at), float(np.isfinite(cat["z_brightest"]).mean())
 
 

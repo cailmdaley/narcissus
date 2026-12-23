@@ -42,5 +42,5 @@ if __name__ == "__main__":
             clean=True, clean_tiles=True, persist_exp=["psf_model", "psfex_cat"], single_epoch=False,
             psf_model="psfex", psf_star_selection="star_selection_hsm_gaia_90", gaia_binary_cat=f"{out}/no_binaries.npz",
             psf_reserve_ref_n=12, stamp_phase=True, **psf,
-            metacal_noise="fusion", metacal_psf="fitgauss", ngmix_backend="numba", pythonpath=f"{K}/kit/stack1-site:{K}/site", **detection,
+            metacal_noise="fusion", metacal_psf="fitgauss", ngmix_backend="numba", ngmix_chunks=16, pythonpath=f"{K}/kit/stack1-site:{K}/site", **detection,
             apptainer_args=f"--bind {out},{K} --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1"), open(out / f"{arm}.yaml", "w"), sort_keys=False)

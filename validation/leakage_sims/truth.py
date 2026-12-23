@@ -6,8 +6,8 @@
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
 turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
-4", and a slice's galaxies are sheared in shape and in position about their group's centre while its
-other members stay put. Positions are arcsec toward West and North on
+4" and 0.01 in redshift, and a slice's galaxies are sheared in shape and in position about their group's
+centre while its other members stay put. Positions are arcsec toward West and North on
 the tangent plane at ``centre``, good to 1 mas. Stars are uniform at the block's density, with TRILEGAL magnitudes."""
 import argparse
 import glob
@@ -19,7 +19,8 @@ from astropy.wcs import WCS
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 
 R_ANCHOR, R_MAX = 24.5, 27.0
-SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges of slices 1 to 4; slice 0 is every galaxy outside them
+SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges; slice 0 lies below them, slice 5 above
+N_SLICES = len(SLICES) + 1
 SHEAR = 0.025  # of both components
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 
@@ -65,10 +66,10 @@ def quarter_turns(x, y, e1, e2, flux, mag, z):
 
 
 def slices(x, y, e1, e2, flux, mag, z):
-    """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z4m`) and all of them (`allp`, `allm`)."""
-    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
-    columns = dict(SLICE=np.digitize(z, SLICES) % len(SLICES))
-    layers, n = {}, range(len(SLICES))
+    """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z5m`) and all of them (`allp`, `allm`)."""
+    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR, z=z)
+    columns = dict(SLICE=np.digitize(z, SLICES))
+    layers, n = {}, range(N_SLICES)
     for name, g in (("p", SHEAR), ("m", -SHEAR)):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}

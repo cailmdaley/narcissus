@@ -80,6 +80,7 @@ def test_quarter_turn_is_rigid():
 def test_groups_form_around_anchors():
     x, y = np.array([0.0, 1.0, 2.0, 3.0, 9.0]), np.zeros(5)
     assert len(np.unique(friends_of_friends(x, y, 1.1))) == 2
+    assert list(friends_of_friends(x, y, 1.1, z=np.array([0.5, 0.505, 0.7, 0.7, 0.7]))) == [0, 0, 1, 1, 2]
     g = friends_of_friends(x, y, 1.1, anchor=np.array([True, False, False, False, True]))
     assert g[0] == g[1] and len(np.unique(g)) == 4
 

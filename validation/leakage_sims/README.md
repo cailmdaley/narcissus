@@ -5,8 +5,8 @@ Each block is drawn four times: galaxies as cataloged and turned by 90°, each w
 Averaging a galaxy over the four draws cancels its shape and most of its noise.
 
 The same scripts also shear one slice of true redshift at a time, to measure how much of a redshift bin's mean shear comes from blended neighbors at other redshifts.
-With `truth.py --slices`, a block is drawn in 12 arms: each of five slices sheared by +0.025 and -0.025 in both components, and all galaxies sheared together.
-A slice's galaxies are sheared in shape and in position about the center of their close group (4" links), and everything else stays the same.
+With `truth.py --slices`, a block is drawn in 14 arms: each of six slices sheared by +0.025 and -0.025 in both components, and all galaxies sheared together.
+A slice's galaxies are sheared in shape and in position about the center of their close group (links of 4" and 0.01 in redshift), and everything else stays the same.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
 
