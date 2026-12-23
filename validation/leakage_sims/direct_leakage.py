@@ -17,7 +17,7 @@ import h5py
 import numpy as np
 
 from narcissus.observe.psf_leakage import leakage_terms
-from pairing_scatter import read_arm
+from pairing_scatter import read_arm, size_of, snr_of
 from truth import ARMS, tangent_plane
 
 NAMES = ("alpha", "beta", "eta")
@@ -44,11 +44,7 @@ def exposure_terms(out, arm, c):
     index = np.full(max(o["row"].max(), c["row"].max()) + 1, -1)
     index[c["row"]] = np.arange(len(c["row"]))
     ok = np.isfinite(o["true"]).all(1) & np.isfinite(fit).all(1) & (index[o["row"]] >= 0)
-    return np.asarray(leakage_terms(fit[ok], o["true"][ok], o["weight"][ok], index[o["row"][ok]], size_of(c), c["NGMIX_SNR_NOSHEAR"]))
-
-
-def size_of(c):
-    return c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
+    return np.asarray(leakage_terms(fit[ok], o["true"][ok], o["weight"][ok], index[o["row"][ok]], size_of(c), snr_of(c)))
 
 
 def predictors(true, fit):
@@ -69,7 +65,7 @@ def matched(truth, out):
     sky = tangent_plane(*truth["centre"]).all_world2pix(world, 0) * 10
     terms = np.mean([exposure_terms(out, a, arms[a])[pick[a]] for a in ARMS], 0)
     ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
-    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=np.mean([snr_of(arms[a])[pick[a]] for a in ARMS], 0)[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
                 cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
 
 
@@ -82,7 +78,7 @@ def selected(truth, out):
         world = np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1)
         terms = exposure_terms(out, a, c)
         ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
-        parts.append(dict(terms=terms[ok], response=np.full(ok.sum(), c["response"].mean()), id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=c["NGMIX_SNR_NOSHEAR"][ok], size=(c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"])[ok]))
+        parts.append(dict(terms=terms[ok], response=np.full(ok.sum(), c["response"].mean()), id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=snr_of(c)[ok], size=size_of(c)[ok]))
     g = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     sky = tangent_plane(*truth["centre"]).all_world2pix(g["world"], 0) * 10
     return dict(g, cell=np.unique(np.floor(sky), axis=0, return_inverse=True)[1].ravel())

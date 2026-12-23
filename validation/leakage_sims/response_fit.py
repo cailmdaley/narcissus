@@ -24,6 +24,7 @@ import numpy as np
 from block import K
 from direct_leakage import matched, selected
 from narcissus.observe.psf_leakage import SIZE_POWER, leakage_terms
+from pairing_scatter import size_of, snr_of
 from truth import ARMS
 
 jax.config.update("jax_enable_x64", True)
@@ -49,9 +50,7 @@ def swap(folder):
                 o = {k: h[f"{arm}/objects/{k}"][:] for k in ("row", "weight", "fit", "fit_heldout")}
         a, b = cats
         assert np.array_equal(a["NUMBER"], b["NUMBER"]) and np.array_equal(a["TILE_ID"], b["TILE_ID"])
-        with np.errstate(all="ignore"):
-            size = (a["NGMIX_T_NOSHEAR"] / a["NGMIX_T_PSF_RECONV_NOSHEAR"] + b["NGMIX_T_NOSHEAR"] / b["NGMIX_T_PSF_RECONV_NOSHEAR"]) / 2
-        snr = (a["NGMIX_SNR_NOSHEAR"] + b["NGMIX_SNR_NOSHEAR"]) / 2
+        size, snr = (size_of(a) + size_of(b)) / 2, (snr_of(a) + snr_of(b)) / 2
         shape = lambda c: np.stack([c["NGMIX_G1_NOSHEAR"], c["NGMIX_G2_NOSHEAR"]], 1)
         e = shape(b) - shape(a)
         ok = (a["FLAGS"] <= 2) & (a["NGMIX_MCAL_FLAGS"] == 0) & (b["NGMIX_MCAL_FLAGS"] == 0) & (snr > 10) & (snr < 500) & (size > 0.4) & (size < 9)

@@ -47,12 +47,13 @@ def average_exposures(psf, weight, galaxy, n_galaxies):
 def leakage_terms(fitted, true, weight, galaxy, size, snr):
     """What a galaxy's shape can take from the PSFs of its exposures, ``(n, 2, 4)``, one column per coefficient.
 
-    ``fitted`` and ``true`` are rows ``(g1, g2, T)`` of every object and exposure, ``weight`` the sky's inverse
-    variance there, and ``size = T_gal / T_psf`` and ``snr`` belong to the galaxies. The columns are the model's
-    ellipticity, its error times ``v`` and times ``v**2 * 10 / snr`` with ``v = (T_gal / T_i)**-0.8``, and the
-    ellipticity times the relative size error. Each is averaged over exposures as a joint fit does: an exposure
-    counts by its weight times the shape information it holds, ``(T_gal + T_i)**-3``, so the sharp ones count more,
-    while ``v`` makes a galaxy follow an error more in the exposures where the PSF is large."""
+    ``fitted`` and ``true`` are rows ``(g1, g2, T)`` of every object and exposure, and ``weight`` is the sky's
+    inverse variance there. ``size = T_gal / T_psf`` and ``snr``, flux over its error as in the survey's catalogs,
+    belong to the galaxies. The columns are the model's ellipticity, its error times ``v`` and times
+    ``v**2 * 10 / snr`` with ``v = (T_gal / T_i)**-0.8``, and the ellipticity times the relative size error. Each is
+    averaged over exposures as a joint fit does: an exposure counts by its weight times the shape information it
+    holds, ``(T_gal + T_i)**-3``, so the sharp ones count more, while ``v`` makes a galaxy follow an error more in
+    the exposures where the PSF is large."""
     n, (p, t) = len(size), (fitted[:, :2], fitted[:, 2])
     d, weight = true - fitted, jnp.asarray(weight)
     mean = lambda x, w: segment_sum(w[:, None] * x, galaxy, n) / segment_sum(w, galaxy, n)[:, None]

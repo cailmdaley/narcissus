@@ -42,7 +42,7 @@ SIDE, BATCH = 51, 128
 TYPES = ("NOSHEAR", "1P", "1M", "2P", "2M")
 COLUMNS = ["XWIN_WORLD", "YWIN_WORLD", "TILE_ID", "NUMBER", "FLAGS", "MAG_AUTO", "NGMIX_MCAL_FLAGS", "NGMIX_N_EPOCH", "NGMIX_NEIGHBOUR_FLAG",
            "NGMIX_G1_ERR_NOSHEAR", "NGMIX_G2_ERR_NOSHEAR", *(f"NGMIX_{q}_PSF_ORIG_NOSHEAR" for q in ("G1", "G2", "T")),
-           *(f"NGMIX_{q}_{t}" for q in ("G1", "G2", "T", "T_PSF_RECONV", "SNR", "FLUX", "FLAGS") for t in TYPES)]
+           *(f"NGMIX_{q}_{t}" for q in ("G1", "G2", "T", "T_PSF_RECONV", "SNR", "FLUX", "FLUX_ERR", "FLAGS") for t in TYPES)]
 
 
 def catalog(out, arm):
