@@ -33,7 +33,7 @@ def _one_psf(image, n_obj, fft_size, dtype=np.float64):
     return jnp.asarray(coefficients, dtype), psf_basis_kspace(image[None], J, fft_size)
 
 
-@pytest.mark.parametrize("dtype, psf_side", [(np.float64, 255), (np.float32, 254)])
+@pytest.mark.parametrize("dtype, psf_side", [(np.float64, 255), (np.float32, 253)])
 def test_sersic_galaxies_match_untruncated_galsim(dtype, psf_side):
     """Pixels, flux and adaptive moments, each galaxy with its own shape, center and Jacobian."""
     nx, ny, fft_size = 48, 40, 256

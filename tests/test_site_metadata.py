@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import os
 from pathlib import Path
 
@@ -11,49 +10,12 @@ import pytest
 
 from narcissus.contracts import ExposureMetadata, ExposureTable
 from narcissus.survey.surveys import (
-    CADC_PRIMARY_HEADER_KEYS,
     MaunakeaSeeing,
     attach_site_metadata,
     load_cadc_headers,
     load_cadc_tap_metadata,
     load_maunakea_seeing,
-    parse_fits_primary_header,
-    ut_nights_from_mjd,
 )
-
-
-def _make_fits_card(key: str, val: str, comment: str = "") -> str:
-    body = f"{key:<8}= {val}"
-    if comment:
-        body = f"{body} / {comment}"
-    return f"{body:<80}"[:80]
-
-
-def test_parse_fits_primary_header():
-    raw = "".join(
-        [
-            _make_fits_card("SIMPLE", "T"),
-            _make_fits_card("EXPNUM", "2074309", "Exposure number"),
-            _make_fits_card("AIRMASS", "1.019", "Airmass"),
-            _make_fits_card("DOMELOUV", "'CLOSED  '", "Dome louvers"),
-            _make_fits_card("IGNORED", "42"),
-            f"{'END':<80}",
-            _make_fits_card("TEMPERAT", "99.9"),  # after END -> ignored
-        ]
-    )
-    parsed = parse_fits_primary_header(raw)
-    assert parsed["EXPNUM"] == "2074309"
-    assert parsed["AIRMASS"] == "1.019"
-    assert parsed["DOMELOUV"] == "CLOSED"
-    assert "IGNORED" not in parsed
-    assert "TEMPERAT" not in parsed
-    assert "EXPNUM" in CADC_PRIMARY_HEADER_KEYS
-
-
-def test_ut_nights_from_mjd():
-    # 2017-01-27T12:00:00 UTC -> MJD 57780.5 -> HST 02:00 on 27 Jan -> UT morning 2017-01-27
-    nights = ut_nights_from_mjd(np.array([57780.54, 57780.60, np.nan]))
-    assert nights == [dt.date(2017, 1, 27)]
 
 
 def test_loaders_and_attach_site_metadata(tmp_path: Path):

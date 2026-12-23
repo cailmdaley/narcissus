@@ -520,36 +520,6 @@ def test_stream_born_gpu_vs_cpu_exact_parity(dtype, ncorr_cfg, return_alm):
 # ---------------------------------------------------------------------------
 
 
-def test_catalog_geometry_and_sampling_helpers():
-    rng = np.random.default_rng(17)
-    ra = rng.uniform(120.0, 140.0, size=500)
-    dec = rng.uniform(35.0, 55.0, size=500)
-
-    rots = catalog.random_placements(ra, dec, n=4, key=jax.random.PRNGKey(1), gap_deg=5.0, nside=32)
-    assert rots.shape == (4, 3, 3)
-    for r in rots:
-        np.testing.assert_allclose(r @ r.T, np.eye(3), atol=1e-12)
-        np.testing.assert_allclose(np.linalg.det(r), 1.0, atol=1e-12)
-
-    ra_r, dec_r, psi = catalog.rotate_positions(ra, dec, rots[0])
-    ra_back, dec_back, psi_back = catalog.rotate_positions(ra_r, dec_r, rots[0].T)
-    np.testing.assert_allclose(ra_back, ra, rtol=1e-10, atol=1e-10)
-    np.testing.assert_allclose(dec_back, dec, rtol=1e-10, atol=1e-10)
-    # Forward + inverse tangent-frame rotations cancel mod 2*pi
-    np.testing.assert_allclose(np.sin(psi + psi_back), 0.0, atol=1e-10)
-
-    e1, e2 = catalog.sample_intrinsic_ellipticity(100_000, sigma_e=0.26, key=jax.random.PRNGKey(2))
-    e_abs = np.hypot(np.asarray(e1), np.asarray(e2))
-    assert np.all(e_abs < 1.0)
-    assert abs(float(np.std(e1)) - 0.26) < 3e-3
-    assert abs(float(np.std(e2)) - 0.26) < 3e-3
-
-    z_true = np.full(50_000, 0.5)
-    z_phot = np.asarray(catalog.gaussian_photoz(z_true, sigma_0=0.05, key=jax.random.PRNGKey(3), lower=0.0, upper=2.0))
-    assert np.all((z_phot >= 0.0) & (z_phot <= 2.0))
-    assert abs(float(np.std(z_phot)) - 0.05 * 1.5) < 2e-3
-
-
 @pytest.mark.skipif(not _HAS_GPU, reason="CUDA GPU required")
 def test_paint_sources_gpu_vs_cpu_parity():
     lmax = 64

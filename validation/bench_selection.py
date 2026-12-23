@@ -6,7 +6,7 @@ Cases (each run in a fresh process so peak memory is clean):
   against the NaMaster mode-coupling matrix (`NmtWorkspace` + `couple_cell`),
   for one tracer and for a 20-shell variable-depth sample.
 - `contaminate`: a contaminated galaxy catalogue from a density field and 8
-  templates. narcissus (`template_selection` + `clustering.sample_positions_from_delta`)
+  templates. narcissus (`template_selection` + `clustering.sample_uniform_randoms`)
   against `sys_mapping` (`apply_contamination` + GLASS sampling) and `regressis`
   (thinning a denser mock with `create_flag_imaging_systematic`).
 - `photometry`: per-object flux errors from depth and seeing, `selection.flux_error`
@@ -146,7 +146,8 @@ def case_contaminate(code: str) -> list[dict]:
     if code == "narcissus":
         def f():
             sel = np.asarray(selection.template_selection(jnp.asarray(t), jnp.asarray(a))) * mask
-            return clustering.sample_positions_from_delta(delta, ngal, jax.random.key(0), visibility=sel)[0].size
+            return clustering.sample_uniform_randoms(
+                ngal, jax.random.key(0), visibility=sel * np.maximum(1.0 + delta, 0.0))[0].size
         version = "branch selection"
     elif code == "sys_mapping":
         from sys_mapping import apply_contamination
@@ -161,7 +162,8 @@ def case_contaminate(code: str) -> list[dict]:
         from regressis.weight import PhotoWeight
 
         sel = np.asarray(selection.template_selection(jnp.asarray(t), jnp.asarray(a))) * mask
-        ra, dec = clustering.sample_positions_from_delta(delta, 1.6 * ngal, jax.random.key(0), visibility=mask)
+        ra, dec, _ = clustering.sample_uniform_randoms(
+            1.6 * ngal, jax.random.key(0), visibility=mask * np.maximum(1.0 + delta, 0.0))
         nest = hp.ring2nest(nside, np.arange(mask.size))
         wmap, mnest = np.zeros(mask.size), np.zeros(mask.size, bool)
         wmap[nest] = np.where(mask > 0, 1.0 / np.where(sel > 0, sel, 1.0), 0.0)

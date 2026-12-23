@@ -491,7 +491,7 @@ def fit(steps: int, blend: bool) -> None:
     outputs = {k: d[f"out_{k}"] for k in OUTPUTS}
     t = time.time()
     # A larger mixture than the default: 16 components and 256-wide layers, trained 4x longer, halve the
-    # faint-end (i > 23.5) median offsets of the default model (validation/results/transfer_mdn_capacity.json).
+    # faint-end (i > 23.5) median offsets of the default model.
     measurement = transfer.fit_measurement(inp_det, outputs, key=keys[1], n_components=16, hidden=(256, 256, 256),
                                            steps=4 * steps)
     jax.block_until_ready(measurement.params)

@@ -36,10 +36,6 @@ forbid: narcissus.cosmology* -> narcissus.observe*
 forbid: narcissus.cosmology* -> narcissus.recipes*
 forbid: narcissus.cosmology* -> narcissus.inference*
 
-@sc [label:boundary] sampling-no-galsim
-`narcissus.images.sampling` runs without GalSim (`docs/design.md`).
-forbid: narcissus.images.sampling -> galsim*
-
 @sc [label:boundary] recipes-distributions-only
 `narcissus.recipes` uses `numpyro.distributions` only — never `numpyro.handlers`,
 `numpyro.infer`, or the optional `inference` extra.

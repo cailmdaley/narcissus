@@ -51,4 +51,5 @@ python validation/validate_bright_stars.py WORK 2236653p.fits.fz 2236653.tar
 - The reflection has no central hole and no shadows of the spider's arms, which show around stars brighter than about r = 9.
 - The halo is 10% to 17% stronger per degree toward the north of the field. The model leaves this out: it doesn't change the score.
 - The spikes are an average. Their light changes by a factor of 5 between exposures, and by up to 8 between the rows and the columns of one exposure.
+- Real stars also have faint radial streaks out to at least 150 pixels, brightest around the brightest stars. Drawn ones are smooth, so they give a pipeline fewer false detections than real ones may.
 - All 19 exposures are in the r band.

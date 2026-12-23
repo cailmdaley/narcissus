@@ -22,8 +22,7 @@ Parts (``--part``, default all):
   magnification, convergence of two source bins, CMB lensing) against the theory vector.
 
 N5K inputs are read from ``$N5K_DIR`` (a clone of github.com/LSSTDESC/N5K); CCL is needed
-for ``ccl``, ``real`` and ``tatt`` (with FAST-PT for ``tatt``). Numbers go to ``validation/results/spectra_validation.json``, arrays for the
-figures to ``validation/results/spectra_<part>.npz``.
+for ``ccl``, ``real`` and ``tatt`` (with FAST-PT for ``tatt``). Numbers go to ``validation/results/spectra_validation.json``.
 
     sbatch --account=<account> --cpus-per-task=8 --mem=32G --time=1:00:00 \\
         validation/slurm/run.sh python validation/validate_spectra.py --part n5k ccl camb real grad
@@ -124,7 +123,7 @@ def n5k_tracers(inp: dict) -> list:
 # ---------------------------------------------------------------------------
 
 
-def part_n5k(store: dict, arrays: dict) -> None:
+def part_n5k(store: dict) -> None:
     inp = n5k_inputs()
     tracers = n5k_tracers(inp)
     out = {}
@@ -139,11 +138,7 @@ def part_n5k(store: dict, arrays: dict) -> None:
             "max_rel_auto": float(rel[auto, auto].max()),
             "max_rel_auto_ell_ge_10": float(rel[auto, auto][:, inp["ells"] >= 10].max()),
         }
-        arrays[f"n5k_cl_ell_limber_{ell_limber}"] = cl
         print(f"N5K ell_limber={ell_limber}: {out[f'ell_limber={ell_limber}']}", flush=True)
-    arrays["n5k_ells"] = inp["ells"]
-    arrays["n5k_bench"] = inp["bench"]
-    arrays["n5k_noise"] = inp["noise"]
     store["n5k"] = out
 
 
@@ -200,7 +195,7 @@ def stage4_covariance_terms(inp: dict, ells: np.ndarray) -> tuple[np.ndarray, np
     return noise, FSKY * (2 * ells + 1) / 2.0
 
 
-def part_ccl(store: dict, arrays: dict) -> None:
+def part_ccl(store: dict) -> None:
     """Limber spectra of the Stage-IV 6x2pt set-up against CCL's, from the same P(k, z) table.
 
     CCL's Limber form of the redshift-space-distortion term (`j_ell''` through `j_ell` and
@@ -230,13 +225,11 @@ def part_ccl(store: dict, arrays: dict) -> None:
             "median_rel_diff_auto": float(np.median(auto)),
         }
         # per multipole, the largest |difference| / sigma over the pairs of each block
-        arrays[f"ccl_{label}_max_dev_over_sigma"] = np.stack([frac[sl].reshape(-1, ells.size).max(axis=0) for sl in blocks.values()])
         print(f"CCL {label}: {out[label]}", flush=True)
-    arrays["ccl_ells"] = ells
     store["ccl"] = out
 
 
-def part_camb(store: dict, arrays: dict) -> None:
+def part_camb(store: dict) -> None:
     """Number counts (density + RSD + magnification) and CMB lensing on CAMB's linear power."""
     import camb
     from camb.sources import GaussianSourceWindow
@@ -299,11 +292,10 @@ def part_camb(store: dict, arrays: dict) -> None:
             "limber_max_abs_diff_over_sqrt_auto": float(np.max(np.abs(limber[i, j] - ref[i, j]) / norm)),
         }
     print(f"CAMB: {out}", flush=True)
-    arrays.update(camb_ells=ells, camb_ref=ref, camb_ours=ours, camb_limber=limber)
     store["camb"] = out
 
 
-def part_real(store: dict, arrays: dict) -> None:
+def part_real(store: dict) -> None:
     """Real-space transforms against direct sums of the same series, and against CCL.
 
     The references are evaluated point by point at the bin centres (the narcissus bins are
@@ -347,13 +339,11 @@ def part_real(store: dict, arrays: dict) -> None:
             "max_rel_diff": float(np.max(np.abs(ours / ref - 1)[sel])),
             "max_rel_diff_ccl": float(np.max(np.abs(ccl_ref / ref - 1)[sel])),
         }
-        arrays[f"real_{kind}_ours"], arrays[f"real_{kind}_ref"], arrays[f"real_{kind}_ccl"] = ours, ref, ccl_ref
         print(f"real {kind}: {out[kind]}", flush=True)
-    arrays["real_theta_deg"] = theta
     store["real"] = out
 
 
-def part_grad(store: dict, arrays: dict) -> None:
+def part_grad(store: dict) -> None:
     """Jacobian of a 6x2pt data vector with `cloelib` power spectra against finite differences."""
     inp = n5k_inputs()
     ells = np.unique(np.geomspace(2, 2000, 40).astype(int))
@@ -396,7 +386,7 @@ def part_grad(store: dict, arrays: dict) -> None:
     store["grad"] = {"max_rel_err": out, "n_params": len(names), "jacobian_seconds": t_jac}
 
 
-def part_physics(store: dict, arrays: dict) -> None:
+def part_physics(store: dict) -> None:
     """Baryonic feedback and massive neutrinos entering through P(k): response of the data vector.
 
     The 3x2pt data vector of the N5K bins with `cloelib`'s HMCode-2020 feedback spectrum, at a
@@ -442,10 +432,7 @@ def part_physics(store: dict, arrays: dict) -> None:
             "shift_chi2_diagonal": float(np.sum((shift / sigma)[iu] ** 2)),
             "cosmic_shear_bin5_shift_at_ell_1000": float(shift[14, 14, np.searchsorted(ells, 1000)] / cl0[14, 14, np.searchsorted(ells, 1000)]),
         }
-        arrays[f"physics_{name}_dlncl_jvp"] = deriv[[14, 4, 4], [14, 4, 14]] / cl0[[14, 4, 4], [14, 4, 14]]
-        arrays[f"physics_{name}_dlncl_fd"] = fd[[14, 4, 4], [14, 4, 14]] / cl0[[14, 4, 4], [14, 4, 14]]
         print(f"physics {name}: {out[name]}", flush=True)
-    arrays["physics_ells"] = ells
     store["physics"] = out
 
 
@@ -562,7 +549,7 @@ def _alignment_terms(f) -> dict:
     return dict(cl=plus, gi=odd[10:, 10:], ii=even[10:, 10:], g_i=odd[:10, 10:])
 
 
-def part_tatt(store: dict, arrays: dict) -> None:
+def part_tatt(store: dict) -> None:
     """TATT alignments and one-loop galaxy bias against CCL's EulerianPTCalculator (FAST-PT 4.1).
 
     The N5K lens bins (linear bias, optionally with every higher-order bias term) and source bins (DES Y3-like TATT or
@@ -601,8 +588,6 @@ def part_tatt(store: dict, arrays: dict) -> None:
     sig3nl = np.ravel(fine.one_loop_dd_bias_b3nl(P=setup["cosmo"].linear_matter_power(k_fine, 1.0), C_window=0.75)[8])
     sigma3 = 315 / 64 * np.interp(np.log(k), np.log(k_fine), sig3nl)
     out["templates_max_abs_diff_over_max"]["sigma3_fastpt_on_fine_grid"] = float(np.max(np.abs(ours["sigma3"] - sigma3)) / np.max(sigma3))
-    arrays.update(tatt_k=k, tatt_templates_names=np.array(list(reference)), tatt_templates_ours=np.stack([ours[n] for n in reference]),
-                  tatt_templates_fastpt=np.stack([np.asarray(t).ravel() for t in reference.values()]))
     print(f"tatt templates: {out['templates_max_abs_diff_over_max']}", flush=True)
 
     terms = {}
@@ -617,7 +602,6 @@ def part_tatt(store: dict, arrays: dict) -> None:
             sigma = np.sqrt((np.einsum("iil,jjl->ijl", total, total) + cl_ref**2) / nmodes)
         frac = np.abs(ours["cl"] - cl_ref) / sigma
         res = {"max_abs_diff_over_sigma": {name: float(frac[sl].max()) for name, sl in blocks.items()}}
-        arrays[f"tatt_{case}_max_dev_over_sigma"] = np.stack([frac[sl].reshape(-1, ells.size).max(axis=0) for sl in blocks.values()])
         if alignments:
             for term, block in term_block.items():
                 d, r = ours[term] - ref[term], ref[term]
@@ -627,12 +611,10 @@ def part_tatt(store: dict, arrays: dict) -> None:
                     "median_rel_diff_where_above_1pc_of_max": float(np.median(np.abs(d / r)[significant])),
                     "max_abs_diff_over_sigma": float(np.max(np.abs(d) / sigma[blocks[block]])),
                 }
-                arrays[f"tatt_{case}_{term}_ours"], arrays[f"tatt_{case}_{term}_ccl"] = ours[term], r
                 terms[case, term] = (ours[term], r)
         if alignments and higher_order_bias:
             omitted = np.abs(ref["g_i_c1_bias"]) / sigma[blocks["gs"]]
             res["ccl_omitted_c1_bias_term_max_over_sigma"] = float(omitted.max())
-            arrays[f"tatt_{case}_ccl_omitted_over_sigma"] = omitted.reshape(-1, ells.size).max(axis=0)
         out[case] = res
         print(f"tatt {case}: {res}", flush=True)
     out["one_loop_part_max_abs_diff_over_block_max"] = {}
@@ -641,7 +623,6 @@ def part_tatt(store: dict, arrays: dict) -> None:
         r = terms["tatt", term][1] - terms["nla", term][1]
         out["one_loop_part_max_abs_diff_over_block_max"][term] = float(np.abs(d).max() / np.abs(r).max())
     print(f"tatt one-loop part of each alignment term: {out['one_loop_part_max_abs_diff_over_block_max']}", flush=True)
-    arrays["tatt_ells"] = ells
 
     # each higher-order bias term on its own: the change of the galaxy spectra when it is added
     # to linear bias, against CCL's (P_gg of a lens bin, P_gm of a lens-source pair)
@@ -663,10 +644,7 @@ def part_tatt(store: dict, arrays: dict) -> None:
                 "max_term_over_sigma": float(np.max(np.abs(r) / sigma[blocks[block]])),
             }
         out["bias_terms"][name] = res
-        arrays[f"tatt_term_{name}_ours"] = np.stack([ours[4, 4], ours[4, 14]])
-        arrays[f"tatt_term_{name}_ccl"] = np.stack([ref[4, 4], ref[4, 14]])
         print(f"tatt bias term {name}: {res}", flush=True)
-    arrays["tatt_term_linear"] = np.stack([base[4, 4], base[4, 14]])
 
     # time of the N5K data vector (exact projection below ell = 800) with and without the
     # one-loop terms, and of all fourteen templates
@@ -729,7 +707,7 @@ def part_tatt(store: dict, arrays: dict) -> None:
     store["tatt"] = out
 
 
-def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
+def part_mocks(store: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 512) -> None:
     """Closure of the theory vector on narcissus lognormal mocks."""
     from narcissus.fields import lensing, lognormal, sht
 
@@ -833,7 +811,6 @@ def part_mocks(store: dict, arrays: dict, *, n_real: int = 48, nside: int = 256,
     }
     print(f"mocks: chi2 non-Limber {out['chi2_nonlimber']:.1f}, Limber {out['chi2_limber']:.1f} ({out['n_points_nonlimber']} band powers); "
           f"against the shells' own projection {out['chi2_shells']:.1f} ({out['n_points_shells']})", flush=True)
-    arrays.update(mocks_mean=mean, mocks_err=err, mocks_theory=cl_th, mocks_limber=cl_lim, mocks_shells=cl_shell, mocks_edges=edges)
     store["mocks"] = out
 
 
@@ -845,12 +822,11 @@ def main() -> None:
     parser.add_argument("--part", nargs="+", default=list(PARTS), choices=list(PARTS))
     args = parser.parse_args()
     for name in args.part:
-        part, arrays = {}, {}
-        PARTS[name](part, arrays)
+        part = {}
+        PARTS[name](part)
         store = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
         store.update(part)
         RESULTS.write_text(json.dumps(store, indent=2) + "\n")
-        np.savez_compressed(ROOT / "validation" / "results" / f"spectra_{name}.npz", **arrays)
 
 
 if __name__ == "__main__":

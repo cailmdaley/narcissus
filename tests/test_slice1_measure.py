@@ -1,4 +1,4 @@
-"""Tests for reading ShapePipe's catalogues and for baseline-aware truth matching."""
+"""Tests for reading ShapePipe's catalogues and for matching them to the truth."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from narcissus.contracts import (
     Spin2Convention,
     TruthCatalog,
 )
-from narcissus.measure.match import BaselineMatchFlag, BlendFlag, match
+from narcissus.measure.match import BlendFlag, match
 from narcissus.measure.shapepipe import read_final_cat, run_shapepipe
 
 pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
@@ -302,69 +302,6 @@ def test_dc2_outer_join_retains_unmatched_and_skipped_truth_rows(tmp_path: Path)
         np.testing.assert_array_equal(reloaded[col], matched[col])
 
 
-def test_balrog_two_radius_and_nan_aperture_flags() -> None:
-    arcsec = 1.0 / 3600.0
-    dec0 = 33.0
-    # 4 truth objects:
-    #   0: no real neighbor within 1.5" (real source is 2.0" away)
-    #   1: injected (m=20.0) brighter than real neighbor (m=22.0) at 1.0"
-    #   2: injected (m=23.0) fainter than real neighbor (m=20.0) at 0.8"
-    #   3: injected (m=19.0) near a real neighbor at 1.2" whose aperture flux is NaN
-    #      (and also a finite fainter real neighbor at 1.0") -> must still be REAL_NAN_APERTURE!
-    #   4: injected (m=19.0) near a real neighbor with flux_err_aper <= 0 -> REAL_NAN_APERTURE!
-    truth = _make_truth(
-        ra=[150.00, 150.01, 150.02, 150.03, 150.04],
-        dec=[dec0, dec0, dec0, dec0, dec0],
-        flux_r=_mag_to_nmgy([21.0, 20.0, 23.0, 19.0, 19.0]),
-    )
-    meas = _make_measured(
-        ra=[150.00, 150.01, 150.02, 150.03, 150.04],
-        dec=[dec0, dec0, dec0, dec0, dec0],
-        flux_r=_mag_to_nmgy([21.0, 20.0, 20.0, 19.0, 19.0]),
-    )
-    baseline_real = _make_measured(
-        ra=[150.00, 150.01, 150.02, 150.03, 150.03, 150.04],
-        dec=[
-            dec0 + 2.0 * arcsec,
-            dec0 + 1.0 * arcsec,
-            dec0 + 0.8 * arcsec,
-            dec0 + 1.0 * arcsec,
-            dec0 + 1.2 * arcsec,
-            dec0 + 0.9 * arcsec,
-        ],
-        flux_r=_mag_to_nmgy([19.0, 22.0, 20.0, 22.0, 15.0, 15.0]),
-        flux_aper_r=[
-            float(_mag_to_nmgy(19.0)),
-            float(_mag_to_nmgy(22.0)),
-            float(_mag_to_nmgy(20.0)),
-            float(_mag_to_nmgy(22.0)),
-            np.nan,
-            float(_mag_to_nmgy(15.0)),
-        ],
-        flux_err_aper_r=[0.1, 0.1, 0.1, 0.1, np.nan, 0.0],
-    )
-
-    matched = match(
-        truth,
-        meas,
-        baseline_real_cat=baseline_real,
-        real_neighbor_radius_arcsec=1.5,
-    )
-    np.testing.assert_array_equal(
-        matched["has_real_within_1p5"], [False, True, True, True, True]
-    )
-    np.testing.assert_array_equal(
-        matched["match_flag_1p5"],
-        [
-            int(BaselineMatchFlag.NO_REAL_NEIGHBOR),
-            int(BaselineMatchFlag.INJECTED_DOMINATES),
-            int(BaselineMatchFlag.REAL_DOMINATES),
-            int(BaselineMatchFlag.REAL_NAN_APERTURE),
-            int(BaselineMatchFlag.REAL_NAN_APERTURE),
-        ],
-    )
-
-
 IMAGES = ("NOSHEAR", "1P", "1M", "2P", "2M")
 
 
@@ -425,7 +362,6 @@ def test_final_cat_per_image_detection_is_five_catalogues(tmp_path: Path) -> Non
     step = cat["mdet_step"]
     assert {s: int((step == s).sum()) for s in set(step)} == {"noshear": 3, "1p": 3, "1m": 2, "2p": 3, "2m": 3}
     assert len(np.unique(cat["meas_id"])) == len(cat)
-    assert "r11" not in cat.column_names
     # Positions are each galaxy's own, and a missing detection never leaves its sentinel shape behind.
     first = (step == "1p") & (cat["ngmix_slot"] == 0) & (cat["number"] == 1)
     np.testing.assert_allclose(cat["dec"][first], 33.01 + 2.0 / 3600.0, rtol=0, atol=1e-9)
@@ -453,8 +389,6 @@ def test_final_cat_detected_once(tmp_path: Path) -> None:
     galaxies = cat["mdet_step"] == "noshear"
     assert len(cat) == 15 and galaxies.sum() == 3
     np.testing.assert_allclose(cat["ra"][galaxies], [150.81, 150.82, 150.83])
-    np.testing.assert_allclose(cat["r11"][galaxies], 0.8, atol=1e-5)
-    assert np.all(np.isnan(cat["r11"][~galaxies]))
     np.testing.assert_allclose(cat["hlr_obs"][galaxies], np.sqrt(0.36 * np.log(2.0)), rtol=1e-6)
     np.testing.assert_allclose(cat[f"flux_{BAND_R}"][galaxies], 1.0, rtol=1e-6)
 
@@ -487,26 +421,11 @@ def test_run_shapepipe_passes_the_config_through(tmp_path: Path) -> None:
 def test_match_empty_catalogs() -> None:
     empty_truth = _make_truth([], [], [])
     empty_meas = _make_measured([], [], [])
-    m_both = match(empty_truth, empty_meas, baseline_real_cat=empty_meas)
+    m_both = match(empty_truth, empty_meas)
     assert len(m_both) == 0
-    assert "has_real_within_1p5" in m_both.column_names
 
     truth = _make_truth([150.0], [33.0], [10.0])
     m_no_det = match(truth, empty_meas)
     assert len(m_no_det) == 1
     assert bool(m_no_det["detected"][0]) is False
     assert int(m_no_det["meas_id"][0]) == -1
-
-
-def test_balrog_dominance_compares_total_flux_not_small_aperture() -> None:
-    """REAL_DOMINATES compares total truth flux against total real flux (FLUX_AUTO), not small FLUX_APER."""
-    arcsec = 1.0 / 3600.0
-    truth = _make_truth([150.0], [33.0], [6.0])
-    meas = _make_measured([150.0], [33.0], [16.0])
-    # Real neighbor has total flux 10.0 > truth 6.0, but small fixed aperture flux 3.7 < 6.0
-    baseline_real = _make_measured(
-        [150.0], [33.0 + 0.6 * arcsec], flux_r=[10.0], flux_aper_r=[3.7]
-    )
-    matched = match(truth, meas, baseline_real_cat=baseline_real)
-    assert bool(matched["has_real_within_1p5"][0]) is True
-    assert int(matched["match_flag_1p5"][0]) == int(BaselineMatchFlag.REAL_DOMINATES)

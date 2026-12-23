@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
 
-basis_k = psf_basis_kspace(basis, jacobian, 128)               # (B, P, P) PSF images, once per chip
+basis_k = psf_basis_kspace(basis, jacobian, 128)               # (B, P, P) PSF images, P odd, once per chip
 coefficients = psf_basis_coefficients(basis.sum((1, 2)),       # a PSF for each of N objects
                                       poly, np.zeros((n, 3)))
 stamps = render_batch_psf_basis(

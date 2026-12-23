@@ -6,7 +6,7 @@ multiplies that table by the transform of the object's PSF, inverse-transforms o
 ``fft_size`` grid, and crops. The PSFs are sums of the basis images of one linear model,
 transformed once. The renderer is one jitted function of the object columns, the PSF
 coefficients, and the WCS Jacobians, differentiable in all of them, and batches on a GPU.
-`narcissus.images.chip` draws whole chips with it.
+`narcissus.images.chip` draws whole chips with it. `render_batch` takes one PSF image per object instead.
 
 The table is built in memory on first use (about 0.15 s) via exact single-threaded
 FFTLog 2D Hankel transforms over ``n in [0.3, 6.2]`` (padded by one ghost knot on
@@ -152,17 +152,11 @@ def _kgrid(fft_size: int, dtype) -> tuple[jax.Array, jax.Array]:
 
 
 def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
-    """Transform of a unit-sum PSF image whose true center ((P-1)/2) is the origin."""
+    """Transform of a unit-sum PSF image, whose side is odd, about its middle pixel."""
     py, px = psf_image.shape
     y0, x0 = fft_size // 2 - py // 2, fft_size // 2 - px // 2
     padded = jnp.zeros((fft_size, fft_size), psf_image.dtype).at[y0 : y0 + py, x0 : x0 + px].set(psf_image)
-    psf_k = jnp.fft.rfft2(jnp.fft.ifftshift(padded))
-    # An even side puts the true center half a pixel below the origin; shift it back.
-    cy, cx = (py - 1) / 2 - py // 2, (px - 1) / 2 - px // 2
-    if cy or cx:
-        kx, ky = _kgrid(fft_size, psf_image.dtype)
-        psf_k = psf_k * jnp.exp(1j * (kx * cx + ky * cy))
-    return psf_k
+    return jnp.fft.rfft2(jnp.fft.ifftshift(padded))
 
 
 def _stamp_center(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
@@ -199,7 +193,7 @@ def _sersic_kspace(hlr, sersic_n, g1, g2, wcs_jacobian, fft_size: int) -> jax.Ar
 def psf_basis_kspace(basis: ArrayLike, wcs_jacobian: ArrayLike, fft_size: int) -> jax.Array:
     """Transforms of a linear PSF model's basis images and of their small distortions.
 
-    ``basis`` is ``(B, P, P)`` on the pixel grid (a PSFEx model's images, pixel response included).
+    ``basis`` is ``(B, P, P)``, P odd, on the pixel grid (a PSFEx model's images, pixel response included).
     Returns ``(4 B, fft_size, fft_size // 2 + 1)``: the images, then their derivatives with respect
     to a shear ``g1``, a shear ``g2`` and a fractional growth ``dT/T`` of the area, all applied in
     the sky frame of the local Jacobian ``wcs_jacobian``. Any PSF of the model, distorted to first
@@ -268,6 +262,20 @@ def galaxy_psf(samples) -> np.ndarray:
     return np.fft.ifft2(np.fft.fft2(samples, (2 * n, 2 * n)) * k[:, None] * k).real[..., :n, :n]
 
 
+def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_size: int) -> jax.Array:
+    """Stamps of point sources or Sersic galaxies with the PSF transforms ``psf_k``."""
+    kx, ky = _kgrid(fft_size, flux.dtype)
+    center_x, center_y = _stamp_center(nx, ny, fft_size)
+    x, y = center_x + dx, center_y + dy
+    if sersic is None:
+        obj_k = _lanczos_shift(kx[0], x)[:, None, :] * _lanczos_shift(ky[:, 0], y)[:, :, None]
+    else:
+        kernel = jnp.asarray(_lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size)), flux.dtype)
+        phase = jnp.exp(-1j * (kx * x[:, None, None] + ky * y[:, None, None]))
+        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * _sersic_kspace(*sersic, wcs_jacobian, fft_size) * phase
+    return _crop(flux[:, None, None] * obj_k * psf_k, nx, ny, fft_size)
+
+
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
 def render_batch_psf_basis(
     flux: jax.Array,
@@ -310,14 +318,26 @@ def render_batch_psf_basis(
         Stamp shape and the FFT grid it is cropped from. The image is periodic on that
         grid: light beyond ``fft_size / 2`` of the center wraps back into the stamp.
     """
-    kx, ky = _kgrid(fft_size, flux.dtype)
-    center_x, center_y = _stamp_center(nx, ny, fft_size)
-    x, y = center_x + dx, center_y + dy
-    if sersic is None:
-        obj_k = _lanczos_shift(kx[0], x)[:, None, :] * _lanczos_shift(ky[:, 0], y)[:, :, None]
-    else:
-        kernel = jnp.asarray(_lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size)), flux.dtype)
-        phase = jnp.exp(-1j * (kx * x[:, None, None] + ky * y[:, None, None]))
-        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * _sersic_kspace(*sersic, wcs_jacobian, fft_size) * phase
     psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
-    return _crop(flux[:, None, None] * obj_k * psf_k, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+
+
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
+def render_batch(
+    flux: jax.Array,
+    dx: jax.Array,
+    dy: jax.Array,
+    psf: jax.Array,
+    sersic: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None,
+    wcs_jacobian: jax.Array | None,
+    *,
+    nx: int,
+    ny: int,
+    fft_size: int,
+) -> jax.Array:
+    """Draw ``N`` stamps, each with a PSF image of its own, shape ``(N, ny, nx)``.
+
+    ``psf`` is ``(N, P, P)``, P odd, on the pixel grid, with the pixel response included. The rest is as in
+    `render_batch_psf_basis`, which is for PSFs that are sums of a few images."""
+    psf_k = jax.vmap(lambda p: _psf_kspace(p, fft_size))(psf)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)

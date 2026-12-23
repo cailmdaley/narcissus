@@ -42,7 +42,7 @@ from narcissus.images.injection import (
     NoiseMetadata,
     NoiseOrder,
 )
-from narcissus.measure.match import BaselineMatchFlag, BlendFlag
+from narcissus.measure.match import BlendFlag
 from narcissus.measure.shapepipe import MdetStep
 from narcissus.survey.surveys.unions_conditions import (
     GAIN,
@@ -77,8 +77,6 @@ def _make_measured_catalog(
         "flags": np.zeros(n, dtype=np.int32),
         f"flux_{BAND_R}": flux_r,
         f"flux_err_{BAND_R}": flux_err,
-        "r11": np.full(n, 0.82, dtype=np.float32),
-        "r22": np.full(n, 0.81, dtype=np.float32),
         "psf_e1": rng.normal(0.0, 0.01, size=n).astype(np.float32),
         "psf_e2": rng.normal(0.0, 0.01, size=n).astype(np.float32),
         "psf_T": np.full(n, 0.22, dtype=np.float32),
@@ -357,7 +355,6 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     truth = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
     meas = _make_measured_catalog(truth, with_metadetect=True)
     assert "sp_tile_id" in meas.extra_columns
-    assert "r11" in meas.extra_columns
     assert meas.metadata.detection_bands == (BAND_R,)
     assert meas.metadata.adapter_version == "shapepipe-v2.0"
 
@@ -367,7 +364,7 @@ def test_measured_catalog_roundtrip_metadetect_and_missing_metadata(tmp_path: Pa
     assert reloaded.metadata == meas.metadata
     assert reloaded.table.equals(meas.table)
 
-    meas_dict = reloaded.to_dict(["e1", "e2", "hlr_obs", "snr", "r11"])
+    meas_dict = reloaded.to_dict(["e1", "e2", "hlr_obs", "snr"])
     assert meas_dict["hlr_obs"].shape == (500,)
 
     # Invalid mdet_step value is refused.
@@ -437,22 +434,6 @@ def test_matched_table_outer_join_flags_and_roundtrip(tmp_path: Path) -> None:
                 ],
                 dtype=np.uint8,
             ),
-            "has_real_within_1p5": np.array([False, True, True, False, False, False, False, True, False, False]),
-            "match_flag_1p5": np.array(
-                [
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.INJECTED_DOMINATES,
-                    BaselineMatchFlag.REAL_DOMINATES,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.REAL_NAN_APERTURE,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                    BaselineMatchFlag.NO_REAL_NEIGHBOR,
-                ],
-                dtype=np.uint8,
-            ),
             "inj_weight": truth["inj_weight"][:n],
         },
         metadata=truth.metadata,
@@ -460,7 +441,6 @@ def test_matched_table_outer_join_flags_and_roundtrip(tmp_path: Path) -> None:
     assert len(matched) == n
     assert "inj_weight" in matched.extra_columns
     assert int(matched["injection_flag"][4]) == int(InjectionFlag.FFT_SIZE_ERROR)
-    assert int(matched["match_flag_1p5"][7]) == int(BaselineMatchFlag.REAL_NAN_APERTURE)
 
     out_path = tmp_path / "matched.parquet"
     matched.write_parquet(out_path)

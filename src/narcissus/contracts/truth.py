@@ -222,8 +222,6 @@ _MEASURED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("mfrac", pa.float32()),
     ("e_err", pa.float32()),
     ("T", pa.float32()),
-    ("r11", pa.float32()),
-    ("r22", pa.float32()),
     ("psf_e1", pa.float32()),
     ("psf_e2", pa.float32()),
     ("psf_T", pa.float32()),
@@ -243,11 +241,6 @@ _MATCHED_BASE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("n_input_group", pa.int32()),
     ("n_detec_group", pa.int32()),
     ("blend_flag", pa.uint8()),
-)
-
-_MATCHED_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
-    ("has_real_within_1p5", pa.bool_()),
-    ("match_flag_1p5", pa.uint8()),
 )
 
 _FLOAT64_COORD_COLS = frozenset(
@@ -747,7 +740,7 @@ class MatchedTable(_ColumnarCatalog):
 
     _catalog_type: ClassVar[str] = "matched"
     _base_fields: ClassVar[tuple[tuple[str, pa.DataType], ...]] = _MATCHED_BASE_FIELDS
-    _optional_fields: ClassVar[tuple[tuple[str, pa.DataType], ...]] = _MATCHED_OPTIONAL_FIELDS
+    _optional_fields: ClassVar[tuple[tuple[str, pa.DataType], ...]] = ()
 
     table: pa.Table
     metadata: CatalogMetadata
