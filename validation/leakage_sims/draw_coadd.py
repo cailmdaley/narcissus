@@ -10,7 +10,7 @@ and Pan-STARRS i with a weight, Hyper Suprime-Cam (HSC) g and z with a mask and 
 A real tile, the donor, gives each band what the sky gave it, pixel for pixel:
 - the PSF at every object: HSC's own coadd PSF for g and z, a smooth fit to stacked stars for u and i;
 - the depth across the tile, unusable pixels, and how the noise of neighboring pixels is correlated;
-- photon noise of the objects, and what the survey's weights make of bright pixels: nothing in u, their photon noise in
+- photon noise of the objects, correlated like the rest, and what the survey's weights make of bright pixels: nothing in u, their photon noise in
   g and z, and far more than that in i, where Pan-STARRS weights drop wherever the image is steep, up to 200-fold in a star.
 The noise is the same in every arm. Galactic extinction is left out, so run the photometry with `dust_scale: 0`."""
 import argparse
@@ -31,7 +31,7 @@ from scipy.ndimage import binary_dilation, gaussian_filter, gaussian_gradient_ma
 
 from block import K, tile_header
 from draw import arms_of
-from narcissus.images.chip import STAMPS, pin_worker, stamp_index
+from narcissus.images.chip import MARGIN as REACH, STAMPS, pin_worker, stamp_index
 from shapepipe.modules.tractor_package import tile as survey
 from shapepipe.modules.tractor_package.constants import BAND_ZP
 from truth import tangent_plane
@@ -40,6 +40,7 @@ N = 10000  # tile side, pixels
 PATCH, CELL, MARGIN = 1250, 100, 260  # pixels: one task, faint galaxies sharing a PSF, light over a task's edge
 SKILLS = os.environ.get("SKILLS", "/n17data/cdaley/scratch/zslice/skills/galaxies/skills_v07Ds_input_part*.feather")
 HSC = ("g", "z")
+SKY_I = 19.4  # sky brightness of Pan-STARRS i, AB mag per square arcsec; an assumption good to about 0.4 mag
 
 
 # What the donor's coadd is like ---------------------------------------------------------------------------------------
@@ -133,7 +134,7 @@ def read_donor(real, tile, band, catalogue):
     steps = [5, 10, 20, 50, 100, 200, 300, 500, 1000, 5000]
     pixels = [~bad & (level > a) & (level < b) for a, b in zip(steps, steps[1:])]
     counts, added = (np.array([0, *(np.median(v[k]) for k in pixels)]) for v in (image, excess))
-    per_count = 1 / gain if band == "u" else (added[1:] / counts[1:]).min()
+    per_count = 1 / gain if band == "u" else np.nanmin(added[1:] / counts[1:])
     if band == "i":
         steep, cores = steepness(image), np.zeros((N, N), bool)
         clean = (cat["FLAGS"] == 0) & (cat["MAG_AUTO"] > 18) & (cat["MAG_AUTO"] < 23)
@@ -143,6 +144,8 @@ def read_donor(real, tile, band, catalogue):
         pixels = [cores & (steep > a) & (steep < b) for a, b in zip(steps, steps[1:])]
         counts, added = (np.array([0, *(np.median(v[k]) for k in pixels)]) for v in (steep, excess))
     scale, correlation = pixel_correlation(np.clip(image / np.sqrt(depth), -5, 5), sky)
+    if band == "i":  # the weights hide the photon noise; the sky's own noise and brightness give it
+        per_count = np.median(depth) * scale / (10 ** (-0.4 * (SKY_I - BAND_ZP["i"])) * survey.PIX_SCALE**2)
     return dict(path=str(path), psf=psf, depth=depth.astype("f4"), bad=bad, scale=scale, correlation=correlation, per_count=per_count, in_weight=(counts, added))
 
 
@@ -202,22 +205,6 @@ def galaxies_of(truth, layers, parts):
 # Drawing --------------------------------------------------------------------------------------------------------------
 
 
-def render(flux, dx, dy, psf, sersic, jac, side, fft):
-    """Stamps of objects that each have a PSF image of their own."""
-    import jax
-    import jax.numpy as jnp
-    from narcissus.images import fast_jax as fj
-
-    global _RENDER
-    if "_RENDER" not in globals():
-        def f(flux, dx, dy, psf, sersic, jac, side, fft):
-            obj = fj._sersic_kspace(flux, *sersic, jnp.ones_like(flux), dx, dy, nx=side, ny=side, fft_size=fft, scale=None,
-                                    wcs_jacobian=jac, dtype=flux.dtype)
-            return fj._crop(obj * jax.vmap(lambda p: fj._psf_kspace(p, fft))(psf), side, side, fft)
-        _RENDER = jax.jit(f, static_argnums=(6, 7))
-    return np.asarray(_RENDER(flux, dx, dy, psf, sersic, jac, side, fft))
-
-
 def start(psf):
     global PSF
     PSF = psf
@@ -228,6 +215,8 @@ def patch(task):
     """Light of the objects centred in one square of the tile, for every arm: ``(corner, {arm: canvas})``."""
     header, x0, y0, (sx, sy, sf), gal, arms = task
     n = PATCH + 2 * MARGIN
+    from narcissus.images.fast_jax import render_batch
+
     jac = galsim.GSFitsWCS(header=header).local(galsim.PositionD(x0 + PATCH / 2, y0 + PATCH / 2)).getMatrix().astype("f4")
     cells = {}
 
@@ -254,7 +243,8 @@ def patch(task):
                 i = todo[k : k + nb]
                 j = np.resize(i, nb)
                 f = lambda v: np.asarray(v[j], "f4")
-                stamps = render(f(flux), f(x - ix), f(y - iy), f(psfs), tuple(f(v) for v in sersic), jac, side, fft)
+                stamps = np.asarray(render_batch(f(flux), f(x - ix), f(y - iy), f(psfs), None if sersic is None else tuple(f(v) for v in sersic),
+                                                 np.broadcast_to(jac, (nb, 2, 2)), nx=side, ny=side, fft_size=fft))
                 h = side // 2
                 for q, a in zip(stamps, i):
                     r, c = iy[a] - y0 + MARGIN - h, ix[a] - x0 + MARGIN - h
@@ -264,8 +254,7 @@ def patch(task):
     base = np.zeros((n, n), "f4")
     if len(sx):
         p, seen = psfs_of(sx, sy, np.ones(len(sx), bool))
-        o = np.zeros(len(sx))
-        draw(base, sx, sy, seen * sf, p, o, (o + 1e-3, o + 1.0, o, o))
+        draw(base, sx, sy, seen * sf, p, np.zeros(len(sx)), None)
     out = {arm: base.copy() for arm in arms}
     if len(gal["flux"]):
         x, y, _, _ = gal[arms[0]]
@@ -296,7 +285,7 @@ def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band):
 
     # An object belongs to one patch in every arm: that of its place in the first.
     def patch_of(x, y):
-        on = (np.abs(x - N / 2) < N / 2 + 100) & (np.abs(y - N / 2) < N / 2 + 100)
+        on = (np.abs(x - N / 2) < N / 2 + REACH) & (np.abs(y - N / 2) < N / 2 + REACH)
         return np.where(on, np.clip(x // PATCH, 0, 7) + 8 * np.clip(y // PATCH, 0, 7), -1)
 
     names = list(arms)
@@ -347,7 +336,7 @@ if __name__ == "__main__":
                 header, light, n = draw_light(pool, cfg, k, truth, arms, layers, gal_mag[band], star_mag[band], band)
                 rng = np.random.default_rng([cfg["seed"], k, ord(band)])
                 sky = correlated_noise(rng, donor["correlation"]) * np.sqrt(donor["depth"] * donor["scale"])
-                photons = rng.standard_normal((N, N), "f4")
+                photons = correlated_noise(rng, donor["correlation"])
                 for arm in arms:
                     steps = steepness(light[arm]) if band == "i" else light[arm]
                     noise = sky + photons * np.sqrt(np.maximum(light[arm], 0) * donor["per_count"])
