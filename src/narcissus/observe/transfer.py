@@ -1756,6 +1756,8 @@ def _layer_meta(layer) -> dict:
         meta["has_ellipticity_slope"] = True
     if isinstance(layer, Measurement):
         meta["n_components"] = layer.n_components
+    if isinstance(layer, Shapes):
+        meta["noise"] = "unit disc"
     if isinstance(layer, (Measurement, ShearCoupling)):
         meta["output_names"] = list(layer.output_names)
     return meta
@@ -1776,6 +1778,8 @@ def _layer_skeleton(name: str, meta: dict):
                            n_components=meta["n_components"], input_names=names,
                            output_names=tuple(meta["output_names"]))
     if name == "shapes":
+        if meta.get("noise") != "unit disc":
+            raise ValueError("this file's shape layer gives sigma for unbounded Gaussian noise; refit it with fit_shapes")
         return Shapes(params=params, mean=d, scale=d, additive=jnp.zeros(2), input_names=names)
     if name == "coupling":
         return ShearCoupling(params=params, mean=d, scale=d, input_names=names,

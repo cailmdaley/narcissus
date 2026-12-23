@@ -58,10 +58,10 @@ DERIVED_INPUTS = [f"margin_{b}" for b in BANDS]
 BLEND_INPUTS = ["blend_flux", "blend_dmag", "blend_dist"]
 INPUTS = TRUTH_INPUTS + COND_INPUTS + DERIVED_INPUTS + BLEND_INPUTS
 OUTPUTS = [f"dmag_{b}" for b in BANDS] + [f"log_flux_err_{b}" for b in BANDS] + ["log_s2n", "log_T_ratio"]
-
-
 # Measured quantities the shape and response layers see: those the selection study cuts and weights on.
 SHAPE_MEASURED = ("dmag_i", "log_s2n", "log_T_ratio")
+
+
 def luptitude(flux, soft):
     """Asinh magnitude at zero point 30 (equal to 30 - 2.5 log10 f for f >> soft)."""
     return ZP - 2.5 * np.log10(soft) - 2.5 / np.log(10) * np.arcsinh(flux / (2 * soft))

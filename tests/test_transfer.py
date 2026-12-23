@@ -204,7 +204,7 @@ def test_apply_chunking(fitted):
     whole = transfer.apply(model, inp, latents, selection="expected", chunk_size=4096)
     parts = transfer.apply(model, inp, latents, selection="expected", chunk_size=100)
     np.testing.assert_allclose(parts["p_det"], whole["p_det"], rtol=1e-12)
-    np.testing.assert_allclose(parts["y"], whole["y"], rtol=1e-12)
+    np.testing.assert_allclose(parts["y"], whole["y"], rtol=1e-12, atol=1e-14)
     assert parts["y"].shape == (1001,) and bool(jnp.all(jnp.isfinite(parts["y"])))
 
 

@@ -1004,7 +1004,9 @@ def selected_sample(
     - ``moments``: dict of weighted expected summaries per bin ``(n_bins,)`` when
       ``cond["summary_fn"]`` is supplied.
 
-    Every output is smooth and differentiable with respect to ``phi``.
+    Every output is smooth and differentiable with respect to ``phi``; a gradient
+    evaluates each of the ``cond["chunk_size"]`` blocks of objects again, so its
+    memory is set by the block and not by the size of the population.
     Pass ``cond["cache"] = prepare_sample_cache(model, population, cond)`` to
     reuse precomputed layer evaluations and lensing tangents across steps.
     """
@@ -1184,7 +1186,7 @@ def selected_sample(
             one = jax.tree_util.tree_map(lambda x: x[0], chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _eval_from_layer(*one)
         else:
-            outs = jax.lax.map(lambda c: _eval_from_layer(*c), chunks)
+            outs = jax.lax.map(jax.checkpoint(lambda c: _eval_from_layer(*c)), chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
             mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
     else:
@@ -1207,7 +1209,7 @@ def selected_sample(
                 _chunk_arr(z_in),
                 mask_chunks,
             )
-            outs = jax.lax.map(lambda c: _chunk_eval(*c), chunks)
+            outs = jax.lax.map(jax.checkpoint(lambda c: _chunk_eval(*c)), chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
             mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
 

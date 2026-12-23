@@ -13,10 +13,13 @@ the sheet tells how elliptical the measured galaxy is.
 Subcommands:
   fit       fit every layer but detection, which comes from ``--base``
   check     predicted and measured statistics of weighted samples, on the same rows
-  optimise  optimise a quadratic log-weight through the emulator
+  optimise  optimise a quadratic log-weight through the emulator, or, without ``--model``, on the training
+            tiles' own sheared arms: the best any emulator can do within the family
   figure    shape variance against each measured quantity: measured, predicted and drawn
 
-    python validation/validate_transfer_shape_noise.py check --model new.npz --split val --weights a.npz b.npz
+    python validation/validate_transfer_shape_noise.py fit --base base.npz --model new.npz
+    python validation/validate_transfer_shape_noise.py optimise --model new.npz --like like.npz --out weight.npz
+    python validation/validate_transfer_shape_noise.py check --model new.npz --split val --weights weight.npz
 """
 
 from __future__ import annotations
@@ -222,32 +225,69 @@ def check(args) -> None:
         args.out.write_text(json.dumps(results, indent=1) + "\n")
 
 
-def optimise(args) -> None:
-    """Maximise ``n_eff (R / sigma_e)^2`` over the quadratic family of ``--like``'s measured quantities."""
-    d, model = load_table(args.data, "train", args.rows, seed=args.seed), transfer.load(args.model)
-    _, mean, scale = load_weight(args.like)
-    names, pop = MEASURED[: len(mean)], population(d)
-    cond = conditions(names, mean, scale, args.n_quad)
+def emulated_information(args, d, mean, scale):
+    """``f(phi)``: log of the shear information predicted by the emulator for the rows of ``d``."""
+    model, pop = transfer.load(args.model), population(d)
+    cond = conditions(MEASURED[: len(mean)], mean, scale, args.n_quad)
     cache = selection.prepare_sample_cache(model, pop, cond)
     fixed = {k: cache.pop(k) for k in ("outputs", "dtype", "n_chunks", "chunk_size", "n_bins")}
 
-    @jax.jit
-    def loss(phi, cache):
-        def f(phi):
-            s = selection.selected_sample(phi, model, {}, {**cond, "cache": {**fixed, **cache}})
-            return -jnp.log(s["n_eff"][0] * (s["R_total"][0] / s["sigma_e"][0]) ** 2) + 1e-4 * jnp.sum(phi**2)
-        return jax.value_and_grad(f)(phi)
+    def log_information(phi, cache):
+        s = selection.selected_sample(phi, model, {}, {**cond, "cache": {**fixed, **cache}})
+        return jnp.log(s["n_eff"][0] * (s["R_total"][0] / s["sigma_e"][0]) ** 2)
+
+    return log_information, cache
+
+
+def measured_information(d, mean, scale):
+    """``f(phi)``: log of the shear information measured on the sheared arms of ``d``, differentiable in ``phi``."""
+    n = len(d["detected"])
+
+    def arm(y, ok):
+        ok = ok & np.all([np.isfinite(y[k]) for k in MEASURED], axis=0)
+        for k, (lo, hi) in BOX.items():
+            with np.errstate(invalid="ignore"):
+                ok = ok & (y[k] > lo) & (y[k] < hi)
+        return {k: jnp.asarray(np.where(ok, y[k], 0.0), jnp.float64) for k in MEASURED}, jnp.asarray(ok, jnp.float64)
+
+    e = jnp.asarray(np.nan_to_num(d["e_obs"].astype(np.float64)))
+    r = jnp.asarray(np.nan_to_num((d["e_plus"] - d["e_minus"]).astype(np.float64) / (2 * STEP)))
+    data = {"base": arm({k: d[k] for k in MEASURED}, d["detected"].astype(bool)), "e": e, "r": r,
+            "arms": [[arm({k: d[f"y_{a}_{v}"][:, c] for k, v in ARM_COLUMN.items()}, np.ones(n, bool))
+                      for a in ("plus", "minus")] for c in (0, 1)]}
+
+    def log_information(phi, data):
+        def weight(y, ok):
+            return quadratic_weight(y, phi, mean, scale) * ok
+
+        e, w = data["e"], weight(*data["base"])
+        response = jnp.sum(w[:, None] * data["r"]) / 2 / jnp.sum(w)
+        for c, (plus, minus) in enumerate(data["arms"]):
+            mean_e = [jnp.sum(weight(*a) * e[:, c]) / jnp.sum(weight(*a)) for a in (plus, minus)]
+            response += 0.5 * (mean_e[0] - mean_e[1]) / (2 * STEP)
+        shape_noise = jnp.sum(w**2 * 0.5 * jnp.sum(e**2, axis=1))
+        return jnp.log(jnp.sum(w) ** 2 / n * response**2 / shape_noise)
+
+    return log_information, data
+
+
+def optimise(args) -> None:
+    """Maximise ``n_eff (R / sigma_e)^2`` over the quadratic family of ``--like``'s measured quantities."""
+    d = load_table(args.data, "train", args.rows, seed=args.seed)
+    _, mean, scale = load_weight(args.like)
+    log_information, data = (emulated_information(args, d, mean, scale) if args.model
+                             else measured_information(d, mean, scale))
+    loss = jax.jit(jax.value_and_grad(lambda phi, data: 1e-4 * jnp.sum(phi**2) - log_information(phi, data)))
 
     def objective(phi):
-        value, grad = loss(jnp.asarray(phi), cache)
-        print(f"  {-float(value):.5f}", flush=True)
+        value, grad = loss(jnp.asarray(phi), data)
         return float(value), np.asarray(grad)
 
-    n_phi = len(mean) * (len(mean) + 3) // 2
+    dim = len(mean)
+    n_phi = dim * (dim + 3) // 2
     t = time.time()
     best = minimize(objective, np.zeros(n_phi), jac=True, method="L-BFGS-B", bounds=[(-3, 3)] * n_phi,
-                    options=dict(maxiter=80, ftol=1e-8))
-    dim = len(mean)
+                    options=dict(maxiter=300, ftol=1e-9))
     upper = np.zeros((dim, dim))
     upper[np.triu_indices(dim)] = best.x[dim:]
     like = np.load(args.like)
@@ -255,14 +295,88 @@ def optimise(args) -> None:
     np.savez(args.out, meta=np.array(json.dumps(meta)), mean=like["mean"], scale=like["scale"],
              alpha=best.x[:dim].astype(np.float32),
              B=(upper + upper.T - np.diag(np.diag(upper))).astype(np.float32))
-    print(f"{args.out} {best.message} after {best.nit} steps, {time.time() - t:.0f}s; phi {np.round(best.x, 3)}")
+    print(f"{args.out} log information {-best.fun:.5f}, {best.message} after {best.nit} steps, "
+          f"{time.time() - t:.0f}s; phi {np.round(best.x, 3)}")
+
+
+def shape_variance_curves(args) -> dict:
+    """Mean ``|e|^2 / 2`` of detected objects in bins of each measured quantity, with the values the figure shows."""
+    d, model = load_table(args.data, args.split), transfer.load(args.model)
+    train = load_table(args.data, "train")
+    ok = train["detected"].astype(bool)
+    x_only = transfer.fit_shapes({k: jnp.asarray(train[k][ok], jnp.float32) for k in TRUE_INPUTS},
+                                 *(jnp.asarray(a[ok], jnp.float32) for a in (0 * train["e_obs"], train["e_psf"], train["e_obs"])),
+                                 key=jax.random.key(args.seed), hidden=(16, 16), steps=args.steps)
+    det = d["detected"].astype(bool)
+    x = {k: jnp.asarray(d[k][det], jnp.float64) for k in TRUE_INPUTS}
+    n, e_psf = int(det.sum()), jnp.asarray(d["e_psf"][det], jnp.float64)
+    y = {k: d[k][det].astype(np.float64) for k in MEASURED}
+
+    def variance(shapes, columns):
+        _, alpha, log_sigma = transfer._evaluate(shapes, columns).T
+        return np.asarray(0.5 * alpha**2 * jnp.sum(e_psf**2, axis=1) + transfer._noise_variance(log_sigma))
+
+    catalogues = {
+        "measured": (y, 0.5 * np.sum(d["e_obs"][det].astype(np.float64) ** 2, axis=1)),
+        "true_only": (y, variance(x_only, x)),
+        "repaired": (y, variance(model.shapes, {**x, **y})),
+    }
+    zeros = jnp.zeros((n, 2))
+    draws = [transfer.apply(model, x, transfer.draw_latents(jax.random.key(s), model, n, dtype=jnp.float64), e_int=zeros,
+                            e_psf=e_psf, gamma=zeros, selection="expected") for s in range(8)]
+    catalogues["drawn"] = ({k: np.concatenate([c[k] for c in draws]) for k in MEASURED},
+                           np.concatenate([0.5 * jnp.sum(c["e"] ** 2, axis=1) for c in draws]))
+    out = {}
+    for name in ("log_snr", "log_size", "log_shape_error"):
+        def value(q):
+            return (q["shape_error_excess"] + typical_shape_error(q["log_snr"], q["log_size"])
+                    if name == "log_shape_error" else q[name])
+
+        edges = np.quantile(value(y), np.concatenate([[0.002], np.linspace(0.03, 0.97, 15), [0.998]]))
+        rows = {"x": []}
+        for kind, (q, v) in catalogues.items():
+            q = value(q)
+            groups = [v[(q >= lo) & (q < hi)] for lo, hi in zip(edges[:-1], edges[1:])]
+            rows[kind] = [float(g.mean()) for g in groups]
+            if kind == "measured":
+                rows["error"] = [float(g.std() / np.sqrt(len(g))) for g in groups]
+                rows["x"] = [float(np.exp(np.median(q[(q >= lo) & (q < hi)]))) for lo, hi in zip(edges[:-1], edges[1:])]
+        out[name] = rows
+    return out
+
+
+def figure(args) -> None:
+    """Mean ``|e|^2 / 2`` against each measured quantity, and its ratio to the measurement."""
+    import matplotlib.pyplot as plt
+
+    if args.model:
+        args.out.with_suffix(".json").write_text(json.dumps(shape_variance_curves(args), indent=1) + "\n")
+    curves = json.loads(args.out.with_suffix(".json").read_text())
+    plt.style.use("docs/assets/narcissus.mplstyle")
+    fig, axes = plt.subplots(2, 3, figsize=(10, 5), sharex="col", sharey="row", height_ratios=(2, 1), layout="constrained")
+    titles = {"log_snr": "Signal-to-noise", "log_size": "Size [PSF units]", "log_shape_error": "Shape error"}
+    styles = {"true_only": ("C1", "--", "shape given true properties only"),
+              "repaired": ("C0", "-", "shape given true and measured"), "drawn": ("C2", ":", "the same, drawn catalog")}
+    for (name, c), (top, low) in zip(curves.items(), axes.T):
+        m, err = np.array(c["measured"]), np.array(c["error"])
+        top.errorbar(c["x"], m, err, fmt="o", color="0.15", ms=4, label="ShapePipe", zorder=5)
+        low.errorbar(c["x"], np.ones_like(m), err / m, fmt="o", color="0.15", ms=4, zorder=5)
+        for kind, (color, line, label) in styles.items():
+            top.plot(c["x"], c[kind], line, color=color, lw=2, label=label)
+            low.plot(c["x"], np.array(c[kind]) / m, line, color=color, lw=2)
+        top.set(title=titles[name], xscale="log")
+        low.set(xlabel=titles[name].split(" [")[0].lower(), ylim=(0.8, 1.2))
+    axes[0, 0].set_ylabel(r"mean $|e|^2/2$")
+    axes[1, 0].set_ylabel("ratio to ShapePipe")
+    axes[0, 0].legend(fontsize=8)
+    fig.savefig(args.out)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=("fit", "check", "optimise"))
+    p.add_argument("command", choices=("fit", "check", "optimise", "figure"))
     p.add_argument("--data", type=Path, default=Path("/mnt/cail/scratch/track-a-weights"))
-    p.add_argument("--model", type=Path, required=True)
+    p.add_argument("--model", type=Path)
     p.add_argument("--base", type=Path, help="fit: model whose detection and measurement layers are kept")
     p.add_argument("--split", choices=("val", "test"), default="val")
     p.add_argument("--weights", type=Path, nargs="*", default=[])
@@ -274,7 +388,7 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=Path)
     args = p.parse_args()
-    {"fit": fit, "check": check, "optimise": optimise}[args.command](args)
+    {"fit": fit, "check": check, "optimise": optimise, "figure": figure}[args.command](args)
 
 
 if __name__ == "__main__":
