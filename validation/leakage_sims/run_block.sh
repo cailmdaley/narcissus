@@ -26,7 +26,7 @@ fi
 HERE=$K/narcissus/validation/leakage_sims; PY="$HERE/candide.sh python -W ignore"
 for NAME in "$@"; do
   OUT=$NODE/$NAME; KEEP=$FROM/results/blocks/$NAME; BLOCK=$K/blocks/$NAME.json; TRUTH=$NODE/truth-${NAME:0:2}.npz
-  cp $FROM/blocks/$NAME.json $BLOCK; [ -e $TRUTH ] || cp $FROM/truth/${NAME:0:2}.npz $TRUTH
+  cp $FROM/blocks/$NAME.json $BLOCK; cp -u $FROM/truth/${NAME:0:2}.npz $TRUTH
   EXPS=($(python3 -c "import json; print(*json.load(open('$BLOCK'))['rms'])"))
   [ -z "$ON_DISK" ] && [ ${#EXPS[@]} -le 28 ] && export SLURM_TMPDIR=$MEM || export SLURM_TMPDIR=$NODE/sp
   rm -rf "$SLURM_TMPDIR"; mkdir -p "$OUT" "$SLURM_TMPDIR" "$KEEP"
