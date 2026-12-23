@@ -21,7 +21,7 @@ COLUMNS = ["XWIN_WORLD", "YWIN_WORLD", "FLAGS", "NGMIX_MCAL_FLAGS", "NGMIX_N_EPO
 
 
 def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
-    """Selected objects of one arm: catalogue columns, response-corrected shapes, matched input galaxy."""
+    """Selected objects of one arm: catalog columns, response-corrected shapes, matched input galaxy, row in the catalogs."""
     parts = []
     for f in sorted(glob.glob(f"{out}/runs/{arm}/products/tiles/*/*/final_cat-*.hdf5")):
         with h5py.File(f) as h:
@@ -39,6 +39,7 @@ def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
     ok = (c["FLAGS"] <= 2) & (c["NGMIX_MCAL_FLAGS"] == 0) & (c["NGMIX_SNR_NOSHEAR"] > 10) & (c["NGMIX_SNR_NOSHEAR"] < 500)
     ok &= (size > 0.4) & (size < 9) & (d < r_match) & (star > 1.0)
     c = {k: v[ok] for k, v in c.items()}
+    c["row"] = np.flatnonzero(ok)
     c["id"] = bright[i[ok]]
     c["response"] = np.array([(c["NGMIX_G1_1P"] - c["NGMIX_G1_1M"]).mean(), (c["NGMIX_G2_2P"] - c["NGMIX_G2_2M"]).mean()]) / 0.02
     c["e"] = np.stack([c["NGMIX_G1_NOSHEAR"], c["NGMIX_G2_NOSHEAR"]], 1) / c["response"]
