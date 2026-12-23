@@ -53,19 +53,20 @@ def predictors(true, fit):
 
 
 def matched(truth, out):
-    """Galaxies selected in all four draws: input galaxy, row in `r0p/catalog`, position, mean shape, mean predictors, mean `leakage_terms`, response, S/N, size and 6' cell."""
+    """Galaxies selected in all four draws: input galaxy, row in `r0p/catalog`, position, shapes and predictors in each draw, their means, mean `leakage_terms`, response, S/N, size and 6' cell."""
     arms = {a: read_arm(out, a, truth) for a in ARMS}
     first = {a: np.unique(c["id"], return_index=True) for a, c in arms.items()}
     common = sorted(set.intersection(*(set(v[0]) for v in first.values())))
     pick = {a: first[a][1][np.searchsorted(first[a][0], common)] for a in ARMS}
-    e = np.mean([arms[a]["e"][pick[a]] for a in ARMS], 0)
-    x = np.mean([predictors(*galaxy_psfs(out, a, arms[a]["row"][pick[a]])) for a in ARMS], 0)
+    e_draws = np.stack([arms[a]["e"][pick[a]] for a in ARMS], 1)
+    x_draws = np.stack([predictors(*galaxy_psfs(out, a, arms[a]["row"][pick[a]])) for a in ARMS], 1)
+    e, x = e_draws.mean(1), x_draws.mean(1)
     mean = lambda k: np.mean([arms[a][k][pick[a]] for a in ARMS], 0)
     world = np.stack([mean("XWIN_WORLD"), mean("YWIN_WORLD")], 1)
     sky = tangent_plane(*truth["centre"]).all_world2pix(world, 0) * 10
     terms = np.mean([exposure_terms(out, a, arms[a])[pick[a]] for a in ARMS], 0)
     ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
-    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=np.mean([snr_of(arms[a])[pick[a]] for a in ARMS], 0)[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], e_draws=e_draws[ok], x=x[ok], x_draws=x_draws[ok], snr=np.mean([snr_of(arms[a])[pick[a]] for a in ARMS], 0)[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
                 cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
 
 
