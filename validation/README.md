@@ -39,10 +39,8 @@ Subdirectories:
 | `validate_render_traps.py` | Known JAX-GalSim gradient traps (`Moffat` `beta`, real-space fallback) | [`images`](../docs/tools/images.md) |
 | `bench_render_gpu.py` | JAX-GalSim throughput on a GPU slice | [`images`](../docs/tools/images.md) |
 | `plot_render.py` | Figures for the rendering section | [`images`](../docs/tools/images.md) |
-| `validate_neighbours.py` | Neighbour mask against an exhaustive search, companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
-| `validate_response.py` | Shear and selection response against closed forms and in image simulations with sheared and unsheared companions | [`response`](../docs/tools/response.md), [`contracts`](../docs/tools/contracts.md) |
+| `validate_neighbours.py` | Companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
 | `validate_bright_stars.py` | Light left around real bright stars after drawing them, along their rows and columns too, and rows of saturated pixels | [`bright_stars`](../docs/tools/bright_stars.md) |
-| `validate_blending.py` | Parity against `sp_validation`, synthetic `(m, n_eff(z))` recovery, jackknife pulls and tile scaling | [`blending`](../docs/tools/blending.md), [`sampling`](../docs/tools/sampling.md) |
 | `validate_redshift.py` | SOMs, direct & two-SOM calibration, 3sDir, cosmic-shear $C_\ell$ and WL-modes against `sp_validation`, `sompz_y6`, CAMB and closed-form mocks | [`calibration`](../docs/tools/calibration.md) |
 | `bench_redshift.py` | CPU wall time, throughput and memory of SOM assignment and 3sDir up to $10^8$ objects | [`calibration`](../docs/tools/calibration.md) |
 | `run_desy6_som.py`, `validate_desy6.py` | DES Y6 public-data SOMPZ reproduction, 18 ablations, 3sDir/ZPU/RU uncertainty budget and WL-modes | [DES Y6](../docs/studies/des-y6.md) |
@@ -94,7 +92,6 @@ Subdirectories:
 | [`leakage_sims/`](leakage_sims/README.md) | UNIONS tiles with realistic PSF-model errors, drawn several times: galaxies turned by 90° and noise sign flipped, for PSF leakage, or one redshift slice sheared at a time, for blending across redshift | [`psf`](../docs/tools/psf.md) |
 | `validate_fast_jax.py` | Pixel/shape parity, paired REGAUSS shear response (analytic and image PSF), and CPU/GPU throughput of `render_batch(backend="fast_jax")` against untruncated C++ GalSim | [`images.fast_jax`](../docs/tools/fast_jax.md) |
 | `validate_bias_closure.py`, `validate_bias_closure_halos.py` | PM and `jax_nbody_emulator` N-body lightcone closure of `hybrid_bias` against both Poisson-shell (`sample_halo_galaxies`) and real particle-found N-body halo (`populate_halos_hod`) HOD oracles | [hybrid bias closure](../docs/studies/bias-closure.md) |
-| `validate_observe_real_pixels.py`, `plot_observe_real_pixels.py` | Real `SWarp` + `SExtractor` pixel-oracle validation on `tests/fixtures/one_tile`, multi-exposure dithered tile closure vs `observe.emulated`, and head-to-head comparison against `python` + `sep` | [`observe`](../docs/tools/observe.md) |
 | `validate_field_coverage.py`, `plot_field_coverage.py` | 100-trial `nside = 32` field-level simulation-based coverage calibration of `recipes.shear` with MCLMC ($\Omega_m$, $\sigma_8$, $S_8$, and $\kappa$ map reconstruction) | [`inference`](../docs/tools/inference.md), [`recipes`](../docs/recipes.md) |
 | `validate_subgrid.py`, `plot_subgrid.py`, `bench_nbody_gpu_gradients.py` | $512^3$ GPU validation of `nbody.emulator_shells`, `pm_shells`, and PGD against Takahashi et al. (2017) and HMcode-2020, plus forward and reverse-mode GPU memory benchmarks | [`nbody` beyond the mesh](../docs/tools/nbody-subgrid.md) |
 | `validate_halos.py` | `halos.find_halos` HMF and linear halo bias validation on $512^3$ emulator and PM boxes against Tinker et al. (2008, 2010) | [`halos`](../docs/tools/halos.md) |

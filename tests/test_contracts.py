@@ -21,7 +21,6 @@ from narcissus.contracts import (
     BackgroundMode,
     CatalogMetadata,
     EllipticityType,
-    ExposureMetadata,
     ExposureTable,
     InjectionFlag,
     MatchedTable,
@@ -44,7 +43,7 @@ from narcissus.images.injection import (
     NoiseOrder,
 )
 from narcissus.measure.match import BaselineMatchFlag, BlendFlag
-from narcissus.measure.metadetect import MdetStep
+from narcissus.measure.shapepipe import MdetStep
 from narcissus.survey.surveys.unions_conditions import (
     CmbLensingConditions,
     InstrumentConfig,

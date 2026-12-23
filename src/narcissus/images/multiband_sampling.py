@@ -43,12 +43,10 @@ __all__ = [
     "UNIONS_TOMO_BIN_EDGES",
     "UNIONS_ZEROPOINTS",
     "MultibandTruthCatalog",
-    "adu_to_ujy",
     "compute_galaxy_chromatic_moments",
     "make_multiband_paired_arms",
     "maunakea_refraction_arcsec",
     "native_object_id",
-    "nmgy_to_adu",
     "sample_multiband_tile",
 ]
 
@@ -138,25 +136,6 @@ def native_object_id(tile_id: str, number: np.ndarray | int) -> np.ndarray | int
     if np.ndim(number) == 0:
         return int(base + int(number))
     return (base + np.asarray(number, dtype=np.int64)).astype(np.int64)
-
-
-def nmgy_to_adu(flux_nmgy: Any, band: str, *, zeropoint: float | None = None) -> np.ndarray:
-    """Convert AB nanomaggies (`ZP=22.5`) to image counts at `zeropoint` (defaults to UNIONS contract `ZP_b`)."""
-    zp = UNIONS_ZEROPOINTS[band] if zeropoint is None else float(zeropoint)
-    return np.asarray(flux_nmgy, dtype=np.float64) * (10.0 ** (0.4 * (zp - 22.5)))
-
-
-def adu_to_ujy(
-    counts: Any,
-    band: str,
-    extinction_mag: Any = 0.0,
-    *,
-    zeropoint: float | None = None,
-) -> np.ndarray:
-    """Convert image counts to dereddened micro-Janskys (`ZP=23.9`) at `zeropoint`."""
-    zp = UNIONS_ZEROPOINTS[band] if zeropoint is None else float(zeropoint)
-    ext = np.asarray(extinction_mag, dtype=np.float64)
-    return np.asarray(counts, dtype=np.float64) * (10.0 ** (-0.4 * (zp - 23.9))) * (10.0 ** (0.4 * ext))
 
 
 def _pixel_to_tan_radec(

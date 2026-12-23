@@ -1,8 +1,7 @@
-"""UNIONS CFIS tile WCS/footprint loader, tile selector, and SKiLLS/TRILEGAL parent pools.
+"""UNIONS CFIS tile WCS/footprint loader, and SKiLLS/TRILEGAL parent pools.
 
-Reads real CFIS coadd tile headers (TAN WCS), verifies interior tile exposure and
-weight-map coverage, and loads the SKiLLS galaxy and TRILEGAL star parent catalogues
-with circularized half-light radii `hlr = Re_arcsec * sqrt(q)`.
+Reads real CFIS coadd tile headers (TAN WCS), and loads the SKiLLS galaxy and TRILEGAL star
+parent catalogues with circularized half-light radii `hlr = Re_arcsec * sqrt(q)`.
 """
 
 from __future__ import annotations
@@ -39,15 +38,6 @@ def tile_centers(tile_ids: list[str] | np.ndarray) -> tuple[np.ndarray, np.ndarr
     dec = parts[:, 1] / 2.0 - 90.0
     ra = parts[:, 0] / 2.0 / np.cos(np.radians(dec))
     return ra, dec
-
-
-def tile_ids_at(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
-    """Names `"xxx.yyy"` of the CFIS tiles whose centres are nearest each position (degrees)."""
-    ra = np.atleast_1d(np.asarray(ra, dtype=np.float64))
-    dec = np.atleast_1d(np.asarray(dec, dtype=np.float64))
-    yi = np.rint((dec + 90.0) * 2.0).astype(np.int64)
-    xi = np.rint(ra * np.cos(np.radians(yi / 2.0 - 90.0)) * 2.0).astype(np.int64) % 720
-    return np.array([f"{x:03d}.{y:03d}" for x, y in zip(xi, yi)])
 
 
 _HISTORY_EXP_RE = re.compile(r"input image\s+(\d+)p\.fits", re.IGNORECASE)
@@ -225,30 +215,6 @@ class TileGeometry:
     dec_bounds: tuple[float, float]
     exposure_ids: tuple[str, ...] = ()
     fits_path: Path | None = None
-    weight_path: Path | None = None
-
-
-@dataclass(frozen=True)
-class TileCoverage:
-    """Coverage summary for one tile inside a UNIONS image-sims campaign."""
-
-    tile_id: str
-    is_interior: bool
-    n_exposures: int
-    n_staged_exposures: int
-    n_psf_exposures: int
-    zero_weight_frac_all: float
-    zero_weight_frac_interior: float
-    median_weight_interior: float
-    exposure_ids: tuple[str, ...]
-
-    @property
-    def has_full_exposure_coverage(self) -> bool:
-        return (
-            self.n_exposures > 0
-            and self.n_staged_exposures == self.n_exposures
-            and self.n_psf_exposures == self.n_exposures
-        )
 
 
 @dataclass(frozen=True)
@@ -296,12 +262,9 @@ def load_tile_geometry(
     if fits_path is None:
         if root is None:
             raise ValueError("load_tile_geometry needs root= (the image-simulation data root) or fits_path=.")
-        tile_dir = Path(root) / "fields" / campaign / "tiles"
-        fpath = tile_dir / f"CFIS.{tile_id}.r.fits"
-        wpath = tile_dir / f"CFIS.{tile_id}.r.weight.fits.fz"
+        fpath = Path(root) / "fields" / campaign / "tiles" / f"CFIS.{tile_id}.r.fits"
     else:
         fpath = Path(fits_path)
-        wpath = fpath.with_name(fpath.name.replace(".r.fits", ".r.weight.fits.fz"))
 
     cards, history = _read_primary_fits_cards(fpath)
     naxis1 = int(cards["NAXIS1"])
@@ -331,117 +294,7 @@ def load_tile_geometry(
         dec_bounds=(float(np.min(edge_dec)), float(np.max(edge_dec))),
         exposure_ids=tuple(exp_ids),
         fits_path=fpath,
-        weight_path=wpath if wpath.exists() else None,
     )
-
-
-def _read_weight_image(path: Path) -> np.ndarray:
-    try:
-        import fitsio
-
-        return np.asarray(fitsio.read(str(path)))
-    except ImportError:
-        from astropy.io import fits
-
-        with fits.open(path) as hdul:
-            for hdu in hdul:
-                if hdu.data is not None:
-                    return np.asarray(hdu.data)
-        raise ValueError(f"No image data found in {path}")
-
-
-def inspect_tile_coverage(
-    tile_id: str,
-    *,
-    root: str | Path,
-    campaign: str = DEFAULT_CAMPAIGN,
-    edge_buffer_px: int = 250,
-) -> TileCoverage:
-    """Check strict 3x3 interior status, staged exposure/PSF availability, and weight coverage."""
-    root_path = Path(root)
-    field_dir = root_path / "fields" / campaign
-    exp_psf_dir = root_path / "exp_psf"
-
-    tiles = [
-        line.strip()
-        for line in (field_dir / "tiles.txt").read_text().splitlines()
-        if line.strip()
-    ]
-    tile_grid = {tuple(int(part) for part in t.split(".")) for t in tiles}
-    tx, ty = (int(part) for part in tile_id.split("."))
-    is_interior = all(
-        (tx + dx, ty + dy) in tile_grid for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-    )
-
-    geom = load_tile_geometry(tile_id, root=root_path, campaign=campaign)
-    exp_dir = field_dir / "exposures"
-    n_staged = sum(1 for eid in geom.exposure_ids if (exp_dir / f"{eid}p.fits.fz").exists())
-    n_psf = sum(1 for eid in geom.exposure_ids if (exp_psf_dir / f"{eid}.tar").exists())
-
-    if geom.weight_path is None or not geom.weight_path.exists():
-        raise FileNotFoundError(f"Missing weight map for tile {tile_id} under {field_dir / 'tiles'}")
-    wdata = _read_weight_image(geom.weight_path)
-    ny, nx = wdata.shape
-    wint = wdata[edge_buffer_px : ny - edge_buffer_px, edge_buffer_px : nx - edge_buffer_px]
-    pos = wint[wint > 0]
-    return TileCoverage(
-        tile_id=tile_id,
-        is_interior=is_interior,
-        n_exposures=len(geom.exposure_ids),
-        n_staged_exposures=n_staged,
-        n_psf_exposures=n_psf,
-        zero_weight_frac_all=float(np.mean(wdata <= 0)),
-        zero_weight_frac_interior=float(np.mean(wint <= 0)),
-        median_weight_interior=float(np.median(pos)) if pos.size else 0.0,
-        exposure_ids=geom.exposure_ids,
-    )
-
-
-def select_clean_interior_tile(
-    root: str | Path,
-    *,
-    campaign: str = DEFAULT_CAMPAIGN,
-    preferred_tile: str = DEFAULT_TILE_ID,
-    edge_buffer_px: int = 250,
-    max_zero_weight_frac: float = 0.01,
-) -> TileCoverage:
-    """Return `preferred_tile` if it is a clean interior tile with full coverage, else the cleanest."""
-    root_path = Path(root)
-    field_dir = root_path / "fields" / campaign
-    tiles = [
-        line.strip()
-        for line in (field_dir / "tiles.txt").read_text().splitlines()
-        if line.strip()
-    ]
-    if preferred_tile in tiles:
-        pref = inspect_tile_coverage(
-            preferred_tile, root=root_path, campaign=campaign, edge_buffer_px=edge_buffer_px
-        )
-        if (
-            pref.is_interior
-            and pref.has_full_exposure_coverage
-            and pref.zero_weight_frac_interior <= max_zero_weight_frac
-        ):
-            return pref
-
-    tile_grid = {tuple(int(part) for part in t.split(".")) for t in tiles}
-    interior_tiles = [
-        f"{tx}.{ty}"
-        for tx, ty in sorted(tile_grid)
-        if all((tx + dx, ty + dy) in tile_grid for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-    ]
-    best: TileCoverage | None = None
-    for tid in interior_tiles:
-        cov = inspect_tile_coverage(
-            tid, root=root_path, campaign=campaign, edge_buffer_px=edge_buffer_px
-        )
-        if not cov.has_full_exposure_coverage:
-            continue
-        if best is None or cov.zero_weight_frac_interior < best.zero_weight_frac_interior:
-            best = cov
-    if best is None:
-        raise RuntimeError(f"No interior tile with full exposure coverage found in {field_dir}.")
-    return best
 
 
 def load_skills_galaxies(

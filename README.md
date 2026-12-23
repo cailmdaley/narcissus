@@ -38,7 +38,7 @@ Each stage subpackage loads on first use:
 - [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions and hybrid Lagrangian bias (`clustering`), multi-band populations (`population`), source-sample shear effects (`sources`), halo intrinsic alignments (`halo_alignments`), and off-grid shear painting and weighted maps (`catalog`).
 - [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps and randoms (`skymaps`) and survey-specific loaders (`surveys`) that build `cond`.
 - [`images`](https://cailmdaley.github.io/narcissus/tools/images/): true PSFs, from physics or from real PSF models with drawn errors (`psf`), paired truth sampling (`sampling`), rendering (`rendering`), single-exposure injection (`injection`), and coaddition (`coaddition`).
-- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters (`sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`), truth matching (`match`), neighbor masks (`neighbours`), shear response (`response`), and blending calibration (`blending`).
+- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): the UNIONS shape pipeline run on simulated tiles (`shapepipe`), a stand-in for quick tests (`sep`), truth matching (`match`), and the companions that a detection catalog didn't deblend (`neighbours`).
 - [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
 - [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): SOM calibration (`calibration`), clustering redshifts (`redshift_clustering`), and differentiable template photo-$z$ (`frostz`).
 - [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and joint 3D×2D forecasts (`joint`).
@@ -48,7 +48,7 @@ Each tool has one page in the [documentation](https://cailmdaley.github.io/narci
 
 ## Oracle and emulator
 
-Every slow, faithful code in `narcissus` (particle-mesh N-body, the pixel path through GalSim and SExtractor-style measurement, a physical PSF simulation, or an ensemble of full simulations) serves as an oracle.
+Every slow, faithful code in `narcissus` (particle-mesh N-body, the pixel path through GalSim and ShapePipe, a physical PSF simulation, or an ensemble of full simulations) serves as an oracle.
 A learned or approximate function with the same signature serves as its emulator, and a closure test between them licenses the emulator for production use.
 
 | Step | Oracle | Emulator | Closure test |

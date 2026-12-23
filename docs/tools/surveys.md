@@ -9,11 +9,9 @@ It also reads UNIONS sky-level HEALPix maps, public CADC exposure metadata, Maun
 
 ```python
 from narcissus.survey.surveys import load_tile_conditions
-from narcissus.survey.surveys.unions_tiles import select_clean_interior_tile
 
 root = "<image-sims root>"                                         # holds fields/g2-253-246/ and exp_psf/
-cov = select_clean_interior_tile(root, preferred_tile="253.246")
-cond = load_tile_conditions(cov.tile_id, root=root)                # UnionsTileConditions
+cond = load_tile_conditions("253.246", root=root)                  # UnionsTileConditions
 
 cond.exposures                        # ExposureTable, one row per (exp_id, ccd_id, band)
 hits = cond.query_exposures(ra, dec)  # the CCDs covering these positions

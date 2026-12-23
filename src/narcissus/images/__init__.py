@@ -5,7 +5,6 @@
 - `multiband_sampling`: 6-band UNIONS Blanton-Roweis/Pickles population and chromatic truth sampler.
 - `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
   batched Sersic stamps on a fixed FFT grid (`fast_jax`).
-- `multiband`: how the PSF changes with color, and the PSF of a tile's six bands from its stars.
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
 - `chip`: point sources and Sérsic galaxies added to one chip in batches, each with the PSF of its own position.
 - `bright_stars`: a star's light beyond its PSF's core (halo, spikes, reflection) and the charge that bleeds from it.
@@ -20,7 +19,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "chip", "bright_stars", "injection", "coaddition", "delivered"],
+    ["psf", "sampling", "multiband_sampling", "rendering", "pairing", "chip", "bright_stars", "injection", "coaddition", "delivered"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",

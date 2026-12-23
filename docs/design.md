@@ -14,7 +14,7 @@ We built it for UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-
 Four rules keep those layers composable:
 
 1. **A tool is a plain function.** Python composes functions directly, and JAX transforms (`grad`, `vmap`, `jit`, `linear_transpose`) supply the operator algebra without framework metadata.
-2. **Random numbers are explicit latents.** Passing unit-normal and uniform arrays into deterministic tools lets one function serve forward simulation, field-level sampling, paired-noise comparisons, and constrained realizations, with a PRNG key appearing only in a recipe's `draw_latents(key, cond)` (outside the differentiable path, tools with variable output lengths such as Poisson galaxy draws or external C/C++ codes such as GalSim and SExtractor take a key or integer seed). The streaming lightcone functions `lensing.stream_born_convergence_from_key` and `stream_born_lensing_from_key` also take a key: they draw each shell's latent inside the scan so that the full latent array never sits in memory.
+2. **Random numbers are explicit latents.** Passing unit-normal and uniform arrays into deterministic tools lets one function serve forward simulation, field-level sampling, paired-noise comparisons, and constrained realizations, with a PRNG key appearing only in a recipe's `draw_latents(key, cond)` (outside the differentiable path, tools with variable output lengths such as Poisson galaxy draws or external C/C++ codes such as GalSim and ShapePipe take a key or integer seed). The streaming lightcone functions `lensing.stream_born_convergence_from_key` and `stream_born_lensing_from_key` also take a key: they draw each shell's latent inside the scan so that the full latent array never sits in memory.
 3. **A recipe returns the whole trace.** Returning every intermediate product in one dictionary turns any simulation into training data for an emulator or input for a closure test.
 4. **A learned shortcut shares the signature of the path it replaces and ships with a closure test.** Matching signatures let you swap between an oracle and an emulator in `cond`, and the closure test licenses that swap before production runs.
 
@@ -99,7 +99,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | True PSFs, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
+| `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
 | `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
@@ -146,5 +146,5 @@ Gradients don't help or aren't available in four places:
 
 - **Amortized simulation-based inference.** Neural posterior estimation ([`inference.fit_posterior`](tools/inference.md)) trains on simulated $(\theta, d)$ pairs and needs no gradients.
 - **Discrete counts, detection, and hard cuts.** You can't differentiate through Poisson galaxy draws (`galaxies.clustering.sample_galaxies`), Bernoulli detection, or hard selection cuts. Use `galaxies.clustering.expected_counts` and weighted `observe.emulated.observe` as the smooth surrogates.
-- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SExtractor, SEP, ShapePipe, metadetect) or photon shooting in `images.psf.PhysicalPsfField`.
+- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SEP, ShapePipe) or photon shooting in `images.psf.PhysicalPsfField`.
 - **Conditioning on a simple mask.** On a contiguous mask with homogeneous noise, a one-step harmonic heuristic agrees within about 1% of gradient-based conditioning at roughly 30 times lower cost ([`condition`](tools/condition.md)).

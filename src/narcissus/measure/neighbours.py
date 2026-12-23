@@ -1,12 +1,10 @@
-"""Neighbours of a measured source: the pixels they own, and the ones no detection was made for.
+"""True neighbours of a detected source, and whether each was detected separately.
 
-- `uberseg_labels`: assigns every pixel of a segmentation map to its nearest source, the neighbour
-  mask used in shape measurement.
 - `companion_census`: every truth companion of every detected object, with its separation, flux
   ratio and whether it was detected separately.
 - `expected_companions`: the number of such companions that unclustered sources would give.
 
-Not differentiable: segmentation and pair finding are discrete.
+Not differentiable: pair finding is discrete.
 """
 
 from __future__ import annotations
@@ -15,36 +13,13 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 
 from narcissus.contracts import MatchedTable, TruthCatalog
 
 from .match import _arcsec_to_chord, _chord_to_arcsec, _extract_truth_flux, _radec_to_xyz
 
-__all__ = ["CompanionCensus", "companion_census", "expected_companions", "uberseg_labels"]
-
-
-def uberseg_labels(segmap: np.ndarray) -> np.ndarray:
-    """Label every pixel with the source whose segment is nearest to it.
-
-    `uberseg_labels(segmap) != label` is the "uberseg" neighbour mask of source `label`
-    (Jarvis et al. 2016, arXiv:1507.05603): true on the segments of other sources and on sky
-    pixels closer to one of them than to the source's own segment. One call serves every source
-    of an image; cut the stamps out of the result.
-
-    Parameters
-    ----------
-    segmap
-        Integer segmentation map `(ny, nx)`, zero on the sky, with at least one source.
-
-    Returns
-    -------
-    Map of the same shape with no zeros; segmented pixels keep their label.
-    """
-    segmap = np.asarray(segmap)
-    nearest = distance_transform_edt(segmap == 0, return_distances=False, return_indices=True)
-    return segmap[tuple(nearest)]
+__all__ = ["CompanionCensus", "companion_census", "expected_companions"]
 
 
 class CompanionCensus(NamedTuple):
@@ -79,10 +54,10 @@ def companion_census(
 ) -> CompanionCensus:
     """List the truth companions of every detected object, and whether each was deblended.
 
-    An object counts as detected when `match` gave it a detection as that detection's best truth
-    entry. A companion without one, next to a primary with one, is an undeblended companion: its
-    light is in the primary's measurement and nothing in the measured catalogue says so. A
-    companion near two detected objects is listed under both.
+    An object counts as detected when `match` gave it a detection. A companion without one, next to
+    a primary with one, is an undeblended companion: its light is in the primary's measurement and
+    nothing in the measured catalogue says so. A companion near two detected objects is listed under
+    both.
 
     Parameters
     ----------
@@ -100,7 +75,7 @@ def companion_census(
     rows = np.flatnonzero(matched["injected"])
     xyz = _radec_to_xyz(truth["ra"][rows], truth["dec"][rows])
     flux = _extract_truth_flux(truth, band)[rows]
-    detected = (matched["detected"] & matched["is_unique_truth_entry"])[rows]
+    detected = matched["detected"][rows]
 
     pairs = cKDTree(xyz).query_pairs(_arcsec_to_chord(max_sep_arcsec), output_type="ndarray")
     primary, companion = np.concatenate([pairs, pairs[:, ::-1]]).T

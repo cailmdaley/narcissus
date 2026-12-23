@@ -65,12 +65,10 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`psf`](tools/psf.md): true PSFs, from atmosphere, optics, and detector (`PhysicalPsfField`, `pixel_sim`) or from the survey's PSF models with drawn errors (`residual_draw`).
 - [`images`](tools/images.md): image rendering, single-exposure injection, and coaddition.
 
-**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth, and the calibration derived from it.
+**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 
-- [`measure`](tools/measure.md): SExtractor, SEP, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
-- [`neighbours`](tools/neighbours.md): neighbor masks, and the companions that a detection catalog didn't deblend.
-- [`response`](tools/response.md): shear response split into its shear and selection parts.
-- [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+- [`measure`](tools/measure.md): ShapePipe on simulated tiles, SEP for quick tests, and the match back to the truth.
+- [`neighbours`](tools/neighbours.md): the true companions that a detection catalog didn't deblend.
 
 **Observe** (`narcissus.observe`): true catalog to measured catalog through pixels, an emulator, or an analytic model under one signature.
 
