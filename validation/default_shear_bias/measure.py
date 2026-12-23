@@ -1,0 +1,96 @@
+"""Measure the fixed simulated tiles with a ShapePipe checkout and a run config, and score the shear bias.
+
+    measure.py SET RUN --shapepipe CHECKOUT --config CONFIG.yaml [--against RUN2] [--tiles 8]
+
+Submits one Slurm job per pair of tiles and shear, then one that writes SET/runs/RUN/score.txt (`score.py`).
+The same command again resubmits what is missing, or only scores when nothing is. CONFIG holds ShapePipe
+settings alone; the paths are filled in here. The checkout is copied when a run starts, so editing it
+afterwards changes nothing. `--tiles` takes the first so many tiles of the set;
+a later call without it adds the rest.
+
+SET holds blocks/NAME.json, truth/NAME.npz and images/NAME/<shear>/images/{SP_tiles,SP_exp}, one per block
+(README.md says how they are drawn)."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
+CORES = 16
+SLURM = ["--partition=pscomp", "--exclude=n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
+
+
+def tasks(run):
+    """(block, pair of tiles, shear) of every job, in a fixed order."""
+    out = []
+    for block in sorted((run.parents[1] / "blocks").glob("*.json")):
+        tiles = json.loads(block.read_text())["tiles"]
+        out += [(block.stem, tiles[i : i + 2]) for i in range(0, len(tiles), 2)]
+    limit = json.loads((run / "run.json").read_text())["tiles"]
+    return [(b, t, s) for b, t in (out[: limit // 2] if limit else out) for s in SHEARS]
+
+
+def outdir(run, task):
+    block, tiles, shear = task
+    return run / "out" / f"{block}_{tiles[0]}_{shear}"
+
+
+def measure(run, number):
+    """One job: ShapePipe on two tiles under one shear."""
+    from narcissus.measure.shapepipe import run_shapepipe
+
+    block, tiles, shear = task = tasks(run)[number]
+    images = run.parents[1] / "images" / block / shear / "images"
+    config = yaml.safe_load((run / "config.yaml").read_text()) or {}
+    os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}"
+    run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, {"machine": "candide"} | config, outdir(run, task), shapepipe=run / "shapepipe")
+
+
+def sbatch(run, name, options, *command):
+    environment = f"ulimit -Su hard; export PYTHONPATH={os.environ.get('PYTHONPATH', '')} MPLCONFIGDIR=/scratch/$USER/$SLURM_JOB_ID"
+    script = f"#!/bin/bash\n{environment}\nexec {sys.executable} {' '.join(map(str, command))}\n"
+    done = subprocess.run(["sbatch", "--parsable", f"--job-name={name}", *SLURM, *options], input=script, text=True, capture_output=True, check=True)
+    return done.stdout.strip().split(";")[0]
+
+
+def submit(run, a):
+    if not (run / "run.json").exists():
+        (run / "logs").mkdir(parents=True)
+        (run / "config.yaml").write_text(a.config.read_text())
+        subprocess.run(["rsync", "-a", "--exclude=.git", f"{a.shapepipe.resolve()}/", f"{run}/shapepipe/"], check=True)
+        git = lambda *c: subprocess.run(["git", "-C", a.shapepipe, *c], text=True, capture_output=True, check=True).stdout.strip()
+        facts = dict(shapepipe=str(a.shapepipe.resolve()), commit=git("rev-parse", "HEAD"), edited=bool(git("status", "--porcelain", "-uno")))
+    else:
+        facts = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps(facts | dict(tiles=a.tiles), indent=1))
+    names = subprocess.run(["squeue", "--me", "-h", "-r", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
+    if f"tiles-{run.name}" in names:
+        sys.exit(f"{run.name} is still running; its jobs are called tiles-{run.name}")
+    todo = [i for i, t in enumerate(tasks(run)) if not (outdir(run, t) / "COMPLETE.json").exists()]
+    after = []
+    if todo:
+        job = sbatch(run, f"tiles-{run.name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=80G", "--time=2:00:00",
+                                                f"--output={run}/logs/%a-%A.out"], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
+        after = [f"--dependency=afterany:{job}"]
+        print(f"job {job}: {len(todo)} pairs of tiles")
+    against = ["--against", a.against] if a.against else []
+    job = sbatch(run, f"score-{run.name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
+                 HERE / "score.py", a.set, run.name, *against)
+    print(f"job {job} writes {run}/score.txt")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("set", type=Path), p.add_argument("run")
+    p.add_argument("--shapepipe", type=Path), p.add_argument("--config", type=Path)
+    p.add_argument("--against", help="the run to compare with, usually the accepted default's")
+    p.add_argument("--tiles", type=int)
+    p.add_argument("--job", type=int, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    run = a.set / "runs" / a.run
+    submit(run, a) if a.job is None else measure(run, a.job)

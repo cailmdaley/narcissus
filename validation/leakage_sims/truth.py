@@ -2,6 +2,7 @@
 
     truth.py BLOCK.json OUT.npz            galaxies at 0 and 90 degrees, noise sign + and -
     truth.py BLOCK.json OUT.npz --slices   one true-redshift slice sheared at a time, + and -
+    truth.py BLOCK.json OUT.npz --shears   everything sheared by + and - 0.025 in one component at a time
 
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
@@ -20,7 +21,7 @@ from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_
 
 R_ANCHOR, R_MAX = 24.5, 27.0
 SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges of slices 1 to 4; slice 0 is every galaxy outside them
-SHEAR = 0.025  # of both components
+SHEAR = 0.025  # per component
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 
 
@@ -78,6 +79,17 @@ def slices(x, y, e1, e2, flux, mag, z):
     return group, columns, layers, arms | {f"all{name}": ([f"{t}{name}" for t in n], 1) for name in "pm"}
 
 
+def shears(x, y, e1, e2, flux, mag, z):
+    """Every galaxy sheared by +-0.025 in one component (`1p2z`, `1m2z`, `1z2p`, `1z2m`), each close group about its centre."""
+    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
+    columns, layers = {}, {}
+    for arm, g in {"1p2z": (SHEAR, 0.0), "1m2z": (-SHEAR, 0.0), "1z2p": (0.0, SHEAR), "1z2m": (0.0, -SHEAR)}.items():
+        names = [f"{k}_{arm}" for k in ("X", "Y", "G1", "G2")]
+        columns |= dict(zip(names, shear_in_groups(x, y, e1, e2, flux, group, *g)))
+        layers[arm] = (names, None)
+    return group, columns, layers, {arm: ([arm], 1) for arm in layers}
+
+
 def main(cfg, out, make_arms):
     centre = np.mean(cfg["tile_centres"], 0)
     plane, patch = tangent_plane(*centre), tangent_plane(*cfg["patch_centre"])
@@ -112,6 +124,6 @@ def main(cfg, out, make_arms):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("out")
-    p.add_argument("--slices", action="store_true")
+    p.add_argument("--slices", action="store_true"), p.add_argument("--shears", action="store_true")
     a = p.parse_args()
-    main(json.load(open(a.block)), a.out, slices if a.slices else quarter_turns)
+    main(json.load(open(a.block)), a.out, slices if a.slices else shears if a.shears else quarter_turns)
