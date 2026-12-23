@@ -164,9 +164,6 @@ def _synthetic_tile_survey(
             "weight_path": [""],
             "mask_path": [""],
             "noise_corr_path": [""],
-            "amp_gains": [[1.6, 1.6]],
-            "gain_is_empirical": np.array([False], dtype=np.bool_),
-            "amp_split_x": np.array([nx // 2], dtype=np.int32),
         },
         metadata=ExposureMetadata(spin2=Spin2Convention.IAU, seed_manifest={"shot_noise": 1, "background": 2}, survey="test"),
     )

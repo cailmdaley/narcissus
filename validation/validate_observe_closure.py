@@ -97,8 +97,6 @@ def _make_tile_survey(
             "zenith_pa": np.array([0.0], dtype=np.float32), "mjd": np.array([59000.0]),
             "mask_flags": np.array([0], dtype=np.int32),
             "image_path": [""], "weight_path": [""], "mask_path": [""], "noise_corr_path": [""],
-            "amp_gains": [[1.6, 1.6]], "gain_is_empirical": np.array([False]),
-            "amp_split_x": np.array([nx // 2], dtype=np.int32),
         },
         metadata=ExposureMetadata(spin2=Spin2Convention.IAU, seed_manifest={"shot_noise": 1, "background": 2}, survey="synthetic"),
     )

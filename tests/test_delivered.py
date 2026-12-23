@@ -1,6 +1,7 @@
 import numpy as np
 
-from narcissus.images.delivered import CEILING, GAIN, READ_NOISE, as_delivered, cosmic_rays, sky_level
+from narcissus.images.delivered import CEILING, as_delivered, cosmic_rays, sky_level
+from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
 
 
 def chip(light=0.0, rays=0.0, rms=13.0, shape=(1000, 2048)):

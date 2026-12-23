@@ -233,17 +233,36 @@ decisions:
       fitted_model:
         label: The fitted PSFEx model with its pixel noise
 
+  drawn_psf_between_pixels:
+    label: Value of the drawn PSF between the samples of its model
+    rationale: >-
+      A PSFEx model has about one sample per pixel, and PSFEx interpolates them
+      with a Lanczos-4 kernel when it fits stars between pixels. Drawing stars
+      and galaxies with the same kernel gives what the model says a real star
+      looks like. A Fourier shift rings along the star's row and column in sharp
+      seeing, by up to 1.4e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
+      real stars don't show, and makes stars up to 0.9% and galaxies 0.3%
+      smaller than the kernel does.
+      Values: LANCZOS_ORDER = 4.
+    options:
+      lanczos_4:
+        label: Lanczos-4 interpolation of the samples, for stars and galaxies
+      fourier_shift:
+        label: Phase in Fourier space, as if the model had no light beyond the pixels' highest frequency
+
   drawn_pixel_noise:
     label: Noise of the pixels of a simulated chip
     rationale: >-
-      One gain and one read noise turn light into noise on every MegaCam chip
-      (`images.delivered.pixel_noise`). The headers' GAINA and GAINB belong to
-      the raw images: on 480 delivered amplifiers the ratio of a chip's two
-      gains, measured from sky level and noise, doesn't follow the header's
-      (slope -0.05), and one gain predicts the sky level from the noise to
-      0.3% on average and 3% per amplifier. The noise of blank pixels is the
-      white noise, from differences of neighboring pixels. The scatter of the
-      pixels themselves is 3 to 4% higher in variance, because it contains the
+      One gain and one read noise turn light into noise on every MegaCam chip,
+      in `images.delivered.pixel_noise` and `images.injection.inject_arms`. The
+      headers' GAINA and GAINB belong to the raw images: on 480 delivered
+      amplifiers the ratio of a chip's two gains, measured from sky level and
+      noise, doesn't follow the header's (slope -0.05), and one gain predicts
+      the sky level from the noise to 0.3% on average and 3% per amplifier.
+      The noise of blank pixels is the white noise, from differences of blank
+      pixels and the ones above them (`unions_conditions.sky_stats`; neighbors
+      along a row are anticorrelated, by 1% on some chips). The scatter of the
+      pixels themselves is 3 to 10% higher in variance, because it contains the
       galaxies too faint to detect, which a simulation draws itself.
       Values: GAIN = 1.53; READ_NOISE = 4.0.
     options:
@@ -265,7 +284,7 @@ decisions:
       rest: an exponential shelf, a reflection shifted toward the field's center,
       and a cross of spikes. Charge above the full well bleeds along the column.
       One fixed profile leaves twice as much light around stars of r = 8 to 12.
-      Values: HALO_SLOPE = 2.39; FULL_WELL = 1e5.
+      Values: HALO_SLOPE = 2.39; FULL_WELL = 1.3e5.
     options:
       two_numbers_per_exposure:
         label: A wing and a halo for each exposure, all other shapes shared

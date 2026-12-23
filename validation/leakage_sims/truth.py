@@ -5,7 +5,7 @@
     truth.py BLOCK.json OUT.npz --shears   everything sheared by + and - 0.025 in one component at a time
 
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
-``--counts TABLE`` shifts their magnitudes to a deep field's counts in each redshift slice (`deep_counts.py`).
+``--counts TABLE`` shifts their magnitudes to the counts of deep fields in each redshift slice (`deep_counts.py`).
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
 turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
 4" and 0.01 in redshift, and a slice's galaxies are sheared in shape and in position about their group's
@@ -59,10 +59,10 @@ def read_skills(pattern, patch, half):
 
 
 def like_deep_counts(g, x, y, table, rng):
-    """SKiLLS galaxies with the number of a deep field at each r magnitude and redshift.
+    """SKiLLS galaxies with the number of deep fields at each r magnitude and redshift.
 
-    In a redshift slice the n-th brightest galaxy keeps its position and takes the magnitude at which the deep field
-    has as many (``table``, from `deep_counts.py`), with the size and profile of the SKiLLS galaxy of the slice nearest
+    In a redshift slice the n-th brightest galaxy keeps its position and takes the magnitude at which the deep fields
+    have as many (``table``, from `deep_counts.py`), with the size and profile of the SKiLLS galaxy of the slice nearest
     to that magnitude. So the clustering stays, and galaxies pushed beyond SKiLLS's limit drop out. SKiLLS ends at
     z = 2.5: galaxies beyond are copies of its z = 1.5 to 2.5 ones, turned by 180 degrees about the patch's centre."""
     far = (g["Z"] > 1.5) & (rng.uniform(size=len(x)) < np.interp(g["MAG"], table["mag"], table["far"]))

@@ -4,7 +4,8 @@
 `render` draws postage stamps convolved with the point-spread function (PSF) and integrated over pixels.
 It uses C++ GalSim by default, JAX-GalSim, or [`fast_jax`](fast_jax.md) for batched differentiable general-Sérsic rendering (`n` in `[0.3, 6.2]`) with any GalSim PSF.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
-It adds shot noise and saturation, and the paired shear arms from [`sampling`](sampling.md) share their random numbers.
+It adds the sources' photon noise and saturation, and on a synthetic background the chip's white noise, `noise_var` in [`surveys`](surveys.md).
+The paired shear arms from [`sampling`](sampling.md) share their random numbers.
 It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), 600 times faster.
 For colors and PSFs in the six UNIONS bands, see [`images.multiband`](multiband.md).
 `coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
@@ -64,8 +65,8 @@ rays = rms * cosmic_rays(library, rng)                         # one chip's wort
 chip = as_delivered(light, rms, sky_level(rms), normal, rays)
 ```
 
-`rms` is the chip's white noise in ADU: the clipped scatter of differences between neighboring blank pixels, over √2.
-Don't use the scatter of the pixels themselves, which also contains the galaxies too faint to detect.
+`rms` is the chip's white noise in ADU, the square root of [`noise_var`](surveys.md) in the exposure table.
+Don't use the scatter of blank pixels, which also contains the galaxies too faint to detect.
 `sky_level` returns the sky that explains this noise, at the one gain that holds for delivered images, 1.53 electrons per ADU.
 The gains in the header belong to the raw images.
 `normal` holds one unit normal deviate per pixel.
@@ -76,8 +77,9 @@ To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings`
 ## Validation
 
 - **Gain and sky level** on 480 amplifiers of six real exposures: `sky_level` of the measured white noise gives 0.997 of the measured sky, with 3% scatter between amplifiers. On ten drawn chips, faint galaxies included, the scatter of the pixels is 0.997 of the real chips'.
+- **Noise of `inject` on a synthetic background**, one real chip redrawn with SKiLLS galaxies to r = 27 and stars: its blank pixels, faint galaxies included, scatter by 12.175 ADU against 12.212 ADU on the real chip.
 - **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.980 to 1.022 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 379 to 986 cosmic rays per chip against 375 to 851. It finds 98% of the rays drawn.
-- **False cosmic rays**, on the 40 chips of one exposure drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`. One of 78,000 galaxies brighter than r = 24.5 then has a spot within 3 pixels of its center.
+- **False cosmic rays**, on exposures drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`, in median seeing. In 23 exposures with seeing from 0.42 to 0.83″, 1 in 24,000 galaxies brighter than r = 24.5 has a spot within 3 pixels of its center, and at worst 1 in 7,000.
 - **JAX against C++ GalSim**, MegaCam-like stamps in `float64` at matched FFT size: pixels agree to $2.1$ to $4.7\times10^{-10}$ of peak, with no difference in adaptive-moment shape; shear responses by autodiff match finite differences to $8.0\times10^{-10}$ rms per galaxy.
 - **Injection off, and `dark=True`**: bit-identical to the real exposures.
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.
@@ -96,6 +98,7 @@ We computed the numbers with `validation/validate_render.py` and `validation/val
 
 - JAX-GalSim has no general `Sersic`, `DeVaucouleurs`, `Kolmogorov`, `Airy`, optical or phase-screen PSFs, chromatic objects, or correlated noise; use C++ GalSim for those.
 - On the JAX backend, JAX-GalSim silently returns a wrong gradient of `Moffat` with respect to `beta`, and `PoissonNoise` fails under `jit` and `vmap`.
+- In seeing below about 0.5″, stars brighter than r = 19 drawn by `ChipDrawer` show ripples of alternating pixels along their row and column, which real stars don't have. The PSF model's samples are too coarse for the Fourier shift that places a star between pixels. `weightmask` takes the ripples for cosmic rays beside half of these stars; around real stars of the same two exposures it flags no more than chance.
 - `inject` and `coadd` use C++ GalSim and SWarp and aren't differentiable. On CPU, C++ GalSim is 4.4× faster per core on matched 48×48 stamps.
 - `inject` reads UNIONS MegaCam exposures and PSFEx models through [`surveys`](surveys.md); other surveys need their own loader.
 - `coadd` supports `backend="swarp"` and `backend="python"` (bilinear inverse-variance stack, without Lanczos-3 resampling); we haven't compared `coadd_psf_stamps` with stars on a real SWarp coadd.
