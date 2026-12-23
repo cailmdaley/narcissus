@@ -41,10 +41,10 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_neighbors.py` | How much of its shear a galaxy takes from a neighbor, by separation and brightness, and each redshift bin's response to shear in each slice from that |
-| 8 | `slice_responses.py` | The same responses read directly from each bin: noisier, and the check |
-| 9 | `slice_figure.py` | The direct responses as a figure |
-| 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
+| 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights; with `--photoz`, in photometric bins too |
+| 8 | `slice_figure.py` | The same as a figure |
+
+`slice_responses.py` needs sp_validation's `edge` on the Python path. `photometric_bins.py` gives its rows a photometric redshift bin.
 
 To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
 
