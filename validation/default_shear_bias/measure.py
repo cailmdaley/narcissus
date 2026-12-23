@@ -7,7 +7,7 @@ The same command again resubmits what is missing, or only scores when nothing is
 settings alone; the paths are filled in here. The checkout is copied when a run starts, so editing it
 afterwards changes nothing. `--tiles` takes the first so many tiles of the set;
 a later call without it adds the rest. `--allocation` does it all in one step on every core of a Slurm
-allocation that exists, instead of new jobs.
+allocation that exists, instead of new jobs, and returns when it ends.
 
 SET holds blocks/NAME.json, truth/NAME.npz and images/NAME/<shear>/images/{SP_tiles,SP_exp}, one per block
 (README.md says how they are drawn). `exposure_masking: weightmask` in CONFIG takes the images with cosmic
@@ -100,22 +100,23 @@ def submit(run, a):
         facts = json.loads((run / "run.json").read_text())
     (run / "run.json").write_text(json.dumps(facts | dict(tiles=a.tiles), indent=1))
     names = subprocess.run(["squeue", "--me", "-h", "-r", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
-    if f"tiles-{run.name}" in names:
-        sys.exit(f"{run.name} is still running; its jobs are called tiles-{run.name}")
+    name = f"{run.parents[1].name}-{run.name}"
+    if f"tiles-{name}" in names:
+        sys.exit(f"{run.name} is still running; its jobs are called tiles-{name}")
     against = ["--against", a.against] if a.against else []
     if a.allocation:
         command = [sys.executable, HERE / "measure.py", a.set, run.name, *against, "--fill"]
-        step = ["srun", f"--jobid={a.allocation}", "--overlap", "--cpu-bind=none", "--nodes=1", "--ntasks=1", "--mem=0", f"--job-name=tiles-{run.name}", "--chdir=/scratch"]
+        step = ["srun", f"--jobid={a.allocation}", "--overlap", "--cpu-bind=none", "--nodes=1", "--ntasks=1", "--mem=0", f"--job-name=tiles-{name}", "--chdir=/scratch"]
         with open(run / "logs/fill.out", "w") as log:
-            subprocess.Popen([*step, "bash", "-c", f"{environment(run)}; exec {' '.join(map(str, command))}"], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-        return print(f"a step of {a.allocation}: {len(missing(run))} pairs of tiles, then {run}/score.txt")
+            subprocess.run([*step, "bash", "-c", f"{environment(run)}; exec {' '.join(map(str, command))}"], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        return print(f"{len(tasks(run)) - len(missing(run))} of {len(tasks(run))} pairs of tiles are measured; scores in {run}/score.txt")
     todo, after = missing(run), []
     if todo:
-        job = sbatch(run, f"tiles-{run.name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
+        job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
                                                 f"--output={run}/logs/%a-%A.out"], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
-    job = sbatch(run, f"score-{run.name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
+    job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
                  HERE / "score.py", a.set, run.name, *against)
     print(f"job {job} writes {run}/score.txt")
 
