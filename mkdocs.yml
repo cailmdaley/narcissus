@@ -122,8 +122,6 @@ nav:
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
-          - response: tools/response.md
-          - blending: tools/blending.md
       - Observe:
           - observe: tools/observe.md
           - transfer: tools/transfer.md

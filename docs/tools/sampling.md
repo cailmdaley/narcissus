@@ -32,7 +32,7 @@ qa = write_tile_balrog_artifacts("truth/", tile, arms, galaxies=galaxies, stars=
 
 It never moves or shears stars.
 To restrict the shear to one true-redshift slice, pass `z_slice=(z_lo, z_hi)`.
-`make_zslice_arms` builds the full set of per-slice arms that [`blending`](blending.md) uses.
+`make_zslice_arms` builds the full set of arms with one slice sheared at a time; `sp_validation.zslice_blending` turns their measured shapes into shear bias and effective $n(z)$ per tomographic bin.
 
 ## Validation
 
@@ -42,6 +42,7 @@ The unit tests are in `tests/test_slice1_sampler.py`; we took the real-data numb
 |---|---|---|
 | Tile TAN WCS: sky to pixel to sky | astropy `WCS` | within $10^{-12}$ deg; round trip within $10^{-9}$ px |
 | Position shearing of the `1p` arm | GalSim `CelestialCoord` gnomonic projection and `Shear.getMatrix()` | within $10^{-11}$ deg |
+| `make_zslice_arms`: positions inside and outside the sheared slice | the same GalSim projection | within $10^{-11}$ deg |
 | `mag_p` magnification | $[(1-\kappa)^2 - \lvert\gamma\rvert^2]^{-1}$ | 1.020304 for $\Delta\kappa = 0.01$; fluxes and sizes unchanged |
 | Same seed, two runs | itself | bit-identical |
 | Catalog for tile 253.246 | — | 8,988 objects: 8,089 galaxies and 899 stars |

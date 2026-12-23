@@ -20,8 +20,9 @@ Returns length-``n`` NumPy arrays aligned to ``c`` matching
 `narcissus.observe.emulated.observe`: ``ra``, ``dec``, ``p_det``, ``weight``,
 ``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"`` and ``"metadetect"``
 detect on each metacalibrated image: these arrays are then the unsheared image's, without the
-rows whose shape fit failed. ``measured`` holds the catalogues of all five, for
-`measure.response.mean_response`, and ``meas_id`` names each object's row in it (-1 for none).
+rows whose shape fit failed. ``measured`` holds the catalogues of all five, and ``meas_id`` names
+each object's row in it (-1 for none). To calibrate a mean shear, call `sp_validation.response` on
+ShapePipe's `final_cat` in ``outdir``.
 Not differentiable: takes an integer ``seed``.
 """
 

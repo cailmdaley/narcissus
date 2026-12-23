@@ -23,8 +23,11 @@ from narcissus.contracts import (
 from narcissus.images.sampling import (
     DEFAULT_BALROG_TIERS,
     ab_mag_to_nanomaggies,
+    assign_shear_slices,
     make_paired_arms,
+    make_zslice_arms,
     sample_tile_balrog,
+    with_slice_shear,
     with_zero_flux,
 )
 from narcissus.survey.surveys.unions_tiles import (
@@ -486,3 +489,99 @@ def test_paired_arms_fixed_positions_and_g2_arms() -> None:
     np.testing.assert_array_equal(sliced["2p"]["ra"], base["ra"])
     np.testing.assert_allclose(sliced["2p"]["gamma2"][in_slice], 0.025, atol=1e-7)
     np.testing.assert_allclose(sliced["2p"]["gamma2"][~in_slice], 0.0, atol=1e-7)
+
+
+def test_zslice_arms_shear_only_their_slice(tmp_path: Path) -> None:
+    """`make_paired_arms(..., z_slice=)` and `make_zslice_arms` shear only the target slice."""
+    tile = _make_synthetic_tile(naxis=4000)
+    galaxies, stars = _make_synthetic_pools(n_gal=6000, n_star=1200)
+    base = sample_tile_balrog(tile, galaxies, stars, seed=101)
+
+    is_star = base["object_type"] == int(ObjectType.STAR)
+    is_gal = ~is_star
+    z = base["z_true"]
+    z_range = (0.38, 0.75)
+    in_slice = is_gal & (z >= z_range[0]) & (z < z_range[1])
+    out_gal = is_gal & ~in_slice
+    assert np.any(in_slice) and np.any(out_gal)
+
+    # Single-slice paired arms via make_paired_arms
+    single = make_paired_arms(base, tangent_center=tile.tangent_center, dg1=0.025, z_slice=z_range)
+    assert set(single.keys()) == {"noshear", "1p", "1m", "mag_p", "dark"}
+    assert "shear_slice" in single["1p"].column_names
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][in_slice], 0)
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][out_gal], -1)
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][is_star], -1)
+
+    for arm_name, expected in (("1p", +0.025), ("1m", -0.025)):
+        arm = single[arm_name]
+        np.testing.assert_allclose(arm["gamma1"][in_slice], expected, atol=1e-7)
+        np.testing.assert_array_equal(arm["gamma1"][out_gal], 0.0)
+        np.testing.assert_array_equal(arm["gamma1"][is_star], 0.0)
+        np.testing.assert_array_equal(arm["ra"][out_gal], base["ra"][out_gal])
+        np.testing.assert_array_equal(arm["dec"][out_gal], base["dec"][out_gal])
+        np.testing.assert_array_equal(arm["ra"][is_star], base["ra"][is_star])
+        np.testing.assert_array_equal(arm["prelensed_ra"], base["ra"])
+        assert np.any(arm["ra"][in_slice] != base["ra"][in_slice])
+
+    # Parquet round-trip with shear_slice column
+    p = tmp_path / "zslice_1p.parquet"
+    single["1p"].write_parquet(p)
+    rt = TruthCatalog.read_parquet(p)
+    np.testing.assert_array_equal(rt["shear_slice"], single["1p"]["shear_slice"])
+
+    # Full multi-slice campaign in DES Y3 minus-background mode
+    z_slices = ((0.0, 0.38), (0.38, 0.55), (0.55, 0.75), (0.75, 1.05), (1.05, 3.0))
+    arms_minus = make_zslice_arms(
+        base, z_slices, tangent_center=tile.tangent_center, g_in=0.025, background="minus"
+    )
+    assert len(arms_minus) == 1 + 4 + 10  # noshear + 4 const + 10 slice
+    expected_slices = assign_shear_slices(base, z_slices)
+    np.testing.assert_array_equal(arms_minus["noshear"]["shear_slice"], expected_slices)
+
+    for a, (lo, hi) in enumerate(z_slices):
+        in_a = is_gal & (z >= lo) & (z < hi)
+        out_a = is_gal & ~in_a
+        arm1 = arms_minus[f"1p_z{a}"]
+        arm2 = arms_minus[f"2p_z{a}"]
+        np.testing.assert_allclose(arm1["gamma1"][in_a], +0.025, atol=1e-7)
+        np.testing.assert_allclose(arm1["gamma1"][out_a], -0.025, atol=1e-7)
+        np.testing.assert_array_equal(arm1["gamma1"][is_star], 0.0)
+        np.testing.assert_array_equal(arm1["ra"][is_star], base["ra"][is_star])
+        np.testing.assert_allclose(arm2["gamma2"][in_a], +0.025, atol=1e-7)
+        np.testing.assert_allclose(arm2["gamma2"][out_a], -0.025, atol=1e-7)
+
+    # Zero-background and noshear-background modes
+    arms_zero = make_zslice_arms(
+        base, z_slices, tangent_center=tile.tangent_center, g_in=0.025, components=(1,), background="zero"
+    )
+    assert set(arms_zero.keys()) == {"noshear", "1p", "1m"} | {
+        f"1{s}_z{a}" for s in ("p", "m") for a in range(len(z_slices))
+    }
+    in_0 = is_gal & (z >= z_slices[0][0]) & (z < z_slices[0][1])
+    np.testing.assert_allclose(arms_zero["1p_z0"]["gamma1"][in_0], +0.025, atol=1e-7)
+    np.testing.assert_array_equal(arms_zero["1p_z0"]["gamma1"][is_gal & ~in_0], 0.0)
+    np.testing.assert_allclose(arms_zero["1m_z0"]["gamma1"][in_0], -0.025, atol=1e-7)
+
+    # Direct with_slice_shear helper
+    sl = with_slice_shear(base, z_range, dg1=0.02, dg2=-0.01, shear_positions=False)
+    np.testing.assert_allclose(sl["gamma1"][in_slice], 0.02, atol=1e-7)
+    np.testing.assert_allclose(sl["gamma2"][in_slice], -0.01, atol=1e-7)
+    np.testing.assert_array_equal(sl["gamma1"][out_gal], 0.0)
+
+    # Displaced positions against GalSim, for galaxies inside slice 2 and in slice 0.
+    galsim = pytest.importorskip("galsim")
+    ra0, dec0 = tile.tangent_center
+    c0 = galsim.CelestialCoord(ra0 * galsim.degrees, dec0 * galsim.degrees)
+    arm = arms_minus["1p_z2"]
+    for a, g1 in ((2, +0.025), (0, -0.025)):
+        mat = galsim.Shear(g1=g1, g2=0.0).getMatrix()
+        for idx in np.flatnonzero(expected_slices == a)[:20]:
+            c = galsim.CelestialCoord(
+                float(base["ra"][idx]) * galsim.degrees, float(base["dec"][idx]) * galsim.degrees
+            )
+            u, v = c0.project(c, projection="gnomonic")
+            u_s, v_s = mat @ np.array([u.rad, v.rad])
+            c_s = c0.deproject(u_s * galsim.radians, v_s * galsim.radians, projection="gnomonic")
+            np.testing.assert_allclose(arm["ra"][idx], c_s.ra.deg % 360.0, rtol=0, atol=1e-11)
+            np.testing.assert_allclose(arm["dec"][idx], c_s.dec.deg, rtol=0, atol=1e-11)

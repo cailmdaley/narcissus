@@ -65,12 +65,10 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`psf`](tools/psf.md): physical PSF oracle (`PhysicalPsfField`), 40-CCD pixel-level MegaCam simulator (`pixel_sim`), candidate PSF models and star-split metacalibration harness (`pixel_models`), exact pixel-level Cramér–Rao and multi-epoch $C_\ell^{BB}$ floor (`cramer_rao`), focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and the 7-level CRN closure benchmark.
 - [`images`](tools/images.md): image rendering, single-exposure injection, and coaddition.
 
-**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth, and the calibration derived from it.
+**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 
 - [`measure`](tools/measure.md): SExtractor, SEP, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
-- [`neighbours`](tools/neighbours.md): neighbor masks, and the companions that a detection catalog didn't deblend.
-- [`response`](tools/response.md): shear response split into its shear and selection parts.
-- [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+- [`neighbours`](tools/neighbours.md): the true companions that a detection catalog didn't deblend.
 
 **Observe** (`narcissus.observe`): true catalog to measured catalog through pixels, an emulator, or an analytic model under one signature.
 

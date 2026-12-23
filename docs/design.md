@@ -100,7 +100,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
+| `measure` | Measurement adapters, truth matching, and undeblended companions | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
 | `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |

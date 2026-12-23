@@ -286,7 +286,7 @@ universes:
       images_and_psf.psf_model: fp6_gp8_interpolator
       images_and_psf.drawn_psf_wings: fitted_model
       images_and_psf.coadd_resampling: lanczos3
-      images_and_psf.measurement_matching_and_response: hungarian_3arm_response
+      images_and_psf.measurement_matching_and_response: hungarian_metacal_response
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
       observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl

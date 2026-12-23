@@ -7,7 +7,7 @@ ShapePipe's settings: the config is ShapePipe's, passed through unchanged.
 `read_final_cat` reads a tile's `final_cat` as the five catalogues it holds, one per metacalibrated
 image, stacked with the image's name in `mdet_step`. With per-image detection the five images of a
 row need not show the same galaxy, so nothing may be differenced along a row; the shear response is
-a difference of mean shapes, `narcissus.measure.response.mean_response`.
+a difference of mean shapes. `sp_validation.response` calibrates a `final_cat` this way.
 
 Not differentiable: external codes.
 """

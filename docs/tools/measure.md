@@ -29,7 +29,6 @@ If you pass the catalog measured before injection, `match` flags injected object
 
 ```python
 from narcissus.measure import read_final_cat, run_shapepipe
-from narcissus.measure.response import mean_response
 
 config = {                            # ShapePipe's run config, passed through unchanged
     "machine": "candide", "psf_model": "psfex", "tile_detection": "sextractor",
@@ -37,8 +36,7 @@ config = {                            # ShapePipe's run config, passed through u
 }
 cats = run_shapepipe("SP_tiles", "SP_exp", ["253.246"], config, "runs/plus", shapepipe="shapepipe")
 cat = read_final_cat(cats["253.246"])
-weight = cat["weight"] * (cat["snr"] > 10)
-g = mean_response([cat["e1"], cat["e2"]], weight, cat["mdet_step"], patch=patch).shear
+galaxies = cat["mdet_step"] == "noshear"
 ```
 
 Call `run_shapepipe` on a compute node inside a Slurm allocation, from Python outside any container, with a ShapePipe checkout from `edge`.
@@ -49,7 +47,7 @@ To draw and measure in one call, pass `cond["measure"] = "shapepipe"` to `observ
 
 `read_final_cat` returns five catalogs in one table, one per metacalibrated image, named in `mdet_step`.
 One row of ShapePipe's file can hold different galaxies on different images, so never difference columns along a row.
-Use `mean_response`, which differences mean shapes, and take cuts and weights from each row's own image.
+To calibrate a mean shear, call `accumulate` and `estimate` from [`sp_validation.response`](https://github.com/CosmoStat/sp_validation) on the file's columns: they difference mean shapes, each with its own image's cuts and weights.
 
 ## Validation
 
@@ -62,7 +60,7 @@ We ran the SExtractor checks on UNIONS tile 253.246, and the injection checks on
 | SExtractor adapter | ShapePipe's own detection on the same tile | the same 37,327 detections |
 | Injected objects with a real source within 1.5 arcsec | random-position expectation (7.36%) | 7.35% |
 | Shear bias of real-sky injections with no real source within 1.5″ (27,250 galaxies) | the synthetic isolated grid, $+3.57\pm5.34\times10^{-3}$ | $m_{\mathrm{iso}} = +5.20\pm11.27\times10^{-3}$, consistent with zero |
-| ShapePipe through `observe`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.017 \pm 0.022$ |
+| ShapePipe through `observe`, calibrated with `sp_validation.response`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.017 \pm 0.022$ |
 | Both catalogs | `sp run` by hand on the same images | every column identical |
 | `run_metadetect_cell` on a cutout of tile `CFIS.181.308.r` | the UNIONS SExtractor catalog | 79.4% matched within 0.75″; log-S/N correlation 0.975 |
 
@@ -72,5 +70,5 @@ We ran the SExtractor checks on UNIONS tile 253.246, and the injection checks on
 
 - `run_shapepipe` takes simulated images only. For them ShapePipe skips its own masking and weighting and takes the weights and flags you give it, so you test it from star selection onward.
 - The `metadetect`, Tractor, and `genshear` adapters need those packages installed; `measure` has no AnaCal adapter.
-- Injections next to unsheared real neighbors give only the diagonal shear response. For cross-redshift blending, use [`blending`](blending.md) on synthetic scenes.
+- Injections next to unsheared real neighbors give only the diagonal shear response. For blends across redshift, shear one redshift slice at a time on synthetic scenes ([`sampling`](sampling.md)).
 - Not differentiable: `measure` calls external codes.

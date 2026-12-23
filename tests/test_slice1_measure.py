@@ -26,7 +26,6 @@ from narcissus.measure import (
     sextractor_fits_to_measured_catalog,
 )
 from narcissus.measure.match import BaselineMatchFlag, BlendFlag, match
-from narcissus.measure.response import mean_response
 from narcissus.measure.shapepipe import read_final_cat, run_shapepipe
 
 pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
@@ -593,10 +592,11 @@ def test_final_cat_per_image_detection_is_five_catalogues(tmp_path: Path) -> Non
     np.testing.assert_array_equal(cat["sex_flags"][step == "2p"], [3, 3, 0])
 
     # Galaxies A and B only: each image holds both, in whichever slots.
-    pair = np.where(cat["number"] == 1, cat["weight"], 0.0)
-    r = mean_response(np.stack([cat["e1"], cat["e2"]]), pair, step, patch=cat["ngmix_slot"])
-    np.testing.assert_allclose(r.response, 0.8 * np.eye(2), atol=1e-5)
-    np.testing.assert_allclose(r.shear, 0.0, atol=1e-6)
+    pair = cat["number"] == 1
+    mean = {s: np.average([cat["e1"], cat["e2"]], axis=1, weights=cat["weight"] * pair * (step == s)) for s in set(step)}
+    response = np.stack([(mean[f"{j}p"] - mean[f"{j}m"]) / 0.02 for j in (1, 2)], axis=1)
+    np.testing.assert_allclose(response, 0.8 * np.eye(2), atol=1e-5)
+    np.testing.assert_allclose(mean["noshear"], 0.0, atol=1e-6)
 
     # The same numbers differenced along each row, as is right for one detection, give nonsense here.
     h5py = pytest.importorskip("h5py")
