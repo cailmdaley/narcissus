@@ -7,7 +7,8 @@
   batched Sersic stamps on a fixed FFT grid (`fast_jax`).
 - `multiband`: 6-band UNIONS GPU tile renderer, real-sky Balrog injection, and FITS export to ShapePipe.
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
-- `injection`: sources added to single exposures.
+- `chip`: point sources and Sérsic galaxies added to one chip in batches, each with the PSF of its own position.
+- `injection`: sources added to single exposures, with GalSim or `chip`.
 - `coaddition`: injected exposures coadded with SWarp.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
 
@@ -18,7 +19,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "injection", "coaddition", "delivered"],
+    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "chip", "injection", "coaddition", "delivered"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
@@ -31,6 +32,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "render_stamp",
         ],
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
+        "chip": ["ChipDrawer", "stamp_index"],
         "injection": [
             "DEFAULT_FOLDING_THRESHOLD",
             "DEFAULT_MAX_FFT_SIZE",

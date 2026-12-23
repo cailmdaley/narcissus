@@ -1,10 +1,14 @@
-"""Single-exposure C++ GalSim source injection into real or synthetic CCDs.
+"""Source injection into real or synthetic single-exposure CCDs.
 
 Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4, §5.4, §6):
 - Single-exposure injection only (no coadd-level injection).
 - Strict noise ordering for `bg="real"`: render onto zero buffer, add Poisson shot noise
   using per-amplifier/empirical gain with exposure+CCD CRN seeds, add real CCD science
   image last, update variance/weight planes, and clip saturation on injected pixels.
+
+A `Renderer` draws the light; what follows is the same for both. ``"galsim"`` draws one object at a time
+with C++ GalSim, for any profile and any PSF. ``"batched"`` draws point sources and untruncated Sérsic
+galaxies with PSFEx models through `images.chip`, about 600 times faster. With GalSim:
 - `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, `Lanczos(15)` PSF stamp
   interpolation, `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp bounds with a sub-pixel offset.
 - Shear-branch deduplication across paired arms (`noshear`/`1p`/`1m`/`mag_p`) with fixed
@@ -59,6 +63,13 @@ class NoiseOrder(StrEnum):
 
     RENDER_POISSON_THEN_ADD_BACKGROUND = "render_poisson_then_add_background"
     RENDER_THEN_ADD_SYNTHETIC_NOISE = "render_then_add_synthetic_noise"
+
+
+class Renderer(StrEnum):
+    """What draws the light of the sources in `images.inject`."""
+
+    GALSIM = "galsim"
+    BATCHED = "batched"
 
 
 class InjectionMask(IntFlag):
@@ -116,6 +127,7 @@ from narcissus.survey.surveys.unions_conditions import (
     CCD_NY,
     OVERSCAN_X,
     PsfExField,
+    _resample_psfex_to_native,
     trim_megacam_array,
 )
 
@@ -201,6 +213,23 @@ def _to_galsim_shear(
     if ellipticity_type is EllipticityType.SHEAR:
         return galsim.Shear(g1=s1, g2=s2)
     return galsim.Shear(e1=s1, e2=s2)
+
+
+def _batched_columns(c: Mapping[str, Any], flux_scale: float, apply_lensing_mu: bool) -> dict[str, np.ndarray]:
+    """Flux [ADU], half-light radius, Sérsic index, and shape of one arm's objects as they are drawn: sheared and magnified."""
+    star, point = c["object_type"] == ObjectType.STAR, c["morph_type"] == MorphType.POINT
+    sign = 1.0 if c["spin2"] is Spin2Convention.IAU else -1.0
+    e, gamma = (np.where(star, 0.0, c[f"{k}1{s}"] + 1j * sign * c[f"{k}2{s}"]) for k, s in (("e", "_int"), ("gamma", "")))
+    if c["ellipticity_type"] is EllipticityType.DISTORTION:
+        e = e / (1.0 + np.sqrt(1.0 - np.abs(e) ** 2))
+    kappa = np.where(star, 0.0, c["kappa"].astype(float))
+    mu = 1.0 / ((1.0 - kappa) ** 2 - np.abs(gamma) ** 2) if apply_lensing_mu else np.ones(len(e))
+    g = gamma / (1.0 - kappa)
+    shape = (e + g) / (1.0 + np.conj(g) * e)
+    return dict(
+        flux=c["flux"] * flux_scale * mu, hlr=c["hlr"] * np.sqrt(mu), n=np.clip(c["sersic_n"], 0.3, 6.2),
+        g1=shape.real, g2=shape.imag, point=star | point,
+    )
 
 
 def _build_base_profile(
@@ -549,6 +578,7 @@ def inject_arms(
     update_variance_plane: bool = False,
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
+    renderer: str | Renderer = Renderer.GALSIM,
 ) -> dict[str, ImageSet]:
     """Inject one or more paired `TruthCatalog` arms into single exposures with deduplication.
 
@@ -556,6 +586,8 @@ def inject_arms(
     Stars and any objects whose sky position, flux, shear, and convergence are identical
     across arms are rendered once per CCD and accumulated onto every matching arm, using
     a fixed unsheared stamp size per object.
+
+    ``renderer="batched"`` needs a `PsfExField`, and draws only point sources and Sérsic galaxies without truncation.
     """
     if not arms:
         raise ValueError("arms must be a non-empty mapping of arm_name -> TruthCatalog.")
@@ -610,6 +642,13 @@ def inject_arms(
     gs_params = default_gsparams() if gsparams is None else gsparams
     exposures = cond.exposures
     psf_field = cond.psf_true
+    renderer = Renderer(renderer)
+    if renderer is Renderer.BATCHED:
+        drawable = all(np.isin(t["morph_type"], (MorphType.POINT, MorphType.SERSIC)).all() for t in arms.values())
+        if type(psf_field) is not PsfExField or trunc_hlr is not None or not drawable:
+            raise ValueError(
+                "renderer='batched' draws point sources and untruncated Sersic galaxies with a PsfExField; use renderer='galsim'."
+            )
 
     # Precompute tile edge-buffer flags if tile geometry is available on cond.
     tile_edge_mask: dict[str, np.ndarray] = {name: np.zeros(n_obj, dtype=bool) for name in arm_names}
@@ -772,9 +811,61 @@ def inject_arms(
         syn_bufs = {name: np.zeros((ny, nx), dtype=np.float64) for name in arm_names}
         inj_masks = {name: np.zeros((ny, nx), dtype=np.uint8) for name in arm_names}
         n_rendered = {name: 0 for name in arm_names}
-        rendered_bounds: dict[str, list[tuple[int, galsim.BoundsI]]] = {name: [] for name in arm_names}
+        rendered_pixels: dict[str, list[tuple[int, tuple[slice, slice]]]] = {name: [] for name in arm_names}
 
-        if not dark and cand_indices.size > 0:
+        def deposit(names: list[str], oi: int, pixels: tuple[slice, slice], light: np.ndarray, xi: float, yi: float) -> None:
+            """Add one object's light to the buffers of these arms and record where it fell."""
+            peak = float(np.max(light))
+            inj_pix = light > (1e-5 * peak) if peak > 0.0 else np.zeros(light.shape, dtype=bool)
+            core_pix = light >= (0.05 * peak) if peak > 0.0 else np.zeros(light.shape, dtype=bool)
+
+            ix = int(round(xi)) - 1
+            iy = int(round(yi)) - 1
+            center_masked = False
+            if 0 <= ix < nx and 0 <= iy < ny:
+                if wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0):
+                    center_masked = True
+
+            for name in names:
+                syn_bufs[name][pixels] += light
+                inj_masks[name][pixels][inj_pix] |= np.uint8(InjectionMask.INJECTED)
+                inj_masks[name][pixels][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
+                arm_hits[name][oi] += 1
+                n_rendered[name] += 1
+                rendered_pixels[name].append((oi, pixels))
+                if center_masked:
+                    arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
+
+        if dark or cand_indices.size == 0:
+            pass
+        elif renderer is Renderer.BATCHED:
+            from narcissus.images.chip import ChipDrawer, stamp_index
+
+            model = psf_field.get_model(exp_id, ccd_id)
+            basis = _resample_psfex_to_native(model.basis, model.psf_samp) if psf_field.vary else psf_field.center_stamp(exp_id, ccd_id)[None]
+            drawer = ChipDrawer(hdr, basis, model.frame)
+            drawn = {name: _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu) for name in arm_names}
+            for name in arm_names:
+                x, y = arm_xy[name]
+                drawn[name] |= {"x": x, "y": y, "on": (
+                    (arm_cols[name]["flux"] > 0.0) & (x > 1.0 - margin) & (x < nx + margin) & (y > 1.0 - margin) & (y < ny + margin)
+                )}
+            first = drawn[arm_names[0]]
+            # What is the same in every arm is drawn once. Every arm keeps the first one's stamp sizes.
+            same = np.all([np.equal(c[k], first[k]) for c in drawn.values() for k in first], axis=0)
+            with np.errstate(divide="ignore"):
+                size = stamp_index(NANOMAGGY_ZP - 2.5 * np.log10(arm_cols[arm_names[0]]["flux"]), arm_cols[arm_names[0]]["hlr"])
+            size[first["point"]] = 0
+            for names, mine in [(arm_names, same), *(([name], ~same) for name in arm_names)]:
+                c = drawn[names[0]]
+                for point in (True, False):
+                    i = np.flatnonzero(mine & c["on"] & (c["point"] == point))
+                    dedup_total_requests += len(names) * len(i)
+                    dedup_unique_renders += len(i)
+                    sersic = None if point else tuple(c[k][i] for k in ("hlr", "n", "g1", "g2"))
+                    for k, pixels, light in drawer.stamps(c["x"][i], c["y"][i], c["flux"][i], size[i], sersic):
+                        deposit(names, int(i[k]), pixels, light, c["x"][i[k]], c["y"][i[k]])
+        else:
             # Stream candidate objects in chunks of PSF_EVAL_CHUNK so per-object
             # `galsim.InterpolatedImage` PSF objects (and their cached k-space FFTs)
             # are built on demand and freed after each object rather than held for
@@ -1019,31 +1110,8 @@ def inject_arms(
                         if not overlap.isDefined():
                             continue
 
-                        y0 = overlap.ymin - 1
-                        y1 = overlap.ymax
-                        x0 = overlap.xmin - 1
-                        x1 = overlap.xmax
-                        sub = stamp_im[overlap].array
-                        peak = float(np.max(sub))
-                        inj_pix = sub > (1e-5 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
-                        core_pix = sub >= (0.05 * peak) if peak > 0.0 else np.zeros(sub.shape, dtype=bool)
-
-                        ix = int(round(eval_x[eidx])) - 1
-                        iy = int(round(eval_y[eidx])) - 1
-                        center_masked = False
-                        if 0 <= ix < nx and 0 <= iy < ny:
-                            if wht_orig[iy, ix] <= 0 or (flg_orig is not None and flg_orig[iy, ix] != 0):
-                                center_masked = True
-
-                        for name in group_arms:
-                            syn_bufs[name][y0:y1, x0:x1] += sub
-                            inj_masks[name][y0:y1, x0:x1][inj_pix] |= np.uint8(InjectionMask.INJECTED)
-                            inj_masks[name][y0:y1, x0:x1][core_pix] |= np.uint8(InjectionMask.INJECTED_CORE)
-                            arm_hits[name][oi] += 1
-                            n_rendered[name] += 1
-                            rendered_bounds[name].append((oi, overlap))
-                            if center_masked:
-                                arm_flags[name][oi] |= np.uint32(InjectionFlag.MASKED)
+                        pixels = (slice(overlap.ymin - 1, overlap.ymax), slice(overlap.xmin - 1, overlap.xmax))
+                        deposit(group_arms, oi, pixels, stamp_im[overlap].array, eval_x[eidx], eval_y[eidx])
 
         # Finalize each arm's CCD planes in strict noise order.
         var_0 = float(max(noise_var * blank_var_ratio, 0.0))
@@ -1123,8 +1191,8 @@ def inject_arms(
                     n_sat_px = int(np.count_nonzero(newly_sat))
                     if n_sat_px > 0:
                         imask[newly_sat] |= np.uint8(InjectionMask.SATURATED)
-                        for oi, ov in rendered_bounds[name]:
-                            if np.any(newly_sat[ov.ymin - 1 : ov.ymax, ov.xmin - 1 : ov.xmax]):
+                        for oi, pixels in rendered_pixels[name]:
+                            if np.any(newly_sat[pixels]):
                                 arm_flags[name][oi] |= np.uint32(InjectionFlag.SATURATED)
             else:
                 # Synthetic background mode.
@@ -1183,8 +1251,8 @@ def inject_arms(
                 n_sat_px = int(np.count_nonzero(newly_sat))
                 if n_sat_px > 0:
                     imask[newly_sat] |= np.uint8(InjectionMask.SATURATED)
-                    for oi, ov in rendered_bounds[name]:
-                        if np.any(newly_sat[ov.ymin - 1 : ov.ymax, ov.xmin - 1 : ov.xmax]):
+                    for oi, pixels in rendered_pixels[name]:
+                        if np.any(newly_sat[pixels]):
                             arm_flags[name][oi] |= np.uint32(InjectionFlag.SATURATED)
 
             arm_exposures[name][(exp_id, ccd_id, band)] = InjectedExposure(
@@ -1296,8 +1364,9 @@ def inject(
     apply_lensing_mu: bool = True,
     arm_name: str = "default",
     nproc: int = 1,
+    renderer: str | Renderer = Renderer.GALSIM,
 ) -> ImageSet:
-    """Inject one `TruthCatalog` into single exposures using C++ GalSim.
+    """Inject one `TruthCatalog` into single exposures; see `inject_arms`.
 
     `nproc` processes draw one CCD each. Noise is seeded per CCD, so the pixels do not depend on it.
     """
@@ -1319,6 +1388,7 @@ def inject(
         update_variance_plane=update_variance_plane,
         clip_saturation=clip_saturation,
         apply_lensing_mu=apply_lensing_mu,
+        renderer=renderer,
     )
     if nproc == 1:
         return draw(cond)[arm_name]
@@ -1326,5 +1396,8 @@ def inject(
     ccds = [
         dataclasses.replace(cond, exposures=ExposureTable(exps.table.slice(i, 1), exps.metadata)) for i in range(len(exps))
     ]
-    with ProcessPoolExecutor(nproc, mp_context=multiprocessing.get_context("spawn")) as pool:
+    pin = None
+    if Renderer(renderer) is Renderer.BATCHED:
+        from narcissus.images.chip import pin_worker as pin
+    with ProcessPoolExecutor(nproc, mp_context=multiprocessing.get_context("spawn"), initializer=pin) as pool:
         return _merge_ccds([arms[arm_name] for arms in pool.map(draw, ccds)])

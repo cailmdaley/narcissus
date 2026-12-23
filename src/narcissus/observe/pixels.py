@@ -1,6 +1,6 @@
 """Pixel-level observation oracle: ``observe(c, cond, seed) -> c_hat``.
 
-Composes single-exposure C++ GalSim injection (`images.injection.inject`),
+Composes single-exposure injection (`images.injection.inject`),
 coaddition (`images.coaddition.coadd` with explicit ``cond["coadd"]``), a
 measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextractor"``,
 ``"sep"``, ``"metadetect"``, or ``"genshear"``), and Hungarian matching (`measure.match`).
@@ -10,6 +10,8 @@ measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextracto
 checkout), ``config`` (its run config, passed through) and ``outdir``, and needs the 40 chips of
 every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
+``cond["renderer"]`` draws the sources: ``"batched"`` (default), or ``"galsim"`` for other profiles than
+Sérsic and other PSFs than a `PsfExField` (`images.injection.Renderer`).
 ``cond["nthreads"]`` cores draw and coadd the images (default 1).
 ``cond["images_dir"]`` keeps the drawn images there; by default they are drawn in ``$SLURM_TMPDIR``
 or ``$TMPDIR`` and deleted.
@@ -181,7 +183,8 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
 
     cores = int(cond.get("nthreads", 1))
     image_set = injection.inject(
-        truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band, nproc=cores
+        truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band, nproc=cores,
+        renderer=cond.get("renderer", "batched"),
     )
     for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
     kept = cond.get("images_dir")

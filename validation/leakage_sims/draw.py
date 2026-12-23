@@ -10,8 +10,8 @@ brighter than r = 22.5, so the PSF fits agree.
 
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
-star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps what `true_psf` needs to
-evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is Gaussian,
+star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps each chip's model (`basis`, `frame`)
+and its error (`grids`), to evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is Gaussian,
 with the variance of the chip's sky plus that of each arm's own light at the amplifier's gain; every
 pixel has one random number, shared by all arms.
 
@@ -25,28 +25,24 @@ import re
 import shutil
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import current_process, get_context
+from multiprocessing import get_context
 from pathlib import Path
 
-os.environ.setdefault("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1")
-
-import galsim
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from block import K, NX, NY, OVERSCAN, chip_header, tile_header
+from block import K, NX, NY, chip_header, tile_header
 from fit_residual_prior import load
+from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import amplifiers, as_delivered, cosmic_rays, sky_level
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
+from narcissus.survey.surveys.unions_conditions import PsfExModel
 from truth import tangent_plane
 
-MARGIN = 128  # pixels off the chip from which objects still leave light on it
 STAR_MAG, STAR_RADIUS = 22.5, 26
-CELLS = (4, 8)  # chip cells sharing one WCS Jacobian
-STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
 
 
 def exposure_sky(cfg, exp, heads):
@@ -54,38 +50,13 @@ def exposure_sky(cfg, exp, heads):
     return float(np.median([sky_level(rms, *amplifiers(h)) for rms, h in zip(cfg["rms"][exp], heads)])) if cfg["rays"] else 0.0
 
 
-def read_psfex(raw):
-    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate).
-
-    None for a chip with so few stars that PSFEx lowered the polynomial's degree; those fail the gate too."""
-    hdu = fits.HDUList.fromstring(raw.tobytes())[1]
-    h = hdu.header
-    if h["POLDEG1"] != 2:
-        return None
-    assert h["PSF_SAMP"] == 1.0
-    basis = np.asarray(hdu.data["PSF_MASK"][0], np.float32)
-    frame = [h["POLZERO1"] - OVERSCAN, h["POLSCAL1"], h["POLZERO2"], h["POLSCAL2"]]
-    return basis, frame, h["ACCEPTED"] >= 22 and h["CHI2"] <= 2
-
-
-def psfex_poly(frame, x1, y1):
-    """PSFEx's polynomial terms 1, x, x^2, y, xy, y^2 at 1-based pixels."""
-    x, y = (np.asarray(x1) - frame[0]) / frame[1], (np.asarray(y1) - frame[2]) / frame[3]
-    return np.stack([np.ones_like(x), x, x * x, y, x * y, y * y], 1)
-
-
-def true_psf(psf, ccd, x1, y1):
-    """The PSF the images were drawn with: polynomial terms and ``(g1, g2, dT/T)`` at 1-based pixels."""
-    return psfex_poly(psf["frame"][ccd], x1, y1), interp_grid(psf["grids"][ccd], x1, y1)
-
-
 def exposure_psf(exp, cfg, prior, stars):
     """Real PSFEx models of an exposure (a failed chip takes the nearest good one's) and one draw of their error."""
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
     wcs = [WCS(h) for h in heads]
-    models = [read_psfex(kit[f"psf{c}"]) if f"psf{c}" in kit.files and kit[f"psf{c}"].size else None for c in range(40)]
-    good = [c for c in range(40) if models[c] and models[c][2]]
+    models = {c: PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{c}"].tobytes())) for c in range(40) if f"psf{c}" in kit.files and kit[f"psf{c}"].size}
+    good = [c for c in models if models[c].passes_shapepipe_gate]
     centre = np.array([w.all_pix2world([[NX / 2, NY / 2]], 1)[0] for w in wcs])
     plane = tangent_plane(*centre.mean(0))
     at = plane.all_world2pix(centre, 0)
@@ -98,7 +69,7 @@ def exposure_psf(exp, cfg, prior, stars):
     grids = draw_residual_grids({k: stars[k][m] for k in ("x1", "y1", "ccd", "snr", "d")}, {c: focal(w) for c, w in enumerate(wcs)},
                                 tuple(ResidualPrior(**json.loads(str(prior[f"prior_{k}"]))) for k in "et"),
                                 static=dict(enumerate(prior["static"])), seed=[cfg["seed"], int(exp), 7])
-    return dict(basis=np.stack([models[c][0] for c in source]), frame=np.array([models[c][1] for c in source]),
+    return dict(basis=np.stack([models[c].basis for c in source]).astype("f4"), frame=np.array([models[c].frame for c in source]),
                 grids=np.stack([grids[c] for c in range(40)]).astype("f4"), source=source, n_stars=m.sum())
 
 
@@ -112,55 +83,10 @@ def on_chip(wcs, plane, x, y):
     return i[ok], px[ok], py[ok]
 
 
-def add_stamps(canvas, stamps, ix, iy):
-    half = stamps.shape[1] // 2
-    for s, x0, y0 in zip(stamps, ix - 1 - half, iy - 1 - half):
-        xl, xh, yl, yh = max(0, x0), min(NX, x0 + s.shape[1]), max(0, y0), min(NY, y0 + s.shape[0])
-        if xl < xh and yl < yh:
-            canvas[yl:yh, xl:xh] += s[yl - y0 : yh - y0, xl - x0 : xh - x0]
-
-
-class ChipDrawer:
-    """Draws objects on one chip, each with the true PSF at its position."""
-
-    def __init__(self, psf, ccd, header):
-        from narcissus.images.fast_jax import psf_basis_kspace
-
-        self.psf, self.ccd = psf, ccd
-        w = galsim.GSFitsWCS(header=header)
-        centres = [np.array([[w.local(galsim.PositionD((i + 0.5) * NX / CELLS[0], (j + 0.5) * NY / CELLS[1])).getMatrix()
-                              for i in range(CELLS[0])] for j in range(CELLS[1])])]
-        self.jac = centres[0].astype(np.float32)
-        middle = w.local(galsim.PositionD(NX / 2, NY / 2)).getMatrix()
-        self.basis_k = {f: psf_basis_kspace(psf["basis"][ccd].astype(np.float32), middle, f) for _, f in STAMPS}
-
-    def add(self, canvas, x, y, flux, size, sersic=None, batch=128):
-        """Add objects at 1-based pixels ``x, y``; ``size`` indexes `STAMPS`; ``sersic = (hlr, n, g1, g2)``."""
-        from narcissus.images.fast_jax import psf_basis_coefficients, render_batch_psf_basis
-
-        poly, distortion = true_psf(self.psf, self.ccd, x, y)
-        coef = psf_basis_coefficients(self.psf["basis"][self.ccd].sum((1, 2)), poly, distortion).astype(np.float32)
-        ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
-        cell = (np.clip((y / NY * CELLS[1]).astype(int), 0, CELLS[1] - 1), np.clip((x / NX * CELLS[0]).astype(int), 0, CELLS[0] - 1))
-        jac = self.jac[cell]
-        for s, (side, fft) in enumerate(STAMPS):
-            todo = np.flatnonzero(size == s)
-            nb = batch >> (2 * s)
-            for k in range(0, len(todo), nb):
-                i = todo[k : k + nb]
-                j = np.resize(i, nb)  # a fixed batch length compiles once; the repeats are dropped below
-                f = lambda v: np.asarray(v[j], np.float32)
-                stamps = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft],
-                                                None if sersic is None else tuple(f(v) for v in sersic), jac[j],
-                                                nx=side, ny=side, fft_size=fft)
-                add_stamps(canvas, np.asarray(stamps)[: len(i)], ix[i], iy[i])
-
-
 def start_worker(path, wanted):
-    """Pin a worker to one core, which also keeps XLA from opening a thread per core of the node in each, and load the input catalogue."""
+    """Pin a worker to one core and load the input catalogue."""
     global TRUTH, LAYERS, ARMS
-    cores = sorted(os.sched_getaffinity(0))
-    os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
+    pin_worker()
     TRUTH = dict(np.load(path))
     LAYERS, ARMS = arms_of(TRUTH, wanted)
 
@@ -180,13 +106,14 @@ def draw_chip(task):
     heads = [chip_header(t) for t in np.load(f"{K}/kit/exp/{exp}.npz")["heads"][1:]]
     header = heads[ccd]
     wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
-    drawer = ChipDrawer(psf, ccd, header)
+    drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
+    error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
     mag = TRUTH["star_MAG"][i]
     stars = np.zeros((NY, NX), np.float32)
-    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int))
+    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=error(sx, sy))
     unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
@@ -198,9 +125,8 @@ def draw_chip(task):
             mine = TRUTH["gal_SLICE"][i] == part
             i, px, py = i[mine], px[mine], py[mine]
         mag, hlr, n = (TRUTH[f"gal_{k}"][i] for k in ("MAG", "HLR", "N"))
-        size = np.where((hlr > 1.2) | ((mag < 19.5) & (hlr > 0.5)), 2, np.where((hlr > 0.5) | (mag < 21), 1, 0))
         drawn[name] = np.zeros((NY, NX), np.float32)
-        drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
+        drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), error(px, py))
         n_gal += len(i)
     rms, (gain, read_noise) = cfg["rms"][exp][ccd], amplifiers(header)
     if cfg["rays"]:

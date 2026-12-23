@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -492,7 +493,62 @@ def test_non_crashing_skip_bookkeeping_zero_silent_skips() -> None:
     assert bool(fft_set.injection_flags[0] & int(InjectionFlag.FFT_SIZE_ERROR))
 
 
-def test_ccds_drawn_in_parallel_are_identical() -> None:
+def _lensed_scene():
+    """Twelve isolated galaxies, a star, a quasar, and one galaxy cut by the edge, on two chips whose PSF varies; two arms."""
+    base, _ = _make_synthetic_psfex_model()
+    wide, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.9, g1=-0.05, g2=0.04)
+    slope = 0.2 * (wide.basis - base.basis)
+    # Size and ellipticity change along x, along y, and with x y.
+    model = dataclasses.replace(
+        base, basis=np.concatenate([base.basis, slope, 0 * slope, 0.5 * slope, -0.5 * slope, 0 * slope]),
+        poldeg1=2, polzero1=256.0, polscal1=1024.0, polzero2=256.0, polscal2=1024.0,
+    )
+    cond, wcs = _make_synthetic_conditions(nx=512, ny=512, n_exp=2, psf_model=model)
+    rng = np.random.default_rng(4)
+    gx, gy = np.meshgrid(np.arange(64, 512, 128.0), np.arange(64, 512, 128.0))
+    x, y = (g.ravel()[:15] + rng.uniform(-8, 8, 15) for g in (gx, gy))
+    x[14] = 1.7
+    n, star = 15, np.arange(15) == 12
+    point = star | (np.arange(15) == 13)
+    ra, dec = wcs.all_pix2world(x, y, 1)
+    noshear = _make_truth(
+        ra, dec, rng.uniform(5, 200, n), object_type=np.where(star, ObjectType.STAR, ObjectType.GALAXY),
+        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC), hlr=rng.uniform(0.2, 0.8, n), sersic_n=rng.uniform(0.6, 2.5, n),
+        e1_int=rng.uniform(-0.3, 0.3, n), e2_int=rng.uniform(-0.3, 0.3, n), kappa=np.full(n, 0.03),
+    )
+    return cond, {"noshear": noshear, "2p": noshear.with_added_shear(0.01, 0.03)}, (x, y, point)
+
+
+def test_batched_renderer_draws_what_galsim_draws() -> None:
+    """Shear, magnification, varying PSFs, point sources and chip edges agree between the renderers, and stars agree between arms.
+
+    Part of the difference is one pixel in the PSF model's argument: `PsfExModel.evaluate` counts pixels from 0, PSFEx from 1."""
+    cond, arms, (x, y, point) = _lensed_scene()
+    gs, batched = (inject_arms(arms, cond, bg="synthetic", add_noise=False, renderer=r) for r in ("galsim", "batched"))
+    assert batched["2p"].stats["dedup_unique_renders"] == gs["2p"].stats["dedup_unique_renders"]
+    for arm in arms:
+        np.testing.assert_array_equal(batched[arm].n_exposures_hit, gs[arm].n_exposures_hit)
+        np.testing.assert_array_equal(batched[arm].injection_flags, gs[arm].injection_flags)
+        a, b = (s[arm].get_ccd(9000001, 0, BAND_R).science for s in (gs, batched))
+        for i in range(len(x)):
+            row, col = round(y[i]) - 1, round(x[i]) - 1
+            cut = np.s_[row - 24 : row + 25, max(col - 24, 0) : col + 25]
+            assert np.abs(b[cut] - a[cut]).max() < 2e-3 * a[cut].max(), (arm, i)
+            if col > 24:
+                ma, mb = (galsim.hsm.FindAdaptiveMom(galsim.Image(im[cut].astype(float))) for im in (a, b))
+                assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 1e-4 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 1e-4
+                assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 2e-4
+    row, col = round(y[12]) - 1, round(x[12]) - 1
+    star = np.s_[row - 24 : row + 25, col - 24 : col + 25]
+    plus, zero = (batched[arm].get_ccd(9000001, 0, BAND_R).science[star] for arm in ("2p", "noshear"))
+    np.testing.assert_allclose(plus, zero, atol=1e-3 * zero.max())
+
+    with pytest.raises(ValueError, match="renderer='galsim'"):
+        inject(arms["noshear"], cond, bg="synthetic", trunc_hlr=4.0, renderer="batched")
+
+
+@pytest.mark.parametrize("renderer", ["galsim", "batched"])
+def test_ccds_drawn_in_parallel_are_identical(renderer: str) -> None:
     """Drawing one CCD per process gives the same pixels, flags and counts as one process."""
     cond, wcs = _make_synthetic_conditions(nx=128, ny=128, n_exp=3)
     ra_in, dec_in = wcs.all_pix2world([64.0, 30.0], [64.0, 30.0], 1)
@@ -500,13 +556,14 @@ def test_ccds_drawn_in_parallel_are_identical() -> None:
     truth = _make_truth(
         np.array([*ra_in, ra_in[0] + 5.0, np.nan]), np.array([*dec_in, dec_in[0] + 5.0, np.nan]), np.array([1e4, 5.0, 5.0, 5.0])
     )
-    one, three = (inject(truth, cond, bg="synthetic", nproc=n) for n in (1, 3))
+    one, three = (inject(truth, cond, bg="synthetic", nproc=n, renderer=renderer) for n in (1, 3))
     assert one.stats["n_saturated_objects"] > 0 and one.stats["n_out_of_bounds"] == 1
     assert list(three.exposures) == list(one.exposures) and three.stats == one.stats
     np.testing.assert_array_equal(three.injection_flags, one.injection_flags)
     np.testing.assert_array_equal(three.n_exposures_hit, one.n_exposures_hit)
     for key, exp in one.exposures.items():
-        np.testing.assert_array_equal(three.exposures[key].science, exp.science)
+        # JAX rounds differently on one thread than on several.
+        np.testing.assert_allclose(three.exposures[key].science, exp.science, rtol=0, atol=0 if renderer == "galsim" else 1e-6 * exp.science.max())
         np.testing.assert_array_equal(three.exposures[key].weight, exp.weight)
 
 
