@@ -13,9 +13,9 @@ conditional on the exposure's held-out stars (`narcissus.images.psf.residual_dra
 star gets the PSF of its own position. --smooth-wings replaces the pixel noise in the wings of the
 PSFEx model (`narcissus.images.psf.smooth_wings`). OUT/truepsf/<exposure>.npz keeps each chip's model
 (`basis`, `frame`) and its error (`grids`), to evaluate it anywhere. Geometry, zero points and flag
-maps are the real exposure's. The noise is Gaussian,
-with the variance of the chip's sky plus that of each arm's own light at the amplifier's gain; every
-pixel has one random number, shared by all arms.
+maps are the real exposure's. The noise is Gaussian (`narcissus.images.delivered.pixel_noise`), with
+the variance of the chip's sky plus that of each arm's own light; every pixel has one random number,
+shared by all arms.
 
 --delivered draws exposures as CFHT delivers them (`narcissus.images.delivered`), with a sky level that
 explains the exposure's noise, and each arm a second time as ARM-rays, with cosmic rays from the library.
@@ -37,7 +37,7 @@ from astropy.wcs import WCS
 from block import K, NX, NY, chip_header, tile_header
 from fit_residual_prior import load
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
-from narcissus.images.delivered import amplifiers, as_delivered, cosmic_rays, sky_level
+from narcissus.images.delivered import as_delivered, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
@@ -46,11 +46,12 @@ from narcissus.survey.surveys.unions_conditions import PsfExModel
 from truth import tangent_plane
 
 STAR_MAG, STAR_RADIUS = 22.5, 26
+FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
 
 
-def exposure_sky(cfg, exp, heads):
-    """Sky level [ADU] of an exposure, zero for images without one: the median of what its chips' noise asks for."""
-    return float(np.median([sky_level(rms, *amplifiers(h)) for rms, h in zip(cfg["rms"][exp], heads)])) if cfg["rays"] else 0.0
+def exposure_sky(cfg, exp):
+    """Sky level [ADU] of an exposure, zero for images without one."""
+    return sky_level(np.median(cfg["rms"][exp])) if cfg["rays"] else 0.0
 
 
 def exposure_psf(exp, cfg, prior, stars, smooth=False):
@@ -107,8 +108,7 @@ def arms_of(truth, wanted=None):
 def draw_chip(task):
     exp, ccd, cfg, out = task
     psf = dict(np.load(out / f"truepsf/{exp}.npz"))
-    heads = [chip_header(t) for t in np.load(f"{K}/kit/exp/{exp}.npz")["heads"][1:]]
-    header = heads[ccd]
+    header = chip_header(np.load(f"{K}/kit/exp/{exp}.npz")["heads"][ccd + 1])
     wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
     drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
@@ -132,16 +132,15 @@ def draw_chip(task):
         drawn[name] = np.zeros((NY, NX), np.float32)
         drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), error(px, py))
         n_gal += len(i)
-    rms, (gain, read_noise) = cfg["rms"][exp][ccd], amplifiers(header)
+    rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
     if cfg["rays"]:
-        level = exposure_sky(cfg, exp, heads)
         rays = rms * cosmic_rays(np.load(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
         light, normal = stars + sum(drawn[p] for p in parts), unit * signs[sign]
         if cfg["rays"]:
-            images = {arm: as_delivered(light, level, gain, read_noise, normal), f"{arm}-rays": as_delivered(light, level, gain, read_noise, normal, rays)}
+            images = {arm: as_delivered(light, rms, level, normal), f"{arm}-rays": as_delivered(light, rms, level, normal, rays)}
         else:
-            images = {arm: (light + normal * np.sqrt(rms**2 + np.maximum(light, 0) / gain.astype(np.float32))).astype(np.float32)}
+            images = {arm: (light + pixel_noise(light, rms) * normal).astype(np.float32)}
         for name, image in images.items():
             np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
     return exp, ccd, n_gal, int(bright.sum())
@@ -189,7 +188,7 @@ def coadd(task):
     keys = "NAXIS NAXIS1 NAXIS2 EQUINOX RADESYS CTYPE1 CUNIT1 CRVAL1 CRPIX1 CD1_1 CD1_2 CTYPE2 CUNIT2 CRVAL2 CRPIX2 CD2_1 CD2_2".split()
     image.with_suffix(".head").write_text(fits.Header([(k, header[k]) for k in keys]).tostring(sep="\n", endcard=True) + "\n")
     files = lambda kind: ",".join(str(sp / f"SP_exp/simu_{kind}-{e}.fits") for e in exps)
-    skies = [exposure_sky(cfg, e, [chip_header(t) for t in np.load(f"{K}/kit/exp/{e}.npz")["heads"][1:]]) for e in exps]
+    skies = [exposure_sky(cfg, e) for e in exps]
     options = dict(IMAGEOUT_NAME=image, WEIGHTOUT_NAME=weight, WEIGHT_TYPE="MAP_WEIGHT", WEIGHT_IMAGE=files("weight"), COMBINE_TYPE="WEIGHTED",
                    RESAMPLING_TYPE="LANCZOS3", SUBTRACT_BACK="Y", BACK_TYPE="MANUAL", BACK_DEFAULT=",".join(map(str, skies)), FSCALE_KEYWORD="FSCALE", GAIN_KEYWORD="GAIN", COPY_KEYWORDS="OBJECT,FILTER",
                    RESAMPLE_DIR=tmp, VMEM_DIR=tmp, MEM_MAX=4096, COMBINE_BUFSIZE=4096, NTHREADS=threads, WRITE_XML="N", VERBOSE_TYPE="QUIET")
@@ -223,6 +222,7 @@ if __name__ == "__main__":
     p.add_argument("--smooth-wings", action="store_true", help="draw with the PSFEx models' cores and noiseless wings")
     a = p.parse_args()
     cfg = json.load(open(a.block)) | dict(rays=a.delivered)
+    cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
         (a.out / d).mkdir(parents=True, exist_ok=True)

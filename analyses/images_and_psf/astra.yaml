@@ -233,6 +233,28 @@ decisions:
       fitted_model:
         label: The fitted PSFEx model with its pixel noise
 
+  drawn_pixel_noise:
+    label: Noise of the pixels of a simulated chip
+    rationale: >-
+      One gain and one read noise turn light into noise on every MegaCam chip
+      (`images.delivered.pixel_noise`). The headers' GAINA and GAINB belong to
+      the raw images: on 480 delivered amplifiers the ratio of a chip's two
+      gains, measured from sky level and noise, doesn't follow the header's
+      (slope -0.05), and one gain predicts the sky level from the noise to
+      0.3% on average and 3% per amplifier. The noise of blank pixels is the
+      white noise, from differences of neighboring pixels. The scatter of the
+      pixels themselves is 3 to 4% higher in variance, because it contains the
+      galaxies too faint to detect, which a simulation draws itself.
+      Values: GAIN = 1.53; READ_NOISE = 4.0.
+    options:
+      one_gain_white_noise:
+        label: One gain for all chips, on top of the white noise
+      header_gains_pixel_scatter:
+        label: Header gain of each amplifier, on top of the scatter of blank pixels
+        excluded: >-
+          Counts the faint galaxies twice, and sets the noise of an amplifier
+          wrong by up to 14% in variance when it is drawn from the sky level.
+
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
