@@ -57,6 +57,7 @@ Reproduce with `python validation/validate_fast_jax.py` (and `JAX_PLATFORMS=cpu 
 ## A PSF for every object
 
 `render_batch_psf_basis` gives each object in a batch its own PSF, drawn from one linear model such as PSFEx's.
+Between pixels it interpolates the model's samples with PSFEx's Lanczos-4 kernel. It matches GalSim's `Lanczos(4)` to 10⁻⁵ of a star's flux at 0.5″ seeing, where a Fourier shift rings by 10⁻³.
 `psf_basis_kspace` transforms the model's images once per chip, together with their derivatives with respect to shear and size, and `psf_basis_coefficients` combines them for each object.
 The derivatives make small distortions of the PSF first-order terms, so a size change of `dT/T` is off by about its square.
 [`images.chip`](images.md#draw-many-objects-on-one-chip) uses these to draw whole chips.

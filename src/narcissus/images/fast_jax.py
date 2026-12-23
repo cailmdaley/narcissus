@@ -290,6 +290,33 @@ def psf_basis_coefficients(basis_flux, poly, distortion) -> np.ndarray:
     return np.concatenate([a, *(a * d[:, k : k + 1] for k in range(3))], axis=1)
 
 
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
+LANCZOS_ORDER = 4
+
+
+def _lanczos_weights(t, xp=jnp):
+    """Weights of the samples at distances ``t`` [pixels] from a point, along the last axis; they add up to 1."""
+    w = xp.sinc(t) * xp.sinc(t / LANCZOS_ORDER) * (abs(t) < LANCZOS_ORDER)
+    return w / w.sum(-1, keepdims=True)
+
+
+def _lanczos_shift(k: jax.Array, d: jax.Array) -> jax.Array:
+    """Factors ``(N, len(k))`` that move a sampled image by ``d`` pixels and read it at the pixels again.
+
+    For a whole number of pixels it is the phase ``exp(-i k d)``. In between, a phase would ring over the
+    whole image wherever the image has light at the pixels' highest frequency; this reaches four pixels."""
+    whole = jnp.rint(d)
+    j = jnp.arange(-LANCZOS_ORDER, LANCZOS_ORDER + 1, dtype=d.dtype)
+    return jnp.exp(-1j * k * whole[:, None]) * (_lanczos_weights(j - (d - whole)[:, None]) @ jnp.exp(-1j * j[:, None] * k))
+
+
+def _lanczos_transform(k: np.ndarray) -> np.ndarray:
+    """Transform of the kernel at ``k`` [radians per pixel]: that of the interpolated image over that of its samples."""
+    fraction = (np.arange(256) + 0.5) / 256
+    t = fraction[:, None] + np.arange(-LANCZOS_ORDER, LANCZOS_ORDER)
+    return np.cos(np.multiply.outer(k, t)).reshape(len(k), -1) @ _lanczos_weights(t, np).ravel() / len(fraction)
+
+
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
 def render_batch_psf_basis(
     flux: jax.Array,
@@ -309,15 +336,21 @@ def render_batch_psf_basis(
     As `render_sersic_batch` with ``convolve_pixel=False``, but the PSF of object ``i`` is
     ``psf_coefficients[i] @ basis_k`` (`psf_basis_coefficients`, `psf_basis_kspace`), so a chip whose
     PSF changes from object to object costs no more than one with a single PSF. ``sersic`` is
-    ``(hlr, n, g1, g2)``; ``None`` draws point sources."""
+    ``(hlr, n, g1, g2)``; ``None`` draws point sources.
+
+    Between pixels the model is its samples interpolated with a Lanczos-4 kernel, as PSFEx defines it.
+    A star reads that function at the pixels. A galaxy is convolved with it; its own light is taken to
+    be negligible beyond the pixels' highest frequency, which is good to 1e-3 of its peak at 0.5" seeing."""
     dtype = flux.dtype
+    kx, ky = _kgrid(fft_size, dtype)
     if sersic is None:
-        kx, ky = _kgrid(fft_size, dtype)
         bx, by = _stamp_centre(nx, ny, fft_size)
-        obj_k = flux[:, None, None] * jnp.exp(-1j * (kx * (bx + dx)[:, None, None] + ky * (by + dy)[:, None, None]))
+        obj_k = flux[:, None, None] * _lanczos_shift(kx[0], bx + dx)[:, None, :] * _lanczos_shift(ky[:, 0], by + dy)[:, :, None]
     else:
-        obj_k = _sersic_kspace(flux, *sersic, jnp.ones_like(flux), dx, dy, nx=nx, ny=ny, fft_size=fft_size,
-                               scale=None, wcs_jacobian=wcs_jacobian, dtype=dtype)
+        frequency = 2 * np.pi * np.fft.fftfreq(fft_size)
+        kernel = jnp.asarray(_lanczos_transform(frequency), dtype)
+        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * _sersic_kspace(
+            flux, *sersic, jnp.ones_like(flux), dx, dy, nx=nx, ny=ny, fft_size=fft_size, scale=None, wcs_jacobian=wcs_jacobian, dtype=dtype)
     psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
     return _crop(obj_k * psf_k, nx, ny, fft_size)
 

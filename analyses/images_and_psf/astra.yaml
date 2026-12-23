@@ -233,6 +233,23 @@ decisions:
       fitted_model:
         label: The fitted PSFEx model with its pixel noise
 
+  drawn_psf_between_pixels:
+    label: Value of the drawn PSF between the samples of its model
+    rationale: >-
+      A PSFEx model has about one sample per pixel, and PSFEx interpolates them
+      with a Lanczos-4 kernel when it fits stars between pixels. Drawing stars
+      and galaxies with the same kernel gives what the model says a real star
+      looks like. A Fourier shift rings along the star's row and column in sharp
+      seeing, by up to 1.4e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
+      real stars don't show, and makes stars up to 0.9% and galaxies 0.3%
+      smaller than the kernel does.
+      Values: LANCZOS_ORDER = 4.
+    options:
+      lanczos_4:
+        label: Lanczos-4 interpolation of the samples, for stars and galaxies
+      fourier_shift:
+        label: Phase in Fourier space, as if the model had no light beyond the pixels' highest frequency
+
   drawn_pixel_noise:
     label: Noise of the pixels of a simulated chip
     rationale: >-

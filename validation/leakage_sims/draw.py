@@ -53,7 +53,7 @@ from truth import tangent_plane
 
 STAR_MAG, STAR_RADIUS = 22.5, 26
 FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
-BRIGHT_MARGIN = 1500  # pixels off the chip from which a bright star's light still counts
+BRIGHT_MARGIN = 3000  # pixels off the chip from which a bright star's light still counts
 
 
 def exposure_sky(cfg, exp):
