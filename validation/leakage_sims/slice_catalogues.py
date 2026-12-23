@@ -1,6 +1,6 @@
 """Collect the catalogues of a block drawn one redshift slice at a time, with true redshifts attached.
 
-    slice_catalogues.py BLOCK.json TRUTH.npz OUT CATALOGUES -j 12
+    slice_catalogues.py BLOCK.json TRUTH.npz OUT CATALOGUES -j 12 [--arms z1p z1m]
 
 Writes CATALOGUES/<tile>/<arm>.parquet. A row is one object ShapePipe detected on one metacalibrated
 image (`image`: noshear, 1p, 1m, 2p, 2m), with that image's own position, shape, size, S/N and flags;
@@ -44,7 +44,7 @@ def stacked(path):
 
 def drawn_positions(truth, arm):
     """Where one arm's galaxies were drawn, in tangent-plane arcsec."""
-    layers, arms = arms_of(truth)
+    layers, arms = arms_of(truth, [arm])
     x, y = truth["gal_X0"].astype(float), truth["gal_Y0"].astype(float)
     for (cx, cy, *_), part in (layers[name] for name in arms[arm][0]):
         on = slice(None) if part is None else truth["gal_SLICE"] == part
@@ -88,8 +88,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("truth"), p.add_argument("out", type=Path), p.add_argument("catalogues", type=Path)
     p.add_argument("-j", type=int, default=12)
+    p.add_argument("--arms", nargs="+", help="only these")
     a = p.parse_args()
-    arms = arms_of(np.load(a.truth))[1]
+    arms = arms_of(np.load(a.truth), a.arms)[1]
     with ProcessPoolExecutor(a.j) as pool:
         for row in pool.map(collect, [(a.truth, a.out, a.catalogues, t, arm) for t in json.load(open(a.block))["tiles"] for arm in arms]):
             print("%s %s: %d rows, %.4f with a true galaxy within 1 arcsec" % row, flush=True)

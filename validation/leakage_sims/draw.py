@@ -1,9 +1,10 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
-    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
 one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
+An arm takes about 1.5 GB per exposure; --arms draws some of them, for a disk that cannot hold all.
 Stars are the same in every arm, and flipped noise keeps its sign within 26 pixels of every star
 brighter than r = 22.5, so the PSF fits agree.
 
@@ -140,18 +141,22 @@ class ChipDrawer:
                 add_stamps(canvas, np.asarray(stamps)[: len(i)], ix[i], iy[i])
 
 
-def start_worker(path):
+def start_worker(path, wanted):
     """Pin a worker to one core, which also keeps XLA from opening a thread per core of the node in each, and load the input catalogue."""
-    global TRUTH
+    global TRUTH, LAYERS, ARMS
     cores = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
     TRUTH = dict(np.load(path))
+    LAYERS, ARMS = arms_of(TRUTH, wanted)
 
 
-def arms_of(truth):
-    """The layers and arms of a truth file: ``{layer: (columns, slice or None)}, {arm: (layers, noise sign)}``."""
+def arms_of(truth, wanted=None):
+    """The arms of a truth file (or those ``wanted``) and the layers they need:
+    ``{layer: (columns, slice or None)}, {arm: (layers, noise sign)}``."""
     d = json.loads(str(truth["arms"]))
-    return d["layers"], d["arms"]
+    arms = {arm: d["arms"][arm] for arm in wanted or d["arms"]}
+    used = {name for names, _ in arms.values() for name in names}
+    return {name: layer for name, layer in d["layers"].items() if name in used}, arms
 
 
 def draw_chip(task):
@@ -169,9 +174,8 @@ def draw_chip(task):
     noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(0.0, cfg["rms"][exp][ccd], (NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
-    layers, arms = arms_of(TRUTH)
     drawn, n_gal = {}, 0
-    for name, (columns, part) in layers.items():
+    for name, (columns, part) in LAYERS.items():
         x, y, g1, g2 = (TRUTH[f"gal_{c}"] for c in columns)
         i, px, py = on_chip(wcs, plane, x, y)
         if part is not None:
@@ -182,7 +186,7 @@ def draw_chip(task):
         drawn[name] = np.zeros((NY, NX), np.float32)
         drawer.add(drawn[name], px, py, flux(mag), size, (hlr, n, g1[i], g2[i]))
         n_gal += len(i)
-    for arm, (parts, sign) in arms.items():
+    for arm, (parts, sign) in ARMS.items():
         np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", sky + sum(drawn[p] for p in parts) + noise * signs[sign])
     return exp, ccd, n_gal, int(bright.sum())
 
@@ -253,17 +257,18 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("truth"), p.add_argument("prior"), p.add_argument("out", type=Path)
     p.add_argument("-j", type=int, default=os.cpu_count())
+    p.add_argument("--arms", nargs="+", help="draw only these")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
     a = p.parse_args()
     cfg = json.load(open(a.block))
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
         (a.out / d).mkdir(parents=True, exist_ok=True)
-    arms = list(arms_of(np.load(a.truth))[1])
+    arms = list(arms_of(np.load(a.truth), a.arms)[1])
     (a.out / "arms.txt").write_text("".join(f"{arm}\n" for arm in arms))
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
-    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth,)) as pool:
+    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth, a.arms)) as pool:
         list(pool.map(make_psf, [(e, cfg, prior, stars, a.out) for e in exps]))
         print("true PSFs drawn", flush=True)
         for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):

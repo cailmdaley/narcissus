@@ -20,6 +20,8 @@ Run every step in a Slurm allocation on Candide through `candide.sh`, which adds
 | 6 | `slice_catalogues.py` | For slices: every detection of every image, with true redshifts attached |
 | 7 | `slice_responses.py` | For slices: response of each redshift bin to shear in each slice |
 
+For slices, `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time.
+
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores.
 
 The simulations leave out chromatic and brighter-fatter effects, cosmic rays, and the photon noise of the objects themselves.
