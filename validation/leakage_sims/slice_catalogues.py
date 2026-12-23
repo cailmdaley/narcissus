@@ -4,9 +4,13 @@
 
 Writes CATALOGUES/<tile>/<arm>.parquet. A row is one object ShapePipe detected on one metacalibrated
 image (`image`: noshear, 1p, 1m, 2p, 2m), with that image's own position, shape, size, S/N and flags;
-nothing is matched across images and nothing is cut. Three true redshifts come from the galaxies
+nothing is matched across images and nothing is cut. `tile_row` is the object detected on the tile itself
+that the row belongs to, and `tile_ra`, `tile_dec`, `tile_flux` and `tile_flux_err` are its position and
+brightness: the pipeline takes an object's colors, hence its photometric redshift, from there. Three true redshifts come from the galaxies
 within 1 arcsec, at the positions they were drawn at in that arm: `z_brightest`, `z_nearest` and
-`z_flux` (weighted by flux). They are NaN where there is none. `star_sep` is the distance in arcsec
+`z_flux` (weighted by flux). They are NaN where there is none. The same with `_unsheared` use the
+positions before any shear. `sep_slice0` to `sep_slice5` are the distances to the nearest galaxy of each
+slice, before any shear. `star_sep` is the distance in arcsec
 to the nearest true star and `star_mag` its magnitude."""
 import argparse
 import json
@@ -20,14 +24,15 @@ import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
 from draw import arms_of
-from truth import tangent_plane
+from truth import N_SLICES, tangent_plane
 
 IMAGES = ("noshear", "1p", "1m", "2p", "2m")
 RADIUS = 1.0  # arcsec
 PER_IMAGE = dict(ra="RA", dec="DEC", g1="G1", g2="G2", g1_err="G1_ERR", g2_err="G2_ERR", T="T", T_err="T_ERR", T_psf_reconv="T_PSF_RECONV",
                  flux="FLUX", flux_err="FLUX_ERR", s2n="SNR", flags="FLAGS", detection_nu="DET_NU", detection_status="DET_STATUS")
 PER_TILE_ROW = dict(psf_g1="NGMIX_G1_PSF_ORIG_NOSHEAR", psf_g2="NGMIX_G2_PSF_ORIG_NOSHEAR", psf_T="NGMIX_T_PSF_ORIG_NOSHEAR", n_epoch="NGMIX_N_EPOCH",
-                    slot="NGMIX_SLOT", tile_row="NUMBER", unique="TILE_UNIQUE_ID", flags_tile="FLAGS", imaflags_iso="NGMIX_IMAFLAGS_ISO")
+                    slot="NGMIX_SLOT", tile_row="NUMBER", unique="TILE_UNIQUE_ID", flags_tile="FLAGS", imaflags_iso="NGMIX_IMAFLAGS_ISO",
+                    tile_ra="XWIN_WORLD", tile_dec="YWIN_WORLD", tile_flux="FLUX_AUTO", tile_flux_err="FLUXERR_AUTO")
 
 
 def stacked(path):
@@ -76,11 +81,15 @@ def collect(task):
     cat = stacked(out / f"runs/{arm}/products/tiles/{tile[:2]}/{tile}/final_cat-{tile}.hdf5")
     at = tangent_plane(*truth["centre"]).all_world2pix(np.column_stack([cat["ra"], cat["dec"]]), 0) * 3600
     cat |= redshifts(at, drawn_positions(truth, arm), truth["gal_MAG"], truth["gal_Z"])
+    unsheared = np.column_stack([truth["gal_X0"], truth["gal_Y0"]]).astype(float)
+    cat |= {f"{k}_unsheared": v for k, v in redshifts(at, unsheared, truth["gal_MAG"], truth["gal_Z"]).items() if k[0] == "z"}
+    cat |= {f"sep_slice{s}": cKDTree(unsheared[truth["gal_SLICE"] == s]).query(at)[0] for s in range(N_SLICES)}
     sep, k = cKDTree(np.column_stack([truth["star_X"], truth["star_Y"]])).query(at)
     cat |= dict(star_sep=sep.astype("f4"), star_mag=truth["star_MAG"][k].astype("f4"))
     path = catalogues / tile / f"{arm}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.table({k: v if k in ("ra", "dec") or v.dtype.kind in "iu" else v.astype("f4") for k, v in cat.items()}), path)
+    pq.write_table(pa.table({k: v if k.endswith(("ra", "dec")) or v.dtype.kind in "iu" else v.astype("f4") for k, v in cat.items()}), tmp := path.with_suffix(".tmp"))
+    tmp.rename(path)
     return tile, arm, len(at), float(np.isfinite(cat["z_brightest"]).mean())
 
 
