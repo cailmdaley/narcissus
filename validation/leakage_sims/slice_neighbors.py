@@ -122,6 +122,7 @@ class Table:
     def __init__(self, sums, shapes):
         mean = shapes[1:] / shapes[0]
         r = np.stack([mean[0, :, 1] - mean[0, :, 2], mean[1, :, 3] - mean[1, :, 4]]) / STEP  # component, bin
+        self.calibration = r.mean(0)
         self.weight = sums[0]
         self.change = 0.5 * (sums[1] / r[0][:, None, None, None, None] + sums[2] / r[1][:, None, None, None, None]) / (2 * SHEAR)
         self.n = self.weight.shape[0]
@@ -134,6 +135,11 @@ class Table:
 
     def bins(self, w):
         return w.sum((2, 3, 4)).max(1)  # total weight of the bin (the same for every slice, to matching)
+
+    def shares(self, k=-1):
+        """Share of each bin's weight in each range of own magnitude and cell, per slice."""
+        w, _ = self.kept(k)
+        return w.sum(2) / self.bins(w)[:, None, None, None]
 
     def direct(self, k=-1, near=1):
         w, c = self.kept(k)
@@ -153,8 +159,7 @@ class Table:
         return r, factor
 
     def pooled(self, k=-1, share=None, by_own=True):
-        w, _ = self.kept(k)
-        share = w.sum(2) / self.bins(w)[:, None, None, None] if share is None else share
+        share = self.shares(k) if share is None else share
         r, factor = self.response(k, by_own)
         return np.einsum("bsmc,m,c->bs", share[..., :NONE], factor, r) * self.other
 

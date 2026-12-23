@@ -267,7 +267,7 @@ decisions:
       rest: an exponential shelf, a reflection shifted toward the field's center,
       and a cross of spikes. Charge above the full well bleeds along the column.
       One fixed profile leaves twice as much light around stars of r = 8 to 12.
-      Values: HALO_SLOPE = 2.39; FULL_WELL = 1e5.
+      Values: HALO_SLOPE = 2.39; FULL_WELL = 1.3e5.
     options:
       two_numbers_per_exposure:
         label: A wing and a halo for each exposure, all other shapes shared

@@ -1,6 +1,7 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
     draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz] [--smooth-wings]
+            [--bright-stars STARS.npz]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
 one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
@@ -19,7 +20,11 @@ shared by all arms.
 
 --delivered draws exposures as CFHT delivers them (`narcissus.images.delivered`), with a sky level that
 explains the exposure's noise, and each arm a second time as ARM-rays, with cosmic rays from the library.
-The tile of ARM-rays is that of ARM: free of cosmic rays, as if the coadd had masked them all."""
+The tile of ARM-rays is that of ARM: free of cosmic rays, as if the coadd had masked them all.
+
+--bright-stars adds the stars of `bright_stars.py` to every arm, with their halos, spikes, reflections,
+and bled charge (`narcissus.images.bright_stars`), and pixels stop at the ceiling of a delivered chip.
+Nothing flags them; it needs --smooth-wings."""
 import argparse
 import json
 import os
@@ -36,8 +41,9 @@ from astropy.wcs import WCS
 
 from block import FAINT_LIGHT, K, NX, NY, chip_header, tile_header
 from fit_residual_prior import load
+from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
-from narcissus.images.delivered import as_delivered, cosmic_rays, pixel_noise, sky_level
+from narcissus.images.delivered import CEILING, as_delivered, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
@@ -46,6 +52,7 @@ from narcissus.survey.surveys.unions_conditions import PsfExModel
 from truth import tangent_plane
 
 STAR_MAG, STAR_RADIUS = 22.5, 26
+BRIGHT_MARGIN = 1500  # pixels off the chip from which a bright star's light still counts
 
 
 def exposure_sky(cfg, exp):
@@ -117,6 +124,13 @@ def draw_chip(task):
     mag = TRUTH["star_MAG"][i]
     stars = np.zeros((NY, NX), np.float32)
     drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=error(sx, sy))
+    if cfg["bright_stars"]:
+        b = np.load(cfg["bright_stars"])
+        bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
+        near = (bx > -BRIGHT_MARGIN) & (bx < NX + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < NY + BRIGHT_MARGIN)
+        bx, by = bx[near], by[near]
+        center = wcs.all_world2pix([[header["CRVAL1"], header["CRVAL2"]]], 1)[0]
+        add_stars(stars, drawer, bx, by, flux(b["star_r"][near]), *b["light"][list(b["exposure"]).index(exp)], tuple(center), error(bx, by))
     unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
@@ -136,10 +150,15 @@ def draw_chip(task):
         rays = rms * cosmic_rays(np.load(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
         light, normal = stars + sum(drawn[p] for p in parts), unit * signs[sign]
+        if cfg["bright_stars"]:
+            sky = level if cfg["rays"] else sky_level(rms)
+            light = bleed(light + sky) - sky
         if cfg["rays"]:
             images = {arm: as_delivered(light, rms, level, normal), f"{arm}-rays": as_delivered(light, rms, level, normal, rays)}
         else:
             images = {arm: (light + pixel_noise(light, rms) * normal).astype(np.float32)}
+            if cfg["bright_stars"]:
+                images[arm] = np.minimum(images[arm], np.float32(CEILING - sky))
         for name, image in images.items():
             np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
     return exp, ccd, n_gal, int(bright.sum())
@@ -219,8 +238,11 @@ if __name__ == "__main__":
     p.add_argument("--delivered", default="", metavar="RAYS.npz", help="exposures as CFHT delivers them; arms without and with these cosmic rays")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
     p.add_argument("--smooth-wings", action="store_true", help="draw with the PSFEx models' cores and noiseless wings")
+    p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add the stars of bright_stars.py")
     a = p.parse_args()
-    cfg = json.load(open(a.block)) | dict(rays=a.delivered)
+    if a.bright_stars and not a.smooth_wings:
+        p.error("--bright-stars needs --smooth-wings")
+    cfg = json.load(open(a.block)) | dict(rays=a.delivered, bright_stars=a.bright_stars)
     cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
