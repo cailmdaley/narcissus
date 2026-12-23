@@ -17,16 +17,16 @@ Demonstrates end-to-end gradient-based sample-selection optimisation for cosmic 
      `w(mag_i, s2n, T_ratio)`.
   5. Oracle closure applying every selection as a hard cut / exact weight to the held-out
      DES Y6 Balrog table (`test.npz` + `fiducial_arm_{1p,1m,2p,2m}` + COSMOS2020/spec-z
-     redshifts), with delete-one-region jackknife and paired-arm influence-function errors.
-  6. Failure demonstration: running the same global-cut optimisation with fixed
-     (selection-independent) nuisance priors walks to the faint, low-S/N, small-size edge.
+     redshifts), with delete-one-region jackknife errors.
+  6. The same global-cut optimisation with fixed (selection-independent) nuisance priors, to
+     see what ignoring the selection dependence of the calibration costs.
 
 Subcommands (run through Slurm from the repository root):
   prepare     build cached training-sky optimisation population and held-out Balrog oracle
   budget      measure redshift & shear calibration budgets from staged DES Y6 & training sky
   gradcheck   1D brute-force hard-cut scan vs smooth autodiff gradients
-  optimise    global-cut (2 starts), per-object weight, and fixed-prior failure optimisations
-  closure     held-out Balrog oracle closure for fiducial, optimised, and failure selections
+  optimise    global-cut (2 starts), per-object weight, and fixed-prior optimisations
+  closure     held-out Balrog oracle closure for fiducial, optimised, and fixed-prior selections
   plot        draw all study figures in docs/figures/ from validation/results/selection_optimisation.json
   all         run prepare, budget, gradcheck, optimise, closure, plot in order
 """
@@ -1368,7 +1368,7 @@ def _sample_summary_dict(s, sig_dz, sig_m, sigma_s8, comps=None):
 
 
 def optimise() -> None:
-    """Run global-cut (two starts), per-object weight, and fixed-prior failure optimisations."""
+    """Run global-cut (two starts), per-object weight, and fixed-prior optimisations."""
     from scipy.optimize import minimize
 
     t0 = time.perf_counter()
@@ -1462,14 +1462,14 @@ def optimise() -> None:
     opt_cut_fid = run_cut_opt("global_cuts_from_fiducial", np.array([24.5, 10.5, 0.52]), vg_seldep)
     opt_cut_con = run_cut_opt("global_cuts_from_conservative", np.array([22.8, 22.0, 1.10]), vg_seldep)
 
-    # 2. Failure mode: global cut optimisation with FIXED (selection-independent) priors.
+    # 2. Global cut optimisation with FIXED (selection-independent) priors.
     def loss_cut_fixed(u):
         phi = _phi_from_u(u)
         s = selection.selected_sample(phi, model, pop, cond_cut)
         return fisher_fn(s["nz"], s["n_eff"], s["sigma_e"], s["R_total"], sig_dz_fid, sig_m_fid)
 
     vg_fixed = jax.jit(jax.value_and_grad(loss_cut_fixed))
-    opt_cut_fail = run_cut_opt("global_cuts_fixed_priors", np.array([23.2, 18.0, 0.90]), vg_fixed, fixed_priors=True)
+    opt_cut_fixed = run_cut_opt("global_cuts_fixed_priors", np.array([23.2, 18.0, 0.90]), vg_fixed, fixed_priors=True)
 
     # 3. Per-object smooth weight optimisation (9 parameters) with measured selection-dependent budget.
     def loss_weight(phi_w):
@@ -1523,7 +1523,7 @@ def optimise() -> None:
     res["optimise"] = {
         "global_cuts": opt_cut_fid,
         "global_cuts_conservative_start": opt_cut_con,
-        "fixed_prior_failure": opt_cut_fail,
+        "fixed_priors": opt_cut_fixed,
         "per_object_weight": {
             "phi_w": phi_w_best.tolist(),
             "converged": bool(res_w.success),
@@ -1719,6 +1719,7 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
     return {
         "sigma_s8": float(full["sigma_s8"]),
         "sigma_s8_err": float(jk_err(jk_s8)),
+        "sigma_s8_jackknife": [float(x) for x in jk_s8],
         "n_eff": full["n_eff"].tolist(),
         "n_eff_err": jk_err(jk_neff).tolist(),
         "n_eff_total": float(full["n_eff"].sum()),
@@ -1744,7 +1745,7 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
 
 
 def closure() -> None:
-    """Apply fiducial, optimised, and failure selections to held-out Balrog and compare with emulator."""
+    """Apply fiducial, optimised, and fixed-prior selections to held-out Balrog and compare with emulator."""
     t0 = time.perf_counter()
     jax = _jax()
     import jax.numpy as jnp
@@ -1769,7 +1770,7 @@ def closure() -> None:
     ora["w_grid"] = np.load(DESY6_STAGED / "wide" / "response_and_weight_grids.npz")["w_grid_20"]
 
     opt_cut = np.asarray(res["optimise"]["global_cuts"]["opt_phi"], dtype=np.float64)
-    fail_cut = np.asarray(res["optimise"]["fixed_prior_failure"]["opt_phi"], dtype=np.float64)
+    fixed_cut = np.asarray(res["optimise"]["fixed_priors"]["opt_phi"], dtype=np.float64)
     opt_w = np.asarray(res["optimise"]["per_object_weight"]["phi_w"], dtype=np.float64)
 
     cases = [
@@ -1777,7 +1778,7 @@ def closure() -> None:
         ("fiducial_des_iv", dict(cut=FIDUCIAL_CUT, weight_mode="des_iv")),
         ("optimised_cuts", dict(cut=opt_cut, weight_mode="uniform")),
         ("optimised_weight", dict(cut=FIDUCIAL_CUT, weight_mode="poly", phi_w=opt_w)),
-        ("fixed_prior_failure", dict(cut=fail_cut, weight_mode="uniform")),
+        ("fixed_priors", dict(cut=fixed_cut, weight_mode="uniform")),
     ]
 
     cl_out = {}
@@ -1801,6 +1802,16 @@ def closure() -> None:
             f"{e_str}, ora_n_eff={o['n_eff_total']:.2f} ({time.perf_counter()-t0:.1f}s)",
             flush=True,
         )
+
+    # Every selection sees the same sky, so its gain over a baseline has a much smaller error than either value.
+    for name in ("optimised_cuts", "optimised_weight", "fixed_priors"):
+        o = cl_out[name]["oracle"]
+        for base in ("fiducial_uniform", "fiducial_des_iv"):
+            b = cl_out[base]["oracle"]
+            ratio = np.asarray(o["sigma_s8_jackknife"]) / np.asarray(b["sigma_s8_jackknife"])
+            gain, err = o["sigma_s8"] / b["sigma_s8"] - 1, math.sqrt((len(ratio) - 1) * ratio.var())
+            o[f"gain_vs_{base}"], o[f"gain_vs_{base}_err"] = gain, err
+            print(f"  {name} vs {base}: {100 * gain:+.1f} +/- {100 * err:.1f} %", flush=True)
 
     res["closure"] = cl_out
     _save_results(res)
@@ -1848,7 +1859,7 @@ def plot() -> None:
     fig.savefig(FIGURES / "selection_optimise_grad_check.png")
     plt.close(fig)
 
-    # Figure 2: Optimisation path (selection-dependent vs fixed-prior failure + per-object weight).
+    # Figure 2: Optimisation path (selection-dependent vs fixed priors + per-object weight).
     opt = res["optimise"]
 
     def _accepted(hist, key="objective"):
@@ -1864,12 +1875,12 @@ def plot() -> None:
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 3.6))
     h_fid = _accepted(opt["global_cuts"]["history"])
     h_con = _accepted(opt["global_cuts_conservative_start"]["history"])
-    h_fail = _accepted(opt["fixed_prior_failure"]["history"])
+    h_fixed = _accepted(opt["fixed_priors"]["history"])
     h_w = _accepted(opt["per_object_weight"]["history"], key="sigma_s8")
     axes[0].plot(range(len(h_fid)), [r["honest_sigma_s8"] for r in h_fid], marker="o", ms=3, label="Cuts (fiducial start)")
     axes[0].plot(range(len(h_con)), [r["honest_sigma_s8"] for r in h_con], ls="--", marker="s", ms=3, label="Cuts (bright start)")
     axes[0].plot(range(len(h_w)), [r["sigma_s8"] for r in h_w], label="Per-object weight")
-    axes[0].plot(range(len(h_fail)), [r["honest_sigma_s8"] for r in h_fail], marker="^", ms=3, label="Fixed-prior failure (honest)")
+    axes[0].plot(range(len(h_fixed)), [r["honest_sigma_s8"] for r in h_fixed], marker="^", ms=3, label="Fixed priors (honest)")
     axes[0].axhline(res["fiducial"]["summary"]["sigma_s8"], color="#5b6470", lw=0.9, ls=":", label="DES Y6 fiducial")
     axes[0].set_xlabel("Accepted L-BFGS-B step")
     axes[0].set_ylabel(r"Honest marginalised $\sigma(S_8)$")
@@ -1879,7 +1890,7 @@ def plot() -> None:
     for hist, lbl, mk in (
         (h_fid, "Sel-dep (fid start)", "o"),
         (h_con, "Sel-dep (bright start)", "s"),
-        (h_fail, "Fixed-prior failure", "^"),
+        (h_fixed, "Fixed priors", "^"),
     ):
         pm = [r["phi"][0] for r in hist]
         ps = [r["phi"][1] for r in hist]
@@ -1894,7 +1905,7 @@ def plot() -> None:
     for hist, lbl, mk in (
         (h_fid, "Sel-dep (fid start)", "o"),
         (h_con, "Sel-dep (bright start)", "s"),
-        (h_fail, "Fixed-prior failure", "^"),
+        (h_fixed, "Fixed priors", "^"),
     ):
         pm = [r["phi"][0] for r in hist]
         pt = [r["phi"][2] for r in hist]
@@ -1934,7 +1945,7 @@ def plot() -> None:
 
     axes[0, 0].set_ylabel(r"$n_{\mathrm{eff}}$ [arcmin$^{-2}$]")
     axes[0, 0].set_title("Effective source density")
-    axes[0, 0].set_ylim(1.1, 3.25)
+    axes[0, 0].set_ylim(1.1, 3.5)
     axes[0, 0].legend(ncol=2, fontsize=7.2, loc="upper left", columnspacing=0.9, handletextpad=0.4)
     axes[0, 1].set_ylabel(r"Mean redshift $\langle z \rangle$")
     axes[0, 1].set_title("Tomographic mean redshift")
@@ -1949,7 +1960,7 @@ def plot() -> None:
         ("fiducial_des_iv", "DES fid.\n(inv-var)"),
         ("optimised_cuts", "Optimised\ncuts"),
         ("optimised_weight", "Optimised\nweight"),
-        ("fixed_prior_failure", "Fixed-prior\nfailure"),
+        ("fixed_priors", "Fixed\npriors"),
     ]
     pos = np.arange(len(bar_cases))
     for i, (ck, _) in enumerate(bar_cases):
@@ -1964,7 +1975,7 @@ def plot() -> None:
     axes[1, 1].set_xticklabels([lbl for _, lbl in bar_cases], fontsize=8)
     axes[1, 1].set_ylabel(r"Honest marginalised $\sigma(S_8)$")
     axes[1, 1].set_title(r"Objective closure: $\sigma(S_8)$")
-    axes[1, 1].legend(loc="best", fontsize=8)
+    axes[1, 1].legend(loc="lower left", fontsize=8)
 
     fig.tight_layout()
     fig.savefig(FIGURES / "selection_optimise_closure.png")
