@@ -1,7 +1,7 @@
 # PSF simulators against the sky
 
 [`psf`](../tools/psf.md) simulates the point-spread function (PSF) of MegaCam exposures in two ways: as moments of stars, split by cause (`draw_star_moments`), and as noisy star stamps (`simulate_pixel_exposure`).
-This page shows how close each comes to real UNIONS stars.
+This page shows how close each comes to real UNIONS stars, and what ShapePipe's PSF fit makes of the stamps, where the truth is known.
 
 ## Spatial structure of the ellipticity
 
@@ -79,3 +79,20 @@ For 32 exposures:
 | Size correlation on one chip, 0.5′ to 5′ [$10^{-6}$] | 18.3 ± 1.0 | 22.0 | −17% |
 | Correlation across chip edges over that on one chip, 1′ to 4′ | 0.68 ± 0.04 | 0.78 | −13% |
 | The same for the PSF itself | 0.75 ± 0.03 | 0.69 | +9% |
+
+## ShapePipe's PSF fit against the truth
+
+`validation/validate_shapepipe_psf.py` fits the training stars of 16 simulated exposures with ShapePipe's default PSF fit (`rung2_nonaffine` in `jax_psf_package`) and compares it with the truth, at the held-out stars and at 320 galaxies per exposure.
+Galaxies are bluer than stars, with a mean $g - i$ of 0.55 instead of 1.15.
+The default knows the color of every star and galaxy; the second row leaves the colors out.
+
+| Error at galaxies | Ellipticity variance [$10^{-6}$] | Mean $\delta T / T$ | rms $\delta T / T$ | Squared error over ShapePipe's own estimate |
+|---|---:|---:|---:|---:|
+| ShapePipe's default | 6.01 ± 0.24 | −0.18% ± 0.03% | 0.79% | 1.04 ± 0.07 |
+| Without colors | 6.03 ± 0.24 | +0.32% ± 0.03% | 0.84% | 1.04 ± 0.07 |
+
+At the held-out stars both give 6.12 ± 0.27 and a mean $\delta T / T$ of +0.04% ± 0.03%.
+The `v2.1.0-rc.2` fit gave 5.86 ± 0.27 at the same galaxies (results at `8900436`); exposure by exposure, the default differs from it by +0.14 ± 0.10.
+
+- **Color.** The correction makes the PSF of these galaxies 0.50% larger, the difference of the two rows. ShapePipe took it from real stars, whose size goes as $\lambda^{-0.95}$. The true simulated PSF grows by only 0.31% to 0.34% from $g - i = 1.15$ to 0.55 (`eval_true_psf_at`, four exposures), as $\lambda^{-0.6}$: `ChromaticConfig` gives the atmosphere $\lambda^{-0.73}$, and jitter, charge diffusion, and pixels dilute it. The −0.18% is this mismatch, so don't read it as an error of ShapePipe on the sky.
+- **Orientation.** The simulator draws all chips aligned with the focal plane, and ShapePipe expects the top half turned by 180°. The script turns them. With `--chips-as-drawn` it doesn't, and in four exposures the variance at galaxies rises from 5.9 to 10.1.

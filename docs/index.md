@@ -109,7 +109,7 @@ Each study is a worked analysis that uses several tools together.
 - [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments, and diffuse electrons painted from particle lightcones.
 - [Hybrid bias closure against an HOD oracle](studies/bias-closure.md): 16 full-sky particle-mesh lightcones comparing `hybrid_bias` against `sample_halo_galaxies`.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
-- [PSF simulators against the sky](studies/psf-simulators.md): how the simulated MegaCam PSF is tuned to real stars, and how it changes with exposure time.
+- [PSF simulators against the sky](studies/psf-simulators.md): how the simulated MegaCam PSF is tuned to real stars, how it changes with exposure time, and how ShapePipe's PSF fit does where the truth is known.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 - [Millimeter foregrounds in CMB lensing](studies/mm-foreground-bias.md): the bias that CIB, radio sources, and tSZ at 150 GHz put in CMB lensing × galaxies, plain and point-source hardened.
 

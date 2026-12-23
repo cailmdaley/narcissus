@@ -57,6 +57,20 @@ outputs:
       command: >-
         narcissus-validate validate_psf_site_metadata.py --artifact validation/results/psf_site_metadata.json --out {output}
 
+  shapepipe_psf:
+    label: ShapePipe's default PSF fit against the true PSF of simulated exposures
+    type: metric
+    format: json
+    description: >-
+      Scores ShapePipe's `rung2_nonaffine`, with and without star colors, at
+      held-out stars and galaxies of 16 simulated 40-chip exposures
+      (`validation/results/shapepipe_psf.json`).
+    decisions:
+      - psf_model
+    recipe:
+      command: >-
+        narcissus-validate validate_shapepipe_psf.py --out {output} -- --out {output}
+
   render_audit_cpu:
     label: JAX-GalSim versus C++ GalSim pixel and gradient audit (float64 CPU)
     type: metric
@@ -261,6 +275,14 @@ findings:
       (8.0 +- 0.7)e-6 and 7.35e-6 of noise in a fit to the chip's own stars.
     evidence:
       - artifact: psf_sky_floor_validation#committed
+  shapepipe_psf_fit_against_truth:
+    claim: >-
+      ShapePipe's default PSF fit errs by (6.01 +- 0.24)e-6 in ellipticity
+      variance per component at galaxies of 16 simulated exposures, as its own
+      error estimate says (ratio 1.04 +- 0.07), and by -0.18% +- 0.03% in mean
+      size.
+    evidence:
+      - artifact: shapepipe_psf#committed
   jax_galsim_exact_agreement:
     claim: >-
       In float64 on CPU, JAX-GalSim agrees with C++ GalSim 2.6.1 to
