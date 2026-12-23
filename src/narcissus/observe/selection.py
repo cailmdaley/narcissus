@@ -1079,17 +1079,17 @@ def selected_sample(
             """Shape variance per component and shear response at (x, y), broadcastable to ``(N, C, M)``."""
             var_e, r = 0.5 * c_e_abs[:, None, None] ** 2, one
             if model.shapes is not None:
-                cols = {**inp_y, **{k: y[k] for k in transfer._measured_inputs(model.shapes, model.measurement)}}
+                cols = {**inp_y, **transfer._measured_columns(model.shapes, model.measurement, y)}
                 a, alpha, log_sig = jnp.moveaxis(transfer._evaluate(model.shapes, cols).astype(dtype), -1, 0)
                 var_e = a**2 * var_e + 0.5 * alpha**2 * c_e_psf_sq[:, None, None] + transfer._noise_variance(log_sig)
             if model.response is not None:
-                cols = {**inp_y, **{k: y[k] for k in transfer._measured_inputs(model.response, model.measurement)}}
+                cols = {**inp_y, **transfer._measured_columns(model.response, model.measurement, y)}
                 r = transfer._evaluate(model.response, cols)[..., 0].astype(dtype)
             return var_e, r
 
         def _shift(y: dict[str, Array]) -> dict[str, Array]:
             """Shift ``kappa_k(x, y)`` of each integrated quantity per unit shear along the measured ellipticity."""
-            cols = {**inp_y, **{k: y[k] for k in transfer._measured_inputs(model.coupling, model.measurement)}}
+            cols = {**inp_y, **transfer._measured_columns(model.coupling, model.measurement, y)}
             kappa = transfer._evaluate(model.coupling, cols).astype(dtype)
             return {k: kappa[..., i] for i, k in enumerate(model.coupling.output_names) if k in outputs}
 

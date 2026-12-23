@@ -1021,7 +1021,7 @@ def _mean_shape_slope(
         return _evaluate(shapes, inputs)[:, 0]
     cols = {k: jnp.asarray(v)[:, None, None] for k, v in inputs.items()}
     return measurement_expectation(
-        measurement, inputs, lambda y: _evaluate(shapes, {**cols, **y})[..., 0], outputs=measured
+        measurement, inputs, lambda y: _evaluate(shapes, {**cols, **_measured_columns(shapes, measurement, y)})[..., 0], outputs=measured
     )
 
 
@@ -1488,6 +1488,13 @@ def _measured_inputs(layer, measurement: Measurement | None) -> tuple[str, ...]:
     if layer is None or measurement is None:
         return ()
     return tuple(n for n in layer.input_names if n in measurement.output_names and n not in measurement.input_names)
+
+
+def _measured_columns(layer, measurement: Measurement | None, y: Mapping[str, jax.Array]) -> dict[str, jax.Array]:
+    """The measured inputs of ``layer`` taken from ``y``, held inside the range the layers were fitted on."""
+    index = {} if measurement is None else {n: i for i, n in enumerate(measurement.output_names)}
+    return {n: jnp.clip(y[n], measurement.out_min[index[n]], measurement.out_max[index[n]])
+            for n in _measured_inputs(layer, measurement)}
 
 
 def _moments(x: jax.Array) -> tuple[jax.Array, jax.Array]:
