@@ -21,7 +21,15 @@ chooses):
 - `fit_shapes` / `fit_shear_response` / `sample_shapes`: an explicit spin-2
   layer ``e_obs = A e_int + R gamma + alpha e_psf + c + sigma n`` whose spin-0
   coefficients are functions of the inputs, with the shear response ``R``
-  fitted from paired sheared measurement arms.
+  fitted from paired sheared measurement arms. Their inputs can include measured
+  quantities, so the model is ``P(detected | x) p(y | x) p(e | x, y)`` and a
+  weight or cut on the measured ``y`` also selects on shape, as it does in data.
+- `fit_shear_coupling`: how far each measured quantity moves when a galaxy is
+  sheared along its own measured ellipticity, ``dy_k = kappa_k(x) (e . gamma)``.
+
+A shape or shear-response input is read as measured when its name is an output
+of the measurement layer and not one of that layer's inputs; a name that is both
+means the true property.
 
 `apply` chains the three, `draw_latents` draws the latent arrays `apply` consumes,
 and `observer` wraps a fitted model for `narcissus.observe.selection.selection_function`.
@@ -193,35 +201,26 @@ class ShearResponse:
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class ShearCoupling:
-    """Noise-coupled shear-observable shifts and response-residual slopes from paired sheared arms.
+    """Shift of measured quantities under shear, ``dy_k = kappa_k(inputs) (e . gamma)``.
+
+    ``e`` is the object's own measured ellipticity: shear along it makes the
+    object look, for example, larger, and shear across it does nothing at first order.
 
     Attributes
     ----------
-    obs_params
-        Optional MLP mapping standardised ``inputs`` to the residual observable-shear shift
-        ``delta_xi_k(x) = E[0.5 * (dy_k/dgamma) . e_obs | x] - xi_geom_k(x)`` for each
-        output in ``obs_output_names``.
-    resp_params
-        Optional MLP mapping standardised ``inputs`` to linear slopes ``c_R(x)`` of
-        ``R_gamma(x, y) - R_gamma(x)`` against centred measured residuals ``y - E[y | x]``
-        for each output in ``resp_output_names``.
+    params
+        Network weights mapping standardised inputs to ``kappa``, one value per output.
     mean, scale
         Input standardisation, shape ``(D,)``.
-    input_names
-        Names of the ``D`` input columns.
-    obs_output_names
-        Measured output names predicted by ``obs_params``.
-    resp_output_names
-        Measured output names whose centred residuals are weighted by ``resp_params``.
+    input_names, output_names
+        Names of the ``D`` input columns and of the measured outputs that shift.
     """
 
+    params: Params
     mean: jax.Array
     scale: jax.Array
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
-    obs_params: Params | None = None
-    obs_output_names: tuple[str, ...] = field(default=(), metadata=dict(static=True))
-    resp_params: Params | None = None
-    resp_output_names: tuple[str, ...] = field(default=(), metadata=dict(static=True))
+    output_names: tuple[str, ...] = field(metadata=dict(static=True))
 
 
 @jax.tree_util.register_dataclass
@@ -323,8 +322,7 @@ def detection_probability(
     Differentiable with respect to every input column and, when
     ``model.ellipticity_slope`` and ``e`` are supplied, with respect to ``e``.
     """
-    xs = (_stack(inputs, model.input_names) - model.mean) / model.scale
-    logit = model.calibration[0] * _mlp(model.params, xs)[:, 0] + model.calibration[1]
+    logit = model.calibration[0] * _evaluate(model, inputs)[:, 0] + model.calibration[1]
     if model.ellipticity_slope is not None and e is not None:
         e_arr = jnp.asarray(e, dtype=logit.dtype)
         e_sq = jnp.sum(e_arr ** 2, axis=-1)
@@ -774,7 +772,10 @@ def fit_shapes(
     Parameters
     ----------
     inputs
-        Mapping from input name to a length-``N`` array.
+        Mapping from input name to a length-``N`` array. Include every measured
+        quantity a later weight or cut will use: at fixed true properties the
+        measured shape still depends on them, and a sample weighted by a quantity
+        missing here gets the wrong shape noise.
     e_int, e_psf, e_obs
         Intrinsic, PSF and measured ellipticities, shape ``(N, 2)``, all in one
         spin-2 convention and ellipticity definition.
@@ -793,10 +794,11 @@ def fit_shapes(
     e_int, e_psf, e_obs = (jnp.asarray(a) for a in (e_int, e_psf, e_obs))
 
     k_init, k_fit = jax.random.split(key)
+    whiten = _whitening(xs)
     theta = (_init_mlp(k_init, (x.shape[1], *hidden, 3)), jnp.zeros(2))
-    params, c = _adam(_shape_loss, theta, (xs, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
+    params, c = _adam(_shape_loss, theta, (xs @ whiten, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
                       batch_size=batch_size, learning_rate=learning_rate)
-    return Shapes(params=params, mean=mean, scale=scale, additive=c, input_names=names)
+    return Shapes(params=_unwhiten(params, whiten), mean=mean, scale=scale, additive=c, input_names=names)
 
 
 def lensed_ellipticity(
@@ -853,7 +855,8 @@ def fit_shear_response(
     Parameters
     ----------
     inputs
-        Mapping from input name to a length-``N`` array.
+        Mapping from input name to a length-``N`` array; measured quantities
+        from the unsheared arm can be among them.
     e_plus, e_minus
         Shape ``(N, 2)``: column 0 from the arms sheared by ``(+step, 0)`` and
         ``(-step, 0)``, column 1 from the arms sheared by ``(0, +step)`` and
@@ -886,14 +889,15 @@ def fit_shear_response(
     xs = (x - mean) / scale
 
     k_init, k_fit = jax.random.split(key)
+    whiten = _whitening(xs)
     params = _init_mlp(k_init, (x.shape[1], *hidden, 1))
     w_last, b_last = params[-1]
     r_mean = jnp.sum(w * r) / jnp.sum(w)
     params = [*params[:-1], (w_last, b_last + r_mean)]
     loss = partial(_response_loss, weight_decay=float(weight_decay))
-    params = _adam(loss, params, (xs, r, w), key=k_fit, steps=steps,
+    params = _adam(loss, params, (xs @ whiten, r, w), key=k_fit, steps=steps,
                    batch_size=batch_size, learning_rate=learning_rate)
-    return ShearResponse(params=params, mean=mean, scale=scale,
+    return ShearResponse(params=_unwhiten(params, whiten), mean=mean, scale=scale,
                          selection=jnp.asarray(selection, jnp.float32), input_names=names)
 
 
@@ -912,6 +916,7 @@ def fit_shear_selection(
     step: float,
     key: Array,
     n_mc: int = 16,
+    measurement: Measurement | None = None,
 ) -> Detection:
     """Calibrate the ellipticity-squared slope of a `Detection` layer on paired sheared arms.
 
@@ -927,6 +932,9 @@ def fit_shear_selection(
     At observe time, ``e`` depends on ``gamma`` through ``response``, so
     ``weight`` depends smoothly on ``gamma`` and selection response follows
     from autodiff for any cut in ``cond["selection"]``.
+
+    ``measurement`` is needed when ``shapes`` or ``response`` takes measured
+    quantities, which are then drawn from it.
     """
     sel_p = np.asarray(selected_plus, dtype=bool)
     sel_m = np.asarray(selected_minus, dtype=bool)
@@ -946,27 +954,31 @@ def fit_shear_selection(
     r_sel_target = 0.5 * (r_sels[0] + r_sels[1])
     frac_target = 0.5 * (fracs[0] + fracs[1])
 
-    xd = (_stack(inputs, detection.input_names) - detection.mean) / detection.scale
-    l0 = (detection.calibration[0] * _mlp(detection.params, xd)[:, 0] + detection.calibration[1]).astype(jnp.float64)
+    l0 = (detection.calibration[0] * _evaluate(detection, inputs)[:, 0] + detection.calibration[1]).astype(jnp.float64)
 
-    xsh = (_stack(inputs, shapes.input_names) - shapes.mean) / shapes.scale
-    a_c, alpha_c, log_sig = _shape_coefficients(shapes.params, xsh)
-    e_int_64 = jnp.asarray(e_int, dtype=jnp.float64)
-    e_psf_64 = jnp.asarray(e_psf, dtype=jnp.float64)
-    mu0 = a_c.astype(jnp.float64)[:, None] * e_int_64 + alpha_c.astype(jnp.float64)[:, None] * e_psf_64 + shapes.additive.astype(jnp.float64)
-    sig = jnp.exp(log_sig.astype(jnp.float64))
-
-    xr = (_stack(inputs, response.input_names) - response.mean) / response.scale
-    r_val = _mlp(response.params, xr)[:, 0].astype(jnp.float64)
-
-    half_mc = max(int(n_mc) // 2, 1)
-    z_half = jax.random.normal(key, (l0.shape[0], half_mc, 2), dtype=jnp.float64)
-    z_mc = jnp.concatenate([z_half, -z_half], axis=1)
-    e0_mc = mu0[:, None, :] + sig[:, None, None] * z_mc
+    n, half_mc = l0.shape[0], max(int(n_mc) // 2, 1)
+    cols = {k: jnp.asarray(v)[:, None] for k, v in inputs.items()}
+    measured = {*_measured_inputs(shapes, measurement), *_measured_inputs(response, measurement)}
+    if measured:
+        k_u, k_z = jax.random.split(jax.random.fold_in(key, 1))
+        y = jax.vmap(partial(sample_measurement, measurement, inputs), out_axes=1)(
+            jax.random.uniform(k_u, (half_mc, n)),
+            jax.random.normal(k_z, (half_mc, n, len(measurement.output_names))),
+        )
+        cols.update({name: y[name] for name in measured})
+    coef = _evaluate(shapes, cols).astype(jnp.float64)
+    mu0 = (
+        coef[..., 0:1] * jnp.asarray(e_int, dtype=jnp.float64)[:, None]
+        + coef[..., 1:2] * jnp.asarray(e_psf, dtype=jnp.float64)[:, None]
+        + shapes.additive.astype(jnp.float64)
+    )
+    noise = jnp.exp(coef[..., 2:3]) * jax.random.normal(key, (n, half_mc, 2), dtype=jnp.float64)
+    e0_mc = jnp.concatenate([mu0 + noise, mu0 - noise], axis=1)
     e_sq_0 = jnp.sum(e0_mc ** 2, axis=-1)
     e_sq_ref = float(jnp.mean(e_sq_0))
 
-    dr = (float(step) * r_val)[:, None]
+    r_half = jnp.broadcast_to(_evaluate(response, cols)[..., 0].astype(jnp.float64), (n, half_mc))
+    dr = float(step) * jnp.concatenate([r_half, r_half], axis=1)
     e0_1, e0_2 = e0_mc[:, :, 0], e0_mc[:, :, 1]
     e1p, e1m = e0_1 + dr, e0_1 - dr
     e2p, e2m = e0_2 + dr, e0_2 - dr
@@ -1044,17 +1056,28 @@ def _lensing_inputs(
     return out
 
 
+def _mean_shape_slope(
+    measurement: Measurement | None, shapes: Shapes, inputs: Mapping[str, Float[ArrayLike, " n"]]
+) -> Float[Array, " n"]:
+    """Intrinsic-shape coefficient ``A`` averaged over the measured quantities, ``E[A | x]``."""
+    measured = _measured_inputs(shapes, measurement)
+    if not measured:
+        return _evaluate(shapes, inputs)[:, 0]
+    cols = {k: jnp.asarray(v)[:, None, None] for k, v in inputs.items()}
+    return measurement_expectation(
+        measurement, inputs, lambda y: _evaluate(shapes, {**cols, **y})[..., 0], outputs=measured
+    )
+
+
 def fit_shear_coupling(
     measurement: Measurement,
     shapes: Shapes,
-    response: ShearResponse,
     inputs: Mapping[str, jax.Array],
     *,
     e_plus: jax.Array,
     e_minus: jax.Array,
-    y_plus: Mapping[str, jax.Array] | None = None,
-    y_minus: Mapping[str, jax.Array] | None = None,
-    y_obs: Mapping[str, jax.Array] | None = None,
+    y_plus: Mapping[str, jax.Array],
+    y_minus: Mapping[str, jax.Array],
     step: float,
     key: jax.Array,
     weight: jax.Array | None = None,
@@ -1063,31 +1086,31 @@ def fit_shear_coupling(
     steps: int = 20_000,
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
-    obs_weight_decay: float = 3e-5,
-    resp_weight_decay: float = 1e-4,
-    huber_delta: float | None = 2.0,
+    weight_decay: float = 3e-5,
+    huber_delta: float | None = None,
     chunk_size: int = 32_768,
 ) -> ShearCoupling:
-    """Fit residual observable-shear shifts and response-residual slopes from paired sheared arms.
+    """Fit how far measured quantities move when an object is sheared along its measured ellipticity.
+
+    With ``xi_k = 0.5 (dy_k / dgamma) . e`` from the sheared arms and
+    ``v = 0.5 |e|^2``, the fitted ``kappa_k(x)`` satisfies
+    ``E[xi_k - xi_geom_k | x] = kappa_k(x) E[v | x]``, where ``xi_geom`` is the part
+    the lensed *inputs* already carry through ``measurement`` (zero without an
+    ``e_abs`` input).
 
     Parameters
     ----------
-    measurement, shapes, response
-        Fitted `Measurement`, `Shapes`, and `ShearResponse` layers.
+    measurement, shapes
+        Fitted `Measurement` and `Shapes` layers.
     inputs
         Mapping from input name to length-``N`` array on detected training rows.
     e_plus, e_minus
         Sheared-arm ellipticities, shape ``(N, 2)`` (columns for components 1 and 2);
         entries may be ``NaN`` when one component pair is absent.
     y_plus, y_minus
-        Optional mappings from measured output name to sheared-arm values of shape
+        Mappings from measured output name to sheared-arm values of shape
         ``(N, 2)`` in the same transformed units as ``measurement`` (for example
-        ``"log_s2n"`` and ``"log_T_ratio"``). Fits ``obs_params`` to the residual
-        ``E[0.5 * (dy_k/dgamma) . e_obs | x] - xi_geom_k(x)``.
-    y_obs
-        Optional mapping from measured output name to length-``N`` noshear measured
-        values in ``measurement`` units. Fits ``resp_params`` so
-        ``R_gamma(x, y) = R_0(x) + c_R(x) . (y - E[y | x])``.
+        ``"log_s2n"`` and ``"log_T_ratio"``).
     step
         Applied shear per arm.
     key
@@ -1098,143 +1121,59 @@ def fit_shear_coupling(
         Optional custom lensing transform ``lensing_fn(inputs, kappa, shear_u, e_abs)``.
     hidden, steps, batch_size, learning_rate
         MLP architecture and Adam settings.
-    obs_weight_decay, resp_weight_decay
+    weight_decay
         L2 regularisation on MLP weight matrices.
     huber_delta
-        Optional Huber transition scale (default ``2.0``) limiting leverage from
-        boundary coordinate singularities; ``None`` uses exact weighted MSE.
+        Optional Huber scale, in units of ``xi / sqrt(v)`` (the shift per unit
+        shear along ``e``). It limits the pull of an output whose transform
+        diverges at a cut, and biases ``kappa`` when the shifts have broad tails.
     chunk_size
-        Rows evaluated per chunk when computing baseline MDN means and geometric JVPs.
+        Rows evaluated per chunk when computing the geometric JVPs.
     """
-    if y_plus is None and y_obs is None:
-        raise ValueError("At least one of (y_plus, y_minus) or y_obs must be provided.")
+    names, out_names = tuple(inputs), tuple(y_plus)
+    ep, em = np.asarray(e_plus, dtype=np.float64), np.asarray(e_minus, dtype=np.float64)
+    yp, ym = (np.stack([np.asarray(y[k], dtype=np.float64) for k in out_names], axis=-1) for y in (y_plus, y_minus))
+    dy = (yp - ym) / (2.0 * step)
+    e_mid = 0.5 * (ep + em)
+    ok = np.isfinite(e_mid) & np.isfinite(dy).all(axis=-1)
+    rows = np.flatnonzero(ok.any(axis=1))
+    ok, dy, e_mid = ok[rows], dy[rows], np.where(ok[rows], e_mid[rows], 0.0)
+    count = ok.sum(axis=1)
+    xi = np.sum(np.where(ok[..., None], dy, 0.0) * e_mid[..., None], axis=1) / count[:, None]
+    root_v = np.sqrt(np.sum(e_mid**2, axis=1) / count + 1e-12)
 
-    names = tuple(inputs)
-    x_np = np.stack([np.asarray(inputs[n], dtype=np.float32) for n in names], axis=-1)
-    n_tot = x_np.shape[0]
-    w_base = np.ones(n_tot, dtype=np.float64) if weight is None else np.asarray(weight, dtype=np.float64)
-    mean_np = np.mean(x_np, axis=0).astype(np.float32)
-    scale_np = np.maximum(np.std(x_np, axis=0), 1e-6).astype(np.float32)
-    xs_np = ((x_np - mean_np) / scale_np).astype(np.float32)
+    lfn = _lensing_inputs if lensing_fn is None else lensing_fn
 
-    ep = np.asarray(e_plus, dtype=np.float64)
-    em = np.asarray(e_minus, dtype=np.float64)
-    ok_e = np.isfinite(ep) & np.isfinite(em)
-    k_obs, k_resp = jax.random.split(key, 2)
+    @jax.jit
+    def _xi_geom(inp):
+        slope, ea = _mean_shape_slope(measurement, shapes, inp), inp["e_abs"]
+        zero, one = jnp.zeros((), slope.dtype), jnp.ones((), slope.dtype)
 
-    obs_params: Params | None = None
-    obs_names: tuple[str, ...] = ()
-    if y_plus is not None:
-        if y_minus is None or tuple(y_plus) != tuple(y_minus):
-            raise ValueError("y_plus and y_minus must share the same output keys.")
-        obs_names = tuple(y_plus)
-        k_o = len(obs_names)
-        # Per-object paired-arm observable-shear coupling xi_k = 0.5 * sum_c (dy_k/dgamma_c) * e_c
-        xi_obs = np.zeros((n_tot, k_o), dtype=np.float64)
-        valid_any = np.ones((n_tot, 2), dtype=bool) & ok_e
-        for name in obs_names:
-            valid_any &= np.isfinite(np.asarray(y_plus[name])) & np.isfinite(np.asarray(y_minus[name]))
-        cnt_o = np.sum(valid_any, axis=1)
-        keep_o = cnt_o > 0
-        e_mid = np.where(valid_any, 0.5 * (ep + em), 0.0)
-        for j, name in enumerate(obs_names):
-            yp = np.asarray(y_plus[name], dtype=np.float64)
-            ym = np.asarray(y_minus[name], dtype=np.float64)
-            dy = np.where(valid_any, (yp - ym) / (2.0 * step), 0.0)
-            xi_obs[:, j] = np.sum(dy * e_mid, axis=1) / np.maximum(cnt_o, 1)
+        def mean_y(s):
+            wm, mum, _ = _sub_gaussian(measurement, lfn(inp, zero, s, ea), out_names)
+            return jnp.sum(wm[..., None] * mum, axis=1)
 
-        # Compute geometric JVP xi_geom(x) on keep_o in chunks
-        idx_o = np.flatnonzero(keep_o)
-        xi_geom = np.empty((len(idx_o), k_o), dtype=np.float64)
-        lfn = _lensing_inputs if lensing_fn is None else lensing_fn
+        return 0.5 * jax.jvp(mean_y, (zero,), (one,))[1] * (slope * ea)[:, None]
 
-        @jax.jit
-        def _geom_chunk(inp_c):
-            xsh = (_stack(inp_c, shapes.input_names) - shapes.mean) / shapes.scale
-            a_c, _, _ = _shape_coefficients(shapes.params, xsh)
-            ea = jnp.asarray(inp_c["e_abs"], dtype=a_c.dtype) if "e_abs" in inp_c else jnp.zeros_like(a_c)
+    cols = {k: jnp.asarray(inputs[k], dtype=jnp.float32)[rows] for k in names}
+    if "e_abs" in names:
+        for s in range(0, len(rows), chunk_size):
+            xi[s:s + chunk_size] -= np.asarray(_xi_geom({k: v[s:s + chunk_size] for k, v in cols.items()}))
 
-            def _mu_mean(s):
-                inl = lfn(inp_c, jnp.asarray(0.0, dtype=a_c.dtype), s, ea)
-                wm, mum, _ = _sub_gaussian(measurement, inl, obs_names)
-                return jnp.sum(wm[..., None] * mum, axis=1)
-
-            _, dmu = jax.jvp(_mu_mean, (jnp.asarray(0.0, dtype=a_c.dtype),), (jnp.asarray(1.0, dtype=a_c.dtype),))
-            return 0.5 * dmu * (a_c * ea)[:, None]
-
-        for s in range(0, len(idx_o), chunk_size):
-            e = min(s + chunk_size, len(idx_o))
-            sl = idx_o[s:e]
-            inp_c = {k: jnp.asarray(inputs[k][sl], dtype=jnp.float32) for k in names}
-            xi_geom[s:e] = np.asarray(_geom_chunk(inp_c), dtype=np.float64)
-
-        dxi_target = (xi_obs[idx_o] - xi_geom).astype(np.float32)
-        w_o = (w_base[idx_o] * (0.5 * cnt_o[idx_o])).astype(np.float32)
-        ki, kf = jax.random.split(k_obs)
-        p_init = _init_mlp(ki, (x_np.shape[1], *hidden, k_o))
-        w_last, b_last = p_init[-1]
-        p_init = [*p_init[:-1], (w_last * 0.1, b_last)]
-        loss_o = partial(_huber_vec_loss, delta=huber_delta, weight_decay=float(obs_weight_decay))
-        obs_params = _adam(
-            loss_o, p_init, (xs_np[idx_o], dxi_target, w_o),
-            key=kf, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
-        )
-
-    resp_params: Params | None = None
-    resp_names: tuple[str, ...] = ()
-    if y_obs is not None:
-        resp_names = tuple(y_obs)
-        k_r = len(resp_names)
-        cnt_r = np.sum(ok_e, axis=1)
-        keep_r = cnt_r > 0
-        for name in resp_names:
-            keep_r &= np.isfinite(np.asarray(y_obs[name]))
-        idx_r = np.flatnonzero(keep_r)
-        diff_e = np.where(ok_e[idx_r], ep[idx_r] - em[idx_r], 0.0)
-        r_obs = np.sum(diff_e, axis=1) / (2.0 * step * cnt_r[idx_r])
-        y_mat = np.stack([np.asarray(y_obs[name], dtype=np.float64)[idx_r] for name in resp_names], axis=-1)
-
-        r0_arr = np.empty(len(idx_r), dtype=np.float64)
-        ybar_arr = np.empty((len(idx_r), k_r), dtype=np.float64)
-
-        @jax.jit
-        def _base_chunk(inp_c):
-            xr = (_stack(inp_c, response.input_names) - response.mean) / response.scale
-            r0 = _mlp(response.params, xr)[:, 0]
-            wm, mum, _ = _sub_gaussian(measurement, inp_c, resp_names)
-            yb = jnp.sum(wm[..., None] * mum, axis=1)
-            return r0, yb
-
-        for s in range(0, len(idx_r), chunk_size):
-            e = min(s + chunk_size, len(idx_r))
-            sl = idx_r[s:e]
-            inp_c = {k: jnp.asarray(inputs[k][sl], dtype=jnp.float32) for k in names}
-            r0_c, yb_c = _base_chunk(inp_c)
-            r0_arr[s:e] = np.asarray(r0_c, dtype=np.float64)
-            ybar_arr[s:e] = np.asarray(yb_c, dtype=np.float64)
-
-        dr_target = (r_obs - r0_arr).astype(np.float32)
-        dy_feat = (y_mat - ybar_arr).astype(np.float32)
-        w_r = (w_base[idx_r] * (0.5 * cnt_r[idx_r])).astype(np.float32)
-        ki, kf = jax.random.split(k_resp)
-        p_init = _init_mlp(ki, (x_np.shape[1], *hidden, k_r))
-        w_last, b_last = p_init[-1]
-        p_init = [*p_init[:-1], (w_last * 0.05, b_last)]
-        loss_r = partial(_response_slope_loss, delta=huber_delta, weight_decay=float(resp_weight_decay))
-        resp_params = _adam(
-            loss_r, p_init, (xs_np[idx_r], dy_feat, dr_target, w_r),
-            key=kf, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
-        )
-
-    return ShearCoupling(
-        mean=jnp.asarray(mean_np, dtype=jnp.float32),
-        scale=jnp.asarray(scale_np, dtype=jnp.float32),
-        input_names=names,
-        obs_params=obs_params,
-        obs_output_names=obs_names,
-        resp_params=resp_params,
-        resp_output_names=resp_names,
+    x = _stack(cols, names)
+    mean, scale = _moments(x)
+    target = (xi / root_v[:, None]).astype(np.float32)
+    w = (np.ones(len(rows)) if weight is None else np.asarray(weight, dtype=np.float64)[rows]) * 0.5 * count
+    k_init, k_fit = jax.random.split(key)
+    params = _init_mlp(k_init, (x.shape[1], *hidden, len(out_names)))
+    start = np.sum(w[:, None] * xi, axis=0) / np.sum(w * root_v**2)
+    params = [*params[:-1], (params[-1][0] * 0.1, jnp.asarray(start, jnp.float32))]
+    params = _adam(
+        partial(_coupling_loss, delta=huber_delta, weight_decay=float(weight_decay)), params,
+        ((x - mean) / scale, target, root_v.astype(np.float32), w.astype(np.float32)),
+        key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
     )
+    return ShearCoupling(params=params, mean=mean, scale=scale, input_names=names, output_names=out_names)
 
 
 def sample_shapes(
@@ -1254,7 +1193,8 @@ def sample_shapes(
     shapes
         Fitted `Shapes`.
     inputs
-        Mapping from input name to a length-``N`` array.
+        Mapping from input name to a length-``N`` array, including the measured
+        quantities the layers take as inputs.
     e_int, e_psf
         Intrinsic and PSF ellipticities, shape ``(N, 2)``.
     z_shapes
@@ -1269,13 +1209,11 @@ def sample_shapes(
         Measured ellipticities, shape ``(N, 2)``, in the convention of the inputs.
         Differentiable with respect to inputs, ellipticities, shear and ``z_shapes``.
     """
-    xs = (_stack(inputs, shapes.input_names) - shapes.mean) / shapes.scale
-    a, alpha, log_sigma = _shape_coefficients(shapes.params, xs)
+    a, alpha, log_sigma = jnp.moveaxis(_evaluate(shapes, inputs), -1, 0)
     e = a[:, None] * jnp.asarray(e_int) + alpha[:, None] * jnp.asarray(e_psf) + shapes.additive
     e = e + jnp.exp(log_sigma)[:, None] * jnp.asarray(z_shapes, dtype=e.dtype)
     if response is not None:
-        xr = (_stack(inputs, response.input_names) - response.mean) / response.scale
-        e = e + _mlp(response.params, xr)[:, :1] * jnp.asarray(gamma)
+        e = e + _evaluate(response, inputs)[:, :1] * jnp.asarray(gamma)
     return e
 
 
@@ -1321,6 +1259,11 @@ def apply(
 ) -> dict[str, Array]:
     """Transfer a truth catalogue to a measured one using explicit latents.
 
+    Each object's measured quantities are drawn first, then its ellipticity given
+    them, then its detection; with a shear-coupling layer the measured quantities
+    then shift by ``kappa (e . gamma)``, so cuts on a sheared catalogue carry
+    their selection response.
+
     Objects are processed ``chunk_size`` at a time under `jax.lax.map`, so
     peak memory is set by the chunk, not by ``N``, and draws are independent
     of ``chunk_size``.
@@ -1331,7 +1274,7 @@ def apply(
         Fitted `TransferModel`.
     inputs
         Mapping from input name to a length-``N`` array; must contain every
-        column the fitted layers use.
+        column the fitted layers use, except measured quantities.
     latents
         Explicit latent arrays (see `draw_latents`): ``u_det`` ``(N,)`` uniform
         on ``[0, 1)`` when ``selection="sample"``, ``u_meas`` ``(N,)`` uniform
@@ -1357,52 +1300,51 @@ def apply(
         carry ``weight = 0`` under ``"sample"``.
     """
     lat = {} if latents is None else latents
-    columns: dict[str, Any] = dict(inputs)
+    extra: dict[str, Any] = {}
     if selection == "sample":
-        columns["_u_det"] = lat["u_det"]
+        extra["u_det"] = lat["u_det"]
     if model.measurement is not None:
-        columns["_u_meas"] = lat["u_meas"]
-        columns["_z_meas"] = lat["z_meas"]
+        extra.update(u_meas=lat["u_meas"], z_meas=lat["z_meas"])
     if model.shapes is not None:
-        columns["_e_int"] = e_int
-        columns["_e_psf"] = e_psf
-        columns["_z_shape"] = lat["z_shape"]
+        extra.update(e_int=e_int, e_psf=e_psf, z_shape=lat["z_shape"])
         if model.response is not None:
-            columns["_gamma"] = gamma
+            extra["gamma"] = gamma
+    columns = jax.tree_util.tree_map(jnp.asarray, (dict(inputs), extra))
 
-    n = jnp.asarray(next(iter(inputs.values()))).shape[0]
+    n = next(iter(columns[0].values())).shape[0]
     size = min(chunk_size, n)
     n_chunks = -(-n // size)
     pad = n_chunks * size - n
 
     def chunked(a):
-        a = jnp.asarray(a)
         a = jnp.concatenate([a, jnp.repeat(a[-1:], pad, axis=0)]) if pad else a
         return a.reshape(n_chunks, size, *a.shape[1:])
 
-    def one_chunk(cols):
+    def one_chunk(columns):
+        cols, ext = columns
         out: dict[str, Array] = {}
-        if model.shapes is not None:
-            out["e"] = sample_shapes(
-                model.shapes,
-                cols,
-                cols["_e_int"],
-                cols["_e_psf"],
-                cols["_z_shape"],
-                response=model.response,
-                gamma=cols.get("_gamma"),
-            )
-        p_det = detection_probability(model.detection, cols, e=out.get("e"))
-        weight = (cols["_u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
-        out["p_det"] = p_det
-        out["weight"] = weight
         if model.measurement is not None:
-            out.update(sample_measurement(model.measurement, cols, cols["_u_meas"], cols["_z_meas"]))
+            out.update(sample_measurement(model.measurement, cols, ext["u_meas"], ext["z_meas"]))
+        if model.shapes is not None:
+            measured = {
+                name: out[name]
+                for layer in (model.shapes, model.response)
+                for name in _measured_inputs(layer, model.measurement)
+            }
+            out["e"] = sample_shapes(model.shapes, {**cols, **measured}, ext["e_int"], ext["e_psf"], ext["z_shape"],
+                                     response=model.response, gamma=ext.get("gamma"))
+        p_det = detection_probability(model.detection, cols, e=out.get("e"))
+        out["p_det"] = p_det
+        out["weight"] = (ext["u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
+        if model.coupling is not None:
+            shift = _evaluate(model.coupling, cols) * jnp.sum(out["e"] * ext["gamma"], axis=-1, keepdims=True)
+            for k, name in enumerate(model.coupling.output_names):
+                out[name] = out[name] + shift[:, k]
         return out
 
     if n_chunks == 1:
-        return one_chunk({k: jnp.asarray(v) for k, v in columns.items()})
-    out = jax.lax.map(one_chunk, {k: chunked(v) for k, v in columns.items()})
+        return one_chunk(columns)
+    out = jax.lax.map(one_chunk, jax.tree_util.tree_map(chunked, columns))
     return {k: v.reshape(n_chunks * size, *v.shape[2:])[:n] for k, v in out.items()}
 
 
@@ -1556,13 +1498,42 @@ def load(path: str | Path) -> TransferModel:
 
 
 def _stack(columns: Mapping[str, jax.Array], names: Sequence[str]) -> jax.Array:
-    x = jnp.stack([jnp.asarray(columns[n]) for n in names], axis=-1)
+    x = jnp.stack(jnp.broadcast_arrays(*(jnp.asarray(columns[n]) for n in names)), axis=-1)
     return x if jnp.issubdtype(x.dtype, jnp.floating) else x.astype(jnp.float32)
+
+
+def _evaluate(layer, columns: Mapping[str, jax.Array]) -> jax.Array:
+    """Network output ``(..., H)`` of a fitted layer at named columns that broadcast to ``(...)``."""
+    return _mlp(layer.params, (_stack(columns, layer.input_names) - layer.mean) / layer.scale)
+
+
+def _measured_inputs(layer, measurement: Measurement | None) -> tuple[str, ...]:
+    """Inputs of ``layer`` that are measured quantities: outputs of ``measurement`` that are not also its inputs."""
+    if layer is None or measurement is None:
+        return ()
+    return tuple(n for n in layer.input_names if n in measurement.output_names and n not in measurement.input_names)
 
 
 def _moments(x: jax.Array) -> tuple[jax.Array, jax.Array]:
     mean = jnp.mean(x, axis=0)
     return mean, jnp.maximum(jnp.std(x, axis=0), 1e-6)
+
+
+def _whitening(xs: jax.Array) -> jax.Array:
+    """Matrix ``M`` that makes the standardised inputs ``xs @ M`` uncorrelated with unit variance.
+
+    Measured quantities are strongly correlated, and the shape information sits in the direction where
+    they vary least: at fixed signal-to-noise and size, the shape error alone tracks ``|e|^2``. Adam
+    needs that direction on the same footing as the others to learn it.
+    """
+    values, vectors = jnp.linalg.eigh(xs.T @ xs / xs.shape[0])
+    return vectors / jnp.sqrt(jnp.maximum(values, 1e-6))
+
+
+def _unwhiten(params: Params, whiten: jax.Array) -> Params:
+    """The same network as a function of the inputs before whitening."""
+    (w, b), *rest = params
+    return [(whiten @ w, b), *rest]
 
 
 def _init_mlp(key: jax.Array, sizes: Sequence[int]) -> Params:
@@ -1640,11 +1611,6 @@ def _solve_upper(prec: jax.Array, z: jax.Array) -> jax.Array:
     return jnp.stack(x, axis=-1)
 
 
-def _shape_coefficients(params: Params, xs: jax.Array):
-    out = _mlp(params, xs)
-    return out[:, 0], out[:, 1], out[:, 2]
-
-
 def _detection_loss(params, xb, yb, wb):
     return jnp.sum(wb * _bce(_mlp(params, xb)[:, 0], yb)) / jnp.sum(wb)
 
@@ -1657,7 +1623,7 @@ def _measurement_loss(params, xb, yb, wb):
 
 def _shape_loss(theta, xb, ei, ep, eo, wb):
     params, c = theta
-    a, alpha, log_sigma = _shape_coefficients(params, xb)
+    a, alpha, log_sigma = _mlp(params, xb).T
     r = eo - a[:, None] * ei - alpha[:, None] * ep - c
     nll = 0.5 * jnp.sum(r**2, axis=1) * jnp.exp(-2 * log_sigma) + 2 * log_sigma
     return jnp.sum(wb * nll) / jnp.sum(wb)
@@ -1668,26 +1634,10 @@ def _huber(r: jax.Array, delta: float) -> jax.Array:
     return jnp.where(abs_r <= delta, 0.5 * r * r, delta * (abs_r - 0.5 * delta))
 
 
-def _huber_vec_loss(params, xb, yb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
-    pred = _mlp(params, xb)
-    diff = pred - yb
-    per_elem = 0.5 * diff * diff if delta is None else _huber(diff, float(delta))
-    err = jnp.mean(per_elem, axis=-1)
-    loss = jnp.sum(wb * err) / jnp.sum(wb)
-    if weight_decay == 0.0:
-        return loss
-    return loss + weight_decay * sum(jnp.sum(w * w) for w, _ in params)
-
-
-def _response_slope_loss(params, xb, dyb, drb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
-    slopes = _mlp(params, xb)
-    pred = jnp.sum(slopes * dyb, axis=-1)
-    diff = pred - drb
-    per_row = 0.5 * diff * diff if delta is None else _huber(diff, float(delta))
-    loss = jnp.sum(wb * per_row) / jnp.sum(wb)
-    if weight_decay == 0.0:
-        return loss
-    return loss + weight_decay * sum(jnp.sum(w * w) for w, _ in params)
+def _coupling_loss(params, xb, tb, sb, wb, *, delta: float | None = None, weight_decay: float = 0.0):
+    diff = _mlp(params, xb) * sb[:, None] - tb
+    err = jnp.mean(0.5 * diff * diff if delta is None else _huber(diff, float(delta)), axis=-1)
+    return jnp.sum(wb * err) / jnp.sum(wb) + weight_decay * sum(jnp.sum(w * w) for w, _ in params)
 
 
 def _response_loss(params, xb, rb, wb, *, weight_decay: float = 0.0):
@@ -1816,50 +1766,18 @@ def _mlp_sizes(params: Params) -> list[int]:
 
 
 def _layer_meta(layer) -> dict:
-    if isinstance(layer, ShearCoupling):
-        meta: dict[str, Any] = {
-            "d_in": int(layer.mean.shape[0]),
-            "input_names": list(layer.input_names),
-            "obs_output_names": list(layer.obs_output_names),
-            "resp_output_names": list(layer.resp_output_names),
-        }
-        if layer.obs_params is not None:
-            meta["obs_sizes"] = _mlp_sizes(layer.obs_params)
-        if layer.resp_params is not None:
-            meta["resp_sizes"] = _mlp_sizes(layer.resp_params)
-        return meta
     meta = {"sizes": _mlp_sizes(layer.params),
             "input_names": list(layer.input_names)}
     if isinstance(layer, Detection) and layer.ellipticity_slope is not None:
         meta["has_ellipticity_slope"] = True
     if isinstance(layer, Measurement):
         meta["n_components"] = layer.n_components
+    if isinstance(layer, (Measurement, ShearCoupling)):
         meta["output_names"] = list(layer.output_names)
     return meta
 
 
 def _layer_skeleton(name: str, meta: dict):
-    if name == "coupling":
-        d = jnp.zeros(meta["d_in"])
-        obs_p = (
-            [(jnp.zeros((m, n)), jnp.zeros(n)) for m, n in zip(meta["obs_sizes"][:-1], meta["obs_sizes"][1:])]
-            if "obs_sizes" in meta
-            else None
-        )
-        resp_p = (
-            [(jnp.zeros((m, n)), jnp.zeros(n)) for m, n in zip(meta["resp_sizes"][:-1], meta["resp_sizes"][1:])]
-            if "resp_sizes" in meta
-            else None
-        )
-        return ShearCoupling(
-            mean=d,
-            scale=d,
-            input_names=tuple(meta["input_names"]),
-            obs_params=obs_p,
-            obs_output_names=tuple(meta.get("obs_output_names", ())),
-            resp_params=resp_p,
-            resp_output_names=tuple(meta.get("resp_output_names", ())),
-        )
     sizes = meta["sizes"]
     params = [(jnp.zeros((m, n)), jnp.zeros(n)) for m, n in zip(sizes[:-1], sizes[1:])]
     d = jnp.zeros(sizes[0])
@@ -1875,4 +1793,7 @@ def _layer_skeleton(name: str, meta: dict):
                            output_names=tuple(meta["output_names"]))
     if name == "shapes":
         return Shapes(params=params, mean=d, scale=d, additive=jnp.zeros(2), input_names=names)
+    if name == "coupling":
+        return ShearCoupling(params=params, mean=d, scale=d, input_names=names,
+                             output_names=tuple(meta["output_names"]))
     return ShearResponse(params=params, mean=d, scale=d, selection=jnp.zeros(()), input_names=names)

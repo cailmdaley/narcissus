@@ -294,23 +294,17 @@ def test_fisher_sigma_s8_gradient_through_selected_sample():
     check_grads(objective, (jnp.asarray(23.2),), order=1, modes=("rev",), eps=1e-4, rtol=1e-3)
 
 
-def test_selected_sample_with_shear_coupling_shifts_responses_and_passes_grads():
-    """`ShearCoupling` shifts `R_sel` and `R_gamma` smoothly and matches cached and `check_grads`."""
+def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passes_grads():
+    """`ShearCoupling` shifts `R_sel` smoothly and matches cached and `check_grads`."""
     base = _toy_model(seed=9)
     pop = _toy_population(n=32, n_bins=2, seed=10)
-    k = jax.random.split(jax.random.key(19), 2)
-    obs_p = transfer._init_mlp(k[0], (3, 8, 2))
-    obs_p = [*obs_p[:-1], (obs_p[-1][0] * 0.05, jnp.array([0.08, 0.12], dtype=jnp.float64))]
-    resp_p = transfer._init_mlp(k[1], (3, 8, 2))
-    resp_p = [*resp_p[:-1], (resp_p[-1][0] * 0.05, jnp.array([0.06, 0.04], dtype=jnp.float64))]
+    kappa_p = transfer._init_mlp(jax.random.key(19), (3, 8, 2))
     coup = transfer.ShearCoupling(
+        params=[*kappa_p[:-1], (kappa_p[-1][0] * 0.05, jnp.array([0.8, 1.2], dtype=jnp.float64))],
         mean=base.response.mean,
         scale=base.response.scale,
         input_names=base.response.input_names,
-        obs_params=obs_p,
-        obs_output_names=("snr", "hlr"),
-        resp_params=resp_p,
-        resp_output_names=("snr", "hlr"),
+        output_names=("snr", "hlr"),
     )
     model = transfer.TransferModel(base.detection, base.measurement, base.shapes, base.response, coup)
     z_edges = jnp.linspace(0.0, 1.6, 17, dtype=jnp.float64)
@@ -329,9 +323,9 @@ def test_selected_sample_with_shear_coupling_shifts_responses_and_passes_grads()
     }
     out_base = selection.selected_sample(phi, base, pop, cond)
     out_coup = selection.selected_sample(phi, model, pop, cond)
-    # Positive obs shift and positive response slope under lower bounds lift both R_sel and R_gamma.
+    # A positive shift under lower bounds lifts R_sel and leaves R_gamma alone.
     assert bool(jnp.all(out_coup["R_sel"] > out_base["R_sel"]))
-    assert bool(jnp.all(out_coup["R_gamma"] > out_base["R_gamma"]))
+    np.testing.assert_allclose(out_coup["R_gamma"], out_base["R_gamma"], rtol=1e-12)
 
     cond_c = {**cond, "cache": selection.prepare_sample_cache(model, pop, cond)}
     out_cached = selection.selected_sample(phi, model, pop, cond_c)
