@@ -54,7 +54,7 @@ Use `mean_response`, which differences mean shapes, and take cuts and weights fr
 ## Validation
 
 We ran the SExtractor checks on UNIONS tile 253.246, and the injection checks on 179,790 SKiLLS galaxies in 20 tiles.
-`validation/validate_shapepipe.py` ran ShapePipe on two simulations of tile 183.277 (52,951 galaxies) with opposite shears and the same noise, each in 20 minutes to draw and 20 to measure on 24 cores.
+`validation/validate_shapepipe.py` ran ShapePipe on two simulations of tile 183.277 (52,951 galaxies) with opposite shears and the same noise. On 8 cores, each takes 3 minutes to draw and 26 to measure; drawing with GalSim takes 20 minutes on 24.
 
 | What | Reference | Agreement |
 |---|---|---|
@@ -62,11 +62,16 @@ We ran the SExtractor checks on UNIONS tile 253.246, and the injection checks on
 | SExtractor adapter | ShapePipe's own detection on the same tile | the same 37,327 detections |
 | Injected objects with a real source within 1.5 arcsec | random-position expectation (7.36%) | 7.35% |
 | Shear bias of real-sky injections with no real source within 1.5″ (27,250 galaxies) | the synthetic isolated grid, $+3.57\pm5.34\times10^{-3}$ | $m_{\mathrm{iso}} = +5.20\pm11.27\times10^{-3}$, consistent with zero |
-| ShapePipe through `observe`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.017 \pm 0.022$ |
+| ShapePipe through `observe`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.035 \pm 0.023$; drawn with GalSim, $-0.017 \pm 0.022$ |
+| The same galaxies in both pairs, without the 2% whose ellipticity moves by more than 0.01 | drawn with GalSim | $m$ changes by $(-1.3 \pm 0.8)\times10^{-3}$ |
 | Both catalogs | `sp run` by hand on the same images | every column identical |
 | `run_metadetect_cell` on a cutout of tile `CFIS.181.308.r` | the UNIONS SExtractor catalog | 79.4% matched within 0.75″; log-S/N correlation 0.975 |
 
 `validation/validate_measure_real_unions.py` runs the other adapter checks.
+
+The two pairs differ mostly through ShapePipe's own fits, not through the drawn light, where the shear response agrees to $10^{-5}$ ([`images`](images.md)).
+ShapePipe refits the PSF on each set of images, which moves its ellipticity by 2 to $3\times10^{-4}$ over a whole chip, and 1% of galaxies move by more than 0.03 in ellipticity.
+With every galaxy included, one tile compares $m$ between the renderers to only $5\times10^{-3}$.
 
 ## Limitations
 

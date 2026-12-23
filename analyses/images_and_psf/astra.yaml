@@ -255,6 +255,23 @@ decisions:
           Counts the faint galaxies twice, and sets the noise of an amplifier
           wrong by up to 14% in variance when it is drawn from the sky level.
 
+  bright_star_light:
+    label: Light of simulated stars beyond their PSF's core
+    rationale: >-
+      Per unit of flux, a star's light beyond 30 pixels is the same for every
+      star of an exposure, but on 19 real exposures it changes by up to a factor
+      of 2.5 between exposures. `images.bright_stars` gives each exposure two
+      numbers, the strength of the r^(-11/3) wing and of a halo, and shares the
+      rest: an exponential shelf, a reflection shifted toward the field's center,
+      and a cross of spikes. Charge above the full well bleeds along the column.
+      One fixed profile leaves twice as much light around stars of r = 8 to 12.
+      Values: HALO_SLOPE = 2.39; FULL_WELL = 1e5.
+    options:
+      two_numbers_per_exposure:
+        label: A wing and a halo for each exposure, all other shapes shared
+      one_profile:
+        label: One profile for all exposures
+
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
