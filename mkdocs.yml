@@ -165,7 +165,7 @@ nav:
       - Lagrangian operators: studies/lagrangian-operators.md
       - Hybrid bias closure (HOD): studies/bias-closure.md
       - Massive neutrinos: studies/neutrinos.md
-      - PSF oracle & closure benchmark: studies/psf-closure.md
+      - PSF simulators against the sky: studies/psf-simulators.md
       - Gradients: studies/gradients.md
       - Millimeter foregrounds in CMB lensing: studies/mm-foreground-bias.md
   - Development: development.md

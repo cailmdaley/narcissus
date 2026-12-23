@@ -1,8 +1,7 @@
 spec_version: "0.1.0"
-label: Image rendering, physical PSF oracle, single-exposure injection, coaddition, and measurement
+label: Image rendering, true PSFs, single-exposure injection, coaddition, and measurement
 description: >-
-  Physical optics/atmosphere PSF oracle and focal-plane/GP interpolators,
-  7-level CRN PSF benchmark ladder, Balrog 5-tier MIS sampling, single-exposure
+  True PSFs from physics or from the survey's PSF models, Balrog 5-tier MIS sampling, single-exposure
   injection and SWarp Lanczos-3 coaddition, JAX-GalSim vs C++ GalSim rendering,
   and truth matching, neighbour masks, shear response, and blending calibration.
 
@@ -13,76 +12,50 @@ analyses:
     path: ../galaxies_and_survey
 
 outputs:
-  psf_closure_validation:
-    label: Physical PSF moment additivity and closure validation
-    type: metric
-    format: json
-    description: >-
-      Checks physical PSF moment additivity (0.33% RMS in T, 0.0014 in M/T)
-      and fp6/gp8 recovery (`validation/results/psf_closure_validation.json`).
-    decisions:
-      - psf_model
-    recipe:
-      command: >-
-        narcissus-validate validate_psf_closure.py --artifact validation/results/psf_closure_validation.json --out {output}
-
-  psf_benchmark_ladder:
-    label: 7-level CRN PSF benchmark ladder against pooled Wiener floor
-    type: table
-    format: json
-    description: >-
-      Evaluates PSF interpolators across six development levels plus disjoint
-      held-out level with chromaticity and brighter-fatter
-      (`validation/results/psf_benchmark_ladder.json`).
-    decisions:
-      - psf_model
-    recipe:
-      command: >-
-        narcissus-validate run_psf_benchmark_ladder.py --out {output} -- --out {output}
-
   psf_sky_floor_validation:
-    label: Calibrated 36-CCD UNIONS sky-floor PSF drift validation
+    label: Spatial structure of simulated star moments against real UNIONS stars
     type: metric
     format: json
     description: >-
-      Calibrates simulated 36-CCD 200 s focal-plane drift to real UNIONS sky
-      residuals (`validation/results/psf_sky_floor_validation.json`).
+      Compares the per-chip ellipticity field of 36-chip 200 s simulated
+      exposures, its noise, and its persistence with 5.4M real stars
+      (`validation/results/psf_sky_floor_validation.json`).
     decisions:
       - psf_model
     recipe:
       command: >-
         narcissus-validate validate_psf_sky_floor.py --out {output} -- --out {output}
 
-  psf_calibrated_ladder_fig:
-    label: Calibrated PSF closure benchmark ladder figure
+  psf_sky_calibration_fig:
+    label: Simulated star moments against the sky, by angular order
     type: figure
     format: png
     tags:
       - overview
     description: >-
-      Headline figure for `docs/studies/psf-closure.md`
-      (`docs/figures/psf_calibrated_ladder.png`).
+      Figure for `docs/studies/psf-simulators.md`
+      (`docs/figures/psf_sky_calibration.png`).
     inputs:
-      - psf_benchmark_ladder
       - psf_sky_floor_validation
     recipe:
       command: >-
-        narcissus-validate plot_psf_sky_calibration.py --artifact docs/figures/psf_calibrated_ladder.png --out {output}
+        narcissus-validate plot_psf_sky_calibration.py --artifact docs/figures/psf_sky_calibration.png --out {output}
 
-  psf_real_unions_validation:
-    label: Real UNIONS 200-exposure PSF validation (177k stars)
+  psf_site_metadata:
+    label: Physical PSF given real airmass and seeing, against real stars
     type: metric
     format: json
     description: >-
-      Validates fp6/gp8 against real UNIONS MegaCam held-out stars and compares
-      Piff versus PSFEx (`validation/results/psf_real_unions_validation.json`).
+      Compares the size and ellipticity of `PhysicalPsfField`, given the
+      airmass and the DIMM and MASS seeing of five exposures, with their stars
+      (`validation/results/psf_site_metadata.json`).
     inputs:
       - root.unions_real_exposures
     decisions:
       - psf_model
     recipe:
       command: >-
-        narcissus-validate validate_psf_real_unions.py --artifact validation/results/psf_real_unions_validation.json --out {output}
+        narcissus-validate validate_psf_site_metadata.py --artifact validation/results/psf_site_metadata.json --out {output}
 
   render_audit_cpu:
     label: JAX-GalSim versus C++ GalSim pixel and gradient audit (float64 CPU)
@@ -196,25 +169,24 @@ decisions:
         label: Unweighted uniform random placement
 
   psf_model:
-    label: Physical PSF oracle and focal-plane/GP interpolation model
+    label: True PSF of a simulated exposure
     rationale: >-
-      The physical PSF oracle (`PhysicalPsfField`) models Maunakea atmosphere,
-      Noll Zernike optics, guiding jitter
-      (`DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857`,
-      `DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030`), chip non-flatness, and
-      chromaticity. Production focal-plane interpolation uses dilation-
-      preserving `fp6` (`static_shrinkage = 20.0`) plus `gp8` Matern-5/6 GP,
-      validated on the 7-level CRN benchmark and 200 real UNIONS MegaCam
-      exposures. Values: DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
-      DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030;
-      learn_fp6_prior::static_shrinkage = 20.0.
+      Tiles that imitate a real survey take each exposure's own PSFEx model
+      and add a random draw of that model's error
+      (`images.psf.residual_draw`), conditional on the exposure's held-out
+      stars: the PSF then has the real size and shape, and a fit to the
+      simulated stars errs as it does on the sky. The physical simulation
+      (`images.psf.physical`, and `images.psf.pixel_sim` for noisy star
+      stamps) knows the PSF at every position and color, so it tests PSF
+      fits. Its guiding jitter raises the ellipticity rms of an exposure from
+      0.0151 to the 0.0264 of real UNIONS exposures.
+      Values: DEFAULT_JITTER_SIGMA_ANISO_ARCSEC = 0.0857;
+      DEFAULT_JITTER_SIGMA_ISO_ARCSEC = 0.030.
     options:
-      fp6_gp8_interpolator:
-        label: Dilation-preserving fp6 focal-plane prior plus gp8 Matern-5/6 GP
+      psfex_with_drawn_errors:
+        label: The exposure's PSFEx model with a random draw of its error
       physical_optics_atmosphere:
-        label: Full physical optics and Maunakea atmosphere PSF oracle
-      poly_ccd_baseline:
-        label: Per-CCD polynomial baseline (PSFEx-like)
+        label: Phase screens, telescope optics, detector, and guiding jitter
 
   drawn_psf_wings:
     label: Wings of the PSF that simulated objects are drawn with
@@ -281,14 +253,14 @@ prior_insights:
       - doi: "10.3847/1538-4357/aa704b"
 
 findings:
-  psf_real_unions_closure:
+  simulated_psf_varies_as_on_the_sky:
     claim: >-
-      On 200 real UNIONS MegaCam exposures (177k stars), dilation-preserving
-      fp6 reduces mean PSF size residual delta T / T from -0.71% to -0.055%,
-      and physical PSF moment additivity holds to 0.33% RMS in T.
+      The part of a chip's PSF ellipticity field that the exposure's other
+      chips don't predict has a variance of (48.1 +- 3.6)e-6 in simulated
+      200 s exposures and 49.7e-6 on 5.4M real UNIONS stars, against
+      (8.0 +- 0.7)e-6 and 7.35e-6 of noise in a fit to the chip's own stars.
     evidence:
-      - artifact: psf_real_unions_validation#committed
-      - artifact: psf_closure_validation#committed
+      - artifact: psf_sky_floor_validation#committed
   jax_galsim_exact_agreement:
     claim: >-
       In float64 on CPU, JAX-GalSim agrees with C++ GalSim 2.6.1 to

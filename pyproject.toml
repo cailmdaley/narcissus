@@ -53,11 +53,6 @@ pixel-jax = [
     "equinox>=0.13.8",
     "quadax>=0.3.1",
 ]
-psf = [
-    "piff",
-    "treegp",
-    "scikit-learn",
-]
 measure = [
     "astropy>=7.2.0",
     "fitsio>=1.4.2",
@@ -91,6 +86,7 @@ dev = [
     "healpy>=1.19.0",
     "matplotlib>=3.11.1",
     "pytest>=9.2.0",
+    "scikit-learn",
     "scipy>=1.18.1",
 ]
 docs = [

@@ -283,7 +283,7 @@ universes:
       galaxies_and_survey.galaxy_population_morphology: bounded_sersic_ellipticity
       images_and_psf.injection_domain_and_noise: single_exposure_poisson_then_real_bg
       images_and_psf.balrog_sampling_scheme: five_tier_mis_hex
-      images_and_psf.psf_model: fp6_gp8_interpolator
+      images_and_psf.psf_model: psfex_with_drawn_errors
       images_and_psf.drawn_psf_wings: fitted_model
       images_and_psf.coadd_resampling: lanczos3
       images_and_psf.measurement_matching_and_response: hungarian_3arm_response
