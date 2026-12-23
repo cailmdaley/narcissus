@@ -16,6 +16,7 @@ import sys
 import h5py
 import numpy as np
 
+from narcissus.observe.psf_leakage import leakage_terms
 from pairing_scatter import read_arm
 from truth import ARMS, tangent_plane
 
@@ -35,13 +36,28 @@ def galaxy_psfs(out, arm, rows):
         return mean(o["true"]), mean(o[fit])
 
 
+def exposure_terms(out, arm, c):
+    """`leakage_terms` of the catalog rows of an arm (`read_arm`), from the PSFs of each of their exposures."""
+    with h5py.File(f"{out}/catalog.h5") as h:
+        o = {k: h[f"{arm}/objects/{k}"][:] for k in ("row", "weight", "true", h.attrs["galaxies"])}
+        fit = o.pop(h.attrs["galaxies"])
+    index = np.full(max(o["row"].max(), c["row"].max()) + 1, -1)
+    index[c["row"]] = np.arange(len(c["row"]))
+    ok = np.isfinite(o["true"]).all(1) & np.isfinite(fit).all(1) & (index[o["row"]] >= 0)
+    return np.asarray(leakage_terms(fit[ok], o["true"][ok], o["weight"][ok], index[o["row"][ok]], size_of(c), c["NGMIX_SNR_NOSHEAR"]))
+
+
+def size_of(c):
+    return c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
+
+
 def predictors(true, fit):
     d = true - fit
     return np.stack([fit[:, :2], d[:, :2], fit[:, :2] * (d[:, 2] / fit[:, 2])[:, None]], 2)  # (N, component, 3)
 
 
 def matched(truth, out):
-    """Galaxies selected in all four draws: input galaxy, row in `r0p/catalog`, position, mean shape, mean predictors, S/N, size and 6' cell."""
+    """Galaxies selected in all four draws: input galaxy, row in `r0p/catalog`, position, mean shape, mean predictors, mean `leakage_terms`, response, S/N, size and 6' cell."""
     arms = {a: read_arm(out, a, truth) for a in ARMS}
     first = {a: np.unique(c["id"], return_index=True) for a, c in arms.items()}
     common = sorted(set.intersection(*(set(v[0]) for v in first.values())))
@@ -51,8 +67,9 @@ def matched(truth, out):
     mean = lambda k: np.mean([arms[a][k][pick[a]] for a in ARMS], 0)
     world = np.stack([mean("XWIN_WORLD"), mean("YWIN_WORLD")], 1)
     sky = tangent_plane(*truth["centre"]).all_world2pix(world, 0) * 10
-    ok = np.isfinite(x).all((1, 2))
-    return dict(id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+    terms = np.mean([exposure_terms(out, a, arms[a])[pick[a]] for a in ARMS], 0)
+    ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
+    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
                 cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
 
 
@@ -63,8 +80,9 @@ def selected(truth, out):
         c = read_arm(out, a, truth)
         x = predictors(*galaxy_psfs(out, a, c["row"]))
         world = np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1)
-        ok = np.isfinite(x).all((1, 2))
-        parts.append(dict(id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=c["NGMIX_SNR_NOSHEAR"][ok], size=(c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"])[ok]))
+        terms = exposure_terms(out, a, c)
+        ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
+        parts.append(dict(terms=terms[ok], response=np.full(ok.sum(), c["response"].mean()), id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=c["NGMIX_SNR_NOSHEAR"][ok], size=(c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"])[ok]))
     g = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     sky = tangent_plane(*truth["centre"]).all_world2pix(g["world"], 0) * 10
     return dict(g, cell=np.unique(np.floor(sky), axis=0, return_inverse=True)[1].ravel())
