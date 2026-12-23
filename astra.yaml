@@ -159,13 +159,13 @@ outputs:
           python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
         done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
   desy6_sompz_data:
-    label: DES Y6 public SOMPZ deep/wide/Balrog/COSMOS2020/WZ catalogues
+    label: DES Y6 public deep-field, wide-field, Balrog and COSMOS2020 catalogues
     type: data
     format: dir
     description: >-
-      21.47 GB DES Y6 public redshift calibration datasets staged via
+      About 14 GB of DES Y6 public catalogues staged via
       `validation/staging/desy6/stage_data.py` steps (deep fields, wide
-      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues, BOSS/eBOSS WZ).
+      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues).
     recipe:
       command: >-
         for s in deep wide balrog cosmos2020 specz manifest; do
