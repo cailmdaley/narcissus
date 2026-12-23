@@ -120,6 +120,13 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays.
 - **Catalog tables.** `TruthCatalog` holds objects entering the pixel path, `MeasuredCatalog` holds outputs from a measurement adapter, and `MatchedTable` outer-joins truth with measurements with one row per truth object. Call `TruthCatalog.to_dict(band=...)` and `TruthCatalog.from_dict(...)` to convert between `TruthCatalog` and the dict-of-arrays catalog schema used by `observe` and `recipes`.
 - **Pixel-path conditions.** `SurveyConditions` and `PsfField` are runtime-checkable protocols backed by `ExposureTable` (one row per exposure, CCD, and band with WCS, zeropoint, gain, noise, and saturation) and `PsfStamp`. The injection code reads `SurveyConditions` and never parses survey files directly; [`survey.surveys`](tools/surveys.md) constructs it for UNIONS.
 
+## What stays outside: measurement
+
+Narcissus simulates what a survey records, and the survey's own pipelines measure it: for UNIONS, ShapePipe (detection, PSF models, photometry, shapes, photometric redshifts) and `sp_validation` (shear response, blending, redshift distributions).
+Narcissus calls them on its simulated images and doesn't repeat them, so that a simulation tests the code that runs on the sky.
+Real data enters Narcissus as a condition of a simulation or as a target to tune it against.
+Two measurements live here because no pipeline offers them: `measure.sep` for tests that must finish in seconds, and `redshift.frostz` for gradients through a photometric redshift.
+
 ## Images
 
 We inject synthetic sources into single exposures, never into coadds.
