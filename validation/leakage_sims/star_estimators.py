@@ -28,7 +28,9 @@ Twenty blocks are a small survey: noise in rho pulls beta toward zero, which it 
 square degrees. Two exact symmetries remove most of that noise and leave every expectation as it is:
 
 - rho uses the true shape of each star in place of the measured one, since two stars have independent noise. tau
-  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star.
+  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star. It enters p, d,
+  and q to first order. The second order gives q a mean of -<(noise of T / T)^2> g_star, which the survey's tau and
+  rho share, so it moves nothing; against a rho without noise it would.
 - Every template is averaged with the one for the opposite sign of the true PSF ellipticity (`flipped`), since the
   PSF error does not know that sign. This cancels chance alignments of the PSF with its error."""
 import glob
@@ -75,6 +77,13 @@ def star_quantities(star, model):
     return np.stack([model[:, :2], (star - model)[:, :2], star[:, :2] * (1 - model[:, 2] / star[:, 2])[:, None]], 2)
 
 
+def noisy_quantities(true, star, model):
+    """`star_quantities` of the measured stars, to first order in their noise."""
+    noise, ratio = star - true, (model[:, 2] / true[:, 2])[:, None]
+    zero = np.zeros_like(noise[:, :2])
+    return star_quantities(true, model) + np.stack([zero, noise[:, :2], noise[:, :2] * (1 - ratio) + true[:, :2] * ratio * noise[:, 2:] / true[:, 2:]], 2)
+
+
 def among(where, world, reach=0.5):
     """Stars within ``reach`` arcmin of a galaxy."""
     flat = [1 / 60, 1 / 60] / np.array([np.cos(np.radians(world[:, 1].mean())), 1])
@@ -104,7 +113,7 @@ def read_block(n, config, remake=None):
         keep = among(where, g["world"]) & np.isfinite(s["true"]).all(1)
         star, model, true = star[keep], model[keep], s["true"][keep]
         draws.append(dict(d, world=g["world"] + turn, star_world=where[keep] + turn, star=star, model=model, true=true,
-                          pdq=star_quantities(star, model), quiet=star_quantities(true, model)))
+                          pdq=noisy_quantities(true, star, model), quiet=star_quantities(true, model)))
         if remake:
             break
     return draws
