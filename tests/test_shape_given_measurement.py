@@ -171,7 +171,7 @@ def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):
     response = transfer.fit_shear_response({"x": x, "y": y}, e + r * h, e - r * h, step=h, key=k[4],
                                            weight_decay=1e-6, **fit)
     coupling = transfer.fit_shear_coupling(
-        truth.measurement, shapes, {"x": x, "y": y}, e_plus=e + r * h, e_minus=e - r * h,
+        {"x": x, "y": y}, e_plus=e + r * h, e_minus=e - r * h,
         y_plus={"y": y[:, None] + (K0 + K1 * dy)[:, None] * e * h},
         y_minus={"y": y[:, None] - (K0 + K1 * dy)[:, None] * e * h},
         step=h, key=k[5], **fit)

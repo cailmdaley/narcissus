@@ -209,6 +209,9 @@ class ShearCoupling:
 
     ``e`` is the object's own measured ellipticity: shear along it makes the
     object look, for example, larger, and shear across it does nothing at first order.
+    This is the whole effect of shear on the measured quantities. In a model with this layer
+    the measurement layer sees the unsheared true properties, and an output not
+    listed in ``output_names`` does not move.
 
     Attributes
     ----------
@@ -1026,8 +1029,6 @@ def _mean_shape_slope(
 
 
 def fit_shear_coupling(
-    measurement: Measurement,
-    shapes: Shapes,
     inputs: Mapping[str, jax.Array],
     *,
     e_plus: jax.Array,
@@ -1037,27 +1038,21 @@ def fit_shear_coupling(
     step: float,
     key: jax.Array,
     weight: jax.Array | None = None,
-    lensing_fn: Callable[..., dict[str, jax.Array]] | None = None,
     hidden: Sequence[int] = (32, 32),
     steps: int = 20_000,
     batch_size: int = 8192,
     learning_rate: float = 2e-3,
     weight_decay: float = 3e-5,
     huber_delta: float | None = None,
-    chunk_size: int = 32_768,
 ) -> ShearCoupling:
     """Fit how far measured quantities move when an object is sheared along its measured ellipticity.
 
     With ``xi_k = 0.5 (dy_k / dgamma) . e`` from the sheared arms and
     ``v = 0.5 |e|^2``, the fitted ``kappa_k`` satisfies
-    ``E[xi_k - xi_geom_k | inputs] = kappa_k(inputs) E[v | inputs]``, where ``xi_geom``
-    is the part the lensed true properties already carry through ``measurement`` (zero
-    without an ``e_abs`` input).
+    ``E[xi_k | inputs] = kappa_k(inputs) E[v | inputs]``.
 
     Parameters
     ----------
-    measurement, shapes
-        Fitted `Measurement` and `Shapes` layers.
     inputs
         Mapping from input name to length-``N`` array on detected training rows. Include
         the measured quantities that shape depends on: how far a quantity moves per
@@ -1068,7 +1063,7 @@ def fit_shear_coupling(
         entries may be ``NaN`` when one component pair is absent.
     y_plus, y_minus
         Mappings from measured output name to sheared-arm values of shape
-        ``(N, 2)`` in the same transformed units as ``measurement`` (for example
+        ``(N, 2)`` in the units of the measurement layer's outputs (for example
         ``"log_s2n"`` and ``"log_T_ratio"``).
     step
         Applied shear per arm.
@@ -1076,8 +1071,6 @@ def fit_shear_coupling(
         JAX PRNG key.
     weight
         Optional length-``N`` sample weights (for example ``1 / N_inj``).
-    lensing_fn
-        Optional custom lensing transform ``lensing_fn(inputs, kappa, shear_u, e_abs)``.
     hidden, steps, batch_size, learning_rate
         MLP architecture and Adam settings.
     weight_decay
@@ -1086,8 +1079,6 @@ def fit_shear_coupling(
         Optional Huber scale, in units of ``xi / sqrt(v)`` (the shift per unit
         shear along ``e``). It limits the pull of an output whose transform
         diverges at a cut, and biases ``kappa`` when the shifts have broad tails.
-    chunk_size
-        Rows evaluated per chunk when computing the geometric JVPs.
     """
     names, out_names = tuple(inputs), tuple(y_plus)
     ep, em = np.asarray(e_plus, dtype=np.float64), np.asarray(e_minus, dtype=np.float64)
@@ -1101,24 +1092,7 @@ def fit_shear_coupling(
     xi = np.sum(np.where(ok[..., None], dy, 0.0) * e_mid[..., None], axis=1) / count[:, None]
     root_v = np.sqrt(np.sum(e_mid**2, axis=1) / count + 1e-12)
 
-    lfn = _lensing_inputs if lensing_fn is None else lensing_fn
-
-    @jax.jit
-    def _xi_geom(inp):
-        slope, ea = _mean_shape_slope(measurement, shapes, inp), inp["e_abs"]
-        zero, one = jnp.zeros((), slope.dtype), jnp.ones((), slope.dtype)
-
-        def mean_y(s):
-            wm, mum, _ = _sub_gaussian(measurement, lfn(inp, zero, s, ea), out_names)
-            return jnp.sum(wm[..., None] * mum, axis=1)
-
-        return 0.5 * jax.jvp(mean_y, (zero,), (one,))[1] * (slope * ea)[:, None]
-
     cols = {k: jnp.asarray(inputs[k], dtype=jnp.float32)[rows] for k in names}
-    if "e_abs" in names:
-        for s in range(0, len(rows), chunk_size):
-            xi[s:s + chunk_size] -= np.asarray(_xi_geom({k: v[s:s + chunk_size] for k, v in cols.items()}))
-
     x = _stack(cols, names)
     mean, scale = _moments(x)
     target = (xi / root_v[:, None]).astype(np.float32)

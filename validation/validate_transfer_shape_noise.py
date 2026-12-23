@@ -91,16 +91,16 @@ def fit(args) -> None:
                                            steps=args.steps, weight_decay=3e-5)
     print(f"response {time.time() - t:.0f}s", flush=True)
     coupling = transfer.fit_shear_coupling(
-        measurement, shapes, xy, e_plus=e_plus, e_minus=e_minus,
+        xy, e_plus=e_plus, e_minus=e_minus,
         y_plus={k: d[f"y_plus_{v}"][det] for k, v in ARM_COLUMN.items()},
         y_minus={k: d[f"y_minus_{v}"][det] for k, v in ARM_COLUMN.items()},
-        step=STEP, key=keys[2], lensing_fn=_no_lensing, steps=args.steps)
+        step=STEP, key=keys[2], steps=args.steps)
     print(f"coupling {time.time() - t:.0f}s", flush=True)
     transfer.save(dataclasses.replace(base, measurement=measurement, shapes=shapes, response=response, coupling=coupling), args.model)
 
 
 def _no_lensing(inputs, kappa, shear_u, e_abs):
-    """The truth table has no intrinsic ellipticity, so the coupling layer carries the whole shear shift."""
+    """The truth table has no intrinsic ellipticity or true size to lens."""
     return dict(inputs)
 
 

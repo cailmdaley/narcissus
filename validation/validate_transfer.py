@@ -418,8 +418,6 @@ def _fit_response_and_coupling(
     det: np.ndarray,
     inp_det: dict[str, np.ndarray],
     y_det: dict[str, np.ndarray],
-    measurement,
-    shapes,
     r_sel: float,
     key_resp,
     key_coup,
@@ -455,8 +453,6 @@ def _fit_response_and_coupling(
     det_rows = np.flatnonzero(det)[sub]
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
     coupling = transfer.fit_shear_coupling(
-        measurement,
-        shapes,
         {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
@@ -506,7 +502,7 @@ def fit(steps: int, blend: bool) -> None:
     r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
     t = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, y_det, measurement, shapes, r_sel, keys[3], keys[4], steps
+        d, det, inp_det, y_det, r_sel, keys[3], keys[4], steps
     )
     jax.block_until_ready(response.params)
     timing["response_and_coupling_s"] = time.time() - t
@@ -548,7 +544,7 @@ def fit_response(steps: int, blend: bool) -> None:
     k_resp, k_coup = jax.random.split(jax.random.key(3), 2)
     t0 = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, {k: d[f"out_{k}"] for k in SHAPE_MEASURED}, model.measurement, model.shapes, r_sel, k_resp, k_coup, steps
+        d, det, inp_det, {k: d[f"out_{k}"] for k in SHAPE_MEASURED}, r_sel, k_resp, k_coup, steps
     )
     jax.block_until_ready(response.params)
     updated = transfer.TransferModel(model.detection, model.measurement, model.shapes, response, coupling)

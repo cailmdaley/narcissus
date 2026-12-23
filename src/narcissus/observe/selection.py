@@ -884,7 +884,11 @@ def _layer_state_for_chunk(
     lensing_fn: Callable[..., dict[str, Array]] | None,
     dtype: Any,
 ):
-    """Detection and MDN moments and their (kappa, shear) JVP tangents."""
+    """Detection and MDN moments and their (kappa, shear) JVP tangents.
+
+    With a shear-coupling layer the shear tangent of the MDN moments is zero: that
+    layer carries the whole motion of the measured quantities.
+    """
     from . import transfer
 
     chunk_size = c_e_abs.shape[0]
@@ -908,6 +912,8 @@ def _layer_state_for_chunk(
     a_obj = 1.0 if model.shapes is None else transfer._mean_shape_slope(model.measurement, model.shapes, chunk_inputs)
     scale_geom = 0.5 * a_obj * c_e_abs
     d_shr = jax.tree_util.tree_map(lambda t: t * scale_geom.reshape((-1,) + (1,) * (t.ndim - 1)), d_shr)
+    if model.coupling is not None:
+        d_shr = (d_shr[0], *(jnp.zeros_like(t) for t in d_shr[1:4]), d_shr[4])
 
     return state0, d_kap, d_shr, c_e_abs, c_e_psf_sq
 
@@ -994,10 +1000,11 @@ def selected_sample(
       weighted by ``pop_weight * bin_prob * E[W] * R_gamma``;
     - ``z_mid``: redshift bin centres ``(n_z,)``;
     - ``R_gamma``, ``R_sel``, ``R_total``: mean per-object shear response,
-      selection response (via exact forward-mode shear JVPs of the lensed inputs
-      and of the shift ``kappa_k (e . gamma)`` of the measured quantities, which
-      carries probability and shape variance across cuts and weight gradients), and
-      their sum, each ``(n_bins,)``;
+      selection response, and their sum, each ``(n_bins,)``. The selection response is
+      the forward-mode shear JVP of detection and of the measured quantities; these
+      move by ``kappa_k (e . gamma)``, which carries probability and shape variance
+      across cuts and weight gradients, or without a coupling layer as the lensed true
+      properties move them;
     - ``magnification_slope``, ``alpha_mag``, ``s_mag``: ``d ln N / d kappa``,
       ``0.5 * d ln N / d kappa``, and ``0.2 * d ln N / d kappa``, each ``(n_bins,)``;
     - ``fraction``: expected selected fraction of the parent population ``(n_bins,)``;
