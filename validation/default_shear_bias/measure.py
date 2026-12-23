@@ -50,6 +50,7 @@ def measure(run, number):
     rays = "-rays" if config.get("exposure_masking") == "weightmask" else ""  # only weightmask finds cosmic rays
     images = run.parents[1] / "images" / block / f"{shear}{rays}" / "images"
     os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}/{run.name}"
+    os.environ["SLURM_MEM_PER_NODE"] = str(CORES * 16000)  # a shape fit reserves up to 14 GB and uses 0.7: let the cores be the limit
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, {"machine": "candide"} | config, outdir(run, task), shapepipe=run / "shapepipe")
 
 
@@ -76,7 +77,7 @@ def submit(run, a):
     todo = [i for i, t in enumerate(tasks(run)) if not (outdir(run, t) / "COMPLETE.json").exists()]
     after = []
     if todo:
-        job = sbatch(run, f"tiles-{run.name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=80G", "--time=2:00:00",
+        job = sbatch(run, f"tiles-{run.name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=80G", "--time=1:10:00",
                                                 f"--output={run}/logs/%a-%A.out"], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
