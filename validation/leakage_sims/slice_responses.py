@@ -34,10 +34,12 @@ from truth import N_SLICES, SHEAR, SLICES
 STEP = 0.02  # shear difference between metacalibration's p and m images
 N = N_SLICES
 COLUMNS = ["ra", "dec", "image", "g1", "g2", "T", "T_psf_reconv", "s2n", "flags", "g1_err", "g2_err"]
-# Cosmic-shear signal of slice s in bin i over that of the bin itself, C_l(s, i) / C_l(i, i), at l = 300,
-# for bins 1 to 4 (Limber, CAMB's nonlinear spectrum, redshifts of the pilot's galaxies above S/N 10).
-SIGNAL = np.array([[0.07, 1, 1.58, 1.78, 1.95, 2.09], [0.02, 0.48, 1, 1.27, 1.50, 1.70],
-                   [0.01, 0.30, 0.69, 1, 1.29, 1.56], [0.01, 0.16, 0.42, 0.66, 1, 1.39]])
+# Cosmic-shear power between slices, C_l(s, t) at l = 300 over that of slice 4 with itself (Limber, CAMB's
+# nonlinear spectrum, redshifts of the pilot's galaxies above S/N 10).
+POWER = np.array([[0.0023, 0.0056, 0.0061, 0.0063, 0.0064, 0.0065], [0.0056, 0.0843, 0.1333, 0.1505, 0.1641, 0.1766],
+                  [0.0061, 0.1333, 0.2773, 0.3536, 0.4155, 0.4720], [0.0063, 0.1505, 0.3536, 0.5089, 0.6582, 0.7957],
+                  [0.0064, 0.1641, 0.4155, 0.6582, 1.0, 1.3868], [0.0065, 0.1766, 0.4720, 0.7957, 1.3868, 2.4431]])
+SIGNAL = POWER / np.diag(POWER)[:, None]  # signal of slice s (column) in a bin (row) over the bin's own
 SHEARED = [f"z{k}" for k in range(N)]
 
 
@@ -56,14 +58,17 @@ def weights(t, sample):
     return 1 / (0.26**2 + 0.5 * (t["g1_err"] ** 2 + t["g2_err"] ** 2))
 
 
-def sums(path, z_column, cells, centre, sample, radius):
-    """Weight, g1 and g2, then g1 and g2 of the rows far from the sheared slice, summed per bin (the last is all of them), image and cell."""
+def sums(path, z_column, cells, centre, sample, radius, keep=None):
+    """Weight, g1 and g2, then g1 and g2 of the rows far from the sheared slice, summed per bin (the last is all of them),
+    image and cell. ``keep(path)`` may give a mask of the rows to use."""
     names = COLUMNS + [z_column]
     sheared = int(path.stem[1]) if path.stem[0] == "z" else None
     if sheared is not None:
         names = names + [f"sep_slice{sheared}"]
     t = {k: v.to_numpy() for k, v in zip(names, pq.read_table(path, columns=names).columns)}
     ok = (t["flags"] == 0) & np.isfinite(t[z_column]) & np.isfinite(t["g1"] + t["g2"] + t["T"])
+    if keep is not None:
+        ok &= keep(path)
     t = {k: v[ok] for k, v in t.items()}
     w, bins = weights(t, sample), np.digitize(t[z_column], SLICES)
     far = np.zeros(len(w), bool) if sheared is None else (t[f"sep_slice{sheared}"] > radius) & (bins != sheared)
@@ -95,7 +100,7 @@ def responses(s):
     return table
 
 
-def load(catalogues, z_column="z_brightest", cells=5, sample="smooth", radius=5.0):
+def load(catalogues, z_column="z_brightest", cells=5, sample="smooth", radius=5.0, keep=None):
     """``{arm: sums}`` with the cells of all tiles that have every slice, and their number."""
     found = {}
     for f in sorted(Path(catalogues).rglob("*.parquet")):
@@ -108,7 +113,7 @@ def load(catalogues, z_column="z_brightest", cells=5, sample="smooth", radius=5.
         t = pq.read_table(files["z0p"], columns=["ra", "dec"])
         centre = [0.5 * (v.to_numpy().min() + v.to_numpy().max()) for v in t.columns]
         for arm, v in total.items():
-            v.append(sums(files[arm], z_column, cells, centre, sample, radius))
+            v.append(sums(files[arm], z_column, cells, centre, sample, radius, keep))
     return {arm: np.concatenate(v, -1) for arm, v in total.items()}, len(found)
 
 
@@ -149,7 +154,7 @@ if __name__ == "__main__":
     for i, name in enumerate(names):
         line = f"{name:>10}" + (f"   all other slices {combined(i, 1.0 - np.eye(N)[i])}" if i < N else "")
         if 1 <= i <= 4:
-            line += f"   added to m by the signal's growth {combined(i, SIGNAL[i - 1] - 1)}"
+            line += f"   added to m by the signal's growth {combined(i, SIGNAL[i] - 1)}"
         if table.shape[1] > N:
             line += f"   slices minus all sheared {combined(i, np.r_[np.ones(N), -1.0])}"
         print(line)
