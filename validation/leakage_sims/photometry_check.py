@@ -18,7 +18,6 @@ import h5py
 import matplotlib
 import numpy as np
 import pandas as pd
-from astropy.wcs import WCS
 from scipy.spatial import cKDTree
 
 from draw import arms_of
