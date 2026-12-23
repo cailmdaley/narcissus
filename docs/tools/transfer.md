@@ -9,7 +9,7 @@ For true properties and conditions $x$, measured quantities $y$, and measured el
 - a calibrated neural-network detection probability, with an optional ellipticity-squared logit slope (`fit_shear_selection`) so selection weights respond smoothly to shear;
 - a mixture density network (a network that outputs a Gaussian mixture) for the joint measured photometry, signal-to-noise, and size;
 - a rotation-equivariant shape model $e = A\,e_{\mathrm{int}} + R\,\gamma + \alpha\,e_{\mathrm{PSF}} + c + n$ whose coefficients depend on $x$ and $y$ (`fit_shapes`, `fit_shear_response`), with noise $n$ that stays inside the unit disc;
-- an optional `ShearCoupling` layer (`fit_shear_coupling`), fitted on paired sheared arms: shear moves measured quantity $k$ by $\kappa_k(x, y)\,(e \cdot \gamma)$.
+- an optional `ShearCoupling` layer (`fit_shear_coupling`), fitted on paired sheared arms: shear moves measured quantity $k$ by $\kappa_k(x, y)\,(e \cdot \gamma)$. This layer then carries the whole effect of shear on what you select.
 
 Give the shape, response, and coupling layers every measured quantity that you later cut or weight on.
 A galaxy that comes out rounder also comes out with a different size and shape error, so a weight on those quantities selects on shape.
@@ -29,9 +29,9 @@ shapes = transfer.fit_shapes({**inputs_det, **outputs}, e_int, e_psf, e_obs, key
 xy_arms = {**inputs_arms, **outputs_arms}                              # true and measured, objects with sheared arms
 resp = transfer.fit_shear_response(xy_arms, e_plus, e_minus, step=0.01, weight=w_pop, key=jax.random.key(3))
 coupling = transfer.fit_shear_coupling(
-    meas, shapes, xy_arms,
-    e_plus=e_plus, e_minus=e_minus, y_plus=y_plus, y_minus=y_minus,
-    step=0.01, weight=w_pop, key=jax.random.key(4),
+    xy_arms, e_plus=e_plus, e_minus=e_minus, y_plus=y_plus, y_minus=y_minus,
+    limits={"log_s2n": 10.0, "log_T_ratio": 0.5},                      # stored as log10(q - limit)
+    step=0.01, weight=w_pop * clear, key=jax.random.key(4),            # clear: 0 for rows within 6% of a limit
 )
 model = transfer.TransferModel(det, meas, shapes, resp, coupling=coupling)
 transfer.save(model, "des_y6_metadetect.npz")
@@ -40,6 +40,10 @@ latents = transfer.draw_latents(jax.random.key(5), model, n=len(truth_inputs["ma
 out = transfer.apply(model, truth_inputs, latents, selection="sample",
                      e_int=e_int, e_psf=e_psf, gamma=g_true)
 ```
+
+A catalog that keeps only size ratios $T$ above 0.5 may store $\log_{10}(T - 0.5)$, as our DES model does.
+Shear moves that number by an amount that diverges at the limit, so name the limit in `limits` and the layer models the shift of $\ln T$ instead.
+Leave out rows next to a limit: there a galaxy appears in both sheared images only if it moved little.
 
 The inputs are whatever named per-object columns you fit on: true properties, survey-property maps at each position, and three local-blending features from `neighbour_features`.
 At apply time, `transfer.apply`, `sample_measurement`, and `sample_shapes` take explicit uniform and normal latent arrays rather than PRNG keys, so samplers and finite-difference checks can hold the randomness fixed.

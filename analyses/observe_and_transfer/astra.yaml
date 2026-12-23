@@ -180,6 +180,9 @@ decisions:
       p(e | x, y): shape noise, shear response, and the shift of the measured
       quantities under shear depend on the measured quantities y as well as the
       true properties x, because a cut or weight on y also selects on shape.
+      With a shear-coupling layer (`fit_shear_coupling`), shear acts on the
+      sample only by moving y along the measured ellipticity; a quantity q
+      stored as log10(q - limit) moves in ln q, which is smooth at the limit.
       Shape noise is isotropic and bounded by the unit disc.
       Values: fit_detection::calibration_fraction = 0.1;
       fit_measurement::n_components = 8;
