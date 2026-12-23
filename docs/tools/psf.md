@@ -1,70 +1,56 @@
-# `psf`: PSF models, physical PSF oracle, and closure benchmark
+# `psf`: true PSFs for simulations
 
-`narcissus.images.psf` separates the true point-spread function (PSF) of an exposure (`psf_true`) from the model fitted to stars (`psf_model`).
-Both implement [`PsfField`](contracts.md) and return unit-sum stamps.
-`PhysicalPsfField` simulates ground-based exposures in GalSim from frozen-flow von Kármán phase screens, Zernike optics, per-CCD height offsets and tilts, 0.5% chip non-flatness along the 4612-pixel axis, two-timescale temporal instrument-state drift, per-exposure anisotropic Gaussian jitter drawn from explicit latents, $\lambda^{-0.73}$ chromaticity with a focal-plane colour wedge, and charge diffusion.
-`physical.simulate_star_moments` evaluates every component and their sum in unweighted second-moment space $(T, M_1, M_2)$, adding S/N-scaled noise, optional Gaia binaries, and brighter-fatter broadening to `measured`.
-`psf.closure` splits held-out model errors into jitter, focal-plane optics, spatially correlated atmosphere (along and across the wind and across chip edges), and white frames, plus `treecorr` $\rho_1$–$\rho_5$ statistics, single-exposure and cross-exposure pooled Wiener bounds, shrinkage bias, shear-bias propagation, and 2D error power spectra.
-`psf.benchmark` evaluates any `fit_predict(train_stars, test_positions)` callable over `n_keys` independent keys across a progressive 6-level common-random-number (CRN) ladder plus a disjoint-seed `heldout` suite, returning means, standard errors, and paired differences against an optional `baseline` model on the exact same conditions and stars.
-For `psf_model`, `psf` wraps Piff and PSFEx and provides `fp6`, `gp8`, and a per-CCD polynomial baseline (`fit_predict_poly_ccd`).
-For 2D noisy image-plane studies, `psf.pixel_sim` renders full 40-CCD MegaCam star and multi-epoch sheared galaxy postage stamps (`0.187″/px`, annular-pupil Fourier optics $Z_4$–$Z_{13}$, per-CCD height/tilt jumps, chip non-flatness, wind-anisotropic Matérn-3/2 atmospheric fields, spatially varying Moffat wings and 4th moments, CFHT MegaCam $r$-band chromaticity and DCR, flux-linear brighter-fatter broadening, compact unflagged binaries, Poisson+sky noise, outer-wing defects, and sky background residuals).
-`psf.cramer_rao` computes exact single-star pixel Fisher/Cramér–Rao bounds (`star_pixel_fisher`, `compare_pixel_crb_vs_hsm`), exact 40-CCD spatial Wiener posteriors split into fit noise and unresolved structure (`exposure_spatial_crb`), and exact zero-MC-noise multi-epoch $C_\ell^{EE}$ and $C_\ell^{BB}$ floors (`multi_epoch_eb_floor`).
-`psf.pixel_models` implements truth-free candidate fitters (`fit_predict_rc2_pixels`, `fit_predict_real_psfex_ccd`, `fit_predict_jax_rung1`, `fit_predict_jax_rung2`, `fit_predict_piff_oracle`, `fit_predict_wavediff_oracle`) together with deterministic 2D KD-tree star splitting (`stratified_star_split`) and multi-epoch metacalibration (`measure_multiepoch_metacal`, `run_star_split_metacal`).
+`narcissus.images.psf` provides the point-spread function (PSF) that a simulation draws its stars and galaxies with (`psf_true`).
+You can take it from physics or from a real survey:
+
+- **From physics.** `PhysicalPsfField` simulates a ground-based exposure in GalSim: phase screens blown by the wind, telescope optics, chip heights, tilts and flatness, refraction, wavelength, guiding jitter, and charge diffusion.
+  `simulate_star_moments` returns the second moments of many stars and the part of each cause, and `draw_star_moments` also draws the observing conditions.
+  `simulate_pixel_exposure` draws noisy stamps of the stars of a 40-chip MegaCam exposure and evaluates the true PSF at any position and color.
+- **From the survey.** [`PsfExField`](surveys.md) evaluates the PSFEx models of real exposures.
+  `draw_residual_grids` adds what those models get wrong, and `smooth_wings` replaces the noise in their wings.
+  The [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) draw their tiles this way.
+
+`PhysicalPsfField` and `PsfExField` implement the [`PsfField`](contracts.md) protocol and return stamps with unit sum.
+To fit a PSF model to stars, or to measure its residuals on real ones, use ShapePipe (`jax_psf_package`, and `psfex_interp` in validation mode).
 
 ## Usage
 
+Test a PSF fit on stars whose true PSF you know:
+
 ```python
-import jax
 from narcissus.images import psf
 
-report = psf.benchmark(
-    psf.fit_predict_fp6_gp8,
-    jax.random.key(0),
-    level="drift",
-    baseline=psf.fit_predict_poly_ccd,
-    n_keys=10,
-)
-print(report["headline"]["additive_shear_rms"], report["paired_diff"]["additive_shear_rms"])
+exposure = psf.simulate_pixel_exposure(seed=1)
+stars = ~exposure.is_reserve            # fit exposure.stamps_noisy[stars], masked by exposure.badpix
+truth = exposure.eval_true_psf_at(ccd, x, y, gi_color=0.5)
+score = psf.score_pixel_model_on_exposure(exposure, model_stamps, truth=truth)
+print(score["true_var_e_per_comp"], score["true_mean_dT_over_T"])
 ```
 
-Pass `level="all"` to run all six CRN levels plus `heldout` on shared condition draws, or call `psf.paired_difference(report_a, report_b)` on saved runs from the same base key.
-See the [API reference](../api/images.md), the [PSF closure study](../studies/psf-closure.md), and the [pixel-level MegaCam PSF closed-loop study](../studies/pixel-psf-loop.md).
+Ellipticities are reduced shear, as in GalSim's `observed_shape.g1`, and sizes are $T = 2\sigma^2$ in arcsec².
+See the [API reference](../api/images.md).
 
 ## Validation
 
-We ran the 7-level CRN ladder over $N = 10$ independent keys (`OMP_NUM_THREADS=2 python validation/run_psf_benchmark_ladder.py --n-keys 10 --workers 2`, 5 exposures, 6 CCDs, 200 s real UNIONS exposure time, 93.5 core-minutes total):
+The [study of the simulators](../studies/psf-simulators.md) compares them with real stars.
+In 200 s exposures, the part of a chip's ellipticity field that the rest of the exposure doesn't predict has a variance of (48.1 ± 3.6) × 10⁻⁶, against 49.7 × 10⁻⁶ on 5.4 million UNIONS stars.
+The star stamps are tuned so that a PSF fit leaves the same residuals on them as on real stars, within 17%.
 
-| Level (200 s, $N=10$) | `poly_ccd` $\sigma_{\delta\gamma}$ | `fp6+gp8` $\sigma_{\delta\gamma}$ | Paired diff (`fp6-poly`) | `poly` / `fp6` $e$ RMS | $W_{1\mathrm{exp}}$ / $W_{\mathrm{pool}}$ | `fp6` / $W_{\mathrm{pool}}$ | $N_{10\%}$ |
-|---|---|---|---|---|---|---|---|
-| `optics` | 0.00185 ± 0.00006 | 0.00126 ± 0.00003 | -0.00059 ± 0.00005 | 0.00328 / 0.00223 | 0.00116 / 0.00083 | 2.75× | 7 |
-| `atmosphere` | 0.00188 ± 0.00006 | 0.00143 ± 0.00005 | -0.00045 ± 0.00007 | 0.00337 / 0.00273 | 0.00131 / 0.00112 | 2.44× | 25 |
-| `jitter` | 0.00197 ± 0.00006 | 0.00158 ± 0.00006 | -0.00038 ± 0.00008 | 0.00337 / 0.00268 | 0.00141 / 0.00111 | 2.42× | 42 |
-| `chip_edges` | 0.00196 ± 0.00006 | 0.00159 ± 0.00006 | -0.00037 ± 0.00008 | 0.00338 / 0.00271 | 0.00158 / 0.00130 | 2.08× | 41 |
-| `drift` | 0.00196 ± 0.00006 | 0.00163 ± 0.00006 | -0.00033 ± 0.00008 | 0.00338 / 0.00273 | 0.00160 / 0.00136 | 2.01× | 62 |
-| `sparse_binaries` | 0.00465 ± 0.00040 | 0.00236 ± 0.00013 | -0.00229 ± 0.00036 | 0.00785 / 0.00390 | 0.00206 / 0.00160 | 2.44× | 25 |
-| `heldout` | 0.00466 ± 0.00044 | 0.00251 ± 0.00011 | -0.00215 ± 0.00041 | 0.00751 / 0.00394 | 0.00244 / 0.00231 | 1.71× | 37 |
-
-`fp6+gp8` beats `poly_ccd` at $4.0\sigma$–$12.8\sigma$ on every level, yet sits $1.7\times$–$2.8\times$ above the cross-exposure pooled Wiener floor $W_{\mathrm{pool}}$, leaving 41%–63% RMS headroom for finer optical pooling, temporal drift modelling, binary rejection, and chromatic modelling.
-Reaching $< 10\%$ paired SE of the reference gap on every level (including `drift`) requires `DEFAULT_N_KEYS = 64` (~598 core-minutes across all 7 levels; ~19 minutes on 32 cluster cores).
-Extending exposure time from 20 s to 200 s (`validation/validate_psf_exptime.py`, 1024 m screens) reduces atmospheric ellipticity RMS as $t_{\mathrm{exp}}^{-0.57}$ ($0.00273 \to 0.00073$) and moves the noise-crossing scale from $6.1'$ to $> 14'$ ($\sim 21'$–$25'$).
-The [PSF closure study](../studies/psf-closure.md) holds the full component calibrations, CRN step deltas, per-level headroom breakdown, and cluster commands.
-Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, `tests/test_coadd_psf.py`, `tests/test_psf_closure.py`, `tests/test_psf_pixel_sim.py`, `tests/test_psf_pixel_models.py`, and `tests/test_psf_cramer_rao.py` (61 passing tests).
-
-![Ellipticity and fractional size error power against angular scale for 20 s exposures, overlaid with the 200 s atmosphere spectrum and star-noise floor](../figures/psf_closure_power.png)
-
-*Held-out error power $P(\theta)$ on 20 s exposures (`validation/validate_psf_closure.py`, crossing $\theta_* = 6.3'$ in ellipticity and $4.8'$ in size) with the 200 s atmosphere spectrum (`validation/validate_psf_exptime.py`) overlaid to show its $12\times$ reduction.*
+`tests/test_psf_pixel_sim.py` compares the optics with GalSim's `OpticalPSF`, and `validation/validate_psf_chromatic.py` compares the PSF averaged over a spectrum with GalSim's `ChromaticAtmosphere` (sizes within $5.3 \times 10^{-5}$, ellipticities within $2.2 \times 10^{-5}$).
 
 ## Limitations
 
-- Not differentiable: `PhysicalPsfField` shoots photons in GalSim; `fp6`, `gp8`, and `closure` use NumPy, SciPy, and `treecorr`.
-- Local runs use 512–1024 m periodic screens over 6–8 CCDs; full 40-CCD, 100-exposure, 200 s runs with 4096 m screens or $N = 64$ ladders need a cluster (~10–15 CPU core-hours).
-- `simulate_star_moments` uses unweighted second moments rather than adaptive (HSM) moments so components add linearly.
+- You can't differentiate these functions: `PhysicalPsfField` shoots photons in GalSim, and the rest uses NumPy and SciPy.
+- `simulate_star_moments` uses unweighted second moments, not adaptive ones, so that the causes add up.
+- `pixel_sim` draws every chip aligned with the focal plane, but the camera reads its top half out turned by 180° (`is_megacam_top_ccd`). Turn those stamps and positions before you hand them to code that expects camera pixels.
+- The size of the PSF in `pixel_sim` changes with color by about two thirds of what real MegaCam stars show ([details](../studies/psf-simulators.md#shapepipes-psf-fit-against-the-truth)).
+- `PhysicalPsfField` with nothing but an exposure's airmass and the site's DIMM and MASS seeing is too small and too round: in five UNIONS exposures of one night its size $T$ is 0.40 to 0.53 of the stars' (`validation/validate_psf_site_metadata.py`). Add the dome with `j_dome` and guiding with `exposure_ellipticity` or `jitter`.
 
 ## Random draws of a PSF model's error
 
 Use `draw_residual_grids` when a simulation needs a true PSF that differs from a fitted chip-wise model the way real PSFs do.
 It returns one random realization of the model's error in ellipticity and size over an exposure, conditional on that exposure's held-out stars.
-A posterior mean, such as `gp8_residual_grids` returns, is too smooth between the stars.
+A posterior mean would be too smooth between the stars.
 
 `fit_residual_prior` splits the error into noise of the chip polynomial's fit and structure the polynomial can't follow.
 On 354,791 held-out stars of 849 UNIONS exposures, the ellipticity error of the PSFEx model is 0.0033 rms per component.

@@ -83,7 +83,6 @@ Once a closure test validates the emulator against its oracle, you run the emula
 |---|---|---|---|
 | Matter | Particle-mesh N-body (`fields.nbody.pm_shells`) | Lognormal or point-transformed shells (`fields.lognormal`, `fields.gptg`) | Spectra, one-point distribution, peaks and minima |
 | Matter to galaxies | Halo occupation (`galaxies.clustering.sample_halo_galaxies`) | Hybrid Lagrangian bias (`fields.nbody` operators, `galaxies.clustering.hybrid_bias`) | Auto- and cross-spectra with matter |
-| PSF | Physical optics and atmosphere (`images.psf.PhysicalPsfField`) | Focal-plane and GP models (`images.psf.fit_predict_fp6_gp8`, `fit_predict_poly_ccd`) | 7-level CRN benchmark against the pooled Wiener floor (`images.psf.benchmark`) |
 | True catalog to measured catalog | Pixel path (`observe.pixels` via `images` and `measure`) | Neural transfer emulator (`observe.emulated`, `observe.transfer`) | Completeness, measured-minus-true residuals, shear and selection response, condition trends, clustering (`observe.closure`) |
 | Parameters to data vector | `simulate` then summarize over an ensemble (`recipes`) | Theory prediction (`cosmology.spectra.angular_cls`, `observe.selection.expected_cls`) | $\chi^2$ of the ensemble mean, posterior coverage (`inference.coverage`) |
 
@@ -99,7 +98,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
-| `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
+| `images` | True PSFs, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
 | `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
 | `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |

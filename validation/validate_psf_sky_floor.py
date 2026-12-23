@@ -1,24 +1,21 @@
-"""Validate that `psf.benchmark` reproduces the UNIONS sky floor statistic on 36 CCDs at 200 s.
+"""Compare the spatial structure of simulated star moments with 5.4 million real UNIONS stars.
 
-Measures the per-CCD Legendre degree 0–2 reduced-shear ellipticity field left after removing
-the static camera map and a leave-one-CCD-out degree-6 focal-plane polynomial (script 22 /
-stat22_fp6), comparing against the S/N-weighted per-CCD degree-2 fit noise and the 2–4 minute
-next-exposure correlation on 5.4M UNIONS reserve stars. Both sides use reduced shear ``g``
-(``HSM_G1/G2`` on the sky; ``M_k / T = ((Qxx - Qyy) / (2 T), Qxy / T) = g / (1 + |g|^2)`` in
-Narcissus, not distortion ``2g``):
+`narcissus.images.psf.draw_star_moments` simulates 36 chips and five 200 s exposures per key. For
+every chip and exposure the script takes the Legendre coefficients of degrees 0 to 2 of the true
+reduced-shear ellipticity, subtracts the camera's static pattern and a degree-6 focal-plane
+polynomial fitted to the other chips, and compares the variance that is left with the noise of an
+S/N-weighted degree-2 fit to the chip's training stars. On the sky (`SKY`):
 
-- Leftover field: ~49.7 × 10^-6, split ~27.4 / 16.0 / 6.4 across degrees 0 / 1 / 2
-- Per-CCD fit noise: ~7.35 × 10^-6
-- Ratio left / fit: 6.8 ± 1.5
-- Next-exposure correlation (2–4 min): ~0.20 / 0.17 / 0.09 across degrees 0 / 1 / 2
+- the field that is left is 49.7e-6, split 27.4 / 16.0 / 6.4 over degrees 0 / 1 / 2;
+- the fit noise is 7.35e-6, and the ratio 6.8 +- 1.5;
+- the field's correlation with the next exposure, 2 to 4 minutes later, is 0.20 / 0.17 / 0.09.
 
-With ``--with-models``, also scores `poly_ccd`, `psfex_tuned`, `fp6_gp8`, and both oracle
-Wiener predictors on the exact same 36-CCD cases.
-
-Run from the repository root:
+Both sides use reduced shear g: `HSM_G1/G2` on the sky, and `M_k / T = g / (1 + |g|^2)` here.
+The script also records how well the moments of the separate causes add up to the total. Then draw
+the figure with `plot_psf_sky_calibration.py`:
 
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 JAX_PLATFORMS=cpu \
-        python validation/validate_psf_sky_floor.py --n-keys 8 --workers 8 --level drift
+        python validation/validate_psf_sky_floor.py --n-keys 8 --workers 8
 """
 
 from __future__ import annotations
@@ -34,17 +31,11 @@ import time
 import jax
 import numpy as np
 
-from narcissus.images.psf import (
-    OracleWienerFitter,
-    evaluate_benchmark_case,
-    fit_predict_fp6_gp8,
-    fit_predict_poly_ccd,
-    fit_predict_psfex_tuned,
-    generate_benchmark_case,
-)
+from narcissus.images.psf import draw_star_moments
 
 DEG = np.array([0, 1, 1, 2, 2, 2], dtype=np.int64)
 STATIC_KEYS = ("optics", "ccd_terms", "chip_flatness", "diffusion")
+SKY = {"left_e6": [27.4, 16.0, 6.4], "fit_sum_e6": 7.35, "left_over_fit": [6.8, 1.5], "tcorr_2_4m": [0.20, 0.17, 0.09]}
 
 
 def _legendre_basis(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -72,35 +63,28 @@ def _ccd_coefs(tr: dict, field: np.ndarray, w: np.ndarray | None = None) -> np.n
     return out
 
 
-def _run_one(args: tuple[str, int, int, int, int, bool]) -> dict:
+def _run_one(args: tuple[int, int, int]) -> dict:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["OMP_NUM_THREADS"] = "1"
-    level, k, seed_base, nx_ccd, ny_ccd, with_models = args
+    seed, nx_ccd, ny_ccd = args
     t0 = time.perf_counter()
-    case = generate_benchmark_case(
-        jax.random.key(int(seed_base) + int(k)),
-        level=level,
-        nx_ccd=nx_ccd,
-        ny_ccd=ny_ccd,
-    )
-    tr, te = case["train_truth"], case["test_truth"]
-    keys = ("exp_idx", "ccd", "u_arcmin", "v_arcmin", "total") + tuple(
-        kk for kk in STATIC_KEYS if kk in tr
-    )
-    allt = {kk: np.concatenate([np.asarray(tr[kk]), np.asarray(te[kk])]) for kk in keys}
+    case = draw_star_moments(jax.random.key(seed), nx_ccd=nx_ccd, ny_ccd=ny_ccd)
+    tr, te = case["train"], case["test"]
+    keys = ("exp_idx", "ccd", "u_arcmin", "v_arcmin", "total", "additivity_residual", *STATIC_KEYS)
+    allt = {kk: np.concatenate([tr[kk], te[kk]]) for kk in keys}
     t_tot = allt["total"][:, 0:1]
-    mstat = sum(allt[kk] for kk in STATIC_KEYS if kk in allt)
+    mstat = sum(allt[kk] for kk in STATIC_KEYS)
     c_raw = _ccd_coefs(allt, allt["total"][:, 1:3] / t_tot)
     field = (allt["total"][:, 1:3] - mstat[:, 1:3]) / t_tot
 
     n_exp, n_ccd = c_raw.shape[:2]
     u, v, ee, cc = allt["u_arcmin"], allt["v_arcmin"], allt["exp_idx"], allt["ccd"]
     su, sv = float(np.abs(u).max()), float(np.abs(v).max())
-    a_fp6 = np.stack([(u / su) ** i * (v / sv) ** j for i in range(7) for j in range(7 - i)], axis=1)
+    a_poly = np.stack([(u / su) ** i * (v / sv) ** j for i in range(7) for j in range(7 - i)], axis=1)
     pred = np.zeros_like(field)
     for ei in range(n_exp):
         me = ee == ei
-        ae, fe, cce = a_fp6[me], field[me], cc[me]
+        ae, fe, cce = a_poly[me], field[me], cc[me]
         gram = ae.T @ ae + 1e-10 * np.eye(ae.shape[1])
         atf = ae.T @ fe
         idx_e = np.flatnonzero(me)
@@ -127,68 +111,45 @@ def _run_one(args: tuple[str, int, int, int, int, bool]) -> dict:
         for g in range(3)
     ]
 
-    row: dict = {
-        "level": level,
-        "k": int(k),
+    return {
+        "seed": seed,
         "wall_s": round(time.perf_counter() - t0, 1),
         "raw": [float(np.sum(c_raw[:, :, DEG == g, :].var(axis=(0, 1)))) for g in range(3)],
         "left": [float(np.mean(np.sum(rb[:, :, DEG == g, :] ** 2, axis=(2, 3)))) for g in range(3)],
         "fit": [float(np.mean(np.sum(f_err[:, :, DEG == g, :] ** 2, axis=(2, 3)))) for g in range(3)],
         "tcorr_2_4m": tcorr_short,
         "tcorr_all": tcorr_all,
-        "train_per_ccd": int(case["conditions"]["train_per_ccd"]),
+        "train_per_ccd": case["conditions"]["train_per_ccd"],
+        "additivity_rms": np.sqrt(np.mean((allt["additivity_residual"] / t_tot) ** 2, axis=0)).tolist(),
     }
-
-    if with_models:
-        models = {
-            "poly_ccd": lambda tr_s, te_p: fit_predict_poly_ccd(tr_s, te_p, degree=2),
-            "psfex_tuned": lambda tr_s, te_p: fit_predict_psfex_tuned(tr_s, te_p),
-            "fp6_gp8": lambda tr_s, te_p, s=k: fit_predict_fp6_gp8(
-                tr_s, te_p, nx_sub=2, ny_sub=4, static_shrinkage=2.0, min_length_arcmin=1.5,
-                maxiter=35, n_hyper=240, seed=int(s),
-            ),
-            "wiener_1exp": OracleWienerFitter(pooled=False, degree=2),
-            "wiener_pooled": OracleWienerFitter(pooled=True, degree=2),
-        }
-        row["models"] = {
-            name: evaluate_benchmark_case(fn, case)["headline"] for name, fn in models.items()
-        }
-    return row
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--level", type=str, default="drift")
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--n-keys", type=int, default=8)
     ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--seed-base", type=int, default=1000)
+    ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--nx-ccd", type=int, default=9)
     ap.add_argument("--ny-ccd", type=int, default=4)
-    ap.add_argument("--with-models", action="store_true")
-    ap.add_argument("--out", type=str, default="validation/results/psf_sky_floor_validation.json")
+    ap.add_argument("--out", type=Path, default=Path("validation/results/psf_sky_floor_validation.json"))
     args = ap.parse_args()
 
-    jobs = [(args.level, k, args.seed_base, args.nx_ccd, args.ny_ccd, args.with_models) for k in range(args.n_keys)]
-    if args.workers <= 1:
-        rows = [_run_one(j) for j in jobs]
-    else:
-        with ProcessPoolExecutor(
-            max_workers=int(args.workers), mp_context=multiprocessing.get_context("spawn")
-        ) as pool:
-            rows = list(pool.map(_run_one, jobs))
+    jobs = [(args.seed + k, args.nx_ccd, args.ny_ccd) for k in range(args.n_keys)]
+    with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        rows = list(pool.map(_run_one, jobs))
 
-    left = np.array([r["left"] for r in rows]) * 1e6
-    fit = np.array([r["fit"] for r in rows]) * 1e6
-    tc_s = np.array([r["tcorr_2_4m"] for r in rows])
-    tc_a = np.array([r["tcorr_all"] for r in rows])
-    lm, fm = left.mean(0), fit.mean(0)
     n = len(rows)
-    se = lambda arr: (arr.std(0, ddof=1) / np.sqrt(n)) if n >= 2 else np.zeros_like(arr.mean(0))
-    ratio_per_key = left.sum(1) / fit.sum(1)
+    col = {k: np.array([r[k] for r in rows]) for k in ("left", "fit", "tcorr_2_4m", "tcorr_all", "additivity_rms")}
+    left, fit = col["left"] * 1e6, col["fit"] * 1e6
+    lm, fm = left.mean(0), fit.mean(0)
+
+    def se(a):
+        return a.std(0, ddof=1) / np.sqrt(n)
+
     summary = {
-        "level": args.level,
         "n_keys": n,
         "n_ccd": args.nx_ccd * args.ny_ccd,
+        "sky": SKY,
         "left_e6": lm.round(2).tolist(),
         "left_e6_se": se(left).round(2).tolist(),
         "left_sum_e6": float(lm.sum()),
@@ -198,68 +159,16 @@ def main() -> None:
         "fit_sum_e6": float(fm.sum()),
         "fit_sum_e6_se": float(se(fit.sum(1))),
         "left_over_fit": float(lm.sum() / fm.sum()),
-        "left_over_fit_mean_key": float(ratio_per_key.mean()),
-        "left_over_fit_se": float(se(ratio_per_key)),
-        "wiener_over_fit": float(np.sum(lm * fm / (lm + fm)) / fm.sum()),
-        "tcorr_2_4m": tc_s.mean(0).round(3).tolist(),
-        "tcorr_2_4m_se": se(tc_s).round(3).tolist(),
-        "tcorr_all": tc_a.mean(0).round(3).tolist(),
+        "left_over_fit_se": float(se(left.sum(1) / fit.sum(1))),
+        "tcorr_2_4m": col["tcorr_2_4m"].mean(0).round(3).tolist(),
+        "tcorr_2_4m_se": se(col["tcorr_2_4m"]).round(3).tolist(),
+        "tcorr_all": col["tcorr_all"].mean(0).round(3).tolist(),
+        "additivity_rms": {
+            k: float(v) for k, v in zip(("dT_over_T", "dM1_over_T", "dM2_over_T"), col["additivity_rms"].mean(0))
+        },
     }
-
-    if args.with_models:
-        model_names = list(rows[0]["models"].keys())
-        msum = {}
-        for mn in model_names:
-            rms_e = np.array([r["models"][mn]["rms_e"] for r in rows])
-            w1 = np.array([r["models"][mn]["wiener_rms_e"] for r in rows])
-            wp = np.array([r["models"][mn]["wiener_pooled_rms_e"] for r in rows])
-            sh = np.array([r["models"][mn]["shrinkage_slope_e"] for r in rows])
-            gam = np.array([r["models"][mn]["additive_shear_rms"] for r in rows])
-            vr1 = (rms_e / w1) ** 2
-            vrp = (rms_e / wp) ** 2
-            msum[mn] = {
-                "rms_e": float(rms_e.mean()),
-                "rms_e_se": float(se(rms_e)),
-                "additive_shear_rms": float(gam.mean()),
-                "additive_shear_rms_se": float(se(gam)),
-                "rms_ratio_w1": float((rms_e / w1).mean()),
-                "rms_ratio_w1_se": float(se(rms_e / w1)),
-                "var_ratio_w1": float(vr1.mean()),
-                "var_ratio_w1_se": float(se(vr1)),
-                "rms_ratio_wp": float((rms_e / wp).mean()),
-                "rms_ratio_wp_se": float(se(rms_e / wp)),
-                "var_ratio_wp": float(vrp.mean()),
-                "var_ratio_wp_se": float(se(vrp)),
-                "shrinkage_slope_e": float(sh.mean()),
-                "shrinkage_slope_e_se": float(se(sh)),
-            }
-        summary["models"] = msum
-
-    out = {"summary": summary, "per_key": rows}
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(out, indent=2) + "\n")
-
-    print(f"\n=== Sky-Floor Validation ({args.level}, N={n}, {args.nx_ccd*args.ny_ccd} CCDs, 200 s) ===")
-    print(f"  left_e6      = {summary['left_e6']}  sum = {summary['left_sum_e6']:.2f} +/- {summary['left_sum_e6_se']:.2f}  (sky: [27.4, 16.0, 6.4], sum 49.7)")
-    print(f"  fit_e6       = {summary['fit_e6']}  sum = {summary['fit_sum_e6']:.2f} +/- {summary['fit_sum_e6_se']:.2f}  (sky: 7.35)")
-    print(f"  left / fit   = {summary['left_over_fit']:.2f}  (per-key: {summary['left_over_fit_mean_key']:.2f} +/- {summary['left_over_fit_se']:.2f}; sky: 6.8 +/- 1.5)")
-    print(f"  wiener / fit = {summary['wiener_over_fit']:.3f}  (sky: 0.82)")
-    print(f"  tcorr (2-4m) = {summary['tcorr_2_4m']} +/- {summary['tcorr_2_4m_se']}  (sky: [0.20, 0.17, 0.09])")
-    if args.with_models:
-        w1m = np.mean([r["models"]["poly_ccd"]["wiener_rms_e"] for r in rows])
-        wpm = np.mean([r["models"]["poly_ccd"]["wiener_pooled_rms_e"] for r in rows])
-        print(f"\n  W_1exp = {w1m:.5f}, W_pool = {wpm:.5f} (W_pool/W_1exp = {wpm/w1m:.3f}, var ratio = {(wpm/w1m)**2:.3f})")
-        print(f"  {'Model':15s} | {'rms_e':17s} | {'e/W1 (RMS)':15s} | {'(e/W1)^2 var':15s} | {'(e/Wp)^2 var':15s} | {'shrink':15s}")
-        for mn, ms in summary["models"].items():
-            print(
-                f"  {mn:15s} | {ms['rms_e']:.5f}+-{ms['rms_e_se']:.5f} "
-                f"| {ms['rms_ratio_w1']:.3f}+-{ms['rms_ratio_w1_se']:.3f}   "
-                f"| {ms['var_ratio_w1']:.3f}+-{ms['var_ratio_w1_se']:.3f}   "
-                f"| {ms['var_ratio_wp']:.3f}+-{ms['var_ratio_wp_se']:.3f}   "
-                f"| {ms['shrinkage_slope_e']:+.4f}+-{ms['shrinkage_slope_e_se']:.4f}"
-            )
-    print(f"\nSaved -> {out_path}")
+    args.out.write_text(json.dumps({"summary": summary, "per_key": rows}, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":
