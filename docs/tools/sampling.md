@@ -10,7 +10,7 @@ The paired copies share objects, IDs, and random seeds, so most of the noise can
 ## Usage
 
 ```python
-from narcissus.images.sampling import sample_tile_balrog, make_paired_arms, write_tile_balrog_artifacts
+from narcissus.images.sampling import sample_tile_balrog, make_paired_arms
 from narcissus.survey.surveys.unions_tiles import (load_tile_geometry, load_skills_galaxies,
                                                    load_trilegal_stars)
 
@@ -20,7 +20,6 @@ stars = load_trilegal_stars(f"{image_sims_root}/skills", tangent_center=tile.tan
 
 base = sample_tile_balrog(tile, galaxies, stars, seed=42)            # TruthCatalog, the noshear arm
 arms = make_paired_arms(base, tangent_center=tile.tangent_center)    # dict: noshear, 1p, 1m, mag_p, dark
-qa = write_tile_balrog_artifacts("truth/", tile, arms, galaxies=galaxies, stars=stars)
 ```
 
 `make_paired_arms` returns five [`TruthCatalog`](contracts.md)s:
@@ -32,16 +31,36 @@ qa = write_tile_balrog_artifacts("truth/", tile, arms, galaxies=galaxies, stars=
 
 It never moves or shears stars.
 To restrict the shear to one true-redshift slice, pass `z_slice=(z_lo, z_hi)`.
-`make_zslice_arms` builds the full set of per-slice arms that [`blending`](blending.md) uses.
+`make_zslice_arms` builds the full set of arms with one slice sheared at a time; `sp_validation.zslice_blending` turns their measured shapes into shear bias and effective $n(z)$ per tomographic bin.
+
+## Draw six bands
+
+`narcissus.images.multiband_sampling` draws galaxies and stars with fluxes in the six UNIONS bands (`u, g, r, i, z, z2`), without a parent catalog:
+
+```python
+from narcissus.images.multiband_sampling import make_multiband_paired_arms, sample_multiband_tile
+
+cat = sample_multiband_tile(tile_id="187.257", nx=2048, ny=2048, seed=42)
+arms = make_multiband_paired_arms(cat, dg=0.02, include_rot90=True)   # the same objects under opposite shears
+```
+
+Blue and red galaxies follow Blanton & Roweis (2007), with separate colors for bulge and disk; stars follow the Pickles main sequence.
+Galaxies too faint to detect ($24.5 < r < 27.5$) and Galactic extinction are optional.
+Positions are Poisson unless you pass `cluster_pair_fraction > 0`.
+Each object carries two photon-weighted moments of its spectrum in MegaCam's `r.MP9602` filter: `b_ln_true` for the wavelength dependence of seeing and optics, and `v_dcr_true` for atmospheric refraction.
+
+To draw a band, pass its fluxes and PSF to [`images.chip`](images.md#draw-many-objects-on-one-chip).
+To measure a tile's PSF in every band from its stars, call `build_empirical_psf` from ShapePipe's `tractor_package.tile`.
 
 ## Validation
 
-The unit tests are in `tests/test_slice1_sampler.py`; we took the real-data numbers from UNIONS tile 253.246.
+The unit tests are in `tests/test_slice1_sampler.py` and, for the six bands, `tests/test_multiband.py`; we took the real-data numbers from UNIONS tile 253.246.
 
 | What | Reference | Agreement |
 |---|---|---|
 | Tile TAN WCS: sky to pixel to sky | astropy `WCS` | within $10^{-12}$ deg; round trip within $10^{-9}$ px |
 | Position shearing of the `1p` arm | GalSim `CelestialCoord` gnomonic projection and `Shear.getMatrix()` | within $10^{-11}$ deg |
+| `make_zslice_arms`: positions inside and outside the sheared slice | the same GalSim projection | within $10^{-11}$ deg |
 | `mag_p` magnification | $[(1-\kappa)^2 - \lvert\gamma\rvert^2]^{-1}$ | 1.020304 for $\Delta\kappa = 0.01$; fluxes and sizes unchanged |
 | Same seed, two runs | itself | bit-identical |
 | Catalog for tile 253.246 | — | 8,988 objects: 8,089 galaxies and 899 stars |
@@ -53,4 +72,5 @@ After injection and measurement, 686 of those 8,988 objects (7.63%) have a real 
 - UNIONS only: the parent populations are SKiLLS and TRILEGAL as staged for the UNIONS image simulations, in `cfis_megacam_r`.
 - We chose the importance tiers as a first guess and haven't tuned them.
 - No clustering: `sampling` places objects on the lattice, not on the matter field, and applies a constant shear per arm, not a lensing field.
+- The spectral moments exist for the `r` band only.
 - Not differentiable: `sampling` draws discrete sources with NumPy.

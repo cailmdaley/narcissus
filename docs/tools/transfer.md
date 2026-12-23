@@ -31,7 +31,7 @@ resp = transfer.fit_shear_response(xy_arms, e_plus, e_minus, step=0.01, weight=w
 coupling = transfer.fit_shear_coupling(
     xy_arms, e_plus=e_plus, e_minus=e_minus, y_plus=y_plus, y_minus=y_minus,
     limits={"log_s2n": 10.0, "log_T_ratio": 0.5},                      # stored as log10(q - limit)
-    step=0.01, weight=w_pop * clear, key=jax.random.key(4),            # clear: 0 for rows within 6% of a limit
+    step=0.01, weight=w_pop * clear, key=jax.random.key(4),            # clear: 0 for rows within 30% of a limit
 )
 model = transfer.TransferModel(det, meas, shapes, resp, coupling=coupling)
 transfer.save(model, "des_y6_metadetect.npz")
@@ -43,7 +43,8 @@ out = transfer.apply(model, truth_inputs, latents, selection="sample",
 
 A catalog that keeps only size ratios $T$ above 0.5 may store $\log_{10}(T - 0.5)$, as our DES model does.
 Shear moves that number by an amount that diverges at the limit, so name the limit in `limits` and the layer models the shift of $\ln T$ instead.
-Leave out rows next to a limit: there a galaxy appears in both sheared images only if it moved little.
+Leave out rows next to a limit: there a galaxy appears in both sheared images only if it moved little, so the pairs understate the shift.
+The layer keeps the shift of the lowest row it was fitted on.
 
 The inputs are whatever named per-object columns you fit on: true properties, survey-property maps at each position, and three local-blending features from `neighbour_features`.
 At apply time, `transfer.apply`, `sample_measurement`, and `sample_shapes` take explicit uniform and normal latent arrays rather than PRNG keys, so samplers and finite-difference checks can hold the randomness fixed.
@@ -56,9 +57,11 @@ To run a fitted model under the shared observation signature `observe(c, cond, l
 We trained on 20 million DES Y6 Balrog injections (Anbajagane et al. 2025) and checked on 5 million from sky regions held out of training.
 `validation/validate_transfer.py` produces these numbers.
 
-- **Detection:** AUC 0.970, expected calibration error 0.0010; completeness against true $i$ is within 0.0065 in every bin.
+- **Detection:** AUC 0.970, expected calibration error 0.0011; completeness against true $i$ is within 0.0065 in every bin.
 - **Measured quantities:** in bins of true $i$ below 23.5, medians of measured-minus-true magnitude are within 0.007 mag, and 16–84% widths are within 1.6%.
-- **Shear response:** unweighted $\langle R \rangle = 0.8420$ against metadetect's $0.8431 \pm 0.0008$, and $1/N_{\mathrm{inj}}$-weighted sky-population $\langle R \rangle = 0.74682$ against metadetect's $0.74684 \pm 0.00276$ ($0.01\sigma$). For selection-response closure across cuts and weights with `ShearCoupling`, see the [selection optimization study](../studies/selection-optimisation.md); for synthetic pixel-oracle closure of both $R_\gamma$ and autodiff $R_{\mathrm{sel}}$, see [`observe`](observe.md).
+- **Shear response:** unweighted $\langle R \rangle = 0.8442$ against metadetect's $0.8431 \pm 0.0008$, and $1/N_{\mathrm{inj}}$-weighted sky-population $\langle R \rangle = 0.7483$ against metadetect's $0.7468 \pm 0.0028$. For selection-response closure across cuts and weights with `ShearCoupling`, see the [selection optimization study](../studies/selection-optimisation.md); for synthetic pixel-oracle closure of both $R_\gamma$ and autodiff $R_{\mathrm{sel}}$, see [`observe`](observe.md).
+- **Shapes:** drawn ellipticities have standard deviation 0.230 against 0.230, slope on the PSF ellipticity 0.004 and 0.011 against 0.003 and 0.009 per component, and slope on the intrinsic ellipticity 0.820 against 0.819.
+- **Shear response of size cuts:** within 1% of 20 million injections, for cuts from the catalog's own limit up to 1.8 times it (see the [selection optimization study](../studies/selection-optimisation.md)).
 - **Shape noise of weighted samples:** see [the shape noise of a weighted sample](../studies/shape-noise-of-weights.md), which checks it against ShapePipe on simulated UNIONS tiles.
 - **Magnification response** $\mathrm{d}\ln N / \mathrm{d}\kappa$ of the metadetect sample: 0.830 by autodiff against Balrog's $0.821 \pm 0.009$.
 - **Source density** in deciles of seven survey properties: within 0.0026 of Balrog's $n/\langle n \rangle$ in all 89 bins.
@@ -76,6 +79,7 @@ We trained on 20 million DES Y6 Balrog injections (Anbajagane et al. 2025) and c
 - At fixed $x$ and $y$, the variance of the measured ellipticity is right, but its distribution isn't: real $|e|$ lies on a narrow ring there, and the emulator draws a broad one.
 - Outside the measured quantities' joint range, the mixture still has a little probability. A weight that grows without limit there can dominate the emulator's sums even though no real galaxy reaches it; cap the weight at the largest value that real objects take.
 - A mixture of Gaussians blurs a thin curved relation between outputs. If one quantity follows the others closely, model its excess over that relation, as the [shape-noise study](../studies/shape-noise-of-weights.md) does.
+- A catalog that `apply` draws has no galaxies that shear would bring in from below the catalog's own limit. Cut above the limit by more than the shift: $T > 0.53$ for DES at shear 0.02. At $T > 0.505$ a drawn catalog loses 21% of the selection response. `selected_sample` has no such restriction.
 - Shapes are first order in shear, and $R$ is the metadetect response, not a blending-induced multiplicative bias.
 - Blending features need a neighbor catalog. We haven't tested features computed from truth rather than detections.
 - On 16 CPU cores, XGBoost fits the detection layer 5 times faster, and `photerr` applies 1.9 times faster, though `photerr` can't model this measurement.

@@ -26,14 +26,15 @@ def test_every_star_gets_the_psf_of_its_own_position_and_distortion():
     for xi, yi, f, (g1, g2, t) in zip(x, y, flux, distortion):
         at = wcs.local(galsim.PositionD(xi, yi))
         own = basis[0] + (xi - frame[0]) / frame[1] * basis[1] + (yi - frame[2]) / frame[3] * basis[2]
-        psf = galsim.InterpolatedImage(galsim.Image(own, wcs=at), flux=f, x_interpolant=galsim.Lanczos(15)).shear(g1=g1, g2=g2).dilate(np.sqrt(1 + t))
+        psf = galsim.InterpolatedImage(galsim.Image(own, wcs=at), flux=f, x_interpolant=galsim.Lanczos(3)).shear(g1=g1, g2=g2).dilate(np.sqrt(1 + t))
         stamp = psf.drawImage(nx=65, ny=65, wcs=at, center=galsim.PositionD(xi, yi), method="no_pixel", dtype=float)
         if (on := stamp.bounds & want.bounds).isDefined():
             want[on] += stamp[on]
 
     drawer, got = ChipDrawer(header, basis, frame), np.zeros((ny, nx))
     drawer.add(got, x, y, flux, np.zeros(300, int), distortion=distortion)
-    assert np.abs(got - want.array).max() < 1e-3 * want.array.max()
+    # GalSim distorts the kernel that interpolates the samples too; the drawer distorts the samples alone.
+    assert np.abs(got - want.array).max() < 2e-3 * want.array.max()
     # Leaving out the distortion, or the change of the PSF with position, shows.
     for options, coefficient in ((dict(), 1), (dict(distortion=distortion), 0)):
         other = np.zeros((ny, nx))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import math
 from pathlib import Path
@@ -23,8 +22,11 @@ from narcissus.contracts import (
 from narcissus.images.sampling import (
     DEFAULT_BALROG_TIERS,
     ab_mag_to_nanomaggies,
+    assign_shear_slices,
     make_paired_arms,
+    make_zslice_arms,
     sample_tile_balrog,
+    with_slice_shear,
     with_zero_flux,
 )
 from narcissus.survey.surveys.unions_tiles import (
@@ -40,14 +42,12 @@ from narcissus.survey.surveys.unions_tiles import (
     load_skills_galaxies,
     load_tile_geometry,
     load_trilegal_stars,
-    select_clean_interior_tile,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.balrog_sampling_scheme")
 
-# Staged UNIONS image-simulation data and the real-tile truth artefacts; the real-tile test skips without them.
+# Staged UNIONS image-simulation data; the real-tile test skips without them.
 IMAGE_SIMS_ROOT = Path(os.environ.get("UNIONS_IMAGE_SIMS_ROOT", "/nonexistent"))
-REAL_TRUTH_DIR = Path(os.environ.get("NARCISSUS_SLICE1_TRUTH_DIR", "/nonexistent"))
 HAS_NIBI_DATA = (IMAGE_SIMS_ROOT / "fields/g2-253-246/tiles/CFIS.253.246.r.fits").exists()
 
 
@@ -394,14 +394,7 @@ def test_ab_mag_to_nanomaggies() -> None:
 
 
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi UNIONS g2-253-246 dataset not mounted")
-def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
-    cov = select_clean_interior_tile(IMAGE_SIMS_ROOT, preferred_tile="253.246")
-    assert cov.tile_id == "253.246"
-    assert cov.is_interior is True
-    assert cov.has_full_exposure_coverage is True
-    assert cov.n_exposures == 8
-    assert cov.zero_weight_frac_interior < 0.001
-
+def test_real_nibi_tile_253_246_loader() -> None:
     tile = load_tile_geometry("253.246", root=IMAGE_SIMS_ROOT)
     assert tile.naxis1 == 10000
     assert tile.naxis2 == 10000
@@ -418,37 +411,6 @@ def test_real_nibi_tile_253_246_loader_and_artifacts() -> None:
     ra_t, dec_t = tile.wcs.pixel_to_sky(xs, ys)
     np.testing.assert_allclose(ra_t, ra_a, atol=1e-12)
     np.testing.assert_allclose(dec_t, dec_a, atol=1e-12)
-
-    # Verify generated Parquet artifacts and QA summary in REAL_TRUTH_DIR.
-    if not (REAL_TRUTH_DIR / "qa_summary.json").exists():
-        pytest.skip("Real-tile truth artifacts not yet generated in scratch.")
-
-    qa = json.loads((REAL_TRUTH_DIR / "qa_summary.json").read_text())
-    assert qa["tile_id"] == "253.246"
-    assert qa["arm_verification"]["star_max_shift_1p_deg"] == 0.0
-    assert qa["arm_verification"]["star_max_shift_1m_deg"] == 0.0
-    assert qa["arm_verification"]["dark_max_abs_flux"] == 0.0
-    assert qa["arm_verification"]["mag_p_flux_hlr_unmutated"] is True
-
-    arms = {
-        name: TruthCatalog.read_parquet(REAL_TRUTH_DIR / f"tile_truth_{name}.parquet")
-        for name in ("noshear", "1p", "1m", "mag_p", "dark")
-    }
-    base = arms["noshear"]
-    assert len(base) == qa["population_summary"]["n_total"]
-    assert len(base) > 8500
-    is_star = base["object_type"] == int(ObjectType.STAR)
-    is_gal = base["object_type"] == int(ObjectType.GALAXY)
-    assert np.mean(is_star) == pytest.approx(0.10, abs=0.002)
-    assert np.mean(base["inj_tier"][is_gal] == 0) == pytest.approx(1.0 / 3.0, abs=0.002)
-    np.testing.assert_array_equal(arms["1p"]["ra"][is_star], base["ra"][is_star])
-    np.testing.assert_array_equal(arms["1m"]["dec"][is_star], base["dec"][is_star])
-    np.testing.assert_array_equal(arms["dark"][f"flux_{UNIONS_BAND_R}"], 0.0)
-    np.testing.assert_array_equal(
-        arms["mag_p"][f"flux_{UNIONS_BAND_R}"], base[f"flux_{UNIONS_BAND_R}"]
-    )
-    np.testing.assert_array_equal(arms["mag_p"]["hlr"], base["hlr"])
-    np.testing.assert_allclose(arms["mag_p"].magnification()[is_gal], 1.0 / (0.99**2), rtol=1e-6)
 
 
 def test_paired_arms_fixed_positions_and_g2_arms() -> None:
@@ -486,3 +448,99 @@ def test_paired_arms_fixed_positions_and_g2_arms() -> None:
     np.testing.assert_array_equal(sliced["2p"]["ra"], base["ra"])
     np.testing.assert_allclose(sliced["2p"]["gamma2"][in_slice], 0.025, atol=1e-7)
     np.testing.assert_allclose(sliced["2p"]["gamma2"][~in_slice], 0.0, atol=1e-7)
+
+
+def test_zslice_arms_shear_only_their_slice(tmp_path: Path) -> None:
+    """`make_paired_arms(..., z_slice=)` and `make_zslice_arms` shear only the target slice."""
+    tile = _make_synthetic_tile(naxis=4000)
+    galaxies, stars = _make_synthetic_pools(n_gal=6000, n_star=1200)
+    base = sample_tile_balrog(tile, galaxies, stars, seed=101)
+
+    is_star = base["object_type"] == int(ObjectType.STAR)
+    is_gal = ~is_star
+    z = base["z_true"]
+    z_range = (0.38, 0.75)
+    in_slice = is_gal & (z >= z_range[0]) & (z < z_range[1])
+    out_gal = is_gal & ~in_slice
+    assert np.any(in_slice) and np.any(out_gal)
+
+    # Single-slice paired arms via make_paired_arms
+    single = make_paired_arms(base, tangent_center=tile.tangent_center, dg1=0.025, z_slice=z_range)
+    assert set(single.keys()) == {"noshear", "1p", "1m", "mag_p", "dark"}
+    assert "shear_slice" in single["1p"].column_names
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][in_slice], 0)
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][out_gal], -1)
+    np.testing.assert_array_equal(single["1p"]["shear_slice"][is_star], -1)
+
+    for arm_name, expected in (("1p", +0.025), ("1m", -0.025)):
+        arm = single[arm_name]
+        np.testing.assert_allclose(arm["gamma1"][in_slice], expected, atol=1e-7)
+        np.testing.assert_array_equal(arm["gamma1"][out_gal], 0.0)
+        np.testing.assert_array_equal(arm["gamma1"][is_star], 0.0)
+        np.testing.assert_array_equal(arm["ra"][out_gal], base["ra"][out_gal])
+        np.testing.assert_array_equal(arm["dec"][out_gal], base["dec"][out_gal])
+        np.testing.assert_array_equal(arm["ra"][is_star], base["ra"][is_star])
+        np.testing.assert_array_equal(arm["prelensed_ra"], base["ra"])
+        assert np.any(arm["ra"][in_slice] != base["ra"][in_slice])
+
+    # Parquet round-trip with shear_slice column
+    p = tmp_path / "zslice_1p.parquet"
+    single["1p"].write_parquet(p)
+    rt = TruthCatalog.read_parquet(p)
+    np.testing.assert_array_equal(rt["shear_slice"], single["1p"]["shear_slice"])
+
+    # Full multi-slice campaign in DES Y3 minus-background mode
+    z_slices = ((0.0, 0.38), (0.38, 0.55), (0.55, 0.75), (0.75, 1.05), (1.05, 3.0))
+    arms_minus = make_zslice_arms(
+        base, z_slices, tangent_center=tile.tangent_center, g_in=0.025, background="minus"
+    )
+    assert len(arms_minus) == 1 + 4 + 10  # noshear + 4 const + 10 slice
+    expected_slices = assign_shear_slices(base, z_slices)
+    np.testing.assert_array_equal(arms_minus["noshear"]["shear_slice"], expected_slices)
+
+    for a, (lo, hi) in enumerate(z_slices):
+        in_a = is_gal & (z >= lo) & (z < hi)
+        out_a = is_gal & ~in_a
+        arm1 = arms_minus[f"1p_z{a}"]
+        arm2 = arms_minus[f"2p_z{a}"]
+        np.testing.assert_allclose(arm1["gamma1"][in_a], +0.025, atol=1e-7)
+        np.testing.assert_allclose(arm1["gamma1"][out_a], -0.025, atol=1e-7)
+        np.testing.assert_array_equal(arm1["gamma1"][is_star], 0.0)
+        np.testing.assert_array_equal(arm1["ra"][is_star], base["ra"][is_star])
+        np.testing.assert_allclose(arm2["gamma2"][in_a], +0.025, atol=1e-7)
+        np.testing.assert_allclose(arm2["gamma2"][out_a], -0.025, atol=1e-7)
+
+    # Zero-background and noshear-background modes
+    arms_zero = make_zslice_arms(
+        base, z_slices, tangent_center=tile.tangent_center, g_in=0.025, components=(1,), background="zero"
+    )
+    assert set(arms_zero.keys()) == {"noshear", "1p", "1m"} | {
+        f"1{s}_z{a}" for s in ("p", "m") for a in range(len(z_slices))
+    }
+    in_0 = is_gal & (z >= z_slices[0][0]) & (z < z_slices[0][1])
+    np.testing.assert_allclose(arms_zero["1p_z0"]["gamma1"][in_0], +0.025, atol=1e-7)
+    np.testing.assert_array_equal(arms_zero["1p_z0"]["gamma1"][is_gal & ~in_0], 0.0)
+    np.testing.assert_allclose(arms_zero["1m_z0"]["gamma1"][in_0], -0.025, atol=1e-7)
+
+    # Direct with_slice_shear helper
+    sl = with_slice_shear(base, z_range, dg1=0.02, dg2=-0.01, shear_positions=False)
+    np.testing.assert_allclose(sl["gamma1"][in_slice], 0.02, atol=1e-7)
+    np.testing.assert_allclose(sl["gamma2"][in_slice], -0.01, atol=1e-7)
+    np.testing.assert_array_equal(sl["gamma1"][out_gal], 0.0)
+
+    # Displaced positions against GalSim, for galaxies inside slice 2 and in slice 0.
+    galsim = pytest.importorskip("galsim")
+    ra0, dec0 = tile.tangent_center
+    c0 = galsim.CelestialCoord(ra0 * galsim.degrees, dec0 * galsim.degrees)
+    arm = arms_minus["1p_z2"]
+    for a, g1 in ((2, +0.025), (0, -0.025)):
+        mat = galsim.Shear(g1=g1, g2=0.0).getMatrix()
+        for idx in np.flatnonzero(expected_slices == a)[:20]:
+            c = galsim.CelestialCoord(
+                float(base["ra"][idx]) * galsim.degrees, float(base["dec"][idx]) * galsim.degrees
+            )
+            u, v = c0.project(c, projection="gnomonic")
+            u_s, v_s = mat @ np.array([u.rad, v.rad])
+            c_s = c0.deproject(u_s * galsim.radians, v_s * galsim.radians, projection="gnomonic")
+            np.testing.assert_allclose(arm["ra"][idx], c_s.ra.deg % 360.0, rtol=0, atol=1e-11)
+            np.testing.assert_allclose(arm["dec"][idx], c_s.dec.deg, rtol=0, atol=1e-11)

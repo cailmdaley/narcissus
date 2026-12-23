@@ -21,7 +21,7 @@ def test_input_takes_the_deep_fields_counts():
     m = slope(2 * n, 20, 27)
     z = rng.uniform(0, 3, 2 * n)
     deep = (z > 0.75) | (rng.uniform(size=2 * n) < 0.4)
-    shift, far = shifts(mag, g["Z"], 1.0, m[deep], z[deep], 1.0)
+    shift, far = shifts(mag, g["Z"], 1.0, m[deep], z[deep], np.ones(deep.sum()))
     table = dict(mag=MAG, z=np.array([0, 0.38, 0.55, 0.75, 1.2, 2.5]), shift=shift, far=far, far_z=np.array([2.7, 2.9]))
     out, x2, y2 = like_deep_counts(g, x, y, table, rng)
     for lo, hi in ((0, 0.38), (0.55, 0.75), (0.75, 1.2), (1.2, 2.5), (2.5, 3)):

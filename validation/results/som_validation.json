@@ -1,0 +1,12 @@
+{
+  "sp_validation": {
+    "code_max_abs_diff": 1.0547118733938987e-13,
+    "cell_match_fraction": 1.0,
+    "distance_max_abs_diff": 4.4353409833775004e-14,
+    "group_match_fraction": 1.0
+  },
+  "sompz_y6": {
+    "cell_match_fraction": 1.0,
+    "dsq_max_rel_diff": 1.7319479184152442e-14
+  }
+}

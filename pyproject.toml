@@ -41,26 +41,12 @@ pixel = [
     "hpgeom>=1.7.1",
     "h5py>=3.16.0",
 ]
-jax-galsim = [
-    "galsim>=2.8.5",
-    "jax-galsim>=2026.11.0",
-    "equinox>=0.13.8",
-    "quadax>=0.3.1",
-]
-pixel-jax = [
-    "galsim>=2.8.5",
-    "jax-galsim>=2026.11.0",
-    "equinox>=0.13.8",
-    "quadax>=0.3.1",
-]
-psf = [
-    "piff",
-    "treegp",
-    "scikit-learn",
-]
 measure = [
     "astropy>=7.2.0",
-    "fitsio>=1.4.2",
+    "galsim>=2.8.5",
+    "h5py>=3.16.0",
+    "pyyaml",
+    "sep>=1.4.1",
 ]
 emulators = [
     "equinox>=0.13.8",
@@ -78,9 +64,6 @@ nbody-emulator = [
     "jax_nbody_emulator @ git+https://github.com/dsjamieson/jax_nbody_emulator.git@55a95dc",
     "flax>=0.12",
 ]
-clustering = [
-    "treecorr",
-]
 dev = [
     "beartype>=0.20.0",
     "camb>=2.0.5",
@@ -91,7 +74,9 @@ dev = [
     "healpy>=1.19.0",
     "matplotlib>=3.11.1",
     "pytest>=9.2.0",
+    "scikit-learn",
     "scipy>=1.18.1",
+    "treecorr",
 ]
 docs = [
     "mkdocs<2",

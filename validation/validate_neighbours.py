@@ -1,12 +1,11 @@
-"""The neighbour mask and the companion census on simulated images.
+"""The companion census on made-up catalogues and simulated images.
 
-1. Draws blends and a crowded random field with GalSim, detects sources with SEP (SExtractor's
-   algorithms) and checks `neighbours.uberseg_labels` against a brute-force search for the nearest
-   segmented pixel.
-2. Compares the pairs of `neighbours.companion_census` with astropy's `search_around_sky`, and the
+1. Compares the pairs of `neighbours.companion_census` with astropy's `search_around_sky`, and the
    fraction of objects with a companion in an unclustered field with `expected_companions`.
-3. Measures the fraction of companions SEP deblends against separation and flux ratio, and compares
-   the census with the `MERGED` blend flag of `measure.match`.
+2. Draws blends with GalSim, detects sources with SEP (SExtractor's algorithms) and measures the
+   fraction of companions SEP deblends against separation and flux ratio.
+3. Compares the census with the `MERGED` blend flag of `measure.match`, on the blends and in a
+   crowded random field.
 
 Writes `validation/results/neighbours_validation.json` and `docs/figures/neighbours_validation.png`.
 Needs `galsim`, `astropy` and `sep`.
@@ -15,7 +14,6 @@ Needs `galsim`, `astropy` and `sep`.
 from __future__ import annotations
 
 import json
-import time
 
 import astropy.units as u
 from astropy.coordinates import SkyCoord, search_around_sky
@@ -76,7 +74,7 @@ def truth_catalog(x, y, flux):
 
 
 def observe(x, y, flux, shape):
-    """Image of round exponential galaxies with white noise; SEP catalogue and segmentation map."""
+    """Image of round exponential galaxies with white noise, measured with SEP."""
     image = galsim.ImageD(shape[1], shape[0], scale=PIXEL, xmin=0, ymin=0)
     profile = galsim.Convolve(galsim.Exponential(half_light_radius=HLR), PSF)
     for xi, yi, f in zip(x, y, flux):
@@ -84,11 +82,11 @@ def observe(x, y, flux, shape):
         overlap = stamp.bounds & image.bounds
         image[overlap] += stamp[overlap]
     pixels = image.array + rng.normal(0.0, NOISE, shape)
-    objects, segmap = sep.extract(pixels, segmentation_map=True, **DETECT)
+    objects = sep.extract(pixels, **DETECT)
     ra, dec = to_sky(objects["x"], objects["y"])
     n = len(objects)
     nan = np.full(n, np.nan)
-    measured = MeasuredCatalog.from_arrays(
+    return MeasuredCatalog.from_arrays(
         {
             "meas_id": np.arange(1, n + 1), "ra": ra, "dec": dec, "e1": nan, "e2": nan, "weight": nan,
             "hlr_obs": nan, "snr": nan, "flags": objects["flag"].astype(int),
@@ -96,7 +94,6 @@ def observe(x, y, flux, shape):
         },
         META,
     )
-    return pixels, measured, segmap
 
 
 def perfect_detection(truth):
@@ -111,37 +108,6 @@ def perfect_detection(truth):
         },
         META,
     )
-
-
-def check_uberseg(segmap, n_stamps=200, size=48):
-    """Compare with the nearest segmented pixel found by exhaustive search, in stamps around sources.
-
-    The search covers segments up to 60 pixels outside a stamp, farther than any sky pixel is from a segment.
-    """
-    t0 = time.perf_counter()
-    labels = neighbours.uberseg_labels(segmap)
-    seconds = time.perf_counter() - t0
-    seg_y, seg_x = np.nonzero(segmap)
-    seg_label = segmap[seg_y, seg_x]
-    wrong = ties = total = masked = 0
-    for label in rng.choice(np.unique(seg_label), n_stamps, replace=False):
-        cy, cx = (int(np.median(v[seg_label == label])) for v in (seg_y, seg_x))
-        y0 = np.clip(cy - size // 2, 0, segmap.shape[0] - size)
-        x0 = np.clip(cx - size // 2, 0, segmap.shape[1] - size)
-        yy, xx = np.mgrid[y0:y0 + size, x0:x0 + size].reshape(2, -1)
-        near = (np.abs(seg_y - y0 - size / 2) < size / 2 + 60) & (np.abs(seg_x - x0 - size / 2) < size / 2 + 60)
-        d2 = (yy[:, None] - seg_y[near]) ** 2 + (xx[:, None] - seg_x[near]) ** 2
-        own = seg_label[near] == label
-        d_own, d_other = d2[:, own].min(1), d2[:, ~own].min(1)
-        assert np.minimum(d_own, d_other).max() < 60**2
-        mask = labels[yy, xx] != label
-        tied = d_own == d_other
-        wrong += int(np.sum((mask != (d_other < d_own)) & ~tied))
-        ties += int(tied.sum())
-        total += mask.size
-        masked += int(mask.sum())
-    return dict(pixels=total, wrong=wrong, equidistant=ties, masked_fraction=masked / total,
-                seconds=seconds, megapixels=segmap.size / 1e6)
 
 
 def power_law_flux(n, f_min, slope=0.75, f_max=50.0):
@@ -199,7 +165,7 @@ for k in range(8):
     x = np.concatenate([cx, cx + sep_arc / PIXEL * np.cos(phi)])
     y = np.concatenate([cy, cy + sep_arc / PIXEL * np.sin(phi)])
     f = F1 * np.concatenate([np.ones(n_side**2), ratio])
-    pixels, measured, segmap = observe(x, y, f, (n_side * cell, n_side * cell))
+    measured = observe(x, y, f, (n_side * cell, n_side * cell))
     truth = truth_catalog(x, y, f)
     matched = match(truth, measured, match_radius_arcsec=MATCH_RADIUS, fof_radius_arcsec=4.2)
     census = neighbours.companion_census(truth, matched, band=BAND, max_sep_arcsec=4.2, min_flux_ratio=0.0)
@@ -213,7 +179,6 @@ for k in range(8):
     merged_flag.append(merged[detected])
     undeblended_flag.append(undeblended[detected])
     if k == 0:
-        example = (pixels, segmap, cx, cy)
         results["detected_pairs_fraction"] = float(detected.mean())
 sep_arc, ratio, deblended = np.concatenate(rows, axis=1)
 merged_flag, undeblended_flag = np.concatenate(merged_flag), np.concatenate(undeblended_flag)
@@ -240,8 +205,7 @@ area_arcmin2 = (side * PIXEL / 60) ** 2
 n = int(100 * area_arcmin2)
 x, y = rng.uniform(0, side, (2, n))
 f = power_law_flux(n, 40.0, f_max=400.0)
-pixels, measured, segmap = observe(x, y, f, (side, side))
-results["uberseg"] = check_uberseg(segmap)
+measured = observe(x, y, f, (side, side))
 truth = truth_catalog(x, y, f)
 field_cut = dict(max_sep_arcsec=2.0, min_flux_ratio=0.1)
 results["crowded_field"] = dict(sources_per_arcmin2=100, detections_per_arcmin2=len(measured) / area_arcmin2, fof=[], **field_cut)
@@ -272,40 +236,21 @@ results["crowded_field"] |= dict(
     expected_any_all_sources=float(np.mean(1 - np.exp(-lam))),
     detected_objects=int(detected.sum()), undeblended_fraction=float(undeblended[detected].mean()),
     any_companion_fraction=float(any_companion[detected].mean()), expected_any=float(np.mean(1 - np.exp(-lam[detected]))))
-print(json.dumps(results["uberseg"]), json.dumps(results["crowded_field"], indent=1), flush=True)
+print(json.dumps(results["crowded_field"], indent=1), flush=True)
 
 with open("validation/results/neighbours_validation.json", "w") as fh:
     json.dump(results, fh, indent=1)
 
 plt.style.use("docs/assets/narcissus.mplstyle")
-fig, axes = plt.subplots(1, 3, figsize=(14, 4.4), layout="constrained")
-# a stamp of the crowded field centred on a source with a close neighbour
-labels = neighbours.uberseg_labels(segmap)
-objs = np.stack([measured["ra"], measured["dec"]]).T
-xm, ym = (measured["ra"] - 10) * 3600 / PIXEL, measured["dec"] * 3600 / PIXEL
-d = np.hypot(xm[:, None] - xm, ym[:, None] - ym)
-crowd = np.where((measured[f"flux_{BAND}"] > 300) & (xm > 40) & (xm < side - 40) & (ym > 40) & (ym < side - 40),
-                 np.sum(d < 22, axis=1), 0)
-t = int(np.argmax(crowd))
-cx, cy, h = int(round(xm[t])), int(round(ym[t])), 24
-box = np.s_[cy - h:cy + h + 1, cx - h:cx + h + 1]
-ext = np.array([-h - 0.5, h + 0.5] * 2) * PIXEL
+fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.4), layout="constrained")
 ax = axes[0]
-ax.imshow(np.arcsinh(pixels[box] / 2), origin="lower", extent=ext, cmap="Greys")
-mask = labels[box] != t + 1
-ax.imshow(np.where(mask, 1.0, np.nan), origin="lower", extent=ext, cmap="autumn", alpha=0.28, vmin=0, vmax=2)
-grid = np.arange(-h, h + 1) * PIXEL
-ax.contour(grid, grid, segmap[box] > 0, levels=[0.5], colors="C0", linewidths=1)
-ax.grid(False)
-ax.set(xlabel="x [arcsec]", ylabel="y [arcsec]", title="neighbour mask (shaded) of the central source")
-ax = axes[1]
 for i, c in enumerate(curves):
     ax.errorbar(c["separation"], c["deblended"], c["err"], color=f"C{i}", marker="o", ms=3,
                 label=f"{c['flux_ratio'][0]}–{c['flux_ratio'][1]}")
 ax.axvline(SEEING, color="k", ls=":", lw=1, label="seeing FWHM")
 ax.legend(title="flux ratio")
 ax.set(xlabel="separation [arcsec]", ylabel="fraction of companions deblended", title="isolated pairs detected with SEP")
-ax = axes[2]
+ax = axes[1]
 poisson = results["poisson"]
 ax.plot(range(4), [p["expected"] for p in poisson], color="C1", label="expected, random positions")
 ax.plot(range(4), [p["measured"] for p in poisson], "o", color="C0", label="census")

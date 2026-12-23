@@ -4,8 +4,9 @@ Exercises every differentiable primitive across `narcissus` (`sht` on HEALPix,
 Gauss-Legendre, ring-subset, and off-grid points; `lognormal` including
 `ensure_positive_definite`; `lensing` including `stream_born_lensing`;
 `condition`; `cmb`; `catalog.paint_sources` and `catalog.inject_systematics`;
-`theory` analytic, `PowerSpectrumCorrection`, and `cloelib`; and
-`transfer.apply` in its expected-weight mode).
+`theory` analytic, `PowerSpectrumCorrection`, and `cloelib`;
+`transfer.apply` in its expected-weight mode; and
+`images.fast_jax.render_batch_psf_basis`).
 
 For each primitive `f(x) -> y` in float64:
 1. Checks the exact JVP / VJP adjoint transpose identity `<JVP(f)(x, dx), dy> == <dx, VJP(f)(x, dy)>`
@@ -1432,90 +1433,54 @@ def _build_case(name: str) -> GradCase:
         return GradCase(fn, p0, dp, step=1e-4)
 
     # -----------------------------------------------------------------------
-    # 9. images.rendering (JAX-GalSim backend)
+    # 9. images.fast_jax
     # -----------------------------------------------------------------------
-    if name.startswith("pixel.render_"):
-        pytest.importorskip("jax_galsim")
-        from narcissus.images import GalaxyParams, PsfSpec, render_batch, render_stamp
+    if name.startswith("fast_jax."):
+        from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
 
-        if name == "pixel.render_stamp[exponential,gaussian]":
-            p0 = (
-                jnp.asarray(120.0), jnp.asarray(0.45), jnp.asarray(0.03),
-                jnp.asarray(-0.02), jnp.asarray(1.03), jnp.asarray(0.15),
-                jnp.asarray(-0.2), jnp.asarray(0.65), jnp.asarray(0.01), jnp.asarray(-0.015),
-            )
-            dp = (
-                jnp.asarray(5.0), jnp.asarray(0.02), jnp.asarray(0.01),
-                jnp.asarray(0.01), jnp.asarray(0.01), jnp.asarray(0.05),
-                jnp.asarray(0.05), jnp.asarray(0.02), jnp.asarray(0.01), jnp.asarray(0.01),
-            )
+        n = 4
+        middle = np.array([[-0.1840, -0.00088], [-0.00197, -0.1844]])
+        yy, xx = np.mgrid[-15:16, -15:16] * 0.187
+        basis = np.stack([np.exp(-0.5 * (xx**2 + yy**2) / 0.28**2), xx * yy * np.exp(-0.5 * (xx**2 + yy**2) / 0.35**2)])
+        basis /= basis[0].sum()
+        poly = np.column_stack([np.ones(n), rng.uniform(-1.0, 1.0, n)])
+        coefficients = psf_basis_coefficients(basis.sum((1, 2)), poly, rng.normal(0.0, 0.01, (n, 3)))
+        objects = (
+            jnp.asarray(rng.uniform(50.0, 200.0, n)),
+            jnp.asarray(rng.uniform(-0.3, 0.3, n)),
+            jnp.asarray(rng.uniform(-0.3, 0.3, n)),
+        )
+        sersic = (
+            jnp.asarray(rng.uniform(0.35, 0.7, n)),
+            jnp.asarray(rng.uniform(0.6, 4.0, n)),
+            jnp.asarray(rng.uniform(-0.2, 0.2, n)),
+            jnp.asarray(rng.uniform(-0.2, 0.2, n)),
+        )
+        jacobians = jnp.asarray(middle + rng.uniform(-2e-3, 2e-3, (n, 2, 2)))
+        size = dict(nx=32, ny=32, fft_size=128)
 
-            def fn(p):
-                gal = GalaxyParams(
-                    profile="exponential", flux=p[0], hlr=p[1], g1=p[2], g2=p[3],
-                    mu=p[4], dx=p[5], dy=p[6],
-                )
-                psf = PsfSpec(kind="gaussian", fwhm=p[7], g1=p[8], g2=p[9])
-                return render_stamp(gal, psf, nx=32, ny=32, scale=0.187, backend="jax", fft_size=128)
-
-            return GradCase(fn, p0, dp, step=1e-4)
-
-        if name == "pixel.render_batch[exponential,interpolated]":
-            n = 4
-            yy, xx = np.mgrid[-16:16, -16:16] * 0.06
-            psf_img = np.exp(-0.5 * (xx**2 + yy**2) / 0.25**2)
-            psf_img /= psf_img.sum()
-            psf = PsfSpec(kind="interpolated", image=psf_img, scale=0.06, x_interpolant="lanczos3")
-            p0 = (
-                jnp.asarray(rng.uniform(50.0, 200.0, n)),
-                jnp.asarray(rng.uniform(0.35, 0.7, n)),
-                jnp.asarray(rng.uniform(-0.05, 0.05, n)),
-                jnp.asarray(rng.uniform(-0.05, 0.05, n)),
-                jnp.asarray(rng.uniform(0.97, 1.05, n)),
-                jnp.asarray(rng.uniform(-0.3, 0.3, n)),
-                jnp.asarray(rng.uniform(-0.3, 0.3, n)),
-            )
-            dp = tuple(_scale_tangent(rng, x, 0.05) for x in p0)
+        if name == "fast_jax.render_batch_psf_basis[sersic]":
+            basis_k = psf_basis_kspace(basis, middle, 128)
+            p0 = (*objects, *sersic)
 
             def fn(p):
-                cols = dict(flux=p[0], hlr=p[1], g1=p[2], g2=p[3], mu=p[4], dx=p[5], dy=p[6])
-                return render_batch(
-                    "exponential", cols, psf, nx=32, ny=32, scale=0.187,
-                    backend="jax", fft_size=128,
-                )
+                return render_batch_psf_basis(*p[:3], jnp.asarray(coefficients), basis_k, p[3:], jacobians, **size)
 
-            return GradCase(fn, p0, dp, step=1e-4)
-
-        if name == "pixel.render_batch[bdf_spergel,interpolated]":
-            n = 4
-            yy, xx = np.mgrid[-16:16, -16:16] * 0.06
-            psf_img = np.exp(-0.5 * (xx**2 + yy**2) / 0.25**2)
-            psf_img /= psf_img.sum()
-            psf = PsfSpec(kind="interpolated", image=psf_img, scale=0.06, x_interpolant="lanczos3")
-            p0 = (
-                jnp.asarray(rng.uniform(50.0, 200.0, n)),
-                jnp.asarray(rng.uniform(0.35, 0.7, n)),
-                jnp.asarray(rng.uniform(-0.05, 0.05, n)),
-                jnp.asarray(rng.uniform(-0.05, 0.05, n)),
-                jnp.asarray(rng.uniform(0.97, 1.05, n)),
-                jnp.asarray(rng.uniform(-0.3, 0.3, n)),
-                jnp.asarray(rng.uniform(-0.3, 0.3, n)),
-                jnp.asarray(rng.uniform(0.2, 0.6, n)),
-                jnp.asarray(rng.uniform(0.2, 0.4, n)),
-            )
-            dp = tuple(_scale_tangent(rng, x, 0.05) for x in p0)
+        if name == "fast_jax.render_batch_psf_basis[psf,wcs]":
+            p0 = (jnp.asarray(basis), jnp.asarray(middle), jnp.asarray(coefficients), jacobians)
 
             def fn(p):
-                cols = dict(
-                    flux=p[0], hlr=p[1], g1=p[2], g2=p[3], mu=p[4],
-                    dx=p[5], dy=p[6], bulge_frac=p[7], bulge_hlr=p[8],
-                )
-                return render_batch(
-                    "bdf_spergel", cols, psf, nx=32, ny=32, scale=0.187,
-                    backend="jax", fft_size=128,
-                )
+                return render_batch_psf_basis(*objects, p[2], psf_basis_kspace(p[0], p[1], 128), sersic, p[3], **size)
 
-            return GradCase(fn, p0, dp, step=1e-4)
+        if name == "fast_jax.render_batch_psf_basis[point]":
+            basis_k = psf_basis_kspace(basis, middle, 128)
+            p0 = (*objects, jnp.asarray(coefficients))
+
+            def fn(p):
+                return render_batch_psf_basis(*p, basis_k, None, None, **size)
+
+        dp = tuple(_scale_tangent(rng, x, 0.05) for x in p0)
+        return GradCase(fn, p0, dp, step=1e-4)
 
     raise KeyError(f"Unknown gradient gate case: {name}")
 
@@ -1622,10 +1587,10 @@ ALL_PRIMITIVES = [
     "theory.cloelib_shell_cls",
     # transfer
     "transfer.apply[expected]",
-    # pixel (JAX-GalSim renderer)
-    "pixel.render_stamp[exponential,gaussian]",
-    "pixel.render_batch[exponential,interpolated]",
-    "pixel.render_batch[bdf_spergel,interpolated]",
+    # images.fast_jax
+    "fast_jax.render_batch_psf_basis[sersic]",
+    "fast_jax.render_batch_psf_basis[psf,wcs]",
+    "fast_jax.render_batch_psf_basis[point]",
 ]
 
 

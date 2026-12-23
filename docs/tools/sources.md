@@ -54,7 +54,7 @@ Their size depends on the bispectrum of convergence and density, which lognormal
 ## Limitations
 
 - The output is the mean shape per pixel. For shape noise and Poisson sampling, draw a catalog ([`clustering`](clustering.md), [`catalog`](catalog.md)).
-- You supply the density slope of the shear bias, from image simulations or from injections such as [`response`](response.md).
+- You supply the density slope of the shear bias, from image simulations or from injections.
 - `sources` weights each source by the density of its own shell, so it has no line-of-sight clustering inside a shell.
 - Magnification is linear in $\kappa$, and bias is linear, clipped at $1 + b\delta \geq 0$.
 - Shear is Born; `sources` doesn't include post-Born terms ([`lensing`](lensing.md)).

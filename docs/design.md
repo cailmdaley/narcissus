@@ -14,7 +14,7 @@ We built it for UNIONS 3×2pt (cosmic shear, galaxy clustering, and their cross-
 Four rules keep those layers composable:
 
 1. **A tool is a plain function.** Python composes functions directly, and JAX transforms (`grad`, `vmap`, `jit`, `linear_transpose`) supply the operator algebra without framework metadata.
-2. **Random numbers are explicit latents.** Passing unit-normal and uniform arrays into deterministic tools lets one function serve forward simulation, field-level sampling, paired-noise comparisons, and constrained realizations, with a PRNG key appearing only in a recipe's `draw_latents(key, cond)` (outside the differentiable path, tools with variable output lengths such as Poisson galaxy draws or external C/C++ codes such as GalSim and SExtractor take a key or integer seed). The streaming lightcone functions `lensing.stream_born_convergence_from_key` and `stream_born_lensing_from_key` also take a key: they draw each shell's latent inside the scan so that the full latent array never sits in memory.
+2. **Random numbers are explicit latents.** Passing unit-normal and uniform arrays into deterministic tools lets one function serve forward simulation, field-level sampling, paired-noise comparisons, and constrained realizations, with a PRNG key appearing only in a recipe's `draw_latents(key, cond)` (outside the differentiable path, tools with variable output lengths such as Poisson galaxy draws or external C/C++ codes such as GalSim and ShapePipe take a key or integer seed). The streaming lightcone functions `lensing.stream_born_convergence_from_key` and `stream_born_lensing_from_key` also take a key: they draw each shell's latent inside the scan so that the full latent array never sits in memory.
 3. **A recipe returns the whole trace.** Returning every intermediate product in one dictionary turns any simulation into training data for an emulator or input for a closure test.
 4. **A learned shortcut shares the signature of the path it replaces and ships with a closure test.** Matching signatures let you swap between an oracle and an emulator in `cond`, and the closure test licenses that swap before production runs.
 
@@ -83,7 +83,6 @@ Once a closure test validates the emulator against its oracle, you run the emula
 |---|---|---|---|
 | Matter | Particle-mesh N-body (`fields.nbody.pm_shells`) | Lognormal or point-transformed shells (`fields.lognormal`, `fields.gptg`) | Spectra, one-point distribution, peaks and minima |
 | Matter to galaxies | Halo occupation (`galaxies.clustering.sample_halo_galaxies`) | Hybrid Lagrangian bias (`fields.nbody` operators, `galaxies.clustering.hybrid_bias`) | Auto- and cross-spectra with matter |
-| PSF | Physical optics and atmosphere (`images.psf.PhysicalPsfField`) | Focal-plane and GP models (`images.psf.fit_predict_fp6_gp8`, `fit_predict_poly_ccd`) | 7-level CRN benchmark against the pooled Wiener floor (`images.psf.benchmark`) |
 | True catalog to measured catalog | Pixel path (`observe.pixels` via `images` and `measure`) | Neural transfer emulator (`observe.emulated`, `observe.transfer`) | Completeness, measured-minus-true residuals, shear and selection response, condition trends, clustering (`observe.closure`) |
 | Parameters to data vector | `simulate` then summarize over an ensemble (`recipes`) | Theory prediction (`cosmology.spectra.angular_cls`, `observe.selection.expected_cls`) | $\chi^2$ of the ensemble mean, posterior coverage (`inference.coverage`) |
 
@@ -99,10 +98,10 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
-| `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | Measurement adapters, truth matching, neighbor masks, response, and blending | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours`, `response`, `blending` |
+| `images` | True PSFs, truth sampling, chip drawing, injection, and coaddition | `psf`, `sampling`, `chip`, `injection`, `coaddition` |
+| `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
-| `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |
+| `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
 | `inference` | Optional samplers (NUTS, MCLMC, Nautilus), box transforms, and NPE | `transforms`, `sample`, `posterior` |
 
@@ -120,6 +119,13 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays.
 - **Catalog tables.** `TruthCatalog` holds objects entering the pixel path, `MeasuredCatalog` holds outputs from a measurement adapter, and `MatchedTable` outer-joins truth with measurements with one row per truth object. Call `TruthCatalog.to_dict(band=...)` and `TruthCatalog.from_dict(...)` to convert between `TruthCatalog` and the dict-of-arrays catalog schema used by `observe` and `recipes`.
 - **Pixel-path conditions.** `SurveyConditions` and `PsfField` are runtime-checkable protocols backed by `ExposureTable` (one row per exposure, CCD, and band with WCS, zeropoint, gain, noise, and saturation) and `PsfStamp`. The injection code reads `SurveyConditions` and never parses survey files directly; [`survey.surveys`](tools/surveys.md) constructs it for UNIONS.
 
+## What stays outside: measurement
+
+Narcissus simulates what a survey records, and the survey's own pipelines measure it: for UNIONS, ShapePipe (detection, PSF models, photometry, shapes, photometric redshifts) and `sp_validation` (shear response, blending, redshift distributions).
+Narcissus calls them on its simulated images and doesn't repeat them, so that a simulation tests the code that runs on the sky.
+Real data enters Narcissus as a condition of a simulation or as a target to tune it against.
+Two measurements live here because no pipeline offers them: `measure.sep` for tests that must finish in seconds, and `redshift.frostz` for gradients through a photometric redshift.
+
 ## Images
 
 We inject synthetic sources into single exposures, never into coadds.
@@ -128,17 +134,17 @@ Coadd-level injection misses per-exposure astrometry, PSF variation, and resampl
 
 ## Role of differentiability
 
-You can differentiate through the lightcone and catalog-observation chain: shell spectra with respect to cosmology, lognormal, `gptg`, and `nbody` shells with respect to spectra and latents, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, off-grid catalog painting, `observe.analytic` and `observe.emulated` (including smooth selection weights and shear response), `observe.selection.expected_cls`, `redshift.frostz`, and the JAX-GalSim renderer ([gradients study](studies/gradients.md)).
+You can differentiate through the lightcone and catalog-observation chain: shell spectra with respect to cosmology, lognormal, `gptg`, and `nbody` shells with respect to spectra and latents, Born lensing, multi-plane ray tracing, intrinsic alignments, baryonic suppression, off-grid catalog painting, `observe.analytic` and `observe.emulated` (including smooth selection weights and shear response), `observe.selection.expected_cls`, `redshift.frostz`, and the stamp engine `images.fast_jax` ([gradients study](studies/gradients.md)).
 
 With these gradients, you can do the following:
 
 - **Infer at the field level and draw constrained realizations.** Gradients through shells, lensing, masks, and `recipes` let [`inference.sample`](tools/inference.md) (MCLMC or NUTS) or [`fields.condition`](tools/condition.md) sample matter fields jointly with cosmological parameters under inhomogeneous noise, disconnected masks, and masked spin-2 shear.
-- **Compute exact response derivatives.** You obtain $\partial(\text{data})/\partial\theta$ and $\partial(\text{data})/\partial\text{cond}$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), magnification and shear-selection responses across moving cuts ([`observe`](tools/observe.md), [`transfer`](tools/transfer.md)), and per-object pixel shear responses without finite-difference step bias ([`images`](tools/images.md), JAX backend).
+- **Compute exact response derivatives.** You obtain $\partial(\text{data})/\partial\theta$ and $\partial(\text{data})/\partial\text{cond}$ for Fisher forecasts, gradient-based population tuning ([`population`](tools/population.md)), magnification and shear-selection responses across moving cuts ([`observe`](tools/observe.md), [`transfer`](tools/transfer.md)), and per-object pixel shear responses without finite-difference step bias ([`images.fast_jax`](tools/fast_jax.md)).
 - **Fit systematics jointly** with the cosmological fields they contaminate.
 
 Gradients don't help or aren't available in four places:
 
 - **Amortized simulation-based inference.** Neural posterior estimation ([`inference.fit_posterior`](tools/inference.md)) trains on simulated $(\theta, d)$ pairs and needs no gradients.
 - **Discrete counts, detection, and hard cuts.** You can't differentiate through Poisson galaxy draws (`galaxies.clustering.sample_galaxies`), Bernoulli detection, or hard selection cuts. Use `galaxies.clustering.expected_counts` and weighted `observe.emulated.observe` as the smooth surrogates.
-- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SExtractor, SEP, ShapePipe, metadetect) or photon shooting in `images.psf.PhysicalPsfField`.
+- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SEP, ShapePipe) or photon shooting in `images.psf.PhysicalPsfField`.
 - **Conditioning on a simple mask.** On a contiguous mask with homogeneous noise, a one-step harmonic heuristic agrees within about 1% of gradient-based conditioning at roughly 30 times lower cost ([`condition`](tools/condition.md)).

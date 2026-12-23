@@ -13,6 +13,7 @@ from astropy.wcs import WCS
 import galsim
 import numpy as np
 import pytest
+from scipy.ndimage import gaussian_filter
 
 from narcissus.contracts import (
     BackgroundMode,
@@ -37,16 +38,18 @@ from narcissus.images import (
     inject,
     inject_arms,
 )
+from narcissus.images.delivered import pixel_noise
+from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
 from narcissus.images.injection import InjectionMask, NoiseCancellation
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
+    GAIN,
     OVERSCAN_X,
     InstrumentConfig,
     PsfExField,
     PsfExModel,
     UnionsTileConditions,
     load_tile_conditions,
-    parse_amp_gains,
     psfex_terms,
 )
 
@@ -136,7 +139,6 @@ def _make_synthetic_conditions(
     n_exp: int = 1,
     noise_var: float = 100.0,
     gain: float = 1.6,
-    amp_gains: list[float] | None = None,
     saturation_adu: float = 32600.0,
     zp: float = 31.5,
     psf_model: PsfExModel | None = None,
@@ -155,7 +157,6 @@ def _make_synthetic_conditions(
 
     seeds = {"shot_noise": 1001, "background": 2002} if seed_manifest is None else seed_manifest
     exp_ids = [9000001 + i for i in range(n_exp)]
-    ag = [gain, gain] if amp_gains is None else amp_gains
 
     exposures = ExposureTable.from_columns(
         {
@@ -187,9 +188,6 @@ def _make_synthetic_conditions(
             "weight_path": [""] * n_exp,
             "mask_path": [""] * n_exp,
             "noise_corr_path": [""] * n_exp,
-            "amp_gains": [ag for _ in range(n_exp)],
-            "gain_is_empirical": np.zeros(n_exp, dtype=np.bool_),
-            "amp_split_x": np.full(n_exp, nx // 2, dtype=np.int32),
         },
         metadata=ExposureMetadata(
             spin2=Spin2Convention.IAU,
@@ -287,21 +285,13 @@ def _make_truth(
     )
 
 
-def test_protocols_and_empirical_gain_fallback(tmp_path: Path) -> None:
+def test_protocols() -> None:
     cond, _ = _make_synthetic_conditions()
     assert isinstance(cond, SurveyConditions)
     assert isinstance(cond.psf_true, PsfField)
     assert cond.psf_true.includes_pixel is True
     assert cond.psf_true.stamp_origin is StampOrigin.TRUE_CENTER
-    assert cond.psf_true.interpolant == "lanczos15"
-
-    # Empirical gain fallback when GAIN / GAINA / GAINB are absent.
-    empty_hdr = fits.Header()
-    g, amp_g, split_x, is_emp = parse_amp_gains(empty_hdr, sky_bg=320.0, noise_var=200.0)
-    assert is_emp is True
-    assert np.isclose(g, 1.6, rtol=1e-6)
-    assert amp_g == [g]
-    assert split_x == 1024
+    assert cond.psf_true.interpolant == "lanczos3"
 
 
 def test_rung2_gate1_injection_off_and_dark_mode_bit_identical() -> None:
@@ -339,17 +329,16 @@ def test_rung2_gate1_injection_off_and_dark_mode_bit_identical() -> None:
     assert np.all((dark_set.injection_flags & int(InjectionFlag.ZERO_FLUX)) != 0)
 
 
-def test_strict_noise_order_per_amp_gain_and_saturation() -> None:
-    """Verify per-amp shot noise scaling, untouched real sky, variance update, and 32600 ADU clip."""
-    # Left half gain=1.0, right half gain=4.0 => left shot variance is 4x right shot variance.
+def test_strict_noise_order_and_saturation() -> None:
+    """Verify the noise of `pixel_noise`, untouched real sky, variance update, and 32600 ADU clip."""
     cond, wcs = _make_synthetic_conditions(
-        nx=256, ny=128, noise_var=100.0, gain=2.5, amp_gains=[1.0, 4.0], saturation_adu=32600.0
+        nx=256, ny=128, noise_var=100.0, gain=GAIN, saturation_adu=32600.0
     )
     real_sci = np.full((128, 256), 300.0, dtype=np.float32)
     real_wht = np.ones((128, 256), dtype=np.float32)
     bg_imgs = {(9000001, 0): (real_sci, real_wht, None)}
 
-    # Two identical bright galaxies: one on amp A (x=64), one on amp B (x=192), plus one saturating star.
+    # Two bright galaxies and one saturating star.
     ra, dec = wcs.all_pix2world([64.0, 192.0, 128.0], [64.0, 64.0, 96.0], 1)
     truth = _make_truth(
         ra,
@@ -372,11 +361,12 @@ def test_strict_noise_order_per_amp_gain_and_saturation() -> None:
     assert np.all(ccd.variance[:10, :10] == 100.0)
     assert np.all(ccd.injection_mask[:10, :10] == 0)
 
-    # Variance delta at identical galaxy centers reflects amp_gains=[1.0, 4.0] => 4x ratio.
-    dvar_a = float(ccd.variance[63, 63] - 100.0)
-    dvar_b = float(ccd.variance[63, 191] - 100.0)
-    assert dvar_a > 0.0 and dvar_b > 0.0
-    assert np.isclose(dvar_a / dvar_b, 4.0, rtol=0.05)
+    # The variance is that of the noise `images.delivered` draws, and so is the scatter around the light.
+    light = inject(truth, cond, bg="synthetic", add_noise=False, clip_saturation=False).get_ccd(9000001, 0, BAND_R).science
+    good = np.isfinite(ccd.variance)
+    np.testing.assert_allclose(ccd.variance[good], pixel_noise(light, 10.0)[good] ** 2, rtol=1e-5)
+    noisy = inject(truth, cond, bg="synthetic", clip_saturation=False).get_ccd(9000001, 0, BAND_R).science
+    assert np.isclose(np.std((noisy - light) / pixel_noise(light, 10.0)), 1.0, atol=0.02)
 
     # Weight plane strictly decreases where flux was injected.
     assert float(ccd.weight[63, 63]) < float(ccd.weight[5, 5])
@@ -575,8 +565,9 @@ def test_ccds_drawn_in_parallel_are_identical(renderer: str) -> None:
     np.testing.assert_array_equal(three.injection_flags, one.injection_flags)
     np.testing.assert_array_equal(three.n_exposures_hit, one.n_exposures_hit)
     for key, exp in one.exposures.items():
-        # JAX rounds differently on one thread than on several.
-        np.testing.assert_allclose(three.exposures[key].science, exp.science, rtol=0, atol=0 if renderer == "galsim" else 1e-6 * exp.science.max())
+        # JAX rounds differently on one thread than on several, by 1e-6 of the peak. Shot noise goes as the
+        # square root of the light, so in an empty pixel the rounding moves it by up to the root of that.
+        np.testing.assert_allclose(three.exposures[key].science, exp.science, rtol=0, atol=0 if renderer == "galsim" else np.sqrt(1e-6 * exp.science.max()))
         np.testing.assert_array_equal(three.exposures[key].weight, exp.weight)
 
 
@@ -586,6 +577,11 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
     psf_model, analytic_psf = _make_synthetic_psfex_model(
         fwhm_arcsec=0.70, scale_arcsec=scale, g1=0.025, g2=-0.015, stamp_size=51
     )
+    # PSFEx fits samples whose interpolation is the star, so they are the star divided by the kernel's transform.
+    seen = psf_model.basis[0]
+    k = _lanczos_transform(2 * np.pi * np.fft.fftfreq(102))
+    psf_model = dataclasses.replace(psf_model, basis=np.fft.ifft2(np.fft.fft2(seen, (102, 102)) / (k[:, None] * k)).real[None, :51, :51])
+    np.testing.assert_allclose(galaxy_psf(psf_model.basis[0]), seen, atol=1e-5 * seen.max())
     cond, wcs = _make_synthetic_conditions(
         nx=512, ny=512, noise_var=0.0, saturation_adu=float("inf"), psf_model=psf_model
     )
@@ -626,7 +622,7 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
     assert centroid_rms < 0.02, f"Centroid RMS {centroid_rms:.5f} px >= 0.02 px"
     assert max_flux_rel < 0.01, f"Max flux rel error {max_flux_rel:.5f} >= 1%"
 
-    # PSF-convolved shear accuracy: compare Lanczos(15)+no_pixel PsfExField render vs exact analytic PSF.
+    # PSF-convolved shear accuracy: compare PsfExField render vs exact analytic PSF.
     gs_params = default_gsparams()
     hdr = fits.Header.fromstring(cond.exposures["wcs_header"][0], sep="\n")
     gwcs = galsim.GSFitsWCS(header=hdr)
@@ -652,7 +648,7 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
         )
         return float(res.corrected_e1), float(res.corrected_e2)
 
-    psf_cut = psf_model.basis[0]
+    psf_cut = seen
     g_inj = {}
     g_exact = {}
     for label, (dg1, dg2) in [("1p", (0.02, 0.0)), ("1m", (-0.02, 0.0)), ("2p", (0.0, 0.02)), ("2m", (0.0, -0.02))]:
@@ -669,19 +665,19 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
             method="auto",
             dtype=np.float64,
         ).array
-        # Direct pixel-level & HSM shear comparison between Lanczos(15) PSFEx and exact analytic PSF.
+        # Direct pixel-level & HSM shear comparison between PSFEx and exact analytic PSF.
         g_inj[label] = _measure_hsm_g(cut_inj, psf_cut)
         g_exact[label] = _measure_hsm_g(im_exact, psf_cut)
 
-    # Compare multiplicative response ratio (Lanczos15 vs exact analytic PSF): bias must be < 1e-4.
+    # Compare multiplicative response ratio (PSFEx vs exact analytic PSF): bias must be < 1e-4.
     r1_inj = (g_inj["1p"][0] - g_inj["1m"][0]) / (2.0 * 0.04)
     r1_exact = (g_exact["1p"][0] - g_exact["1m"][0]) / (2.0 * 0.04)
     r2_inj = (g_inj["2p"][1] - g_inj["2m"][1]) / (2.0 * 0.04)
     r2_exact = (g_exact["2p"][1] - g_exact["2m"][1]) / (2.0 * 0.04)
     dm1 = abs(r1_inj / r1_exact - 1.0)
     dm2 = abs(r2_inj / r2_exact - 1.0)
-    assert dm1 < 1e-4, f"Lanczos(15) PSF shear bias |dm1|={dm1:.2e} >= 1e-4"
-    assert dm2 < 1e-4, f"Lanczos(15) PSF shear bias |dm2|={dm2:.2e} >= 1e-4"
+    assert dm1 < 1e-4, f"PSFEx shear bias |dm1|={dm1:.2e} >= 1e-4"
+    assert dm2 < 1e-4, f"PSFEx shear bias |dm2|={dm2:.2e} >= 1e-4"
 
 
 @pytest.mark.skipif(not HAS_SWARP, reason="SWarp binary not available on PATH")
@@ -946,7 +942,8 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
         atol=1e-5,
     )
 
-    # build_exposure_table reads a single-CCD exposure MEF + weight + flag cleanly.
+    # build_exposure_table reads a single-CCD exposure MEF + weight + flag, and finds the white noise
+    # under galaxies too faint to detect and beside masked pixels.
     exp_dir = tmp_path / "exposures"
     exp_dir.mkdir()
     hdr = wcs.to_header()
@@ -954,9 +951,12 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     hdr["FSCALE"] = 1.0
     hdr["GAIN"] = 1.6
     rng = np.random.default_rng(123)
-    sci = rng.normal(100.0, 5.0, size=(128, 128)).astype(np.float32)
+    faint = 120.0 * gaussian_filter(rng.poisson(0.01, size=(128, 128)).astype(float), 2.0)
+    sci = (rng.normal(100.0, 5.0, size=(128, 128)) + faint).astype(np.float32)
+    sci[:, 60:63] = 0.0
     wht = np.ones((128, 128), dtype=np.float32)
     flg = np.zeros((128, 128), dtype=np.int16)
+    flg[:, 60:63] = 1
     fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(sci, header=hdr)]).writeto(
         exp_dir / "9000001p.fits.fz"
     )
@@ -970,7 +970,8 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     assert len(etbl) == 1
     assert int(etbl["exp_id"][0]) == 9000001
     assert int(etbl["ccd_id"][0]) == 0
-    assert np.isclose(np.sqrt(float(etbl["noise_var"][0])), 5.0, rtol=0.15)
+    assert np.isclose(np.sqrt(float(etbl["noise_var"][0])), 5.0, rtol=0.03)
+    assert float(etbl["gain"][0]) == np.float32(GAIN)
 
 
 def test_psfex_field_nearest_passing_gate():

@@ -1,10 +1,9 @@
-"""Redshift distributions: what photometry and clustering say about the redshifts of a sample.
+"""Redshifts of simulated galaxies, and groups of objects with similar features.
 
-- `calibration`: self-organising maps, direct and two-map calibration, and weak-lensing modes of `n(z)`.
-- `redshift_clustering`: `n(z)` from cross-correlation with a spectroscopic sample.
-- `frostz`: differentiable template-fitting photometric redshifts.
+- `frostz`: differentiable template-fitting photometric redshifts, and each galaxy's share in tomographic bins.
+- `som`: self-organising maps.
 """
 
 from .._lazy import lazy_exports
 
-__getattr__, __dir__, __all__ = lazy_exports(__name__, ["calibration", "redshift_clustering", "frostz"])
+__getattr__, __dir__, __all__ = lazy_exports(__name__, ["frostz", "som"])

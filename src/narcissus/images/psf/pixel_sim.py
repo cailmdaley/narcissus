@@ -1,37 +1,33 @@
-"""Pixel-level MegaCam PSF star and galaxy stamp simulator (`psf_true` in 2D pixels).
+"""Noisy star stamps of one MegaCam exposure whose PSF is known at every position and color.
 
-Upgrades :func:`narcissus.images.psf.physical.simulate_star_moments` from unweighted
-second moments to full noisy 2D postage stamps (`0.187"/px`, realistic sub-pixel phase,
-full 40-CCD MegaCam geometry) injecting every physical effect calibrated on UNIONS
-`v2.1.0-rc.2` stars:
+:func:`simulate_pixel_exposure` draws the stars of 40 chips (`0.187"/px`, sub-pixel phases) and keeps
+the state that evaluates the true PSF anywhere on the focal plane
+(:meth:`PixelExposure.eval_true_psf_at`). :func:`score_pixel_model_on_exposure` scores the stamps of
+any fitted PSF model against that truth. The PSF and the stars contain:
 
-1. Focal-plane optical aberrations via exact annular-pupil Fourier optics with Noll
-   Zernikes $Z_4$–$Z_{13}$ (defocus, astigmatism, coma, trefoil, spherical, secondary
-   astigmatism), per-CCD height and tilt jumps, chip non-flatness, and two-timescale
-   temporal instrument drift.
-2. Anisotropic wind-blown atmospheric PSF with realistic Moffat/von Kármán radial wings,
-   spatially varying radial kurtosis ($M^{(4)}_0$) and core-vs-wing spin-2 fourth moments
-   ($M^{(4)}_{2,1}, M^{(4)}_{2,2}$), plus calibrated per-exposure Matérn-3/2 spatial
-   structure continuous across CCD edges and independent per-CCD Legendre departures.
-3. Flux-linear brighter-fatter broadening directly in 2D pixels (acting on bright stars,
-   negligible on faint galaxies).
-4. Unflagged unresolved Gaia binaries rendered as shifted two-component 2D superpositions.
-5. Chromatic PSF integrated over the CFHT MegaCam $r$ bandpass with star vs galaxy SEDs,
-   wavelength-dependent seeing $\\lambda^{\\alpha(u,v)}$, and exact differential chromatic
-   refraction (DCR) toward zenith.
-6. Realistic star S/N and flux distribution, sky + Poisson pixel noise (`gain = 1.67 e-/ADU`),
-   masked bad pixels/columns/cosmic rays, and local sky-background offset and gradient
-   residuals.
-7. Multi-epoch noisy sheared galaxy stamp simulation with exact ground-truth PSF at galaxy
-   positions, sub-pixel phases, and galaxy colours.
+1. Optical aberrations from Fourier optics of an annular pupil with Noll Zernikes $Z_4$ to
+   $Z_{13}$ (defocus, astigmatism, coma, trefoil, spherical, secondary astigmatism), a height and
+   tilt for each chip, and chips that aren't flat.
+2. An atmospheric PSF with Moffat wings, whose slope and core-against-wing ellipticity vary over the
+   field, sheared and dilated by a Matérn-3/2 field that crosses chip edges and by an independent
+   Legendre departure on each chip.
+3. Brighter-fatter broadening proportional to flux.
+4. Unresolved binaries, as two shifted copies of the PSF.
+5. The CFHT MegaCam $r$ bandpass: a power-law spectrum for each color, seeing that scales as
+   $\\lambda^{\\alpha(u,v)}$, and differential chromatic refraction toward the zenith.
+6. A distribution of star S/N, sky and Poisson noise (`gain = 1.67 e-/ADU`), masked pixels and
+   columns, and a residual sky level and gradient under each star.
 
-Ellipticity follows the reduced-shear convention ``g = (g1, g2)`` everywhere, matching
-UNIONS HSM ``HSM_G1/G2`` and ``M_k / T = g / (1 + |g|^2)``.
+All chips are drawn aligned with the focal plane: pixel x and y increase with u and v. The camera
+reads out chips 0 to 17, 36, and 37 turned by 180 degrees (:func:`is_megacam_top_ccd`).
+
+Ellipticity is reduced shear ``g = (g1, g2)`` everywhere, as in ``HSM_G1/G2``, and
+``M_k / T = g / (1 + |g|^2)``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,9 +42,7 @@ from .physical import (
     DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
     DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
     DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
-    AtmosphereConfig,
     ChromaticConfig,
-    DriftConfig,
     FreshSpatialConfig,
     JitterKernel,
     OpticsConfig,
@@ -57,8 +51,6 @@ from .physical import (
     ccd_pathologies_from_latents,
     chip_flatness_delta_t,
     chip_flatness_from_latents,
-    chromatic_size_factor,
-    instrument_drift_from_latents,
     jitter_from_latents,
     megacam_layout,
     sed_beta_from_gi,
@@ -77,9 +69,8 @@ __all__ = [
     "megacam_40_layout",
     "noll_zernikes_extended",
     "pupil_optical_otf",
-    "simulate_galaxy_stamps",
+    "score_pixel_model_on_exposure",
     "simulate_pixel_exposure",
-    "simulate_pixel_survey",
 ]
 
 # Real CFHT MegaCam geometry matching ShapePipe psfex_reg.py.
@@ -92,21 +83,18 @@ MEGACAM_GAIN_E_PER_ADU: float = 1.67
 
 
 def is_megacam_top_ccd(ccd: int) -> bool:
-    """Return True for MegaCam top-half CCDs rotated 180 deg relative to bottom half."""
+    """Whether MegaCam reads this chip out turned by 180 degrees, as it does its top half."""
     c = int(ccd)
     return (c < 18) or (c in (36, 37))
 
 
 def megacam_40_layout(
-    *,
-    pixel_scale_arcsec: float = MEGACAM_PIXEL_SCALE,
-    rotate_top_half: bool = False,
+    *, pixel_scale_arcsec: float = MEGACAM_PIXEL_SCALE
 ) -> tuple[FocalPlaneLayout, dict[int, tuple[float, float]]]:
     """Build the full 40-CCD CFHT MegaCam layout (36 main 9x4 + 4 ear CCDs 36–39).
 
-    Coordinates match ShapePipe's ``psfex_reg.ccd_center_fp`` pixel-for-pixel, centred
-    on the focal plane in arcminutes. Set ``rotate_top_half=True`` to include the
-    180-degree pixel-frame flip of CCDs 0–17 and 36–37.
+    Chip centers are ShapePipe's ``psfex_reg.ccd_center_fp``, in arcminutes from the middle of the
+    focal plane. On every chip, x and y increase with u and v.
     """
     nx, ny = MEGACAM_CCD_NX, MEGACAM_CCD_NY
     dx_step = MEGACAM_X_GAP_PX + nx
@@ -146,11 +134,8 @@ def megacam_40_layout(
     for c in range(40):
         cu = centers_px[c, 0] * arcmin_per_px
         cv = centers_px[c, 1] * arcmin_per_px
-        sgn = -1.0 if (rotate_top_half and is_megacam_top_ccd(c)) else 1.0
-        u0 = cu - sgn * xc * arcmin_per_px
-        v0 = cv - sgn * yc * arcmin_per_px
-        coef[c, 0] = [u0, sgn * scale_1k, 0.0]
-        coef[c, 1] = [v0, 0.0, sgn * scale_1k]
+        coef[c, 0] = [cu - xc * arcmin_per_px, scale_1k, 0.0]
+        coef[c, 1] = [cv - yc * arcmin_per_px, 0.0, scale_1k]
 
     layout = FocalPlaneLayout(coef=coef, ccd_shape_px=(nx, ny))
     c_am = layout.ccd_centers_arcmin
@@ -745,8 +730,8 @@ class WingAndFourthMomentConfig:
 class PixelPsfSimConfig:
     """Complete physical configuration for the pixel-level MegaCam PSF simulator.
 
-    Defaults are calibrated within 20% to UNIONS ``v2.1.0-rc.2`` MegaCam r-band reserve
-    stars (200 s, 40 CCDs, ``0.187"/px``) and can be updated cleanly from real-sky censuses.
+    With the defaults, the PSF fit of ShapePipe ``v2.1.0-rc.2`` leaves on simulated held-out stars,
+    within 20%, the residuals it leaves on real UNIONS ones (``docs/studies/psf-simulators.md``).
     """
 
     # Geometry & stamp setup
@@ -785,9 +770,8 @@ class PixelPsfSimConfig:
     micro_e_rms: float = 0.0019
     micro_t_rms: float = 0.0130
 
-    # Optics, jitter, drift, wings/4th-moments, chromaticity, contamination
+    # Optics, jitter, wings/4th-moments, chromaticity, contamination
     site: SiteConfig = field(default_factory=SiteConfig)
-    drift: DriftConfig = field(default_factory=DriftConfig)
     chromatic: ChromaticConfig = field(default_factory=ChromaticConfig)
     wings: WingAndFourthMomentConfig = field(default_factory=WingAndFourthMomentConfig)
     contamination: StarContaminationConfig = field(
@@ -836,7 +820,6 @@ class PixelPsfSimConfig:
 class PixelExposure:
     """Single simulated MegaCam exposure containing noisy & truth 2D stamps and metadata."""
 
-    exp_id: int
     layout: FocalPlaneLayout
     config: PixelPsfSimConfig
     conditions: dict[str, Any]
@@ -856,8 +839,8 @@ class PixelExposure:
     bf_dT_arcsec2: np.ndarray
     # 2D postage stamps `(N, stamp_size, stamp_size)`
     stamps_noisy: np.ndarray
-    stamps_clean_star: np.ndarray  # includes star BF, binary, star colour, sub-pixel phase
-    stamps_true_psf: np.ndarray  # pure galaxy-like PSF at star pos, reference colour, no BF/binary
+    stamps_clean_star: np.ndarray  # includes star BF, binary, star color, sub-pixel phase
+    stamps_true_psf: np.ndarray  # pure galaxy-like PSF at star pos, reference color, no BF/binary
     pixel_var: np.ndarray  # exact per-pixel variance map `(N, ny, nx)`
     badpix: np.ndarray  # boolean mask `(N, ny, nx)`
     # Exact truth & observed moments
@@ -880,7 +863,7 @@ class PixelExposure:
         flux_bf: np.ndarray | None = None,
         include_pixel: bool = True,
     ) -> dict[str, np.ndarray]:
-        """Evaluate exact ground-truth noise-free PSF stamps at arbitrary galaxy/test positions and colours."""
+        """Evaluate exact ground-truth noise-free PSF stamps at arbitrary galaxy/test positions and colors."""
         return _render_psf_stamps_from_state(
             self._field_state,
             np.asarray(ccd, dtype=np.int64),
@@ -1345,6 +1328,7 @@ def _render_psf_stamps_from_state(
 
     return {
         "stamps": stamps,
+        "ccd": ccd,
         "u_arcmin": u_am,
         "v_arcmin": v_am,
         "bf_dT_arcsec2": bf_dt,
@@ -1390,19 +1374,13 @@ def simulate_pixel_exposure(
     seed: int,
     *,
     config: PixelPsfSimConfig = PixelPsfSimConfig(),
-    exp_id: int = 0,
-    static_optics: OpticsConfig | None = None,
-    drift_offset: np.ndarray | None = None,
-    layout_override: tuple[FocalPlaneLayout, dict[int, tuple[float, float]]] | None = None,
     measure_hsm: bool = True,
 ) -> PixelExposure:
     """Simulate one full noisy 2D-pixel MegaCam exposure with exact ground truth."""
     rng = np.random.default_rng(int(seed))
     cfg = config
 
-    if layout_override is not None:
-        layout, centers_as = layout_override
-    elif cfg.full_megacam_40:
+    if cfg.full_megacam_40:
         layout, centers_as = megacam_40_layout(pixel_scale_arcsec=cfg.pixel_scale_arcsec)
     else:
         layout, centers_as = megacam_layout(
@@ -1422,60 +1400,34 @@ def simulate_pixel_exposure(
     wind_dir_rad = float(np.radians(wind_dir_deg))
     zdir = zenith_direction_sky(alt_deg, az_deg, lat_deg=cfg.site.lat_deg)
 
-    # Optics baseline (shared static camera if supplied, else fresh draw).
-    if static_optics is None:
-        z_ccd = rng.normal(0.0, 1.0, size=(n_ccd, 3))
-        heights, tilts = (
-            ccd_pathologies_from_latents(
-                z_ccd,
-                centers_as,
-                sigma_height_waves=cfg.ccd_height_sigma_waves,
-                sigma_tilt_waves=cfg.ccd_tilt_sigma_waves,
-            )
-            if cfg.include_ccd_jumps
-            else ({}, {})
+    # Optics: smooth field aberrations plus each chip's height, tilt and flatness.
+    z_ccd = rng.normal(0.0, 1.0, size=(n_ccd, 3))
+    heights, tilts = (
+        ccd_pathologies_from_latents(
+            z_ccd,
+            centers_as,
+            sigma_height_waves=cfg.ccd_height_sigma_waves,
+            sigma_tilt_waves=cfg.ccd_tilt_sigma_waves,
         )
-        u_flat = rng.uniform(0.0, 1.0, size=n_ccd)
-        flat_amps, flat_phases = (
-            chip_flatness_from_latents(u_flat, list(range(n_ccd)), amp_arcsec2=cfg.chip_flatness_amp_arcsec2)
-            if cfg.include_chip_flatness
-            else ({}, {})
-        )
-        optics = OpticsConfig(
-            astig_field=float(rng.uniform(0.18, 0.30)),
-            coma_field=float(rng.uniform(0.08, 0.15)),
-            night_state=tuple(float(v) for v in rng.normal(0.0, 0.05, size=3)),
-            ccd_height=heights,
-            ccd_tilt=tilts,
-            ccd_centers_arcsec=centers_as,
-            ccd_flatness_amp_arcsec2=flat_amps,
-            ccd_flatness_phase=flat_phases,
-        )
-    else:
-        optics = static_optics
-
-    # Apply optional per-exposure temporal drift offset onto optics.
-    if drift_offset is not None:
-        from dataclasses import replace
-
-        p0, tx0, ty0 = optics.night_state
-        sp, stx, sty = cfg.drift.sigma_night_state_waves
-        ns_e = (
-            p0 + sp * float(drift_offset[0]),
-            tx0 + stx * float(drift_offset[1]),
-            ty0 + sty * float(drift_offset[2]),
-        )
-        ccd_def = dict(optics.ccd_defocus)
-        ccd_tilt = dict(optics.ccd_tilt)
-        for c in range(n_ccd):
-            ccd_def[c] = float(ccd_def.get(c, 0.0)) + float(cfg.drift.sigma_ccd_defocus_waves * drift_offset[3 + c])
-            if len(drift_offset) >= 3 + 3 * n_ccd:
-                tu0, tv0 = ccd_tilt.get(c, (0.0, 0.0))
-                ccd_tilt[c] = (
-                    float(tu0) + float(cfg.drift.sigma_ccd_tilt_waves * drift_offset[3 + n_ccd + 2 * c]),
-                    float(tv0) + float(cfg.drift.sigma_ccd_tilt_waves * drift_offset[3 + n_ccd + 2 * c + 1]),
-                )
-        optics = replace(optics, night_state=ns_e, ccd_defocus=ccd_def, ccd_tilt=ccd_tilt)
+        if cfg.include_ccd_jumps
+        else ({}, {})
+    )
+    u_flat = rng.uniform(0.0, 1.0, size=n_ccd)
+    flat_amps, flat_phases = (
+        chip_flatness_from_latents(u_flat, list(range(n_ccd)), amp_arcsec2=cfg.chip_flatness_amp_arcsec2)
+        if cfg.include_chip_flatness
+        else ({}, {})
+    )
+    optics = OpticsConfig(
+        astig_field=float(rng.uniform(0.18, 0.30)),
+        coma_field=float(rng.uniform(0.08, 0.15)),
+        night_state=tuple(float(v) for v in rng.normal(0.0, 0.05, size=3)),
+        ccd_height=heights,
+        ccd_tilt=tilts,
+        ccd_centers_arcsec=centers_as,
+        ccd_flatness_amp_arcsec2=flat_amps,
+        ccd_flatness_phase=flat_phases,
+    )
 
     jitter = (
         jitter_from_latents(
@@ -1498,7 +1450,7 @@ def simulate_pixel_exposure(
     ccd_jumps_e1 = rng.normal(0.0, 1.0, size=(n_ccd, 6)) * s_e[None, :]
     ccd_jumps_e2 = rng.normal(0.0, 1.0, size=(n_ccd, 6)) * s_e[None, :]
 
-    # Draw star positions, S/N, colour, sub-pixel phase, and train/reserve split.
+    # Draw star positions, S/N, color, sub-pixel phase, and train/reserve split.
     n_train_ccd = int(
         round(
             np.exp(
@@ -1567,7 +1519,7 @@ def simulate_pixel_exposure(
     )
     field_state["flux_at_bf_ref"] = f_ref
 
-    # Render pure ground-truth PSF at star positions (reference colour g-i=1.15, no BF, no binaries).
+    # Render pure ground-truth PSF at star positions (reference color g-i=1.15, no BF, no binaries).
     true_out = _render_psf_stamps_from_state(
         field_state,
         ccd_arr,
@@ -1677,7 +1629,6 @@ def simulate_pixel_exposure(
         true_hsm, star_clean_hsm, star_noisy_hsm = {}, {}, {}
 
     conditions = {
-        "exp_id": int(exp_id),
         "n_ccd": int(n_ccd),
         "train_per_ccd": int(n_train_ccd),
         "reserve_per_ccd": int(n_res_ccd),
@@ -1694,7 +1645,6 @@ def simulate_pixel_exposure(
     }
 
     return PixelExposure(
-        exp_id=int(exp_id),
         layout=layout,
         config=cfg,
         conditions=conditions,
@@ -1724,250 +1674,124 @@ def simulate_pixel_exposure(
     )
 
 
-def simulate_pixel_survey(
-    seed: int,
+def score_pixel_model_on_exposure(
+    exp: PixelExposure,
+    pred_stamps: np.ndarray,
+    target_idx: np.ndarray | None = None,
     *,
-    n_exp: int = 5,
-    config: PixelPsfSimConfig = PixelPsfSimConfig(),
-    exposure_times_s: Sequence[float] | None = None,
-    measure_hsm: bool = True,
-) -> list[PixelExposure]:
-    """Simulate a multi-exposure survey sharing static camera optics and correlated temporal drift."""
-    rng = np.random.default_rng(int(seed))
-    cfg = config
-    if cfg.full_megacam_40:
-        layout, centers_as = megacam_40_layout(pixel_scale_arcsec=cfg.pixel_scale_arcsec)
-    else:
-        layout, centers_as = megacam_layout(
-            nx_ccd=cfg.nx_ccd,
-            ny_ccd=cfg.ny_ccd,
-            pixel_scale_arcsec=cfg.pixel_scale_arcsec,
-        )
-    n_ccd = layout.n_ccd
-
-    z_ccd = rng.normal(0.0, 1.0, size=(n_ccd, 3))
-    heights, tilts = (
-        ccd_pathologies_from_latents(
-            z_ccd,
-            centers_as,
-            sigma_height_waves=cfg.ccd_height_sigma_waves,
-            sigma_tilt_waves=cfg.ccd_tilt_sigma_waves,
-        )
-        if cfg.include_ccd_jumps
-        else ({}, {})
-    )
-    u_flat = rng.uniform(0.0, 1.0, size=n_ccd)
-    flat_amps, flat_phases = (
-        chip_flatness_from_latents(u_flat, list(range(n_ccd)), amp_arcsec2=cfg.chip_flatness_amp_arcsec2)
-        if cfg.include_chip_flatness
-        else ({}, {})
-    )
-    static_optics = OpticsConfig(
-        astig_field=float(rng.uniform(0.18, 0.30)),
-        coma_field=float(rng.uniform(0.08, 0.15)),
-        night_state=tuple(float(v) for v in rng.normal(0.0, 0.05, size=3)),
-        ccd_height=heights,
-        ccd_tilt=tilts,
-        ccd_centers_arcsec=centers_as,
-        ccd_flatness_amp_arcsec2=flat_amps,
-        ccd_flatness_phase=flat_phases,
-    )
-
-    if exposure_times_s is None:
-        times = np.arange(int(n_exp), dtype=np.float64) * 200.0
-    else:
-        times = np.asarray(exposure_times_s, dtype=np.float64)
-    z_drift = rng.normal(0.0, 1.0, size=(int(n_exp), 3, 3 + 3 * n_ccd))
-    drift_traj = instrument_drift_from_latents(z_drift, times, config=cfg.drift)
-
-    exp_seeds = rng.integers(1, 2**31 - 1, size=int(n_exp))
-    return [
-        simulate_pixel_exposure(
-            int(exp_seeds[e]),
-            config=cfg,
-            exp_id=e,
-            static_optics=static_optics,
-            drift_offset=drift_traj[e],
-            layout_override=(layout, centers_as),
-            measure_hsm=measure_hsm,
-        )
-        for e in range(int(n_exp))
-    ]
-
-
-def simulate_galaxy_stamps(
-    exposures: Sequence[PixelExposure],
-    *,
-    n_galaxies: int = 200,
-    shear: tuple[float, float] = (0.02, 0.0),
-    hlr_range_arcsec: tuple[float, float] = (0.28, 0.70),
-    snr_range: tuple[float, float] = (15.0, 80.0),
-    intrinsic_e_rms: float = 0.22,
-    shape_noise_cancel: bool = True,
-    seed: int = 0,
-    stamp_size: int = 33,
-    ccd_pool: Sequence[int] | None = None,
+    truth: Mapping[str, np.ndarray] | None = None,
+    post_var: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Simulate multi-epoch noisy sheared galaxy stamps observed with exact ground-truth PSFs.
+    """Score a PSF model's stamps against the true PSF and, at stars, against the noisy stamps.
 
-    Each galaxy is placed at a sky position ``(u_sky, v_sky)`` covered by ``exposures``
-    (with realistic dithered focal-plane offsets so each exposure lands on a distinct
-    local CCD position and sub-pixel phase), assigned a realistic bluer galaxy colour
-    ``g - i ~ N(0.55, 0.45)``, sheared by ``(g1_shear, g2_shear)``, convolved with the
-    exact ground-truth chromatic PSF at that position/exposure/colour, and rendered with
-    realistic sky noise. When ``shape_noise_cancel=True``, galaxies are generated in
-    orthogonal 90-degree rotated intrinsic-shape pairs for tight multiplicative-bias checks.
+    ``pred_stamps`` are the model at the stars ``target_idx`` (the held-out stars by default), or at
+    the positions of ``truth``, the return value of :meth:`PixelExposure.eval_true_psf_at`. They
+    include the pixel and the sub-pixel shift of their target. ``post_var`` ``(n, 3)`` is the model's
+    own variance of ``(g1, g2, dT/T)``.
+
+    Keys that start with ``true_`` compare with the truth and those with ``obs_`` with the noisy
+    stars: error variance per ellipticity component, mean and rms of ``dT/T``, products of the errors
+    of star pairs on one chip (0.5 to 5 arcmin) and across chips (1 to 4 arcmin), rms error of the
+    radial (``M4_0``) and spin-2 (``M4_2``) fourth moments. ``pixel_rel_l2`` is the rms pixel error
+    relative to the PSF, and ``posterior_chi2_*`` the squared error over ``post_var``.
     """
-    import galsim
-
-    rng = np.random.default_rng(int(seed))
-    n_exp = len(exposures)
-    if n_exp == 0:
-        raise ValueError("exposures must be non-empty")
-    cfg0 = exposures[0].config
-    layout = exposures[0].layout
-    nx_px, ny_px = layout.ccd_shape_px
-    scale = float(cfg0.pixel_scale_arcsec)
-    n_ccd = layout.n_ccd
-
-    n_gal = int(n_galaxies)
-    if shape_noise_cancel and n_gal % 2 != 0:
-        n_gal += 1
-
-    # Draw intrinsic galaxy properties.
-    if shape_noise_cancel:
-        half = n_gal // 2
-        hlr_h = np.exp(rng.uniform(np.log(hlr_range_arcsec[0]), np.log(hlr_range_arcsec[1]), size=half))
-        snr_h = np.exp(rng.uniform(np.log(snr_range[0]), np.log(snr_range[1]), size=half))
-        gi_h = np.clip(rng.normal(0.55, 0.45, size=half), -0.3, 2.2)
-        e1_h = np.clip(rng.normal(0.0, intrinsic_e_rms, size=half), -0.55, 0.55)
-        e2_h = np.clip(rng.normal(0.0, intrinsic_e_rms, size=half), -0.55, 0.55)
-        hlr = np.repeat(hlr_h, 2)
-        snr_tot = np.repeat(snr_h, 2)
-        gi_gal = np.repeat(gi_h, 2)
-        e1_int = np.empty(n_gal, dtype=np.float64)
-        e2_int = np.empty(n_gal, dtype=np.float64)
-        e1_int[0::2], e1_int[1::2] = e1_h, -e1_h
-        e2_int[0::2], e2_int[1::2] = e2_h, -e2_h
-        # Place pair members at identical sky positions so PSF errors match across pairs.
-        pool_arr = np.arange(n_ccd, dtype=np.int64) if ccd_pool is None else np.asarray(list(ccd_pool), dtype=np.int64)
-        ccd_base_h = rng.choice(pool_arr, size=half)
-        x_base_h = rng.uniform(120.0, float(nx_px) - 120.0, size=half)
-        y_base_h = rng.uniform(120.0, float(ny_px) - 120.0, size=half)
-        ccd_base = np.repeat(ccd_base_h, 2)
-        x_base = np.repeat(x_base_h, 2)
-        y_base = np.repeat(y_base_h, 2)
+    scale = float(exp.config.pixel_scale_arcsec)
+    hm_noisy = None
+    if truth is not None:
+        true_st, u_am, v_am, ccd = (truth[k] for k in ("stamps", "u_arcmin", "v_arcmin", "ccd"))
+        hm_true = measure_higher_moments_batch(true_st, scale)
     else:
-        hlr = np.exp(rng.uniform(np.log(hlr_range_arcsec[0]), np.log(hlr_range_arcsec[1]), size=n_gal))
-        snr_tot = np.exp(rng.uniform(np.log(snr_range[0]), np.log(snr_range[1]), size=n_gal))
-        gi_gal = np.clip(rng.normal(0.55, 0.45, size=n_gal), -0.3, 2.2)
-        e1_int = np.clip(rng.normal(0.0, intrinsic_e_rms, size=n_gal), -0.55, 0.55)
-        e2_int = np.clip(rng.normal(0.0, intrinsic_e_rms, size=n_gal), -0.55, 0.55)
-        pool_arr = np.arange(n_ccd, dtype=np.int64) if ccd_pool is None else np.asarray(list(ccd_pool), dtype=np.int64)
-        ccd_base = rng.choice(pool_arr, size=n_gal)
-        x_base = rng.uniform(120.0, float(nx_px) - 120.0, size=n_gal)
-        y_base = rng.uniform(120.0, float(ny_px) - 120.0, size=n_gal)
+        idx = np.flatnonzero(exp.is_reserve) if target_idx is None else np.asarray(target_idx, dtype=np.int64)
+        true_st, u_am, v_am, ccd = exp.stamps_true_psf[idx], exp.u_arcmin[idx], exp.v_arcmin[idx], exp.ccd[idx]
+        hm_true = measure_higher_moments_batch(true_st, scale)
+        hm_noisy = measure_higher_moments_batch(exp.stamps_noisy[idx], scale, badpix=exp.badpix[idx])
 
-    # Dithered per-exposure pixel positions (small realistic UNIONS dither shifts).
-    dither_x = rng.uniform(-60.0, 60.0, size=n_exp)
-    dither_y = rng.uniform(-60.0, 60.0, size=n_exp)
-    dither_x[0], dither_y[0] = 0.0, 0.0
+    hm_pred = measure_higher_moments_batch(pred_stamps, scale)
+    ok = (hm_true["status"] == 0) & (hm_pred["status"] == 0)
+    dg1 = hm_true["g1"][ok] - hm_pred["g1"][ok]
+    dg2 = hm_true["g2"][ok] - hm_pred["g2"][ok]
+    dt_rel = (hm_true["T"][ok] - hm_pred["T"][ok]) / np.maximum(hm_true["T"][ok], 1e-12)
+    dm4_0 = hm_true["M4_0"][ok] - hm_pred["M4_0"][ok]
+    dm4_21 = hm_true["M4_21"][ok] - hm_pred["M4_21"][ok]
+    dm4_22 = hm_true["M4_22"][ok] - hm_pred["M4_22"][ok]
+    u_ok, v_ok, c_ok = u_am[ok], v_am[ok], ccd[ok]
 
-    g1_sh, g2_sh = float(shear[0]), float(shear[1])
-    st_n = int(stamp_size)
-    gal_stamps_noisy = np.empty((n_gal, n_exp, st_n, st_n), dtype=np.float64)
-    gal_stamps_clean = np.empty((n_gal, n_exp, st_n, st_n), dtype=np.float64)
-    true_psf_stamps = np.empty((n_gal, n_exp, cfg0.stamp_size, cfg0.stamp_size), dtype=np.float64)
-    gal_ccd = np.empty((n_gal, n_exp), dtype=np.int64)
-    gal_x_px = np.empty((n_gal, n_exp), dtype=np.float64)
-    gal_y_px = np.empty((n_gal, n_exp), dtype=np.float64)
-    gal_u_am = np.empty((n_gal, n_exp), dtype=np.float64)
-    gal_v_am = np.empty((n_gal, n_exp), dtype=np.float64)
-    gal_dx_px = rng.uniform(-0.5, 0.5, size=(n_gal, n_exp))
-    gal_dy_px = rng.uniform(-0.5, 0.5, size=(n_gal, n_exp))
-    sky_var = np.full((n_gal, n_exp), float(cfg0.sky_rms_adu) ** 2, dtype=np.float64)
+    # Exact pair correlations (same-CCD and cross-CCD rho1, size correlation, and edge continuity).
+    def _pair_corrs(u_p, v_p, c_p, f1, f2, ft):
+        n_p = len(u_p)
+        if n_p < 2:
+            return {"rho1_same_0p5_5": np.nan, "rho1_cross_1_4": np.nan, "rho1_same_1_4": np.nan, "cont_1_4": np.nan, "size_same_0p5_5": np.nan}
+        ii, jj = np.triu_indices(n_p, k=1)
+        sep = np.hypot(u_p[jj] - u_p[ii], v_p[jj] - v_p[ii])
+        same = c_p[ii] == c_p[jj]
+        prod_e = f1[ii] * f1[jj] + f2[ii] * f2[jj]
+        prod_t = ft[ii] * ft[jj]
 
-    for e, exp in enumerate(exposures):
-        # Assign dithered pixel coordinates (wrapping smoothly inside CCD).
-        xe = np.clip(x_base + dither_x[e], 40.0, float(nx_px) - 40.0)
-        ye = np.clip(y_base + dither_y[e], 40.0, float(ny_px) - 40.0)
-        ce = ccd_base.copy()
-        gal_ccd[:, e] = ce
-        gal_x_px[:, e] = xe
-        gal_y_px[:, e] = ye
+        m_s05 = same & (sep >= 0.5) & (sep <= 5.0)
+        m_s14 = same & (sep >= 1.0) & (sep <= 4.0)
+        m_c14 = (~same) & (sep >= 1.0) & (sep <= 4.0)
+        r_s05 = float(np.mean(prod_e[m_s05])) if np.any(m_s05) else np.nan
+        r_s14 = float(np.mean(prod_e[m_s14])) if np.any(m_s14) else np.nan
+        r_c14 = float(np.mean(prod_e[m_c14])) if np.any(m_c14) else np.nan
+        t_s05 = float(np.mean(prod_t[m_s05])) if np.any(m_s05) else np.nan
+        cont = float(r_c14 / r_s14) if (np.isfinite(r_s14) and abs(r_s14) > 1e-12) else np.nan
+        return {
+            "rho1_same_0p5_5": r_s05,
+            "rho1_same_1_4": r_s14,
+            "rho1_cross_1_4": r_c14,
+            "cont_1_4": cont,
+            "size_same_0p5_5": t_s05,
+        }
 
-        # Exact ground-truth PSF (without pixel convolution for exact GalSim convolution with galaxy).
-        psf_nopix = exp.eval_true_psf_at(
-            ce,
-            xe,
-            ye,
-            gi_color=gi_gal,
-            dx_px=np.zeros(n_gal),
-            dy_px=np.zeros(n_gal),
-            include_pixel=False,
+    pc_true = _pair_corrs(u_ok, v_ok, c_ok, dg1, dg2, dt_rel)
+    # The same against the noisy stars, as measured on the sky.
+    obs_metrics: dict[str, float] = {}
+    if hm_noisy is not None:
+        ok_n = ok & (hm_noisy["status"] == 0)
+        dg1_n = hm_noisy["g1"][ok_n] - hm_pred["g1"][ok_n]
+        dg2_n = hm_noisy["g2"][ok_n] - hm_pred["g2"][ok_n]
+        dt_n = (hm_noisy["T"][ok_n] - hm_pred["T"][ok_n]) / np.maximum(hm_pred["T"][ok_n], 1e-12)
+        # Outliers beyond 0.08 in g and 0.3 in dT/T are left out, as on real held-out stars.
+        keep_n = (np.abs(dg1_n) < 0.08) & (np.abs(dg2_n) < 0.08) & (np.abs(dt_n) < 0.30)
+        pc_obs = _pair_corrs(
+            u_am[ok_n][keep_n], v_am[ok_n][keep_n], ccd[ok_n][keep_n], dg1_n[keep_n], dg2_n[keep_n], dt_n[keep_n]
         )
-        psf_pix = exp.eval_true_psf_at(
-            ce,
-            xe,
-            ye,
-            gi_color=gi_gal,
-            dx_px=gal_dx_px[:, e],
-            dy_px=gal_dy_px[:, e],
-            include_pixel=True,
-        )
-        true_psf_stamps[:, e] = psf_pix["stamps"]
-        gal_u_am[:, e] = psf_pix["u_arcmin"]
-        gal_v_am[:, e] = psf_pix["v_arcmin"]
+        obs_metrics = {
+            "obs_rho1_same_0p5_5": pc_obs["rho1_same_0p5_5"],
+            "obs_rho1_cross_1_4": pc_obs["rho1_cross_1_4"],
+            "obs_cont_1_4": pc_obs["cont_1_4"],
+            "obs_size_same_0p5_5": pc_obs["size_same_0p5_5"],
+            "obs_var_e_per_comp": float(0.5 * np.mean(dg1_n[keep_n] ** 2 + dg2_n[keep_n] ** 2)),
+            "obs_mean_dT_over_T": float(np.mean(dt_n[keep_n])),
+        }
 
-        snr_e = snr_tot / np.sqrt(float(n_exp))
-        has_shear = (abs(g1_sh) > 0.0) or (abs(g2_sh) > 0.0)
-        for i in range(n_gal):
-            gal0 = galsim.Exponential(half_light_radius=float(hlr[i]), flux=1.0)
-            gal0 = gal0.shear(g1=float(e1_int[i]), g2=float(e2_int[i]))
-            psf_im = galsim.Image(np.ascontiguousarray(psf_nopix["stamps"][i], dtype=np.float64), scale=scale)
-            psf_obj = galsim.InterpolatedImage(psf_im, x_interpolant="lanczos5", normalization="flux")
-            # Calibrate flux strictly on the unsheared galaxy so flux is conserved under cosmic shear.
-            im0 = galsim.Convolve(gal0, psf_obj).drawImage(
-                nx=st_n,
-                ny=st_n,
-                scale=scale,
-                offset=(float(gal_dx_px[i, e]), float(gal_dy_px[i, e])),
-            ).array.astype(np.float64)
-            s2_sum = float(np.sum(im0 * im0))
-            f_gal = float(snr_e[i]) * float(cfg0.sky_rms_adu) / float(np.sqrt(max(s2_sum, 1e-30)))
-            if has_shear:
-                gal = gal0.shear(g1=g1_sh, g2=g2_sh)
-                im = galsim.Convolve(gal, psf_obj).drawImage(
-                    nx=st_n,
-                    ny=st_n,
-                    scale=scale,
-                    offset=(float(gal_dx_px[i, e]), float(gal_dy_px[i, e])),
-                ).array.astype(np.float64)
-            else:
-                im = im0
-            clean_i = f_gal * im
-            gal_stamps_clean[i, e] = clean_i
-            gal_stamps_noisy[i, e] = clean_i + rng.normal(0.0, float(cfg0.sky_rms_adu), size=(st_n, st_n))
+    # Pixel-level L2 error against clean truth.
+    pix_l2 = float(np.sqrt(np.mean(np.sum((true_st[ok] - pred_stamps[ok]) ** 2, axis=(1, 2)))))
+    pix_norm = float(np.sqrt(np.mean(np.sum(true_st[ok] ** 2, axis=(1, 2)))))
 
-    return {
-        "n_galaxies": n_gal,
-        "n_exp": n_exp,
-        "shear": (g1_sh, g2_sh),
-        "hlr_arcsec": hlr,
-        "snr_total": snr_tot,
-        "gi_color": gi_gal,
-        "e1_intrinsic": e1_int,
-        "e2_intrinsic": e2_int,
-        "ccd": gal_ccd,
-        "x_px": gal_x_px,
-        "y_px": gal_y_px,
-        "u_arcmin": gal_u_am,
-        "v_arcmin": gal_v_am,
-        "dx_px": gal_dx_px,
-        "dy_px": gal_dy_px,
-        "sky_var": sky_var,
-        "stamps_clean": gal_stamps_clean,
-        "stamps_noisy": gal_stamps_noisy,
-        "true_psf_stamps": true_psf_stamps,
-        "pixel_scale": scale,
+    out: dict[str, Any] = {
+        "n_scored": int(ok.sum()),
+        "true_var_e_per_comp": float(0.5 * np.mean(dg1**2 + dg2**2)),
+        "true_rms_e": float(np.sqrt(0.5 * np.mean(dg1**2 + dg2**2))),
+        "true_mean_dT_over_T": float(np.mean(dt_rel)),
+        "true_rms_dT_over_T": float(np.sqrt(np.mean(dt_rel**2))),
+        "true_rho1_same_0p5_5": pc_true["rho1_same_0p5_5"],
+        "true_rho1_same_1_4": pc_true["rho1_same_1_4"],
+        "true_rho1_cross_1_4": pc_true["rho1_cross_1_4"],
+        "true_cont_1_4": pc_true["cont_1_4"],
+        "true_size_same_0p5_5": pc_true["size_same_0p5_5"],
+        "true_mean_dM4_0": float(np.mean(dm4_0)),
+        "true_rms_dM4_0": float(np.sqrt(np.mean(dm4_0**2))),
+        "true_rms_dM4_2": float(np.sqrt(0.5 * np.mean(dm4_21**2 + dm4_22**2))),
+        "pixel_rel_l2": pix_l2 / max(pix_norm, 1e-30),
+        **obs_metrics,
     }
+
+    if post_var is not None:
+        pv = np.asarray(post_var, dtype=np.float64)[ok]
+        z1 = (dg1**2) / np.maximum(pv[:, 0], 1e-12)
+        z2 = (dg2**2) / np.maximum(pv[:, 1], 1e-12)
+        zt = (dt_rel**2) / np.maximum(pv[:, 2], 1e-12)
+        out["posterior_chi2_e"] = float(0.5 * (np.mean(z1) + np.mean(z2)))
+        out["posterior_chi2_T"] = float(np.mean(zt))
+    return out

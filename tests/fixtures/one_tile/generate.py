@@ -6,7 +6,7 @@ Produces:
       weights + 1/3 unweighted anchor and 90-deg ring-clone pair IDs, 45 point-source
       stars, and 5 quasars).
     - `exposure_table.parquet`: 3 overlapping trimmed MegaCam-like `cfis_megacam_r`
-      CCDs with per-amp gains, `-32` px overscan trim offset, and CRN seed manifest.
+      CCDs with `-32` px overscan trim offset, and CRN seed manifest.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from narcissus.contracts import (
     Spin2Convention,
     TruthCatalog,
 )
+from narcissus.survey.surveys.unions_conditions import GAIN
 
 TILE_RA_MIN = 253.0
 TILE_RA_MAX = 253.5
@@ -229,7 +230,7 @@ def build_one_tile_exposures() -> ExposureTable:
             "exptime": np.array([300.0, 300.0, 300.0], dtype=np.float32),
             "sky_bg": np.array([245.0, 260.0, 238.0], dtype=np.float32),
             "noise_var": np.array([34.5, 38.0, 33.0], dtype=np.float32),
-            "gain": np.array([1.62, 1.59, 1.65], dtype=np.float32),
+            "gain": np.full(3, GAIN, dtype=np.float32),
             "blank_sky_var_ratio": np.array([1.0, 1.0, 1.0], dtype=np.float32),
             "saturation_adu": np.array([32600.0, 32600.0, 32600.0], dtype=np.float32),
             "airmass": np.array([1.08, 1.15, 1.24], dtype=np.float32),
@@ -240,8 +241,6 @@ def build_one_tile_exposures() -> ExposureTable:
             "weight_path": ["", "", ""],
             "mask_path": ["", "", ""],
             "noise_corr_path": ["", "", ""],
-            "amp_gains": [[1.60, 1.64], [1.58, 1.60], [1.63, 1.67]],
-            "gain_is_empirical": np.array([False, False, False], dtype=np.bool_),
         },
         metadata=metadata,
     )

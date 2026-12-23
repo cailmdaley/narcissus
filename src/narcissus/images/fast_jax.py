@@ -1,17 +1,17 @@
-"""Batched Sersic stamps on a fixed FFT grid, for `render_batch(backend="fast_jax")`.
+"""Batched stamps of point sources and Sersic galaxies on a fixed FFT grid, each with its own PSF.
 
-A sheared, magnified Sersic profile's Fourier transform depends on the wavevector
-only through q = r_e |A k|, so one radial Hankel table S_hat(n, ln q) serves every
-galaxy. Each stamp multiplies that table by the PSF's transform (and the pixel's,
-for ``method="fft"``), inverse-transforms on a ``fft_size`` grid, and crops.
-Everything after the PSF is drawn is one jitted function of the galaxy columns,
-so it is differentiable in them and batches on a GPU.
+A sheared Sersic profile's Fourier transform depends on the wavevector only through
+q = r_e |A k|, so one radial Hankel table S_hat(n, ln q) serves every galaxy. Each stamp
+multiplies that table by the transform of the object's PSF, inverse-transforms on a
+``fft_size`` grid, and crops. The PSFs are sums of the basis images of one linear model,
+transformed once. The renderer is one jitted function of the object columns, the PSF
+coefficients, and the WCS Jacobians, differentiable in all of them, and batches on a GPU.
+`narcissus.images.chip` draws whole chips with it.
 
 The table is built in memory on first use (about 0.15 s) via exact single-threaded
 FFTLog 2D Hankel transforms over ``n in [0.3, 6.2]`` (padded by one ghost knot on
 each side and preserving signed oscillatory lobes for ``n < 0.5``), and evaluated
-with C^1 bicubic Catmull-Rom interpolation in ``(n, ln q)`` over ``q in [1e-3, 1e4]``
-for smooth gradients and ``< 1e-5`` parity against untruncated GalSim.
+with C^1 bicubic Catmull-Rom interpolation in ``(n, ln q)`` over ``q in [1e-3, 1e4]``.
 """
 
 from __future__ import annotations
@@ -144,24 +144,6 @@ def eval_sersic_hankel(
     return val
 
 
-def check_columns(hlr, sersic_n, g1, g2, mu, *, flux=None, dx=None, dy=None) -> None:
-    """Raise on values the jitted renderer would draw wrongly without complaint:
-    it clamps n to [0.3, 6.2] and regularises 1 - |g|^2."""
-    hlr, n, g1, g2, mu = (np.asarray(v, dtype=np.float64) for v in (hlr, sersic_n, g1, g2, mu))
-    extras = [np.asarray(v, dtype=np.float64) for v in (flux, dx, dy) if v is not None]
-    if not all(np.all(np.isfinite(v)) for v in (hlr, n, g1, g2, mu, *extras)):
-        raise ValueError("fast_jax columns contain non-finite values.")
-    if np.any(hlr <= 0.0) or np.any(mu <= 0.0):
-        raise ValueError("fast_jax needs hlr > 0 and mu > 0.")
-    if np.any((n < SERSIC_N_MIN) | (n > SERSIC_N_MAX)):
-        raise ValueError(
-            f"fast_jax supports Sersic n in [{SERSIC_N_MIN}, {SERSIC_N_MAX}]; "
-            f"got [{n.min():.3g}, {n.max():.3g}]."
-        )
-    if np.any(g1 * g1 + g2 * g2 >= 1.0):
-        raise ValueError("fast_jax needs |g| < 1.")
-
-
 def _kgrid(fft_size: int, dtype) -> tuple[jax.Array, jax.Array]:
     """(kx, ky) in radians per pixel on the rfft2 grid."""
     ky = 2.0 * jnp.pi * jnp.fft.fftfreq(fft_size).astype(dtype)
@@ -170,12 +152,12 @@ def _kgrid(fft_size: int, dtype) -> tuple[jax.Array, jax.Array]:
 
 
 def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
-    """Transform of a unit-sum PSF image whose true centre ((P-1)/2) is the origin."""
+    """Transform of a unit-sum PSF image whose true center ((P-1)/2) is the origin."""
     py, px = psf_image.shape
     y0, x0 = fft_size // 2 - py // 2, fft_size // 2 - px // 2
     padded = jnp.zeros((fft_size, fft_size), psf_image.dtype).at[y0 : y0 + py, x0 : x0 + px].set(psf_image)
     psf_k = jnp.fft.rfft2(jnp.fft.ifftshift(padded))
-    # An even side puts the true centre half a pixel below the origin; shift it back.
+    # An even side puts the true center half a pixel below the origin; shift it back.
     cy, cx = (py - 1) / 2 - py // 2, (px - 1) / 2 - px // 2
     if cy or cx:
         kx, ky = _kgrid(fft_size, psf_image.dtype)
@@ -183,8 +165,8 @@ def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
     return psf_k
 
 
-def _stamp_centre(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
-    """Position of a stamp's true centre relative to the FFT origin at ``fft_size // 2``."""
+def _stamp_center(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
+    """Position of a stamp's true center relative to the FFT origin at ``fft_size // 2``."""
     x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
     return x_start + 0.5 * (nx - 1) - fft_size // 2, y_start + 0.5 * (ny - 1) - fft_size // 2
 
@@ -196,65 +178,22 @@ def _crop(total_k: jax.Array, nx: int, ny: int, fft_size: int) -> jax.Array:
     return images[:, y_start : y_start + ny, x_start : x_start + nx]
 
 
-def _sersic_kspace(flux, hlr, sersic_n, g1, g2, mu, dx, dy, *, nx, ny, fft_size, scale, wcs_jacobian, dtype):
-    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of the galaxies of `render_sersic_batch`, no PSF."""
-    flux = jnp.asarray(flux, dtype=dtype)
-    hlr = jnp.asarray(hlr, dtype=dtype)
-    sersic_n = jnp.asarray(sersic_n, dtype=dtype)
-    g1 = jnp.asarray(g1, dtype=dtype)
-    g2 = jnp.asarray(g2, dtype=dtype)
-    mu = jnp.asarray(mu, dtype=dtype)
-    dx = jnp.asarray(dx, dtype=dtype)
-    dy = jnp.asarray(dy, dtype=dtype)
-    kx, ky = _kgrid(fft_size, dtype)
-    base_x, base_y = _stamp_centre(nx, ny, fft_size)
-
-    # Shear then magnify, as GSObject.shear(g).magnify(mu): the profile's covariance
-    # scales by mu * J J^T with J = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
-    scale_sq = mu / jnp.maximum(1.0 - g1 * g1 - g2 * g2, 1e-6)
-    m_xx = ((1.0 + g1) ** 2 + g2 * g2) * scale_sq
-    m_yy = ((1.0 - g1) ** 2 + g2 * g2) * scale_sq
-    m_xy = 2.0 * g2 * scale_sq
-
-    if wcs_jacobian is None:
-        scale_arr = jnp.asarray(scale, dtype=dtype)
-        hlr_pix = hlr / scale_arr
-
-        def one(f, r_e, n, mxx, mxy, myy, sx, sy):
-            q = r_e * jnp.sqrt(jnp.maximum(mxx * kx * kx + 2.0 * mxy * kx * ky + myy * ky * ky, 0.0) + 1e-30)
-            amp = eval_sersic_hankel(n, q, dtype=dtype)
-            return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-        gal_k = jax.vmap(one)(flux * mu, hlr_pix, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
-    else:
-        J = jnp.asarray(wcs_jacobian, dtype=dtype)
-        if J.ndim == 2 and J.shape == (2, 2):
-            JinvT = jnp.linalg.inv(J).T
-            ku = JinvT[0, 0] * kx + JinvT[0, 1] * ky
-            kv = JinvT[1, 0] * kx + JinvT[1, 1] * ky
-
-            def one_shared(f, r_e, n, mxx, mxy, myy, sx, sy):
-                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
-                amp = eval_sersic_hankel(n, q, dtype=dtype)
-                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-            gal_k = jax.vmap(one_shared)(flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
-        elif J.ndim == 3 and J.shape[1:] == (2, 2):
-            JinvT = jnp.swapaxes(jnp.linalg.inv(J), -2, -1)
-
-            def one_per_obj(f, r_e, n, mxx, mxy, myy, sx, sy, jinvt):
-                ku = jinvt[0, 0] * kx + jinvt[0, 1] * ky
-                kv = jinvt[1, 0] * kx + jinvt[1, 1] * ky
-                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
-                amp = eval_sersic_hankel(n, q, dtype=dtype)
-                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-            gal_k = jax.vmap(one_per_obj)(
-                flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy, JinvT
-            )
-        else:
-            raise ValueError(f"wcs_jacobian must have shape (2, 2) or (N, 2, 2); got {J.shape}.")
-    return gal_k
+def _sersic_kspace(hlr, sersic_n, g1, g2, wcs_jacobian, fft_size: int) -> jax.Array:
+    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of centered unit-flux Sersic galaxies."""
+    kx, ky = _kgrid(fft_size, hlr.dtype)
+    column = lambda v: v[:, None, None]
+    # The sky wavevector of each pixel wavevector, k_sky = J^-T k_pix.
+    inverse = jnp.linalg.inv(wcs_jacobian)
+    ku = column(inverse[:, 0, 0]) * kx + column(inverse[:, 1, 0]) * ky
+    kv = column(inverse[:, 0, 1]) * kx + column(inverse[:, 1, 1]) * ky
+    # As GSObject.shear(g): the profile's covariance becomes A A^T with
+    # A = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
+    norm = 1.0 / jnp.maximum(1.0 - g1 * g1 - g2 * g2, 1e-6)
+    m_uu = column(((1.0 + g1) ** 2 + g2 * g2) * norm)
+    m_vv = column(((1.0 - g1) ** 2 + g2 * g2) * norm)
+    m_uv = column(2.0 * g2 * norm)
+    q = column(hlr) * jnp.sqrt(jnp.maximum(m_uu * ku * ku + 2.0 * m_uv * ku * kv + m_vv * kv * kv, 0.0) + 1e-30)
+    return eval_sersic_hankel(column(sersic_n), q, dtype=hlr.dtype)
 
 
 def psf_basis_kspace(basis: ArrayLike, wcs_jacobian: ArrayLike, fft_size: int) -> jax.Array:
@@ -290,6 +229,45 @@ def psf_basis_coefficients(basis_flux, poly, distortion) -> np.ndarray:
     return np.concatenate([a, *(a * d[:, k : k + 1] for k in range(3))], axis=1)
 
 
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
+LANCZOS_ORDER = 3
+
+
+def _lanczos_weights(t, xp=jnp):
+    """Weights of the samples at distances ``t`` [pixels] from a point, along the last axis; they add up to 1."""
+    w = xp.sinc(t) * xp.sinc(t / LANCZOS_ORDER) * (abs(t) < LANCZOS_ORDER)
+    return w / w.sum(-1, keepdims=True)
+
+
+def _lanczos_shift(k: jax.Array, d: jax.Array) -> jax.Array:
+    """Factors ``(N, len(k))`` that move a sampled image by ``d`` pixels and read it at the pixels again.
+
+    For a whole number of pixels it is the phase ``exp(-i k d)``. In between, a phase would ring over the
+    whole image wherever the image has light at the pixels' highest frequency; this reaches three pixels."""
+    whole = jnp.rint(d)
+    j = jnp.arange(-LANCZOS_ORDER, LANCZOS_ORDER + 1, dtype=d.dtype)
+    return jnp.exp(-1j * k * whole[:, None]) * (_lanczos_weights(j - (d - whole)[:, None]) @ jnp.exp(-1j * j[:, None] * k))
+
+
+def _lanczos_transform(k: np.ndarray) -> np.ndarray:
+    """Transform of the kernel at ``k`` [radians per pixel]: that of the interpolated image over that of its samples."""
+    fraction = (np.arange(256) + 0.5) / 256
+    t = fraction[:, None] + np.arange(-LANCZOS_ORDER, LANCZOS_ORDER)
+    return np.cos(np.multiply.outer(k, t)).reshape(len(k), -1) @ _lanczos_weights(t, np).ravel() / len(fraction)
+
+
+def galaxy_psf(samples) -> np.ndarray:
+    """The PSF that a drawn galaxy is convolved with, on the pixels, from the PSF model's samples ``(..., P, P)``.
+
+    It is the samples times the transform of the kernel that interpolates them. Divide by it, not by the
+    samples, when you measure drawn galaxies with their own PSF: the samples of a UNIONS PSFEx model raise the
+    shear of metacalibration by 3e-3 to 28e-3, more for smaller galaxies."""
+    samples = np.asarray(samples, float)
+    n = samples.shape[-1]
+    k = _lanczos_transform(2 * np.pi * np.fft.fftfreq(2 * n))
+    return np.fft.ifft2(np.fft.fft2(samples, (2 * n, 2 * n)) * k[:, None] * k).real[..., :n, :n]
+
+
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
 def render_batch_psf_basis(
     flux: jax.Array,
@@ -306,84 +284,40 @@ def render_batch_psf_basis(
 ) -> jax.Array:
     """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
 
-    As `render_sersic_batch` with ``convolve_pixel=False``, but the PSF of object ``i`` is
-    ``psf_coefficients[i] @ basis_k`` (`psf_basis_coefficients`, `psf_basis_kspace`), so a chip whose
-    PSF changes from object to object costs no more than one with a single PSF. ``sersic`` is
-    ``(hlr, n, g1, g2)``; ``None`` draws point sources."""
-    dtype = flux.dtype
-    if sersic is None:
-        kx, ky = _kgrid(fft_size, dtype)
-        bx, by = _stamp_centre(nx, ny, fft_size)
-        obj_k = flux[:, None, None] * jnp.exp(-1j * (kx * (bx + dx)[:, None, None] + ky * (by + dy)[:, None, None]))
-    else:
-        obj_k = _sersic_kspace(flux, *sersic, jnp.ones_like(flux), dx, dy, nx=nx, ny=ny, fft_size=fft_size,
-                               scale=None, wcs_jacobian=wcs_jacobian, dtype=dtype)
-    psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
-    return _crop(obj_k * psf_k, nx, ny, fft_size)
-
-
-@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "convolve_pixel"))
-def render_sersic_batch(
-    flux: jax.Array,
-    hlr: jax.Array,
-    sersic_n: jax.Array,
-    g1: jax.Array,
-    g2: jax.Array,
-    mu: jax.Array,
-    dx: jax.Array,
-    dy: jax.Array,
-    psf_image: jax.Array,
-    *,
-    nx: int,
-    ny: int,
-    fft_size: int,
-    scale: float | jax.Array | None = None,
-    wcs_jacobian: jax.Array | None = None,
-    convolve_pixel: bool = True,
-) -> jax.Array:
-    """Draw ``N`` PSF-convolved Sersic stamps, shape ``(N, ny, nx)``.
+    Between pixels the model is its samples interpolated with a Lanczos-3 kernel, as PSFEx defines it.
+    A star reads that function at the pixels. A galaxy is convolved with it; its own light is taken to
+    be negligible beyond the pixels' highest frequency, which is good to 1e-3 of its peak at 0.5" seeing.
 
     Parameters
     ----------
-    flux, hlr, sersic_n, g1, g2, mu, dx, dy : jax.Array
-        Columns of length ``N``: flux before magnification, half-light radius [arcsec],
-        Sersic index, reduced shear, magnification, and offset [pixels] of the centre
-        from the stamp's true centre ((nx-1)/2, (ny-1)/2), as GalSim's ``offset``.
-    psf_image : jax.Array
-        Unit-sum PSF image on the stamp's pixel grid, sampled without the pixel
-        response; at most ``fft_size`` on a side.
+    flux, dx, dy : jax.Array
+        Columns of length ``N``: flux, and offset [pixels] of the object from the stamp's
+        true center ((nx-1)/2, (ny-1)/2), as GalSim's ``offset``. The dtype of ``flux`` is the stamps'.
+    psf_coefficients : jax.Array
+        ``(N, 4 B)`` from `psf_basis_coefficients`. The PSF of object ``i`` is
+        ``psf_coefficients[i] @ basis_k``.
+    basis_k : jax.Array
+        `psf_basis_kspace` of the model's ``B`` images on the same ``fft_size``. The first ``B`` rows,
+        with the first ``B`` coefficients, are enough for undistorted PSFs. The renderer adds no pixel
+        response of its own.
+    sersic : tuple of jax.Array | None
+        Columns ``(hlr, n, g1, g2)`` of galaxies: half-light radius [arcsec], Sersic index, clamped
+        to [0.3, 6.2], and reduced shear in the sky frame. None draws point sources.
+    wcs_jacobian : jax.Array | None
+        ``(N, 2, 2)`` local Jacobians ``[[du/dx, du/dy], [dv/dx, dv/dy]]`` [arcsec / pixel], as
+        ``galsim.BaseWCS.local(pos).getMatrix()``. Point sources don't use it.
     nx, ny, fft_size : int
         Stamp shape and the FFT grid it is cropped from. The image is periodic on that
-        grid: light beyond ``fft_size / 2`` of the centre wraps back into the stamp.
-    scale : float | jax.Array | None
-        Isotropic pixel scale [arcsec / pixel]. Ignored when ``wcs_jacobian`` is given;
-        one of ``scale`` or ``wcs_jacobian`` must be provided.
-    wcs_jacobian : jax.Array | None
-        Local 2x2 affine WCS Jacobian ``[[du/dx, du/dy], [dv/dx, dv/dy]]`` in
-        arcsec / pixel (matching ``galsim.BaseWCS.local(pos).getMatrix()``), either
-        shared across the batch with shape ``(2, 2)`` or per-object with shape
-        ``(N, 2, 2)``. Evaluates the galaxy transform at exact sky wavevectors
-        ``k_sky = J^{-T} k_pix`` so camera distortion, rotation, and axis flips
-        produce zero shear-response bias.
-    convolve_pixel : bool
-        Convolve with the square pixel, as GalSim's ``method="fft"``; ``False`` is
-        ``method="no_pixel"``.
+        grid: light beyond ``fft_size / 2`` of the center wraps back into the stamp.
     """
-    if nx <= 0 or ny <= 0 or fft_size <= 0:
-        raise ValueError(f"nx, ny and fft_size must be positive; got ({nx}, {ny}, {fft_size}).")
-    if max(nx, ny) > fft_size or max(psf_image.shape) > fft_size:
-        raise ValueError(f"Stamp ({ny}, {nx}) and PSF {psf_image.shape} must fit in fft_size={fft_size}.")
-    if wcs_jacobian is None and scale is None:
-        raise ValueError("render_sersic_batch requires either scale or wcs_jacobian.")
-    dtype = jnp.result_type(
-        flux, hlr, sersic_n, g1, g2, mu, dx, dy, psf_image,
-        *([] if wcs_jacobian is None else [wcs_jacobian]),
-        jnp.float32,
-    )
-    gal_k = _sersic_kspace(flux, hlr, sersic_n, g1, g2, mu, dx, dy, nx=nx, ny=ny, fft_size=fft_size,
-                           scale=scale, wcs_jacobian=wcs_jacobian, dtype=dtype)
-    kx, ky = _kgrid(fft_size, dtype)
-    total_k = gal_k * _psf_kspace(psf_image.astype(dtype), fft_size)[None]
-    if convolve_pixel:
-        total_k = total_k * (jnp.sinc(kx / (2.0 * jnp.pi)) * jnp.sinc(ky / (2.0 * jnp.pi)))[None]
-    return _crop(total_k, nx, ny, fft_size)
+    kx, ky = _kgrid(fft_size, flux.dtype)
+    center_x, center_y = _stamp_center(nx, ny, fft_size)
+    x, y = center_x + dx, center_y + dy
+    if sersic is None:
+        obj_k = _lanczos_shift(kx[0], x)[:, None, :] * _lanczos_shift(ky[:, 0], y)[:, :, None]
+    else:
+        kernel = jnp.asarray(_lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size)), flux.dtype)
+        phase = jnp.exp(-1j * (kx * x[:, None, None] + ky * y[:, None, None]))
+        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * _sersic_kspace(*sersic, wcs_jacobian, fft_size) * phase
+    psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
+    return _crop(flux[:, None, None] * obj_k * psf_k, nx, ny, fft_size)

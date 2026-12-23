@@ -38,9 +38,7 @@ from .foregrounds import (
 )
 from .geometry import (
     bright_star_mask,
-    covering_rows,
     in_pixels,
-    sky_to_tangent_plane,
     tangent_plane_to_sky,
     tile_corners,
     uniform_randoms,
@@ -69,7 +67,6 @@ __all__ = [
     "coverage_mean",
     "coverage_min",
     "coverage_sum",
-    "covering_rows",
     "depth_mag",
     "dither_pointings",
     "extinction_coefficient",
@@ -83,7 +80,6 @@ __all__ = [
     "property_maps",
     "read_healpix_template",
     "sfd_ebv",
-    "sky_to_tangent_plane",
     "star_density",
     "tangent_plane_to_sky",
     "tile_corners",
