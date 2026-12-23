@@ -25,7 +25,7 @@ import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
 from slice_catalogues import drawn_positions
-from slice_neighbors import Table, one_tile
+from slice_neighbors import NM, NONE, SEP, Table, one_tile
 from slice_responses import N, POWER, SHEARED, STEP, load
 from truth import SHEAR, tangent_plane
 
@@ -125,15 +125,22 @@ def compare(every, binned):
 
 
 def pooled(every, binned, k=-1):
-    """The same three numbers and tables as `compare`, from the pooled response and each bin's own neighbors, without patch of sky ``k``."""
+    """The same three numbers and tables as `compare`, from the pooled response and each bin's own neighbors, without patch of sky ``k``.
+    Then the test of its assumption: the change measured in each bin from pairs closer than 1 and than 2 arcsec, over the one the pooled response gives."""
     table, out, own, shares = every.pooled(k), np.empty((3, N_BINS)), np.empty((N_BINS, N, N)), np.empty((N_BINS, N))
+    (response, factor), alike = every.response(k), np.empty((2, N_BINS))
     for i, t in enumerate(binned):
         w = t.bins(t.kept(k)[0]) * t.calibration
         shares[i] = w / w.sum()
         own[i] = every.pooled(k, t.shares(k))
         measured, averaged = (shares[i] @ (v * growth(shares[i])).sum(1) for v in (own[i], table))
         out[:, i] = measured, averaged, measured - averaged
-    return out, own, shares
+        weight, change = (np.einsum("bsnmc,bs->mc", v, t.other)[:, :NONE] for v in t.kept(k))
+        expected = factor @ weight * response
+        for j, within in enumerate((1.0, 2.0)):
+            close = slice(np.searchsorted(SEP, within) * NM)
+            alike[j, i] = change.sum(0)[close].sum() / expected[close].sum()
+    return out, own, shares, alike
 
 
 def neighbors(task):
@@ -176,10 +183,14 @@ if __name__ == "__main__":
     quiet_dev = jackknifed(quiet, [pooled(tables[0], tables[1:], k) for k in range(tables[0].n)])
 
     np.savez(a.out, result=result, result_deviations=dev[0], table=own, table_deviations=dev[1], shares=shares, tiles=tiles,
-             pooled_result=quiet[0], pooled_result_deviations=quiet_dev[0], pooled_table=quiet[1], pooled_table_deviations=quiet_dev[1])
+             pooled_result=quiet[0], pooled_result_deviations=quiet_dev[0], pooled_table=quiet[1], pooled_table_deviations=quiet_dev[1],
+             alike=quiet[3], alike_deviations=quiet_dev[3])
     print(f"{tiles} tiles; shear at other redshifts than a galaxy's own, times the signal's growth, in {N_BINS} photometric bins; x 1e-3")
     for title, v, d in (("each bin directly", result, dev[0]), ("pooled response, each bin's own neighbors", quiet[0], quiet_dev[0])):
         print(title)
         for name, x, e in zip(("measured", "averaged from the slices", "difference"), v, np.sqrt((d**2).sum(0))):
             print(f"{name:>26} " + " ".join(f"{1e3 * q:7.2f}±{1e3 * y:5.2f}" for q, y in zip(x, e)))
+    print("response of a pair in each bin over the pooled one, pairs closer than 1 and 2 arcsec")
+    for x, e in zip(quiet[3], np.sqrt((quiet_dev[3] ** 2).sum(0))):
+        print(" " * 26 + " ".join(f"{q:7.2f}±{y:5.2f}" for q, y in zip(x, e)))
     print("share of each true slice (rows: photometric bins)\n", np.round(shares, 3))
