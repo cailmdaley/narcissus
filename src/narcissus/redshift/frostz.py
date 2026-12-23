@@ -31,9 +31,15 @@ redshift priors:
      ``P_vol(z) propto min(z / z_cap, 1)^gamma`` (cuts low-z multimodal shelf
      and downward plume with zero magnitude or colour dependence).
 
-6. **Posterior ``P(z | f, m)``**, summaries (mean, std, quantiles, mode, odds, PIT),
-   smooth differentiable tomographic ``n(z)`` stacking, and conditional + generative
-   training objective.
+6. **Posterior ``P(z | f, m)``**, summaries (mean, std, quantiles, mode, odds),
+   and smooth differentiable tomographic ``n(z)`` stacking.
+
+`tomographic_weights` shares each galaxy between tomographic bins by its ``P(z)``, from
+any photo-z code, and `shot_noise_matrix` gives the noise that such bins share.
+
+ShapePipe's ``FrostzBundle.fit`` returns the photo-z values of the UNIONS pipeline. It has
+the same likelihood but an equal mixture of two trained priors, where `FrostzParams` holds
+one, so its values differ from those of this module.
 """
 
 from __future__ import annotations
@@ -168,12 +174,6 @@ def compute_band_response(
                 trans = trans * madau_igm(lo, float(z))
             R[i, b] = (trans * dln / norm).astype(dtype)
     return R
-
-
-def load_filter_dat(path: str | Path, *, wave_scale_to_um: float = 1e-4) -> tuple[np.ndarray, np.ndarray]:
-    """Load a two-column ASCII filter transmission file (default Angstroms -> um)."""
-    d = np.loadtxt(path)
-    return d[:, 0] * wave_scale_to_um, np.clip(d[:, 1], 0.0, None)
 
 
 def reference_magnitude(
@@ -374,24 +374,6 @@ class FrostzParams:
                 p_db=cast(z["pdb"]),
             )
 
-    def to_npz(self, path: str | Path) -> None:
-        """Save parameters in standalone ``frostz`` ``params.npz`` format."""
-        np.savez(
-            path,
-            a=np.asarray(self.a),
-            a0=np.asarray(self.a0),
-            g=np.asarray(self.g),
-            lnalpha=np.asarray(self.ln_alpha),
-            lnsig=np.asarray(self.ln_sig),
-            lnw=np.asarray(self.ln_w),
-            pc=np.asarray(self.pc),
-            pd=np.asarray(self.pd),
-            pal=np.asarray(self.p_al),
-            pz0=np.asarray(self.p_z0),
-            pzk=np.asarray(self.p_zk),
-            pdb=np.asarray(self.p_db),
-        )
-
 
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True)
@@ -442,12 +424,14 @@ def template_fluxes(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
     return phi * jnp.exp(params.g)[None, None, :]
 
 
+# @sc [decision:redshift_calibration.photo_z,label:adjoint] frostz-masked-ad-guard
+# A jnp.where before and after the arithmetic keeps NaN and inf in masked bands out of the reverse-mode gradients.
 def prepare_photometry(
     flux: jax.Array,
     err: jax.Array,
     ok: jax.Array,
     params: FrostzParams,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Eq. 3: Effective variances and precision-weighted photometry.
 
     Returns
@@ -458,8 +442,6 @@ def prepare_photometry(
         Inverse effective variances ``1 / V`` (zero where ``~ok``).
     q : (N,) array
         Weighted data norm ``sum_b w * f^2``.
-    logdet_v : (N,) array
-        Sum of ``ln V_{i,b}`` over valid bands ``ok``.
     """
     f = jnp.asarray(flux)
     e = jnp.asarray(err, dtype=f.dtype)
@@ -475,8 +457,7 @@ def prepare_photometry(
     w = jnp.where(ok_b, 1.0 / v, jnp.zeros_like(v))
     wf = w * ff
     q = jnp.sum(wf * ff, axis=1)
-    logdet_v = jnp.sum(jnp.where(ok_b, jnp.log(v), jnp.zeros_like(v)), axis=1)
-    return wf, w, q, logdet_v
+    return wf, w, q
 
 
 def log_likelihood_zk(
@@ -581,7 +562,7 @@ def log_posterior_z(
     """
     if phi is None:
         phi = template_fluxes(grid, params)
-    wf, w, q, logdet_v = prepare_photometry(flux, err, ok, params)
+    wf, w, q = prepare_photometry(flux, err, ok, params)
     lnl = log_likelihood_zk(phi, wf, w, q)
     lnp_zk = lnl + log_prior_zk(grid, params, ref_mag, prior=prior, volume_prior=volume_prior)
     ln_unnorm = jax.scipy.special.logsumexp(lnp_zk, axis=2)  # (N, nz)
@@ -593,7 +574,6 @@ def log_posterior_z(
     k_best = jnp.argmax(jnp.max(lnp_zk, axis=1), axis=1)
     return ln_pz, {
         "ln_unnorm": ln_unnorm,
-        "logdet_v": logdet_v,
         "chi2_min": -2.0 * best_lnl,
         "k_best": k_best,
     }
@@ -636,9 +616,8 @@ def posterior_summaries(
     ln_pz: jax.Array,
     zg: jax.Array,
     tw: jax.Array | None = None,
-    z_true: jax.Array | None = None,
 ) -> dict[str, jax.Array]:
-    """Compute point estimates, quantiles, odds, and optional PIT from ``ln_pz``.
+    """Compute point estimates, quantiles, and odds from ``ln_pz``.
 
     ``zmean``, ``zstd``, and quantiles (``z025``, ``z16``, ``z50``, ``z84``,
     ``z975``) are differentiable with respect to ``ln_pz`` (piecewise-linear
@@ -685,15 +664,6 @@ def posterior_summaries(
         axis=1,
     )
     out["fail"] = fail
-
-    if z_true is not None:
-        zs = jnp.asarray(z_true, dtype=z.dtype)
-        j = jnp.clip(jnp.searchsorted(z, zs), 1, n_z - 1)
-        c0 = cdf[rows, j - 1]
-        c1 = cdf[rows, j]
-        out["pit"] = jnp.clip(
-            c0 + (zs - z[j - 1]) / (z[j] - z[j - 1]) * (c1 - c0), 0.0, 1.0
-        )
     return out
 
 
@@ -759,8 +729,7 @@ def tomographic_nz(
     return nz_bins, bin_weights
 
 
-# @sc [decision:redshift_calibration.photo_z,label:adjoint] frostz-masked-ad-guard
-# Double-jnp.where guards log and sqrt on masked/zero-flux entries so reverse-mode autodiff never produces NaN gradients.
+# @sc [decision:redshift_calibration.photo_z]
 def tomographic_weights(pz: ArrayLike, zg: ArrayLike, bin_edges: ArrayLike | Sequence[float]) -> jax.Array:
     """Probability of each galaxy to lie in each tomographic bin, ``w_gb = int_bin p_g(z) dz``.
 
@@ -818,76 +787,7 @@ def shot_noise_matrix(weights: ArrayLike, area: ArrayLike) -> jax.Array:
 
 
 # ---------------------------------------------------------------------------
-# 5. Differentiable training objective & smoothness regularization
-# ---------------------------------------------------------------------------
-
-
-def prior_penalty(
-    params: FrostzParams,
-    n_train: float,
-    *,
-    tau: float = 0.3,
-    tau0: float = 0.5,
-    tau_s: float = 0.05,
-    tau_s0: float = 0.2,
-    tau_g: float = 0.1,
-) -> jax.Array:
-    """Gaussian amplitude + second-difference smoothness penalty on ``(a, a0, g)``."""
-    da = params.a[:, 2:] - 2.0 * params.a[:, 1:-1] + params.a[:, :-2]
-    d0 = params.a0[2:] - 2.0 * params.a0[1:-1] + params.a0[:-2]
-    pen = (
-        0.5 * jnp.sum(params.a ** 2) / (tau ** 2)
-        + 0.5 * jnp.sum(da ** 2) / (tau_s ** 2)
-        + 0.5 * jnp.sum(params.a0 ** 2) / (tau0 ** 2)
-        + 0.5 * jnp.sum(d0 ** 2) / (tau_s0 ** 2)
-        + 0.5 * jnp.sum(params.g ** 2) / (tau_g ** 2)
-    )
-    return pen / jnp.asarray(n_train, dtype=params.a.dtype)
-
-
-def training_loss(
-    grid: FrostzGrid,
-    params: FrostzParams,
-    flux: jax.Array,
-    err: jax.Array,
-    ok: jax.Array,
-    z_true: jax.Array,
-    ref_mag: jax.Array | None = None,
-    *,
-    sample_weights: jax.Array | None = None,
-    prior: str = "flat",
-    volume_prior: GeometricVolumePrior | None = None,
-    lam_cond: float = 1.0,
-    lam_gen: float = 1.0,
-    clip_cond: float = 8.0,
-    clip_gen: float = 30.0,
-) -> tuple[jax.Array, dict[str, jax.Array]]:
-    """Conditional + generative negative log-likelihood objective for ``frostz``."""
-    phi = template_fluxes(grid, params)
-    wf, w, q, logdet_v = prepare_photometry(flux, err, ok, params)
-    lnl = log_likelihood_zk(phi, wf, w, q)
-    lnp_zk = lnl + log_prior_zk(grid, params, ref_mag, prior=prior, volume_prior=volume_prior)
-    L = jax.scipy.special.logsumexp(lnp_zk, axis=2)  # (N, nz)
-
-    u = jnp.log1p(grid.zg)
-    ut = jnp.log1p(jnp.asarray(z_true, dtype=grid.zg.dtype))
-    j = jnp.clip(jnp.searchsorted(u, ut) - 1, 0, grid.n_z - 2)
-    fr = jnp.clip((ut - u[j]) / (u[j + 1] - u[j]), 0.0, 1.0)
-    rows = jnp.arange(L.shape[0])
-    Lz = (1.0 - fr) * L[rows, j] + fr * L[rows, j + 1]
-
-    ln_norm = jax.scipy.special.logsumexp(L + grid.lntw[None, :], axis=1)
-    cond = jnp.maximum(Lz - ln_norm, -clip_cond)
-    nb = jnp.maximum(jnp.sum(jnp.asarray(ok, dtype=L.dtype), axis=1), 1.0)
-    gen = jnp.maximum((Lz - 0.5 * logdet_v) / nb, -clip_gen)
-
-    wt = jnp.ones((L.shape[0],), dtype=L.dtype) if sample_weights is None else jnp.asarray(sample_weights, dtype=L.dtype)
-    loss = -lam_cond * jnp.mean(wt * cond) - lam_gen * jnp.mean(wt * gen)
-    return loss, {"cond": jnp.mean(cond), "gen": jnp.mean(gen)}
-
-
-# ---------------------------------------------------------------------------
-# 6. Convenience builders & batched evaluation
+# 5. Grid from templates and filter curves
 # ---------------------------------------------------------------------------
 
 
@@ -932,85 +832,6 @@ def build_grid(
     )
 
 
-def evaluate_catalog(
-    grid: FrostzGrid,
-    params: FrostzParams,
-    flux: np.ndarray | jax.Array,
-    err: np.ndarray | jax.Array,
-    ok: np.ndarray | jax.Array,
-    ref_mag: np.ndarray | jax.Array | None = None,
-    *,
-    prior: str = "flat",
-    volume_prior: GeometricVolumePrior | None = None,
-    batch_size: int = 1024,
-    z_true: np.ndarray | None = None,
-    return_pz: bool = False,
-) -> dict[str, np.ndarray]:
-    """JIT-compiled batched catalog inference returning NumPy summary arrays.
-
-    Pads only the final partial batch so XLA compiles a single static shape.
-    """
-    n_total = len(flux)
-    phi = template_fluxes(grid, params)
-    tw = jnp.exp(grid.lntw)
-    dtype = grid.zg.dtype
-    use_mag = prior == "learnt"
-    use_zt = z_true is not None
-    if use_mag and ref_mag is None:
-        raise ValueError("ref_mag is required when prior='learnt'.")
-
-    @jax.jit
-    def _step(f_b, e_b, ok_b, m_b, zt_b):
-        ln_pz, aux = log_posterior_z(
-            grid,
-            params,
-            f_b,
-            e_b,
-            ok_b,
-            m_b if use_mag else None,
-            prior=prior,
-            volume_prior=volume_prior,
-            phi=phi,
-            return_aux=True,
-        )
-        sm = posterior_summaries(ln_pz, grid.zg, tw, zt_b if use_zt else None)
-        sm["chi2_min"] = aux["chi2_min"]
-        sm["k_best"] = aux["k_best"]
-        if return_pz:
-            sm["pz"] = jnp.exp(ln_pz)
-        return sm
-
-    chunks: dict[str, list[np.ndarray]] = {}
-    for start in range(0, n_total, batch_size):
-        stop = min(start + batch_size, n_total)
-        n_cur = stop - start
-        f_np = np.asarray(flux[start:stop])
-        e_np = np.asarray(err[start:stop])
-        ok_np = np.asarray(ok[start:stop])
-        m_np = np.asarray(ref_mag[start:stop]) if use_mag else np.zeros((n_cur,), dtype=np.float32)
-        zt_np = np.asarray(z_true[start:stop]) if use_zt else np.zeros((n_cur,), dtype=np.float32)
-
-        if n_cur < batch_size:
-            pad = batch_size - n_cur
-            f_np = np.pad(f_np, ((0, pad), (0, 0)))
-            e_np = np.pad(e_np, ((0, pad), (0, 0)), constant_values=1.0)
-            ok_np = np.pad(ok_np, ((0, pad), (0, 0)), constant_values=False)
-            m_np = np.pad(m_np, (0, pad), constant_values=grid.m0)
-            zt_np = np.pad(zt_np, (0, pad), constant_values=0.5)
-
-        res = _step(
-            jnp.asarray(f_np, dtype=dtype),
-            jnp.asarray(e_np, dtype=dtype),
-            jnp.asarray(ok_np, dtype=bool),
-            jnp.asarray(m_np, dtype=dtype),
-            jnp.asarray(zt_np, dtype=dtype),
-        )
-        for k, v in res.items():
-            chunks.setdefault(k, []).append(np.asarray(v[:n_cur]))
-
-    return {k: np.concatenate(v, axis=0) for k, v in chunks.items()}
-
-
 __all__ = [
     "FrostzGrid",
     "FrostzParams",
@@ -1018,9 +839,7 @@ __all__ = [
     "build_grid",
     "colour_groups",
     "compute_band_response",
-    "evaluate_catalog",
     "hat_basis",
-    "load_filter_dat",
     "log_likelihood_zk",
     "log_posterior_z",
     "log_prior_zk",
@@ -1029,13 +848,11 @@ __all__ = [
     "posterior_summaries",
     "posterior_z",
     "prepare_photometry",
-    "prior_penalty",
     "reference_magnitude",
     "shot_noise_matrix",
     "template_fluxes",
     "template_spectra",
     "tomographic_nz",
     "tomographic_weights",
-    "training_loss",
     "trap_weights",
 ]
