@@ -233,6 +233,45 @@ decisions:
       fitted_model:
         label: The fitted PSFEx model with its pixel noise
 
+  drawn_pixel_noise:
+    label: Noise of the pixels of a simulated chip
+    rationale: >-
+      One gain and one read noise turn light into noise on every MegaCam chip
+      (`images.delivered.pixel_noise`). The headers' GAINA and GAINB belong to
+      the raw images: on 480 delivered amplifiers the ratio of a chip's two
+      gains, measured from sky level and noise, doesn't follow the header's
+      (slope -0.05), and one gain predicts the sky level from the noise to
+      0.3% on average and 3% per amplifier. The noise of blank pixels is the
+      white noise, from differences of neighboring pixels. The scatter of the
+      pixels themselves is 3 to 4% higher in variance, because it contains the
+      galaxies too faint to detect, which a simulation draws itself.
+      Values: GAIN = 1.53; READ_NOISE = 4.0.
+    options:
+      one_gain_white_noise:
+        label: One gain for all chips, on top of the white noise
+      header_gains_pixel_scatter:
+        label: Header gain of each amplifier, on top of the scatter of blank pixels
+        excluded: >-
+          Counts the faint galaxies twice, and sets the noise of an amplifier
+          wrong by up to 14% in variance when it is drawn from the sky level.
+
+  bright_star_light:
+    label: Light of simulated stars beyond their PSF's core
+    rationale: >-
+      Per unit of flux, a star's light beyond 30 pixels is the same for every
+      star of an exposure, but on 19 real exposures it changes by up to a factor
+      of 2.5 between exposures. `images.bright_stars` gives each exposure two
+      numbers, the strength of the r^(-11/3) wing and of a halo, and shares the
+      rest: an exponential shelf, a reflection shifted toward the field's center,
+      and a cross of spikes. Charge above the full well bleeds along the column.
+      One fixed profile leaves twice as much light around stars of r = 8 to 12.
+      Values: HALO_SLOPE = 2.39; FULL_WELL = 1e5.
+    options:
+      two_numbers_per_exposure:
+        label: A wing and a halo for each exposure, all other shapes shared
+      one_profile:
+        label: One profile for all exposures
+
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-
