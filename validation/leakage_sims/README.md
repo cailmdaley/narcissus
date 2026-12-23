@@ -69,8 +69,9 @@ The simulations leave out chromatic and brighter-fatter effects.
 - Stars drawn on a real chip scatter as sky and photon noise together predict: signal-to-noise 499, 293, 166, 89 and 43 at r = 18, 19, 20, 21 and 22, against 511, 298, 168, 90 and 44. The sky alone would give 2275 at r = 18.
 - `tests/test_paired_draws.py` compares the per-object renderer with GalSim and the conditional draws with their prior, and checks that the slices' changes add up to the all-sheared sky and leave every other galaxy in place.
 - The four arms of one exposure agree between a drawer that sums layers and one that draws each arm whole, within 0.003 ADU (the noise is 12 ADU).
-- On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
+- In one half-block, averaging the four draws takes the scatter of a calibrated shape from 0.32 to 0.069 per component (0.12 at signal-to-noise 10 to 15, 0.018 above 50), for the 116,091 galaxies selected in all four. Signal-to-noise is flux over its error, as the survey cuts it, which is 1.4 to 1.5 times ShapePipe's `NGMIX_SNR` here.
 - The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
-- On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.
-- `response_fit.py` finds the same response to a PSF error in a half-block with even seeing and in one where the seeing varies twofold (1.237 ± 0.013 and 1.199 ± 0.017), because `leakage_terms` weighs each exposure by its shape information. With sky weights alone the two differ by 14%.
+- In five half-blocks, `direct_leakage.py` gives α = −0.037 ± 0.004 and β = 1.07 ± 0.05 for galaxies selected in all four draws, and α = −0.001 ± 0.005 and β = 1.16 ± 0.06 for all selected.
+- At equal size and signal-to-noise, the simulated galaxies' mean shear response is within 9% of real ones in one patch in every cell, and within 3% above a signal-to-noise of 40 except for the smallest.
+- `response_fit.py` finds the same response to a PSF error in five half-blocks, 1.15 to 1.21 with errors of 0.02, though the seeing is even in one and varies twofold in another, because `leakage_terms` weighs each exposure by its shape information.
 - `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.
