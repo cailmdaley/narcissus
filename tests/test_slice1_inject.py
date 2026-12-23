@@ -883,3 +883,90 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     assert int(etbl["exp_id"][0]) == 9000001
     assert int(etbl["ccd_id"][0]) == 0
     assert np.isclose(np.sqrt(float(etbl["noise_var"][0])), 5.0, rtol=0.15)
+
+
+def test_psfex_field_nearest_passing_gate():
+    """PsfExField substitutes sky-nearest passing CCD when a CCD fails the ShapePipe gate."""
+    from narcissus.contracts import ExposureMetadata, ExposureTable
+    import pyarrow as pa
+
+    def _make_hdr(ra0: float, dec0: float) -> str:
+        w = WCS(naxis=2)
+        w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        w.wcs.crpix = [64.0, 64.0]
+        w.wcs.crval = [ra0, dec0]
+        w.wcs.cd = [[-0.1857 / 3600.0, 0.0], [0.0, 0.1857 / 3600.0]]
+        return w.to_header().tostring(sep="\n")
+
+    # Three CCDs: CCD 0 at (180.0, 30.0) fails gate; CCD 1 at (180.1, 30.0) passes; CCD 2 at (180.4, 30.0) passes
+    tbl = pa.table(
+        {
+            "exp_id": pa.array([9000010, 9000010, 9000010], type=pa.int64()),
+            "ccd_id": pa.array([0, 1, 2], type=pa.int32()),
+            "band": pa.array([BAND_R, BAND_R, BAND_R], type=pa.string()),
+            "ra_min": pa.array([179.9, 180.0, 180.3], type=pa.float64()),
+            "ra_max": pa.array([180.1, 180.2, 180.5], type=pa.float64()),
+            "dec_min": pa.array([29.9, 29.9, 29.9], type=pa.float64()),
+            "dec_max": pa.array([30.1, 30.1, 30.1], type=pa.float64()),
+            "wcs_header": [_make_hdr(180.0, 30.0), _make_hdr(180.1, 30.0), _make_hdr(180.4, 30.0)],
+            "pixel_scale": pa.array([0.1857, 0.1857, 0.1857], type=pa.float32()),
+            "trim_offset_x": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
+            "trim_offset_y": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
+            "naxis1": pa.array([128, 128, 128], type=pa.int32()),
+            "naxis2": pa.array([128, 128, 128], type=pa.int32()),
+            "zeropoint": pa.array([31.0, 31.0, 31.0], type=pa.float32()),
+            "exptime": pa.array([300.0, 300.0, 300.0], type=pa.float32()),
+            "sky_bg": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
+            "noise_var": pa.array([100.0, 100.0, 100.0], type=pa.float32()),
+            "gain": pa.array([1.6, 1.6, 1.6], type=pa.float32()),
+            "blank_sky_var_ratio": pa.array([1.0, 1.0, 1.0], type=pa.float32()),
+            "saturation_adu": pa.array([32600.0, 32600.0, 32600.0], type=pa.float32()),
+            "airmass": pa.array([1.1, 1.1, 1.1], type=pa.float32()),
+            "zenith_pa": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
+            "mjd": pa.array([60000.0, 60000.0, 60000.0], type=pa.float64()),
+            "mask_flags": pa.array([0, 0, 0], type=pa.int32()),
+            "image_path": pa.array(["", "", ""], type=pa.string()),
+            "weight_path": pa.array(["", "", ""], type=pa.string()),
+            "mask_path": pa.array(["", "", ""], type=pa.string()),
+            "noise_corr_path": pa.array(["", "", ""], type=pa.string()),
+        }
+    )
+    exposures = ExposureTable(table=tbl, metadata=ExposureMetadata(seed_manifest={}))
+
+    def _mk_model(fwhm: float, accepted: int, chi2: float) -> PsfExModel:
+        m, _ = _make_synthetic_psfex_model(fwhm_arcsec=fwhm)
+        return PsfExModel(
+            basis=m.basis, poldeg1=0, polzero1=0.0, polscal1=1.0, polzero2=0.0, polscal2=1.0,
+            psf_samp=1.0, accepted=accepted, chi2=chi2,
+        )
+
+    m_bad = _mk_model(0.45, accepted=8, chi2=4.5)
+    m_near = _mk_model(0.70, accepted=40, chi2=0.9)
+    m_far = _mk_model(0.90, accepted=60, chi2=0.8)
+
+    # nearest_passing=True substitutes CCD 1 (sky-nearest passing) for CCD 0
+    gated = PsfExField(
+        exposures=exposures,
+        models={(9000010, 0): m_bad, (9000010, 1): m_near, (9000010, 2): m_far},
+        nearest_passing=True,
+    )
+    assert gated.source_ccd(9000010, 0) == 1
+    assert gated.source_ccd(9000010, 1) == 1
+    assert gated.source_ccd(9000010, 2) == 2
+    assert gated.get_model(9000010, 0) is m_near
+
+    # nearest_passing=False keeps raw failing CCD 0
+    raw = PsfExField(
+        exposures=exposures,
+        models={(9000010, 0): m_bad, (9000010, 1): m_near, (9000010, 2): m_far},
+        nearest_passing=False,
+    )
+    assert raw.source_ccd(9000010, 0) == 0
+    assert raw.get_model(9000010, 0) is m_bad
+
+    # Exposure with zero passing CCDs raises ValueError
+    all_bad = PsfExField(
+        exposures=exposures, models={(9000010, 0): m_bad, (9000010, 1): m_bad}, nearest_passing=True
+    )
+    with pytest.raises(ValueError, match="no CCD has a PSFEx model passing"):
+        all_bad.get_model(9000010, 0)
