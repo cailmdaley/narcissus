@@ -10,7 +10,6 @@ import os
 import re
 
 import numpy as np
-import pandas as pd
 import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.wcs import WCS
@@ -35,6 +34,8 @@ def tile_header(tile):
 
 def sky_noise():
     """Scatter of the blank pixels of every chip of every exposure. A campaign file holds it as RMS, or the white noise as WHITE_RMS."""
+    import pandas as pd  # here alone: validate_shapepipe.py reads this module without pandas
+
     parts = []
     for f in glob.glob(f"{K}/../psf-leakage-break/sims/*/ccds.parquet"):
         white = "WHITE_RMS" in pq.read_schema(f).names
