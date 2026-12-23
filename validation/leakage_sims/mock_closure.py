@@ -61,10 +61,10 @@ def remade(coefficients, seed):
         n, on = len(chips), np.isin(key(s), chips) & np.isfinite(s["true"]).all(1)
         chip_o, chip_s = np.searchsorted(chips, key(o)), np.searchsorted(chips, key(s)).clip(0, n - 1)
 
-        # What a chip polynomial can follow of the truth, from galaxies and stars with equal say (a tile may cover
-        # only a corner of the chip), then the noise of a fit to stars.
-        per_star = np.bincount(chip_o, minlength=n)[chip_s] / np.bincount(chip_s[on], minlength=n).clip(1)[chip_s]
-        known = [np.concatenate([a, b[on]]) for a, b in ((xy(o), xy(s)), (chip_o, chip_s), (o["true"], s["true"]), (np.ones(len(chip_o)), per_star))]
+        # What a chip polynomial can follow of the truth, then the noise of a fit to stars. Every galaxy and held-out
+        # star counts alike: more weight on the few held-out stars would bend the polynomial to them, and the PSF
+        # error there would come out smaller than at the galaxies.
+        known = [np.concatenate([a, b[on]]) for a, b in ((xy(o), xy(s)), (chip_o, chip_s), (o["true"], s["true"]), (np.ones(len(chip_o)), np.ones(len(chip_s))))]
         smooth = lambda at, chip: np.asarray(fit_chips(*known, at, chip, n))
         noise, size = star_noise({k: v[on] for k, v in s.items()}), np.median(o["true"][:, 2])
         n_train = np.maximum(TRAINING * np.bincount(chip_s[on], minlength=n), 22)

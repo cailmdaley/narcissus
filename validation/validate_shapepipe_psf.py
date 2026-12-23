@@ -1,10 +1,11 @@
-"""Score ShapePipe's PSF fit against the true PSF of simulated MegaCam exposures.
+"""Score ShapePipe's fit to the stars' pixels (`stack5`) against the true PSF of simulated MegaCam exposures.
 
-Draws 40-chip exposures with `narcissus.images.psf.pixel_sim`, fits their training stars with
-ShapePipe's `rung2_nonaffine` (`jax_psf_package.narcissus_adapter.fit_predict`), and compares its PSF
+Draws 40-chip exposures with `narcissus.images.psf.pixel_sim` (atmosphere $\lambda^{-1.2}$ so the whole
+PSF scales as $\lambda^{-0.95}$), fits their training stars with ShapePipe's fit to the stars' pixels
+(`stack5`, `rung2_nonaffine` via `jax_psf_package.narcissus_adapter.fit_predict`), and compares its PSF
 with the truth at the held-out stars and at random galaxy positions with galaxy colors
-(g - i = 0.55 +- 0.45, against 1.15 +- 0.35 for the stars). Two fits: `default` knows the color of
-every star and target, as ShapePipe's default `stack5` does, and `no_color` doesn't.
+(g - i = 0.55 +- 0.45, against 1.15 +- 0.35 for the stars). Two fits: `default` receives exact colors
+and the simulator's own spectra, as ShapePipe's `stack5` does, and `no_color` leaves colors out.
 
 `--chips-as-drawn` leaves out the turn of the top chips (see `camera_frame`): a control, whose score
 must be much worse.

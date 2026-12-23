@@ -41,10 +41,10 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_neighbors.py` | How much of its shear a galaxy takes from a neighbor, by separation and brightness, and each redshift bin's response to shear in each slice from that |
-| 8 | `slice_responses.py` | The same responses read directly from each bin: noisier, and the check |
-| 9 | `slice_figure.py` | The direct responses as a figure |
-| 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
+| 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights; with `--photoz`, in photometric bins too |
+| 8 | `slice_figure.py` | The same as a figure |
+
+`slice_responses.py` needs sp_validation's `edge` on the Python path. `photometric_bins.py` gives its rows a photometric redshift bin.
 
 To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
 
@@ -76,4 +76,5 @@ The simulations leave out chromatic and brighter-fatter effects.
 - At equal size and signal-to-noise, the simulated galaxies' mean shear response is within 9% of real ones in one patch in every cell, and within 3% above a signal-to-noise of 40 except for the smallest.
 - `response_fit.py` finds the same response to a PSF error in five half-blocks, 1.15 to 1.21 with errors of 0.02, though the seeing is even in one and varies twofold in another, because `leakage_terms` weighs each exposure by its shape information.
 - ShapePipe holds out different stars in each draw (30 to 40% are shared), while a star's noise is the same in all four. `star_estimators.py` therefore pairs a draw's stars with that draw's galaxies only. In two blocks a held-out star's own error then correlates with the galaxies' PSF error 1 to 1.6' away by (−0.07 ± 0.05) × 10⁻⁶ per component, consistent with the zero it must be. Averaging the galaxies over the draws would give several times more, because the star is in the fit of the other draws.
+- The squared PSF error at a held-out star equals that of the nearest galaxy in the same exposure to 0.2% in six half-blocks, so stars and galaxies differ only in where they are.
 - Of a block's held-out stars, 56 to 62% lie outside its galaxies, where two stars share an exposure more often than a galaxy and a star do. With only the stars within 0.5' of a galaxy, the two rates agree within 3% at separations of 1 to 4'; with all of them they differ by 12%.
