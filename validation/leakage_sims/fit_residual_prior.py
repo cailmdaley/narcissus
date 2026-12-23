@@ -51,6 +51,21 @@ def affine(coef, x, y):
     return np.stack([np.ones(np.size(x)), x, y], 1) @ coef
 
 
+def exposures(s, static, ids):
+    """The stars of each exposure as `residual_pairs` takes them, the common chip pattern subtracted."""
+    out = []
+    for i in ids:
+        e = {k: v[s["exposure"] == i] for k, v in s.items()}
+        chips = affine_chips(e)
+        m = np.isin(e["ccd"], list(chips))
+        e = {k: v[m] for k, v in e.items()}
+        for c in chips:
+            j = e["ccd"] == c
+            e["d"][j] -= interp_grid(static[c], e["x1"][j], e["y1"][j])
+        out.append(dict(e, chip_uv=chips))
+    return out
+
+
 def pairs(e):
     return residual_pairs(dict(e, d=e["d"][:, :2])), residual_pairs(dict(e, d=e["d"][:, 2:]))
 
@@ -62,16 +77,7 @@ if __name__ == "__main__":
     mean = np.stack([np.bincount(which, s["d"][:, k]) / np.bincount(which) for k in range(3)], 1)
     static = static_residual_grids(s["x1"], s["y1"], s["ccd"], s["d"] - mean[which])
     print("static pattern rms e, dT/T:", np.std([g[:2] for g in static.values()]), np.std([g[2] for g in static.values()]))
-    exps = []
-    for i in np.random.default_rng(1).choice(len(ids), min(n_exp, len(ids)), replace=False):
-        e = {k: v[which == i] for k, v in s.items()}
-        chips = affine_chips(e)
-        m = np.isin(e["ccd"], list(chips))
-        e = {k: v[m] for k, v in e.items()}
-        for c in chips:
-            j = e["ccd"] == c
-            e["d"][j] -= interp_grid(static[c], e["x1"][j], e["y1"][j])
-        exps.append(dict(e, chip_uv=chips))
+    exps = exposures(s, static, np.random.default_rng(1).choice(ids, min(n_exp, len(ids)), replace=False))
     out = {}
     with Pool() as p:
         both = p.map(pairs, exps, chunksize=1)

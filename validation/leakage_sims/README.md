@@ -33,7 +33,7 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
 | 11 | `mock_closure.py` | The same estimators on a catalog-level mock of each block, beside the images |
 | 12 | `verdict_figure.py` | Each estimator's α and β minus the direct answer, on the images and on the mock |
-| 13 | `residual_check.py` | Residuals of the simulated held-out stars beside the real ones |
+| 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, as many arms at a time as fit in the node's memory:
 
