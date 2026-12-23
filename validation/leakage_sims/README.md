@@ -68,4 +68,5 @@ The simulations leave out chromatic and brighter-fatter effects.
 - On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
 - The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
 - On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.
+- `response_fit.py` finds the same response to a PSF error in a half-block with even seeing and in one where the seeing varies twofold (1.237 ± 0.013 and 1.199 ± 0.017), because `leakage_terms` weighs each exposure by its shape information. With sky weights alone the two differ by 14%.
 - `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.

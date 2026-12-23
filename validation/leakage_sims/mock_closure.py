@@ -3,10 +3,10 @@
     mock_closure.py CONFIG COEFFICIENTS.json OUT.npz [NN ...]
 
 Each block is remade without images from its galaxies, held-out stars, chips and true PSFs
-(`narcissus.observe.psf_leakage`): every chip's PSF is fitted again to stars with new noise, galaxies get
-that model averaged over their exposures, and their shapes are the leakage given by the coefficients of
-`response_fit.py`, plus the scatter of the simulated shapes, shuffled. `star_estimators.compare` then runs
-on both. The stars that train the PSF are not in `catalog.h5`: their positions are drawn uniformly, nine
+(`narcissus.observe.psf_leakage`): every chip's PSF is fitted again to stars with new noise, each
+exposure of a galaxy leaks that model and its error into the shape with the coefficients of
+`response_fit.py`, and the scatter of the simulated shapes is added, shuffled. `star_estimators.compare`
+then runs on both. The stars that train the PSF are not in `catalog.h5`: their positions are drawn uniformly, nine
 to each held-out star, with the held-out stars' S/N."""
 import json
 import sys
@@ -16,8 +16,8 @@ import jax
 import numpy as np
 
 from block import NX, NY
-from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage
-from response_fit import beta_terms
+from direct_leakage import predictors
+from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms
 from star_estimators import THETA, compare, jackknife_error, read_block, ready, star_and_model, star_quantities
 
 jax.config.update("jax_enable_x64", True)
@@ -76,15 +76,13 @@ def remade(coefficients, seed):
         training = weight * (np.arange(len(weight)) < len(chip_t))
         fitted = lambda w, at, chip: smooth(at, chip) + np.asarray(fit_chips(xy_all, chip_all, z, w, at, chip, n))
 
-        used = o["galaxy"] >= 0
-        mean = lambda psf: np.asarray(average_exposures(psf[used], o["weight"][used], o["galaxy"][used], len(g["e"])))
-        true, fit = mean(o["true"]), mean(fitted(weight if config == "fit" else training, xy(o), chip_o))
-        q, c = 10 / g["snr"], coefficients
-        alpha = c["alpha"][0] + c["alpha"][1] * np.log(g["size"]) + c["alpha"][2] * q
-        leaked = np.asarray(leakage(fit, true, alpha, beta_terms(g["size"], g["snr"]) @ c["beta"], c["eta"]))
+        used, count = o["galaxy"] >= 0, len(g["e"])
+        psf, galaxy, w, c = fitted(weight if config == "fit" else training, xy(o), chip_o)[used], o["galaxy"][used], o["weight"][used], coefficients
+        alpha = c["alpha"][0] + c["alpha"][1] * np.log(g["size"]) + c["alpha"][2] * 10 / g["snr"]
+        per_galaxy = np.stack([alpha, *np.broadcast_to(np.r_[c["beta"], c["eta"]][:, None], (3, count))], 1)
+        leaked = np.asarray(leakage(leakage_terms(psf, o["true"][used], w, galaxy, g["size"], g["snr"]), per_galaxy, g["response"][:, None]))
+        x = predictors(*(np.asarray(average_exposures(v, w, galaxy, count)) for v in (o["true"][used], psf)))
         rest = g["e"] - np.einsum("nkj,j->nk", g["x"], c["mean"])
-        d = true - fit
-        x = np.stack([fit[:, :2], d[:, :2], fit[:, :2] * (d[:, 2] / fit[:, 2])[:, None]], 2)
         star, model = s["true"] + z[len(chip_t):], fitted(training, xy(s), chip_s)
         pdq = np.where(on[:, None, None], star_quantities(star, model), star_quantities(*star_and_model(s)))
         return dict(g, x=x, e=leaked + rng.permutation(rest)), pdq
