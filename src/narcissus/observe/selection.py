@@ -1107,23 +1107,31 @@ def selected_sample(
                         transfer._in_fitted_range(model.measurement, k, y[k]), limit)
                     for i, (k, limit) in enumerate(zip(layer.output_names, layer.limits)) if k in outputs}
 
-        def _shear_flow(y: dict[str, Array]) -> Array:
-            """``-div(p v kappa) / p`` over the measured quantities: the change of ``p v`` at ``y`` per unit shear."""
-            offset = jnp.stack([y[k] for k in outputs], axis=-2) - mu_m0[..., None]
-            pull = jax.scipy.linalg.cho_solve((chol_m0, True), offset)  # minus the gradient of the component's ln p
-            total = jnp.zeros_like(offset[..., 0, :])
-            for k in _shift({name: v[:1, :1, :1] for name, v in y.items()}):
-                flux, slope = jax.jvp(
-                    lambda t: jnp.broadcast_to(_shape_terms({**y, k: t})[0] * _shift({**y, k: t})[k], t.shape),
-                    (y[k],), (jnp.ones_like(y[k]),))
-                total = total + flux * pull[..., outputs.index(k), :] - slope
-            return total
-
         def _bounds(inp_l):
             return cuts_fn(phi, inp_l) if cuts_fn is not None else (phi if weight_fn is None else None)
 
         def _weight(y: dict[str, Array], inp_l) -> Array:
             return one if weight_fn is None else weight_fn(y, phi, inp_l).astype(dtype)
+
+        def _shear_flow(y: dict[str, Array]) -> Array:
+            """``v sum_k dy_k dw/dy_k``: change of the weight, times shape variance, per unit shear."""
+            var_e, shift = _shape_terms(y)[0], _shift(y)
+            slope = {k: jax.jvp(lambda t: jnp.broadcast_to(_weight({**y, k: t}, inp0), t.shape), (y[k],), (jnp.ones_like(y[k]),))[1]
+                     for k in shift}
+            return var_e * sum(shift[k] * slope[k] for k in shift)
+
+        def _shear_flux(bounds) -> Array:
+            """Shape variance that a unit shear carries into the selection box through its faces."""
+            total = jnp.zeros_like(p_det0)
+            for k, (lower, upper) in (bounds or {}).items():
+                if k not in model.coupling.output_names:
+                    continue
+                for at, sign in ((lower, 1.0), (upper, -1.0)):
+                    if at is not None:
+                        total = total + sign * transfer._flux_from_gaussian(
+                            w_m0, mu_m0, chol_m0, lambda y: _weight(y, inp0) * _shape_terms(y)[0] * _shift(y)[k],
+                            outputs, k, at, bounds, n_quad=n_quad)
+            return total
 
         def _expected_weight(st):
             p_d, wm, mum, chm, inp_l = st
@@ -1147,7 +1155,7 @@ def selected_sample(
                 w = _weight(y, inp0)
                 var_e, r = _shape_terms(y)
                 moms = summary_fn(y, inp0) if summary_fn is not None else {}
-                flow = w * _shear_flow(y) if model.coupling is not None else jnp.zeros_like(w)
+                flow = _shear_flow(y) if model.coupling is not None and weight_fn is not None else jnp.zeros_like(w)
                 sums = (w, w * w, w * w * var_e, w * r, w * var_e * r, flow)
                 return sums, {k: w * v.astype(dtype) for k, v in moms.items()}
 
@@ -1158,6 +1166,8 @@ def selected_sample(
                 ),
             )
             e_w1, e_w2, e_w2v, e_wr, e_wvr, e_flow = sums
+            if model.coupling is not None:
+                e_flow = e_flow + p_det0 * _shear_flux(_bounds(inp0))
 
         _, dw_dkappa = jax.jvp(_expected_weight, (state0,), (d_kap,))
         _, dw_dshear = jax.jvp(_expected_weight, (state0,), (d_shr,))

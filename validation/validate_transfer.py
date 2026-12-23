@@ -40,7 +40,7 @@ SOFT_TRUE = 1.0      # luptitude softening for true fluxes (counts at zero point
 SOFT_MEAS = 10.0     # luptitude softening for measured fluxes (mag 27.5)
 STEP = 0.01          # metadetect applied shear per arm
 LIMITS = {"log_s2n": 10.0, "log_T_ratio": 0.5}  # the DES catalogue keeps s2n and T_ratio above these
-LIMIT_MARGIN = 0.06  # the shift under shear is fitted this far above the limits, where pairs of arms are complete
+LIMIT_MARGIN = 0.3  # the shift under shear is fitted this far above the limits, where 98% of galaxies are in both arms of a pair
 MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 SP_NAMES = {
@@ -424,7 +424,7 @@ def _fit_response_and_coupling(
     key_resp,
     key_coup,
     steps: int,
-    n_coupling: int = 2_000_000,
+    n_coupling: int = 10_000_000,
 ):
     """Fit ``1 / N_inj``-weighted `ShearResponse` (given ``y_det`` too) and `ShearCoupling` on training-sky detections."""
     from narcissus.observe import transfer
@@ -465,6 +465,7 @@ def _fit_response_and_coupling(
         weight=np.where(clear, w_det[sub], 0.0),
         hidden=(32, 32),
         steps=min(steps, 25_000),
+        batch_size=65_536,  # the shift of one galaxy is far below its noise
         limits=LIMITS,
         key=key_coup,
     )

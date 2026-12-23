@@ -61,7 +61,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
         response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
                                           input_names=("x",))
     coupling = transfer.ShearCoupling(params=_linear([[-K1 * SLOPE], [K1]], [K0]), **std(2), input_names=("x", "y"),
-                                      output_names=("y",), limits=(None,))
+                                      lowest=jnp.full(1, -jnp.inf), output_names=("y",), limits=(None,))
     return transfer.TransferModel(detection, measurement, shapes, response, coupling)
 
 
@@ -177,6 +177,28 @@ def test_shift_of_a_quantity_stored_relative_to_its_limit():
         w = cat["weight"] * (cat["y"] > edge)
         mean_e.append(float(jnp.sum(w * cat["e"][:, 0]) / jnp.sum(w)))
     np.testing.assert_allclose((mean_e[0] - mean_e[1]) / 0.04, out["R_total"][0], rtol=0.02)
+
+
+@pytest.mark.parametrize("cut", [0.505, 0.55, 0.75, None])
+@pytest.mark.parametrize("power", [0.0, 0.5, -3.0])
+def test_selection_response_converges_next_to_a_limit(cut, power):
+    """For ``y = log10(q - limit)`` shear moves ``y`` without bound at the limit; the response still needs few nodes."""
+    limit, k0 = 0.5, 1.5
+    model = _survey(shapes_see_y=True)
+    coupling = transfer.ShearCoupling(params=_linear([[0.0], [0.0]], [k0]), mean=jnp.zeros(2), scale=jnp.ones(2),
+                                      input_names=("x", "y"), lowest=jnp.full(1, -jnp.inf), output_names=("y",), limits=(limit,))
+    edge = -math.inf if cut is None else math.log10(cut - limit)
+    d = np.linspace(max(edge, -10 * S), 10 * S, 400_001)  # y at x = 0
+    q = limit + 10.0**d
+    p = np.exp(-0.5 * (d / S) ** 2) / (S * math.sqrt(2 * math.pi))
+    inside = np.trapezoid(p * _variance(d) * k0 * power * q**power, d)  # v kappa dw / d ln q
+    face = 0.0 if cut is None else p[0] * q[0] ** power * _variance(d[0]) * k0 * q[0] / ((q[0] - limit) * math.log(10))
+    exact = (face + inside) / np.trapezoid(p * q**power, d)
+    out = selection.selected_sample(
+        power, dataclasses.replace(model, coupling=coupling), {"x": jnp.zeros(1), "z": jnp.full(1, 0.5)},
+        _cond(weight_fn=lambda y, a, inp: (limit + 10.0 ** y["y"]) ** a, n_quad=4,
+              cuts_fn=lambda a, inp: {} if cut is None else {"y": (edge, None)}))
+    np.testing.assert_allclose(out["R_sel"][0], exact, atol=2e-3)
 
 
 def test_drawn_catalogue_carries_shape_noise_and_selection_response():

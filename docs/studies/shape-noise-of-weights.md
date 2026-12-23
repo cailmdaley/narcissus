@@ -4,7 +4,7 @@ If you weight galaxies on what a survey measured, such as signal-to-noise, size,
 [`transfer`](../tools/transfer.md) models this by drawing each ellipticity given the true and the measured quantities.
 We checked it against ShapePipe (metacalibration with ngmix) on simulated UNIONS tiles.
 On tiles held out of the fit, it predicts the shape noise of five weightings within 1.9%.
-A weight optimized through it carries as much shear information as one optimized directly on sheared images.
+A weight optimized through it carries as much shear information, within 0.4%, as one optimized directly on sheared images.
 
 ![Mean squared ellipticity against measured quantities](../figures/shape_noise_of_weights.png)
 *Shape variance per component of 200,000 simulated objects on test tiles. An emulator whose shape layer sees only true properties (dashed) misses the trends with size and shape error; with the measured quantities as inputs (solid), and in the catalogs it draws (dotted), it follows ShapePipe.*
@@ -21,7 +21,8 @@ A Gaussian mixture blurs that surface, so we model the shape error by its excess
 
 ## Results
 
-Predictions on the test tiles, for weights optimized through the emulator:
+Predictions on the test tiles, for weights optimized through the emulator.
+The errors are by tile; neighboring tiles are correlated, so the real ones are 2 to 3 times larger:
 
 | Weight on | Quantity | ShapePipe | Emulator |
 |---|---|---:|---:|
@@ -33,19 +34,24 @@ Predictions on the test tiles, for weights optimized through the emulator:
 | | $n_\mathrm{eff}$ fraction | 0.452 ± 0.005 | 0.463 (+2.5%) |
 
 The information itself comes out 3% to 5% low on these tiles, and within 2.4% on the validation tiles.
+One to two percent of that is a real bias, from a shape noise about 0.7% too high; the rest is scatter between parts of the sky.
 Compare weights with the emulator, but quote their information from images.
 
-Shear information measured on sheared images, against direct optimization of the same family:
+Shear information measured on sheared images, against direct optimization of the same family.
+The errors on the capped weight are by block of sky, the others by tile:
 
 | Weight on | Validation | Test | Test, shape given true properties only |
 |---|---:|---:|---:|
 | signal-to-noise, size | −0.07 ± 0.01% | −0.08 ± 0.01% | −4.7 ± 0.1% |
 | signal-to-noise, size, shape error | +0.18 ± 0.13% | −1.5 ± 1.6% | −20.4 ± 0.4% |
-| the same, weights capped at 10 | +0.18 ± 0.13% | +0.20 ± 0.19% | |
+| the same, weights capped at 10 | +0.18 ± 0.19% | +0.20 ± 0.36% | |
+
+Over all ten held-out blocks, the capped weight comes out at +0.19 ± 0.19%.
 
 **Cap your weights.** One failed fit among 1.4 million test measurements, with $|e| = 0.98$, gets a weight of 47 where the median is 0.8, and carries 1.7% of the shape-noise sum.
 A quadratic log-weight is free to grow where the training data hold no objects.
 We chose the cap of 10, near the largest weight on the validation tiles, after seeing this object, so the capped test score isn't blind.
+The cap belongs to the family of weights, not to the emulator: weights optimized directly on images run away on the same object.
 
 ## When to use the emulator
 
