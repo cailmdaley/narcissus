@@ -228,17 +228,18 @@ def optimise(args) -> None:
     _, mean, scale = load_weight(args.like)
     names, pop = MEASURED[: len(mean)], population(d)
     cond = conditions(names, mean, scale, args.n_quad)
-    cond["cache"] = selection.prepare_sample_cache(model, pop, cond)
+    cache = selection.prepare_sample_cache(model, pop, cond)
+    fixed = {k: cache.pop(k) for k in ("outputs", "dtype", "n_chunks", "chunk_size", "n_bins")}
 
     @jax.jit
     def loss(phi, cache):
         def f(phi):
-            s = selection.selected_sample(phi, model, {}, {**cond, "cache": cache})
+            s = selection.selected_sample(phi, model, {}, {**cond, "cache": {**fixed, **cache}})
             return -jnp.log(s["n_eff"][0] * (s["R_total"][0] / s["sigma_e"][0]) ** 2) + 1e-4 * jnp.sum(phi**2)
         return jax.value_and_grad(f)(phi)
 
     def objective(phi):
-        value, grad = loss(jnp.asarray(phi), cond["cache"])
+        value, grad = loss(jnp.asarray(phi), cache)
         print(f"  {-float(value):.5f}", flush=True)
         return float(value), np.asarray(grad)
 
