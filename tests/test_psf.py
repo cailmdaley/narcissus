@@ -17,7 +17,6 @@ from narcissus.images.psf import (
     PhysicalPsfConfig,
     PhysicalPsfField,
     SiteConfig,
-    anisotropic_zenith_stretch,
     build_atmosphere_layers,
     bufton_wind,
     cn2_from_seeing,
@@ -59,12 +58,6 @@ def test_physical_psf_helpers_and_field():
     assert abs(los @ ew) < 1e-12 and abs(los @ en) < 1e-12 and abs(ew @ en) < 1e-12
     zdir = zenith_direction_sky(60.0, 180.0)
     assert np.isclose(np.hypot(*zdir), 1.0, atol=1e-12)
-
-    # Anisotropic zenith stretch vanishes at airmass=1 and adds alpha * tan^2(z) along zenith PA.
-    e1_z, e2_z = anisotropic_zenith_stretch(0.0, 0.0, airmass=1.0, zenith_pa_rad=0.3, coeff_tan2z=0.05)
-    assert np.isclose(e1_z, 0.0) and np.isclose(e2_z, 0.0)
-    e1_s, e2_s = anisotropic_zenith_stretch(0.0, 0.0, airmass=np.sqrt(2.0), zenith_pa_rad=0.0, coeff_tan2z=0.05)
-    assert np.isclose(e1_s, 0.05) and np.isclose(e2_s, 0.0)
 
     # Chromatic sign convention: redder g-i -> larger beta -> longer effective wavelength.
     b_blue = float(sed_beta_from_gi(0.2))
@@ -122,62 +115,6 @@ def test_static_residual_grids_recover_a_fixed_pattern():
     grids = static_residual_grids(x, y, ccd, r + rng.normal(size=(n, 3)) * [0.005, 0.005, 0.02], sigma_px=250.0)
     for c in (0, 1):
         assert np.sqrt(((grids[c] - truth[c]) ** 2).mean(axis=(1, 2)))[0] < 3e-4
-
-
-def test_gridded_psf_field_interpolation_and_physical_render():
-    from astropy.io import fits
-    from narcissus.images.psf import GriddedPsfField, render_physical_psf_grid
-
-    s = 21
-    y, x = np.mgrid[:s, :s] - s // 2
-
-    def gaussian(e1, e2):
-        stamp = np.exp(-0.12 * ((1 - e1) * x**2 + (1 + e1) * y**2 - 2 * e2 * x * y))
-        return stamp / stamp.sum()
-
-    g00, g10, g01, g11 = gaussian(0.0, 0.0), gaussian(0.05, 0.0), gaussian(0.0, 0.05), gaussian(0.05, 0.05)
-    grid = np.array([[g00, g10], [g01, g11]], dtype=np.float64)
-    gf = GriddedPsfField({(10, 0): grid}, ccd_nx=101, ccd_ny=201)
-    assert isinstance(gf, PsfField)
-    st = gf.eval_at_pixels(np.array([1.0, 101.0, 51.0]), np.array([1.0, 201.0, 101.0]), exp_id=10, ccd_id=0)
-    assert st.shape == (3, s, s)
-    np.testing.assert_allclose(st.sum(axis=(1, 2)), 1.0, atol=1e-12)
-    np.testing.assert_allclose(st[0], g00, atol=1e-12)
-    np.testing.assert_allclose(st[1], g11, atol=1e-12)
-    np.testing.assert_allclose(st[2], 0.25 * (g00 + g10 + g01 + g11), atol=1e-12)
-
-    pytest.importorskip("galsim")
-    hdr = fits.Header()
-    hdr["CTYPE1"] = "RA---TAN"
-    hdr["CTYPE2"] = "DEC--TAN"
-    hdr["CRVAL1"] = 150.0
-    hdr["CRVAL2"] = 30.0
-    hdr["CRPIX1"] = 50.0
-    hdr["CRPIX2"] = 100.0
-    hdr["CD1_1"] = -0.1857 / 3600.0
-    hdr["CD1_2"] = 0.0
-    hdr["CD2_1"] = 0.0
-    hdr["CD2_2"] = 0.1857 / 3600.0
-    cfg = PhysicalPsfConfig(
-        ra0_deg=150.0,
-        dec0_deg=30.0,
-        atmosphere=AtmosphereConfig(
-            exptime_s=10.0,
-            screen_scale_m=1.0,
-            free_alt_km=(4.0,),
-            free_cn2_m13=(2e-14,),
-            ground_alt_km=(0.05,),
-            ground_weights=(1.0,),
-        ),
-        n_photons=5000,
-        stamp_size=21,
-        seed=5,
-    )
-    grids = render_physical_psf_grid(
-        PhysicalPsfField(cfg), {0: hdr}, exp_id=10, nx_grid=2, ny_grid=2, ccd_nx=100, ccd_ny=200
-    )
-    assert grids[0].shape == (2, 2, 21, 21)
-    np.testing.assert_allclose(grids[0].sum(axis=(2, 3)), 1.0, atol=1e-5)
 
 
 def test_exposure_ellipticity_shears_the_physical_psf():

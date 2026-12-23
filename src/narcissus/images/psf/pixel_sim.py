@@ -59,12 +59,10 @@ from .physical import (
 )
 
 __all__ = [
-    "HigherMoments",
     "PixelExposure",
     "PixelPsfSimConfig",
     "WingAndFourthMomentConfig",
     "is_megacam_top_ccd",
-    "measure_higher_moments",
     "measure_higher_moments_batch",
     "megacam_40_layout",
     "noll_zernikes_extended",
@@ -143,252 +141,47 @@ def megacam_40_layout(
     return layout, centers_arcsec
 
 
-@dataclass(frozen=True)
-class HigherMoments:
-    """2nd, 3rd, and 4th moments of a 2D PSF postage stamp (HSC Y3 / Zhang+23 conventions).
+def measure_higher_moments_batch(
+    stamps: np.ndarray, pixel_scale: float = MEGACAM_PIXEL_SCALE, *, badpix: np.ndarray | None = None
+) -> dict[str, np.ndarray]:
+    """HSM adaptive moments of each stamp, and its fourth moments under the same Gaussian weight.
 
-    Attributes
-    ----------
-    g1, g2 : float
-        HSM adaptive reduced-shear ellipticity components.
-    T : float
-        HSM adaptive size ``2 * (sigma_px * pixel_scale)^2`` [arcsec^2].
-    cx, cy : float
-        HSM adaptive centroid in 0-based pixel coordinates relative to stamp centre.
-    flux : float
-        HSM adaptive flux estimate.
-    status : int
-        GalSim HSM status code (`0` means converged).
-    rho4 : float
-        Standardized radial fourth moment ``<(u^2 + v^2)^2>_WI / (<u^2 + v^2>_WI)^2``
-        (`2.0` identically for any elliptical Gaussian; `> 2.0` for Moffat/Kolmogorov wings).
-    M4_0 : float
-        Excess radial kurtosis ``rho4 - 2.0`` (`0.0` for a Gaussian).
-    M4_21, M4_22 : float
-        Standardized spin-2 fourth moments ``<(u^2 - v^2)(u^2 + v^2)>_WI / <r^2>^2`` and
-        ``<2 u v (u^2 + v^2)>_WI / <r^2>^2`` (Zhang et al. 2023; `0` for any pure Gaussian
-        or uniformly sheared single-component Moffat, nonzero for core-vs-wing twist).
-    e4_1, e4_2 : float
-        Spin-2 fourth moments normalized by ``rho4``.
-    M3_31, M3_32 : float
-        Standardized spin-3 trefoil third moments ``<u^3 - 3 u v^2>_WI`` and ``<3 u^2 v - v^3>_WI``.
-    M3_11, M3_12 : float
-        Standardized spin-1 coma third moments ``<u(u^2 + v^2)>_WI`` and ``<v(u^2 + v^2)>_WI``.
-    radial_profile : np.ndarray
-        Azimuthally averaged unit-sum radial profile in 1-pixel annuli ``r = 0..15`` px.
+    ``g1, g2`` are reduced shear, ``T`` is ``2 sigma^2`` [arcsec^2], ``cx, cy`` the centroid [pixels from
+    the stamp's center], ``status`` HSM's code (0 if it converged; otherwise the rest is NaN). In
+    coordinates ``u, v`` where the weight is a unit circle and ``r^2 = u^2 + v^2``, ``M4_0`` is
+    ``<r^4> / <r^2>^2 - 2``, and ``M4_21, M4_22`` are ``<(u^2 - v^2, 2 u v) r^2> / <r^2>^2``
+    (Zhang et al. 2023). All three vanish for a Gaussian.
     """
-
-    g1: float
-    g2: float
-    T: float
-    cx: float
-    cy: float
-    flux: float
-    status: int
-    rho4: float
-    M4_0: float
-    M4_21: float
-    M4_22: float
-    e4_1: float
-    e4_2: float
-    M3_31: float
-    M3_32: float
-    M3_11: float
-    M3_12: float
-    radial_profile: np.ndarray
-
-
-def _symmetric_inv_sqrt_2x2(mxx: float, myy: float, mxy: float) -> tuple[float, float, float]:
-    """Symmetric matrix inverse square root ``M^{-1/2}`` for a 2x2 SPD matrix."""
-    tr = mxx + myy
-    det = max(mxx * myy - mxy * mxy, 1e-24)
-    s = float(np.sqrt(det))
-    t = float(np.sqrt(max(tr + 2.0 * s, 1e-24)))
-    # M^{1/2} = (M + s I) / t; invert analytically using det(M^{1/2}) = s.
-    inv_det = 1.0 / (s * t)
-    a = (myy + s) * inv_det
-    d = (mxx + s) * inv_det
-    b = -mxy * inv_det
-    return a, b, d
-
-
-def measure_higher_moments(
-    stamp: np.ndarray,
-    pixel_scale: float = MEGACAM_PIXEL_SCALE,
-    *,
-    badpix: np.ndarray | None = None,
-    max_radius_px: int = 16,
-) -> HigherMoments:
-    """Measure HSM adaptive 2nd moments plus standardized 3rd/4th moments and radial profile."""
     import galsim
 
-    arr = np.ascontiguousarray(stamp, dtype=np.float64)
-    ny, nx = arr.shape
-    bp = None if badpix is None else galsim.Image(np.asarray(badpix, dtype=np.int32), scale=1.0)
-    im = galsim.Image(arr, scale=1.0)
-    hsm = galsim.hsm.FindAdaptiveMom(im, badpix=bp, strict=False)
-    nan_prof = np.full(int(max_radius_px), np.nan, dtype=np.float64)
-    if hsm.moments_status != 0 or not np.isfinite(hsm.moments_sigma) or hsm.moments_sigma <= 0.0:
-        return HigherMoments(
-            g1=float("nan"),
-            g2=float("nan"),
-            T=float("nan"),
-            cx=float("nan"),
-            cy=float("nan"),
-            flux=float("nan"),
-            status=int(hsm.moments_status),
-            rho4=float("nan"),
-            M4_0=float("nan"),
-            M4_21=float("nan"),
-            M4_22=float("nan"),
-            e4_1=float("nan"),
-            e4_2=float("nan"),
-            M3_31=float("nan"),
-            M3_32=float("nan"),
-            M3_11=float("nan"),
-            M3_12=float("nan"),
-            radial_profile=nan_prof,
+    keys = ("g1", "g2", "T", "cx", "cy", "M4_0", "M4_21", "M4_22")
+    out = {k: np.full(len(stamps), np.nan) for k in keys}
+    out["status"] = np.zeros(len(stamps), dtype=np.int64)
+    for i, stamp in enumerate(np.asarray(stamps, dtype=np.float64)):
+        bad = None if badpix is None else np.asarray(badpix[i], dtype=bool)
+        mask = None if bad is None else galsim.Image(np.ascontiguousarray(bad, dtype=np.int32), scale=1.0)
+        hsm = galsim.hsm.FindAdaptiveMom(galsim.Image(np.ascontiguousarray(stamp), scale=1.0), badpix=mask, strict=False)
+        out["status"][i] = hsm.moments_status
+        if hsm.moments_status != 0:
+            continue
+        shape, sigma = hsm.observed_shape, hsm.moments_sigma
+        x0, y0 = hsm.moments_centroid.x - 1.0, hsm.moments_centroid.y - 1.0  # GalSim counts pixels from 1
+        # The inverse of the area-preserving shear, over sigma, makes the weight a unit circle.
+        y, x = np.mgrid[: stamp.shape[0], : stamp.shape[1]]
+        u, v = np.einsum("ij,j...->i...", np.linalg.inv(shape.getMatrix()) / sigma, np.stack([x - x0, y - y0]))
+        r2 = u**2 + v**2
+        w = stamp * np.exp(-0.5 * r2)
+        if bad is not None:
+            w = np.where(bad, 0.0, w)
+        w /= w.sum()
+        norm = (w * r2).sum() ** 2
+        values = (
+            shape.g1, shape.g2, 2.0 * (sigma * pixel_scale) ** 2,
+            x0 - 0.5 * (stamp.shape[1] - 1), y0 - 0.5 * (stamp.shape[0] - 1),
+            (w * r2**2).sum() / norm - 2.0, (w * (u**2 - v**2) * r2).sum() / norm, (w * 2.0 * u * v * r2).sum() / norm,
         )
-
-    g1 = float(hsm.observed_shape.g1)
-    g2 = float(hsm.observed_shape.g2)
-    e1 = float(hsm.observed_shape.e1)
-    e2 = float(hsm.observed_shape.e2)
-    sigma_px = float(hsm.moments_sigma)
-    # GalSim Image uses 1-based pixel indices; convert centroid to 0-based stamp coordinates.
-    cx0 = float(hsm.moments_centroid.x) - 1.0
-    cy0 = float(hsm.moments_centroid.y) - 1.0
-    cx_rel = cx0 - 0.5 * (nx - 1)
-    cy_rel = cy0 - 0.5 * (ny - 1)
-    t_arcsec2 = 2.0 * (sigma_px * float(pixel_scale)) ** 2
-
-    e2_norm = min(e1 * e1 + e2 * e2, 1.0 - 1e-8)
-    fac = (sigma_px * sigma_px) / float(np.sqrt(1.0 - e2_norm))
-    mxx = fac * (1.0 + e1)
-    myy = fac * (1.0 - e1)
-    mxy = fac * e2
-    a, b, d = _symmetric_inv_sqrt_2x2(mxx, myy, mxy)
-
-    yy, xx = np.mgrid[:ny, :nx]
-    dx = xx.astype(np.float64) - cx0
-    dy = yy.astype(np.float64) - cy0
-    u = a * dx + b * dy
-    v = b * dx + d * dy
-    r2 = u * u + v * v
-    w_gauss = np.exp(-0.5 * r2)
-    if badpix is not None:
-        w_gauss = np.where(np.asarray(badpix, dtype=bool), 0.0, w_gauss)
-    wi = w_gauss * arr
-    norm = float(np.sum(wi))
-    if abs(norm) <= 1e-30:
-        return HigherMoments(
-            g1=g1,
-            g2=g2,
-            T=t_arcsec2,
-            cx=cx_rel,
-            cy=cy_rel,
-            flux=float(hsm.moments_amp),
-            status=1,
-            rho4=float("nan"),
-            M4_0=float("nan"),
-            M4_21=float("nan"),
-            M4_22=float("nan"),
-            e4_1=float("nan"),
-            e4_2=float("nan"),
-            M3_31=float("nan"),
-            M3_32=float("nan"),
-            M3_11=float("nan"),
-            M3_12=float("nan"),
-            radial_profile=nan_prof,
-        )
-
-    w_norm = wi / norm
-    m_r2 = float(np.sum(w_norm * r2))
-    r2_scale2 = max(m_r2 * m_r2, 1e-24)
-    r2_scale15 = max(abs(m_r2) ** 1.5, 1e-24)
-    rho4 = float(np.sum(w_norm * r2 * r2)) / r2_scale2
-    m4_0 = rho4 - 2.0
-    m4_21 = float(np.sum(w_norm * (u * u - v * v) * r2)) / r2_scale2
-    m4_22 = float(np.sum(w_norm * (2.0 * u * v) * r2)) / r2_scale2
-    e4_1 = m4_21 / max(abs(rho4), 1e-12)
-    e4_2 = m4_22 / max(abs(rho4), 1e-12)
-    m3_31 = float(np.sum(w_norm * (u * u * u - 3.0 * u * v * v))) / r2_scale15
-    m3_32 = float(np.sum(w_norm * (3.0 * u * u * v - v * v * v))) / r2_scale15
-    m3_11 = float(np.sum(w_norm * u * r2)) / r2_scale15
-    m3_12 = float(np.sum(w_norm * v * r2)) / r2_scale15
-
-    # Azimuthally averaged normalized radial profile in 1-px annuli.
-    r_px = np.hypot(dx, dy)
-    valid = np.ones_like(arr, dtype=bool) if badpix is None else ~np.asarray(badpix, dtype=bool)
-    f_tot = float(np.sum(arr[valid]))
-    arr_n = arr / f_tot if abs(f_tot) > 1e-30 else arr
-    prof = np.full(int(max_radius_px), np.nan, dtype=np.float64)
-    r_bin = np.floor(r_px).astype(np.int64)
-    for rb in range(int(max_radius_px)):
-        sel = valid & (r_bin == rb)
-        if np.any(sel):
-            prof[rb] = float(np.mean(arr_n[sel]))
-
-    return HigherMoments(
-        g1=g1,
-        g2=g2,
-        T=t_arcsec2,
-        cx=cx_rel,
-        cy=cy_rel,
-        flux=float(hsm.moments_amp),
-        status=0,
-        rho4=rho4,
-        M4_0=m4_0,
-        M4_21=m4_21,
-        M4_22=m4_22,
-        e4_1=e4_1,
-        e4_2=e4_2,
-        M3_31=m3_31,
-        M3_32=m3_32,
-        M3_11=m3_11,
-        M3_12=m3_12,
-        radial_profile=prof,
-    )
-
-
-def measure_higher_moments_batch(
-    stamps: np.ndarray,
-    pixel_scale: float = MEGACAM_PIXEL_SCALE,
-    *,
-    badpix: np.ndarray | None = None,
-    max_radius_px: int = 16,
-) -> dict[str, np.ndarray]:
-    """Batch wrapper over :func:`measure_higher_moments` returning vectorized arrays."""
-    st = np.asarray(stamps, dtype=np.float64)
-    n = st.shape[0]
-    keys = (
-        "g1",
-        "g2",
-        "T",
-        "cx",
-        "cy",
-        "flux",
-        "rho4",
-        "M4_0",
-        "M4_21",
-        "M4_22",
-        "e4_1",
-        "e4_2",
-        "M3_31",
-        "M3_32",
-        "M3_11",
-        "M3_12",
-    )
-    out: dict[str, np.ndarray] = {k: np.full(n, np.nan, dtype=np.float64) for k in keys}
-    out["status"] = np.full(n, -1, dtype=np.int64)
-    out["radial_profile"] = np.full((n, int(max_radius_px)), np.nan, dtype=np.float64)
-    for i in range(n):
-        bp_i = None if badpix is None else badpix[i]
-        hm = measure_higher_moments(st[i], pixel_scale=pixel_scale, badpix=bp_i, max_radius_px=max_radius_px)
-        for k in keys:
-            out[k][i] = getattr(hm, k)
-        out["status"][i] = hm.status
-        out["radial_profile"][i] = hm.radial_profile
+        for k, value in zip(keys, values):
+            out[k][i] = value
     return out
 
 
@@ -772,7 +565,9 @@ class PixelPsfSimConfig:
 
     # Optics, jitter, wings/4th-moments, chromaticity, contamination
     site: SiteConfig = field(default_factory=SiteConfig)
-    chromatic: ChromaticConfig = field(default_factory=ChromaticConfig)
+    # The atmosphere's exponent. Jitter, charge diffusion and pixels dilute it, so that the area of the
+    # whole PSF goes as wavelength^-0.95, as real MegaCam stars do.
+    chromatic: ChromaticConfig = field(default_factory=lambda: ChromaticConfig(size_alpha=-1.2))
     wings: WingAndFourthMomentConfig = field(default_factory=WingAndFourthMomentConfig)
     contamination: StarContaminationConfig = field(
         default_factory=lambda: StarContaminationConfig(
@@ -847,7 +642,6 @@ class PixelExposure:
     true_moments_unw: np.ndarray  # `(N, 3)` [T, M1, M2] of stamps_true_psf
     true_hsm: dict[str, np.ndarray]  # measure_higher_moments_batch on stamps_true_psf
     star_clean_hsm: dict[str, np.ndarray]  # on stamps_clean_star
-    star_noisy_hsm: dict[str, np.ndarray]  # on stamps_noisy (with badpix)
     # Exposure-level field evaluator state for evaluating exact ground truth at arbitrary galaxy positions
     _field_state: dict[str, Any] = field(repr=False)
 
@@ -1624,9 +1418,8 @@ def simulate_pixel_exposure(
     if measure_hsm:
         true_hsm = measure_higher_moments_batch(stamps_true, cfg.pixel_scale_arcsec)
         star_clean_hsm = measure_higher_moments_batch(stamps_clean_star, cfg.pixel_scale_arcsec)
-        star_noisy_hsm = measure_higher_moments_batch(stamps_noisy, cfg.pixel_scale_arcsec, badpix=badpix)
     else:
-        true_hsm, star_clean_hsm, star_noisy_hsm = {}, {}, {}
+        true_hsm, star_clean_hsm = {}, {}
 
     conditions = {
         "n_ccd": int(n_ccd),
@@ -1669,7 +1462,6 @@ def simulate_pixel_exposure(
         true_moments_unw=true_unw,
         true_hsm=true_hsm,
         star_clean_hsm=star_clean_hsm,
-        star_noisy_hsm=star_noisy_hsm,
         _field_state=field_state,
     )
 

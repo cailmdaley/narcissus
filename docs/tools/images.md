@@ -3,10 +3,8 @@
 `narcissus.images` turns catalog rows into pixels.
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds the sources' photon noise and saturation, and on a synthetic background the chip's white noise, `noise_var` in [`surveys`](surveys.md).
-The paired shear arms from [`sampling`](sampling.md) share their random numbers.
 It convolves each source with the point-spread function (PSF) at its position.
-It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), 600 times faster.
-For fluxes in the six UNIONS bands, see [`images.multiband_sampling`](sampling.md#draw-six-bands).
+It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), about 100 times faster.
 `coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
 
 ## Usage
@@ -27,7 +25,7 @@ Pass `nproc` to draw that many chips at once; the pixels stay the same, up to fl
 
 ## Draw many objects on one chip
 
-`images.chip` adds point sources and Sérsic galaxies to an array, each with the PSF of its own position, at 0.24 ms per object on one core against 152 ms for GalSim.
+`images.chip` adds point sources and Sérsic galaxies to an array, each with the PSF of its own position, at 0.2 to 0.3 ms per object on one core against 25 to 40 ms for GalSim.
 
 ```python
 from narcissus.images.chip import ChipDrawer, stamp_index
@@ -42,7 +40,7 @@ The light is noiseless; you add the sky, noise, and saturation.
 Any PSF that is a sum of basis images times PSFEx's polynomial terms works.
 Pass `distortion`, one shear and growth `(g1, g2, dT/T)` per object, to give each object a PSF slightly different from the model's.
 `inject` with `renderer="batched"` and the [PSF leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) both draw this way.
-Galaxies are cut at stamps of 65, 129, or 255 pixels, which loses 0.3% of the light at $r = 21$ to 23; `inject` ignores `stamp_max` and `gsparams` when it draws this way.
+Galaxies are cut at stamps of 65, 129, or 255 pixels, which loses 0.3% of the light at $r = 21$ to 23; `inject` ignores `gsparams` when it draws this way, and uses `stamp_max` only to decide how far off the chip an object may lie.
 Use GalSim for truncated profiles, bulge-plus-disk galaxies, and any other PSF.
 To draw stamps yourself, or to differentiate them, call the engine beneath, [`images.fast_jax`](fast_jax.md).
 
@@ -77,7 +75,7 @@ To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings`
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.
 - **Against `MultiBand_ImSim`**, the UNIONS image-simulation code, on 20 blended SKiLLS tiles with matched physics: isolated-galaxy shear bias $m_{\mathrm{iso}} = -16.96\pm3.84$ against $-16.57\pm3.82\times10^{-3}$, a paired difference of $-0.40\pm1.60\times10^{-3}$ ($-0.25\sigma$).
 - **Full ShapePipe on tile 253.246** against `MultiBand_ImSim`: 99.43% of weak-lensing galaxies matched within 0.3″, $\Delta F/F = -3.0\times10^{-5}$.
-- **Batched renderer against GalSim** on one real chip: 576 galaxies differ by at most 0.25 ADU where the noise is 12 ADU, their mean ellipticity by less than $10^{-5}$, and their shear response by $(2.2\pm2.4)\times10^{-5}$. Bright stars differ by up to 0.2% of their peak.
+- **Batched renderer against GalSim** on three real chips, 176 galaxies of $r = 20$ to 24.5 each: pixels differ by at most $3\times10^{-4}$ of a galaxy's peak (0.11 ADU at $r > 21$, where the noise is 12 ADU), the mean ellipticity by less than $10^{-7}$, and the shear response by $(3.4\pm1.0)\times10^{-7}$. Stars differ by up to 0.1% of their peak.
 - **`coadd_psf_stamps`** against analytic moments of five elliptical Gaussians: size and ellipticity within $5\times10^{-10}$.
 
 `validation/validate_coadd_psf.py` checks the coadd PSF; the unit checks are in `tests/test_slice1_inject.py`.

@@ -61,9 +61,11 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 **Images** (`narcissus.images`): truth catalog to survey pixels.
 
-- [`sampling`](tools/sampling.md): paired truth catalogs for a UNIONS tile.
 - [`psf`](tools/psf.md): true PSFs, from atmosphere, optics, and detector (`PhysicalPsfField`, `pixel_sim`) or from the survey's PSF models with drawn errors (`residual_draw`).
 - [`images`](tools/images.md): batched chip drawing, single-exposure injection, and coaddition.
+- [`bright_stars`](tools/bright_stars.md): halos, spikes, reflections, and bled charge of stars brighter than r = 17.5.
+- [`fast_jax`](tools/fast_jax.md): the batched, differentiable stamps that `chip` draws with.
+- [A simulated tile in u, g, i, and z](tools/bands.md): the other bands of a drawn tile, for five-band photometry and photometric redshifts.
 
 **Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 
@@ -74,6 +76,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 - [`observe`](tools/observe.md): pixel oracle (`pixels`), differentiable transfer emulator (`emulated`), analytic model (`analytic`), and closure checks (`closure`).
 - [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
+- `psf_leakage`: galaxy shapes that follow the PSF model of their exposures and its error, used by the [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims).
 - [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
 
 **Redshift** (`narcissus.redshift`): photometric redshifts of simulated galaxies, and groups of similar objects. To calibrate a measured $n(z)$, call `sp_validation.nz`.

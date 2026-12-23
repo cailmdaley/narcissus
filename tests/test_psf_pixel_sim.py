@@ -8,7 +8,7 @@ import pytest
 from narcissus.images.psf.pixel_sim import (
     PixelPsfSimConfig,
     is_megacam_top_ccd,
-    measure_higher_moments,
+    measure_higher_moments_batch,
     megacam_40_layout,
     pupil_optical_otf,
     score_pixel_model_on_exposure,
@@ -71,13 +71,13 @@ def test_pupil_optical_otf_matches_galsim_optical_psf():
     st_gs = gs_tot.drawImage(nx=33, ny=33, scale=scale).array.astype(np.float64)
     st_gs /= st_gs.sum()
 
-    hm_ours = measure_higher_moments(st_ours, scale)
-    hm_gs = measure_higher_moments(st_gs, scale)
-    assert hm_ours.status == 0 and hm_gs.status == 0
-    np.testing.assert_allclose(hm_ours.g1, hm_gs.g1, atol=7e-4)
-    np.testing.assert_allclose(hm_ours.g2, hm_gs.g2, atol=7e-4)
-    np.testing.assert_allclose(hm_ours.T, hm_gs.T, rtol=1e-2)
-    np.testing.assert_allclose(hm_ours.M4_0, hm_gs.M4_0, atol=1e-2)
+    hm_ours = measure_higher_moments_batch(st_ours[None], scale)
+    hm_gs = measure_higher_moments_batch(st_gs[None], scale)
+    assert hm_ours["status"][0] == 0 and hm_gs["status"][0] == 0
+    np.testing.assert_allclose(hm_ours["g1"][0], hm_gs["g1"][0], atol=7e-4)
+    np.testing.assert_allclose(hm_ours["g2"][0], hm_gs["g2"][0], atol=7e-4)
+    np.testing.assert_allclose(hm_ours["T"][0], hm_gs["T"][0], rtol=1e-2)
+    np.testing.assert_allclose(hm_ours["M4_0"][0], hm_gs["M4_0"][0], atol=1e-2)
     # Pixel-level L2 agreement < 2e-2 (dominated by subtle strut discretization).
     l2_rel = np.linalg.norm(st_ours - st_gs) / np.linalg.norm(st_gs)
     assert l2_rel < 2e-2
@@ -86,26 +86,26 @@ def test_pupil_optical_otf_matches_galsim_optical_psf():
 def test_higher_moments_gaussian_zero_kurtosis_and_moffat_positive():
     galsim = pytest.importorskip("galsim")
     scale = 0.187
-    # Elliptical Gaussian has rho4 == 2 (M4_0 == 0) and M4_21 == M4_22 == 0 identically.
+    # Elliptical Gaussian has M4_0 == 0 and M4_21 == M4_22 == 0 identically.
     im_g = galsim.Gaussian(sigma=0.35).shear(g1=0.05, g2=-0.04).drawImage(
         nx=41, ny=41, scale=scale, method="no_pixel"
     ).array
-    hm_g = measure_higher_moments(im_g, scale)
-    assert hm_g.status == 0
-    np.testing.assert_allclose(hm_g.g1, 0.05, atol=3e-4)
-    np.testing.assert_allclose(hm_g.g2, -0.04, atol=3e-4)
-    np.testing.assert_allclose(hm_g.M4_0, 0.0, atol=2e-3)
-    np.testing.assert_allclose([hm_g.M4_21, hm_g.M4_22], [0.0, 0.0], atol=2e-3)
+    hm_g = measure_higher_moments_batch(im_g[None], scale)
+    assert hm_g["status"][0] == 0
+    np.testing.assert_allclose(hm_g["g1"][0], 0.05, atol=3e-4)
+    np.testing.assert_allclose(hm_g["g2"][0], -0.04, atol=3e-4)
+    np.testing.assert_allclose(hm_g["M4_0"][0], 0.0, atol=2e-3)
+    np.testing.assert_allclose([hm_g["M4_21"][0], hm_g["M4_22"][0]], [0.0, 0.0], atol=2e-3)
 
     # Moffat beta=3.2 has substantial positive radial kurtosis M4_0 > 0.08.
     im_m = galsim.Moffat(beta=3.2, fwhm=0.70).shear(g1=0.04, g2=0.02).drawImage(
         nx=41, ny=41, scale=scale, method="no_pixel"
     ).array
-    hm_m = measure_higher_moments(im_m, scale)
-    assert hm_m.status == 0
-    assert hm_m.M4_0 > 0.08
+    hm_m = measure_higher_moments_batch(im_m[None], scale)
+    assert hm_m["status"][0] == 0
+    assert hm_m["M4_0"][0] > 0.08
     # Uniformly sheared single-component Moffat still has ~zero standardized spin-2 4th moment.
-    assert abs(hm_m.M4_21) < 5e-3 and abs(hm_m.M4_22) < 5e-3
+    assert abs(hm_m["M4_21"][0]) < 5e-3 and abs(hm_m["M4_22"][0]) < 5e-3
 
 
 def test_simulate_pixel_exposure_physics_switches():

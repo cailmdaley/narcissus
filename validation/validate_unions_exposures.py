@@ -2,7 +2,7 @@
 
 The exposure list, TAP metadata, MegaCam focal plane, primary headers and
 Maunakea seeing all come through `narcissus.survey.surveys.site_metadata`
-(fetched once on a login node by `fetch_site.py`, cached under
+(fetched once on a login node by `staging/unions_site/fetch_site.py`, cached under
 /scratch/cdaley/narcissus-campaign/survey-maps/data/site).
 
 1. Focal plane: the `FocalPlaneLayout` built from one exposure's headers,

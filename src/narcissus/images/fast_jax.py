@@ -152,17 +152,11 @@ def _kgrid(fft_size: int, dtype) -> tuple[jax.Array, jax.Array]:
 
 
 def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
-    """Transform of a unit-sum PSF image whose true center ((P-1)/2) is the origin."""
+    """Transform of a unit-sum PSF image, whose side is odd, about its middle pixel."""
     py, px = psf_image.shape
     y0, x0 = fft_size // 2 - py // 2, fft_size // 2 - px // 2
     padded = jnp.zeros((fft_size, fft_size), psf_image.dtype).at[y0 : y0 + py, x0 : x0 + px].set(psf_image)
-    psf_k = jnp.fft.rfft2(jnp.fft.ifftshift(padded))
-    # An even side puts the true center half a pixel below the origin; shift it back.
-    cy, cx = (py - 1) / 2 - py // 2, (px - 1) / 2 - px // 2
-    if cy or cx:
-        kx, ky = _kgrid(fft_size, psf_image.dtype)
-        psf_k = psf_k * jnp.exp(1j * (kx * cx + ky * cy))
-    return psf_k
+    return jnp.fft.rfft2(jnp.fft.ifftshift(padded))
 
 
 def _stamp_center(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
@@ -199,7 +193,7 @@ def _sersic_kspace(hlr, sersic_n, g1, g2, wcs_jacobian, fft_size: int) -> jax.Ar
 def psf_basis_kspace(basis: ArrayLike, wcs_jacobian: ArrayLike, fft_size: int) -> jax.Array:
     """Transforms of a linear PSF model's basis images and of their small distortions.
 
-    ``basis`` is ``(B, P, P)`` on the pixel grid (a PSFEx model's images, pixel response included).
+    ``basis`` is ``(B, P, P)``, P odd, on the pixel grid (a PSFEx model's images, pixel response included).
     Returns ``(4 B, fft_size, fft_size // 2 + 1)``: the images, then their derivatives with respect
     to a shear ``g1``, a shear ``g2`` and a fractional growth ``dT/T`` of the area, all applied in
     the sky frame of the local Jacobian ``wcs_jacobian``. Any PSF of the model, distorted to first

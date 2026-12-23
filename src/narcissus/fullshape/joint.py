@@ -902,43 +902,6 @@ def cl_3x2pt(
     return {"gg": c_gg, "gk": c_gk, "kk": c_kk}
 
 
-def gamma_t_theta(
-    params: JointParams,
-    theta_arcmin: Sequence[float] | ArrayLike,
-    z_grid: ArrayLike,
-    nz_lens: ArrayLike,
-    nz_src: ArrayLike,
-    *,
-    include_ia: bool = True,
-    nonlinear_bias: bool = True,
-    ell_min: float = 5.0,
-    ell_max: float = 1.5e4,
-    n_ell: int = 256,
-) -> jax.Array:
-    """Tangential shear `gamma_t(theta)` via Hankel transform of `C_ell^{g kappa} + C_ell^{g I}`."""
-    theta_rad = np.asarray(theta_arcmin, dtype=np.float64) * (math.pi / (180.0 * 60.0))
-    ell_np = np.geomspace(ell_min, ell_max, n_ell)
-    j2_np = jv(2, theta_rad[:, None] * ell_np[None, :])
-
-    dtype = jnp.result_type(jnp.asarray(params.cosmo.omega_m), jnp.asarray(params.bias.b1))
-    ell_j = jnp.asarray(ell_np, dtype=dtype)
-    j2_j = jnp.asarray(j2_np, dtype=dtype)
-    ln_ell = jnp.log(ell_j)
-
-    cls = cl_3x2pt(
-        params,
-        ell_j,
-        z_grid,
-        nz_lens,
-        nz_src,
-        include_ia=include_ia,
-        nonlinear_bias=nonlinear_bias,
-    )
-    c_gk = cls["gk"]  # (n_ell,)
-    integrand = ((ell_j * ell_j) / (2.0 * math.pi) * c_gk)[None, :] * j2_j
-    return jnp.trapezoid(integrand, ln_ell, axis=1)
-
-
 # ---------------------------------------------------------------------------
 # Analytic Gaussian covariances & 3D x 2D cross-covariance
 # ---------------------------------------------------------------------------
@@ -1135,50 +1098,6 @@ def cov_cross_pk3d_delta_sigma(
     return cov_cross
 
 
-def cov_3x2pt_knox(
-    cls: dict[str, np.ndarray | jax.Array],
-    ell: np.ndarray | jax.Array,
-    d_ell: np.ndarray | jax.Array,
-    *,
-    f_sky: float,
-    n_lens_arcmin2: float,
-    n_src_arcmin2: float,
-    sigma_e: float = 0.26,
-) -> np.ndarray:
-    """Gaussian Knox covariance for single-bin 3x2pt `(C_ell^{gg}, C_ell^{gk}, C_ell^{kk})`."""
-    ell_arr = np.asarray(ell, dtype=np.float64)
-    dell_arr = np.broadcast_to(np.asarray(d_ell, dtype=np.float64), ell_arr.shape)
-    ne = ell_arr.size
-
-    sr_per_arcmin2 = (math.pi / (180.0 * 60.0)) ** 2
-    n_g = 1.0 / (float(n_lens_arcmin2) / sr_per_arcmin2)
-    n_k = (float(sigma_e) ** 2) / (float(n_src_arcmin2) / sr_per_arcmin2)
-
-    c_gg = np.asarray(cls["gg"], dtype=np.float64) + n_g
-    c_gk = np.asarray(cls["gk"], dtype=np.float64)
-    c_kk = np.asarray(cls["kk"], dtype=np.float64) + n_k
-
-    pref = 1.0 / ((2.0 * ell_arr + 1.0) * dell_arr * float(f_sky))
-    cov = np.zeros((3 * ne, 3 * ne), dtype=np.float64)
-
-    # Blocks: 0=gg, 1=gk, 2=kk
-    cov[0:ne, 0:ne] = np.diag(pref * 2.0 * c_gg * c_gg)
-    cov[ne : 2 * ne, ne : 2 * ne] = np.diag(pref * (c_gg * c_kk + c_gk * c_gk))
-    cov[2 * ne : 3 * ne, 2 * ne : 3 * ne] = np.diag(pref * 2.0 * c_kk * c_kk)
-
-    c_gg_gk = np.diag(pref * 2.0 * c_gg * c_gk)
-    c_gg_kk = np.diag(pref * 2.0 * c_gk * c_gk)
-    c_gk_kk = np.diag(pref * 2.0 * c_gk * c_kk)
-
-    cov[0:ne, ne : 2 * ne] = c_gg_gk
-    cov[ne : 2 * ne, 0:ne] = c_gg_gk
-    cov[0:ne, 2 * ne : 3 * ne] = c_gg_kk
-    cov[2 * ne : 3 * ne, 0:ne] = c_gg_kk
-    cov[ne : 2 * ne, 2 * ne : 3 * ne] = c_gk_kk
-    cov[2 * ne : 3 * ne, ne : 2 * ne] = c_gk_kk
-    return cov
-
-
 def assemble_joint_covariance(
     cov_3d: np.ndarray,
     cov_2d: np.ndarray,
@@ -1228,16 +1147,6 @@ class ParameterSpec:
     unpack_fn: Callable[[jax.Array], JointParams]
     prior_sigma: np.ndarray | None = None
     bounds: tuple[tuple[float, float], ...] | None = None
-
-
-def gaussian_log_likelihood(
-    data: jax.Array,
-    model: jax.Array,
-    cov_inv: jax.Array,
-) -> jax.Array:
-    """Gaussian log-likelihood `-0.5 * (d - m)^T C^{-1} (d - m)` (up to constant)."""
-    diff = data - model
-    return -0.5 * jnp.einsum("i,ij,j->", diff, cov_inv, diff)
 
 
 def fisher_matrix(

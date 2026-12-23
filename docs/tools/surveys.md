@@ -3,7 +3,7 @@
 `narcissus.survey.surveys` reads a real survey's observing conditions into the [`contracts`](contracts.md) formats, so the injection and measurement tools never parse survey files themselves.
 It reads UNIONS $r$-band CFIS MegaCam data, organized in 0.5 deg tiles, each built from a handful of exposures of 40 CCDs.
 For each tile, it reads the tile geometry, the per-CCD exposure conditions from the images and their headers, and the PSFEx models that the UNIONS shape pipeline (ShapePipe) fitted per exposure and CCD.
-It also reads UNIONS sky-level HEALPix maps, public CADC exposure metadata, Maunakea site seeing, DESI Legacy Surveys CCD tables for [`skymaps`](skymaps.md), and Gaia DR3 stars as truth for injection.
+It also reads UNIONS sky-level HEALPix maps, public CADC exposure metadata, Maunakea site seeing, DESI Legacy Surveys CCD tables for [`skymaps`](skymaps.md), and Gaia DR3 stars.
 
 ## Usage
 
@@ -31,11 +31,11 @@ The scatter of the pixels themselves is 5% higher in variance, and up to 10% on 
 `gain` is 1.53 electrons per ADU for every chip of the delivered, flat-fielded images; the header's gains belong to the raw images.
 If you need neither sky level nor noise, pass `compute_sky_stats=False`: it reads no pixels, and fills in a sky of 0 and a noise of 10 ADU.
 
-`survey.surveys.stars` fetches Gaia DR3 sources, converts them to $r$ magnitudes, propagates proper motions to the exposure epoch, and builds the star rows of a `TruthCatalog`.
+`survey.surveys.stars` fetches Gaia DR3 sources, converts them to $r$ magnitudes, and propagates proper motions to the exposure epoch.
 
 ## Validation
 
-We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_inject.py` and `tests/test_slice1_sampler.py`, except for the row on 849 exposures and the two `noise_var` rows.
+We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_inject.py`, except for the row on 849 exposures and the two `noise_var` rows.
 `validation/validate_usable_psf.py` compares the PSF with real stars.
 `validation/validate_sky_noise.py` measures the `noise_var` rows, with `real` on every third chip of exposures 2236653, 2236948, 2236949, 2243609, 2243610, and 2368145, and with `drawn` on a drawn chip 10 of exposure 2368145.
 
@@ -46,12 +46,9 @@ We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_i
 | Exposure conditions | the coadd's own history | 8 exposures, 58 overlapping CCDs, correct overscan trim and saturation on every CCD |
 | `noise_var` of 84 real chips | the measured sky at 1.53 electrons per ADU and 4 electrons of read noise | predicts 0.997 of the sky on average, with 3% scatter between chips |
 | `noise_var` of a chip drawn with galaxies, stars, and known noise | the noise drawn | within 0.2%, with and without masked pixels |
-| Tile TAN WCS | astropy `WCS` | within $10^{-12}$ deg |
 | Sky-map seeing conversion | 2D Gaussian PSF FWHM | within $1.1\times10^{-7}$ relative |
 
 End to end, injecting nothing into the 8 exposures returns them bit-identical, and injected bright sources come back with 0.0122 px centroid rms (see [`images`](images.md)).
-For stars, on the 101 tiles of UNIONS g2-253-246 (25.25 deg²), every UNIONS point-like detection brighter than $r = 20.5$ has a Gaia DR3 counterpart within 1″.
-UNIONS `MAG_AUTO` minus Gaia-derived $r$ is −0.068 (median, $17 < r < 20$).
 
 ## Limitations
 
