@@ -1,6 +1,6 @@
 """Run ShapePipe on tiles Narcissus draws with a known shear, through `narcissus.observe.pixels`.
 
-    validate_shapepipe.py draw OUT IMAGES --shear 0.025 --shapepipe REPO --masks DIR   # and with -0.025
+    validate_shapepipe.py draw OUT IMAGES --shear 0.025 --shapepipe REPO --cores 24   # and with -0.025
     validate_shapepipe.py shear OUT_PLUS OUT_MINUS
 
 `draw` simulates UNIONS tile 183.277 on Candide: the real headers, sky noise and PSFEx models of its
@@ -111,7 +111,7 @@ def truth(tile_center, shear: float):
     )
 
 
-def draw(out: Path, images: Path, shear: float, shapepipe: Path, masks: Path, swarp: str, cores: int):
+def draw(out: Path, images: Path, shear: float, shapepipe: Path, swarp: str, cores: int):
     from narcissus.observe.pixels import observe
 
     start = time.time()
@@ -120,7 +120,7 @@ def draw(out: Path, images: Path, shear: float, shapepipe: Path, masks: Path, sw
     print(f"{(c['object_type'] == 0).sum()} galaxies, {len(c['ra'])} objects", flush=True)
     seen = observe(c, dict(
         survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp_bin=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
-        shapepipe=dict(repo=shapepipe, config={**CONFIG, "inputs": {"masks": str(masks)}}, outdir=out),
+        shapepipe=dict(repo=shapepipe, config=CONFIG, outdir=out),
     ), seed=1)
     measured = seen.pop("measured")
     np.savez(out / "measured.npz", **{k: measured[k].astype(str) if k == "mdet_step" else measured[k] for k in measured.column_names})
@@ -161,7 +161,7 @@ if __name__ == "__main__":
     d = sub.add_parser("draw")
     d.add_argument("out", type=Path), d.add_argument("images", type=Path)
     d.add_argument("--shear", type=float, required=True), d.add_argument("--shapepipe", type=Path, required=True)
-    d.add_argument("--masks", type=Path, required=True), d.add_argument("--swarp", default="swarp")
+    d.add_argument("--swarp", default="swarp")
     d.add_argument("--cores", type=int, default=1)
     s = sub.add_parser("shear")
     s.add_argument("plus", type=Path), s.add_argument("minus", type=Path), s.add_argument("--shear", dest="g", type=float, default=0.025)
