@@ -10,6 +10,7 @@ integrated or drawn.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import jax
@@ -124,6 +125,24 @@ def test_expected_statistics_of_a_cut_sample():
     out = selection.selected_sample({"y": (cut, None)}, _survey(shapes_see_y=True), pop, _cond())
     np.testing.assert_allclose(out["sigma_e"][0], math.sqrt(var), rtol=1e-3)
     np.testing.assert_allclose(out["R_sel"][0], r_sel, rtol=5e-3)
+
+
+def test_shear_acts_only_through_the_shift_of_measured_quantities():
+    """A detection probability that grows with true size adds no selection response to a cut on ``y``.
+
+    Objects that shear brings into a sample arrive at the edge of the cut, and the shift
+    already carries them there.
+    """
+    survey = _survey(shapes_see_y=True)
+    w, b = survey.shapes.params[0]
+    round_ = dataclasses.replace(survey, shapes=dataclasses.replace(survey.shapes, params=[(w, b.at[0].set(0.5))]))
+    sized = dataclasses.replace(round_, detection=transfer.Detection(
+        params=_linear([[0.0], [2.0]], [0.0]), mean=jnp.zeros(2), scale=jnp.ones(2), calibration=jnp.array([1.0, 0.0]),
+        input_names=("x", "size")))
+    pop = {**_population(), "size": jnp.ones(64), "e_abs": jnp.full(64, 0.3)}
+    out = [selection.selected_sample({"y": (0.2, None)}, m, pop, _cond())["R_sel"][0] for m in (round_, sized)]
+    assert float(out[0]) > 0.01
+    np.testing.assert_allclose(out[1], out[0], rtol=1e-10)
 
 
 def test_drawn_catalogue_carries_shape_noise_and_selection_response():

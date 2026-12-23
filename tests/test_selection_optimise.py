@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax
 import jax.numpy as jnp
 from jax.test_util import check_grads
@@ -321,7 +323,9 @@ def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passe
         "snr": (jnp.asarray(16.0, dtype=jnp.float64), None),
         "hlr": (jnp.asarray(0.45, dtype=jnp.float64), None),
     }
-    out_base = selection.selected_sample(phi, base, pop, cond)
+    still = dataclasses.replace(coup, params=[*coup.params[:-1], jax.tree_util.tree_map(jnp.zeros_like, coup.params[-1])])
+    out_base = selection.selected_sample(phi, dataclasses.replace(model, coupling=still), pop, cond)
+    np.testing.assert_allclose(out_base["R_sel"], 0.0, atol=1e-12)
     out_coup = selection.selected_sample(phi, model, pop, cond)
     # A positive shift under lower bounds lifts R_sel and leaves R_gamma alone.
     assert bool(jnp.all(out_coup["R_sel"] > out_base["R_sel"]))
