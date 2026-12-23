@@ -119,6 +119,7 @@ nav:
           - drawing, injection & coaddition: tools/images.md
           - bright stars: tools/bright_stars.md
           - fast_jax stamp engine: tools/fast_jax.md
+          - a simulated tile in u, g, i and z: tools/bands.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md

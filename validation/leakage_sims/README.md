@@ -45,6 +45,13 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | 9 | `slice_figure.py` | The direct responses as a figure |
 | 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
 
+To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
+
+| Script | Result |
+|---|---|
+| `draw_coadd.py` | The block's tiles in u, g, i and z, with the PSF and noise of a real tile |
+| `photometry_check.py` | Measured colors, flux errors, and photometric bins against what was drawn |
+
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.
@@ -61,4 +68,5 @@ The simulations leave out chromatic and brighter-fatter effects.
 - On two tiles, averaging the four draws takes the scatter of a calibrated shape from 0.29 to 0.050 per component (0.075 at S/N 10 to 15, 0.013 above 50), for the 15,196 galaxies selected in all four.
 - The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
 - On the same two tiles, `direct_leakage.py` gives α = 0.033 ± 0.021 and β = 1.09 ± 0.16.
+- `response_fit.py` finds the same response to a PSF error in a half-block with even seeing and in one where the seeing varies twofold (1.237 ± 0.013 and 1.199 ± 0.017), because `leakage_terms` weighs each exposure by its shape information. With sky weights alone the two differ by 14%.
 - `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.
