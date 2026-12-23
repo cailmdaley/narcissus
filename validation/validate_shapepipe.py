@@ -67,8 +67,8 @@ def survey():
     table = ExposureTable.from_columns(
         {k: [r[k] for r in rows] for k in rows[0]}, metadata=ExposureMetadata(spin2=Spin2Convention.IAU, survey="unions_cfis"),
     )
-    # A chip whose model fails ShapePipe's cuts takes the nearest passing chip's.
-    psf = uc.PsfExField(exposures=table, models=models, nearest_passing=True)
+    # A chip whose model is unusable takes the nearest usable chip's.
+    psf = uc.PsfExField(exposures=table, models=models, nearest_usable=True)
     header = fits.Header.fromstring((KIT / f"kit/dark/inputs/tiles/CFIS.{TILE}.r.fits").read_bytes().decode("latin1"))
     return uc.UnionsTileConditions(
         tile_id=TILE, instrument=None, exposures=table, psf_true=psf, psf_model=psf,

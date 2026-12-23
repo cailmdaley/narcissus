@@ -21,7 +21,7 @@ from block import K
 from narcissus.images.bright_stars import HALOS, wing_of
 from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.stars import fetch_gaia_dr3, gaia_r_mag
-from narcissus.survey.surveys.unions_conditions import PsfExModel
+from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
 
 BRIGHTEST, FAINTEST, BORDER = 7.0, 17.5, 0.1  # r, r, degrees
 
@@ -31,12 +31,10 @@ def psf_wing(exposure):
     kit, wings = np.load(f"{K}/kit/exp/{exposure}.npz"), []
     y, x = np.mgrid[:65, :65] - 32
     ring = abs(np.hypot(x, y) - 30) < 1
-    for c in range(40):
-        if f"psf{c}" in kit.files and kit[f"psf{c}"].size:
-            model = PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{c}"].tobytes()))
-            if model.passes_shapepipe_gate:
-                image = smooth_wings(model.basis)[0]
-                wings.append(image[ring].mean() / image.sum() * 1e8)
+    models = {c: PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{c}"].tobytes())) for c in range(40) if f"psf{c}" in kit.files and kit[f"psf{c}"].size}
+    for c in usable_chips(models):
+        image = smooth_wings(models[c].basis)[0]
+        wings.append(image[ring].mean() / image.sum() * 1e8)
     return float(np.median(wings))
 
 

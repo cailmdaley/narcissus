@@ -51,6 +51,7 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
     load_tile_conditions,
     psfex_terms,
+    usable_chips,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.injection_domain_and_noise")
@@ -126,8 +127,6 @@ def _make_synthetic_psfex_model(
         polzero2=0.0,
         polscal2=1.0,
         psf_samp=1.0,
-        accepted=50,
-        chi2=1.0,
     )
     return model, analytic_sky
 
@@ -915,8 +914,6 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
         polzero2=63.5,
         polscal2=64.0,
         psf_samp=1.0,
-        accepted=50,
-        chi2=1.0,
     )
     cond, wcs = _make_synthetic_conditions(nx=128, ny=128)
     psf_var = PsfExField(exposures=cond.exposures, models={(9000001, 0): model}, vary=True)
@@ -974,8 +971,8 @@ def test_psfex_field_vary_false_and_build_exposure_table(tmp_path: Path) -> None
     assert float(etbl["gain"][0]) == np.float32(GAIN)
 
 
-def test_psfex_field_nearest_passing_gate():
-    """PsfExField substitutes sky-nearest passing CCD when a CCD fails the ShapePipe gate."""
+def test_psfex_field_borrows_a_usable_model():
+    """A chip whose PSF model is far wider than its exposure's, in the middle or toward an edge, takes the nearest usable one."""
     from narcissus.contracts import ExposureMetadata, ExposureTable
     import pyarrow as pa
 
@@ -987,7 +984,7 @@ def test_psfex_field_nearest_passing_gate():
         w.wcs.cd = [[-0.1857 / 3600.0, 0.0], [0.0, 0.1857 / 3600.0]]
         return w.to_header().tostring(sep="\n")
 
-    # Three CCDs: CCD 0 at (180.0, 30.0) fails gate; CCD 1 at (180.1, 30.0) passes; CCD 2 at (180.4, 30.0) passes
+    # Three CCDs: CCD 0 at (180.0, 30.0) has a broken model; CCD 1 at (180.1, 30.0) and CCD 2 at (180.4, 30.0) are usable
     tbl = pa.table(
         {
             "exp_id": pa.array([9000010, 9000010, 9000010], type=pa.int64()),
@@ -1022,40 +1019,14 @@ def test_psfex_field_nearest_passing_gate():
     )
     exposures = ExposureTable(table=tbl, metadata=ExposureMetadata(seed_manifest={}))
 
-    def _mk_model(fwhm: float, accepted: int, chi2: float) -> PsfExModel:
-        m, _ = _make_synthetic_psfex_model(fwhm_arcsec=fwhm)
-        return PsfExModel(
-            basis=m.basis, poldeg1=0, polzero1=0.0, polscal1=1.0, polzero2=0.0, polscal2=1.0,
-            psf_samp=1.0, accepted=accepted, chi2=chi2,
-        )
-
-    m_bad = _mk_model(0.45, accepted=8, chi2=4.5)
-    m_near = _mk_model(0.70, accepted=40, chi2=0.9)
-    m_far = _mk_model(0.90, accepted=60, chi2=0.8)
-
-    # nearest_passing=True substitutes CCD 1 (sky-nearest passing) for CCD 0
-    gated = PsfExField(
-        exposures=exposures,
-        models={(9000010, 0): m_bad, (9000010, 1): m_near, (9000010, 2): m_far},
-        nearest_passing=True,
-    )
-    assert gated.source_ccd(9000010, 0) == 1
-    assert gated.source_ccd(9000010, 1) == 1
-    assert gated.source_ccd(9000010, 2) == 2
-    assert gated.get_model(9000010, 0) is m_near
-
-    # nearest_passing=False keeps raw failing CCD 0
-    raw = PsfExField(
-        exposures=exposures,
-        models={(9000010, 0): m_bad, (9000010, 1): m_near, (9000010, 2): m_far},
-        nearest_passing=False,
-    )
-    assert raw.source_ccd(9000010, 0) == 0
-    assert raw.get_model(9000010, 0) is m_bad
-
-    # Exposure with zero passing CCDs raises ValueError
-    all_bad = PsfExField(
-        exposures=exposures, models={(9000010, 0): m_bad, (9000010, 1): m_bad}, nearest_passing=True
-    )
-    with pytest.raises(ValueError, match="no CCD has a PSFEx model passing"):
-        all_bad.get_model(9000010, 0)
+    m_near, m_far, wide = (_make_synthetic_psfex_model(fwhm_arcsec=w)[0] for w in (0.70, 0.75, 2.0))
+    # the same middle as `m_near`, but a term along x that takes the center's light away toward one edge
+    ramp = dataclasses.replace(m_near, basis=np.stack([m_near.basis[0], 0.8 * (wide.basis[0] - m_near.basis[0]), 0 * wide.basis[0]]), poldeg1=1, polzero1=1024.0, polscal1=1024.0, polzero2=2306.0, polscal2=2306.0)
+    for broken in (wide, ramp):
+        models = {0: broken, 1: m_near, 2: m_far}
+        assert usable_chips(models) == [1, 2]
+        by_key = {(9000010, c): m for c, m in models.items()}
+        field = PsfExField(exposures=exposures, models=by_key, nearest_usable=True)
+        assert [field.source_ccd(9000010, c) for c in range(3)] == [1, 1, 2]
+        assert field.get_model(9000010, 0) is m_near
+        assert PsfExField(exposures=exposures, models=by_key).get_model(9000010, 0) is broken

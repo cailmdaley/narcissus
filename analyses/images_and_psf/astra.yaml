@@ -134,6 +134,25 @@ decisions:
       physical_optics_atmosphere:
         label: Phase screens, telescope optics, detector, and guiding jitter
 
+  usable_psf_models:
+    label: Which chips of a real exposure are drawn with their own PSF model
+    rationale: >-
+      Some PSFEx models of real exposures are broken: fits to compact galaxies,
+      two to three times too large, or polynomials that run away toward an edge
+      of the chip. ShapePipe's cuts on star count and chi2 don't find them, and
+      in the sharpest seeing they reject half the good models, for having few
+      stars. A model is usable when the share of its light within 12 pixels that
+      falls within 4 stays within 0.2 of the exposure's median at 12 places of
+      the chip (`usable_chips`); other chips take the nearest usable model. Real
+      stars of 727 exposures agree: a chip's own model with fewer than 22 stars
+      gives their size with a median error of 2.5%, a neighbor's 5.1%.
+      Values: LIGHT_SHARE_TOLERANCE = 0.2.
+    options:
+      as_concentrated_as_the_exposure:
+        label: Own model, unless its concentration departs from the exposure's
+      shapepipe_gate:
+        label: Own model if it has 22 stars and chi2 of at most 2
+
   drawn_psf_wings:
     label: Wings of the PSF that simulated objects are drawn with
     rationale: >-

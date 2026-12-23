@@ -28,7 +28,7 @@ from narcissus.images.chip import ChipDrawer
 from narcissus.images.delivered import CEILING
 from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.stars import fetch_gaia_dr3, gaia_r_mag, propagate
-from narcissus.survey.surveys.unions_conditions import PsfExModel
+from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
 
 warnings.filterwarnings("ignore")
 RINGS = np.array([40, 50, 65, 80, 100, 130, 160, 190, 215, 235, 255, 280, 320])
@@ -56,10 +56,8 @@ def psf_models(path):
     with tarfile.open(path) as tar:
         for name in tar.getnames():
             if name.endswith(".psf"):
-                model = PsfExModel.from_hdul(fits.open(io.BytesIO(tar.extractfile(name).read())))
-                if model.passes_shapepipe_gate:
-                    models[int(name.split("-")[-1][:-4])] = model
-    return models
+                models[int(name.split("-")[-1][:-4])] = PsfExModel.from_hdul(fits.open(io.BytesIO(tar.extractfile(name).read())))
+    return {c: models[c] for c in usable_chips(models)}
 
 
 def offset(image, x, y):
