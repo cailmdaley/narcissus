@@ -47,6 +47,7 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
     load_tile_conditions,
     parse_amp_gains,
+    psfex_terms,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.injection_domain_and_noise")
@@ -501,7 +502,7 @@ def _lensed_scene():
     # Size and ellipticity change along x, along y, and with x y.
     model = dataclasses.replace(
         base, basis=np.concatenate([base.basis, slope, 0 * slope, 0.5 * slope, -0.5 * slope, 0 * slope]),
-        poldeg1=2, polzero1=256.0, polscal1=1024.0, polzero2=256.0, polscal2=1024.0,
+        poldeg1=2, polzero1=256.0, polscal1=256.0, polzero2=256.0, polscal2=256.0,
     )
     cond, wcs = _make_synthetic_conditions(nx=512, ny=512, n_exp=2, psf_model=model)
     rng = np.random.default_rng(4)
@@ -519,10 +520,18 @@ def _lensed_scene():
     return cond, {"noshear": noshear, "2p": noshear.with_added_shear(0.01, 0.03)}, (x, y, point)
 
 
-def test_batched_renderer_draws_what_galsim_draws() -> None:
-    """Shear, magnification, varying PSFs, point sources and chip edges agree between the renderers, and stars agree between arms.
+def test_psfex_polynomial_counts_pixels_from_one() -> None:
+    """`PsfExModel.evaluate` at 0-based pixels and `PsfExField.eval_at_pixels` at 1-based ones are PSFEx's polynomial at 1-based pixels."""
+    cond, _, (x, y, _) = _lensed_scene()
+    model = cond.psf_true.get_model(9000001, 0)
+    want = np.tensordot(psfex_terms(model.frame, x, y, 6), model.basis, 1)
+    want /= want.sum((1, 2), keepdims=True)
+    np.testing.assert_allclose(model.evaluate(x - 1, y - 1), want, atol=1e-14)
+    np.testing.assert_allclose(cond.psf_true.eval_at_pixels(x, y, exp_id=9000001, ccd_id=0), want, atol=1e-14)
 
-    Part of the difference is one pixel in the PSF model's argument: `PsfExModel.evaluate` counts pixels from 0, PSFEx from 1."""
+
+def test_batched_renderer_draws_what_galsim_draws() -> None:
+    """Shear, magnification, varying PSFs, point sources and chip edges agree between the renderers, and stars agree between arms."""
     cond, arms, (x, y, point) = _lensed_scene()
     gs, batched = (inject_arms(arms, cond, bg="synthetic", add_noise=False, renderer=r) for r in ("galsim", "batched"))
     assert batched["2p"].stats["dedup_unique_renders"] == gs["2p"].stats["dedup_unique_renders"]
@@ -533,11 +542,11 @@ def test_batched_renderer_draws_what_galsim_draws() -> None:
         for i in range(len(x)):
             row, col = round(y[i]) - 1, round(x[i]) - 1
             cut = np.s_[row - 24 : row + 25, max(col - 24, 0) : col + 25]
-            assert np.abs(b[cut] - a[cut]).max() < 2e-3 * a[cut].max(), (arm, i)
+            assert np.abs(b[cut] - a[cut]).max() < 2e-4 * a[cut].max(), (arm, i)
             if col > 24:
                 ma, mb = (galsim.hsm.FindAdaptiveMom(galsim.Image(im[cut].astype(float))) for im in (a, b))
-                assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 1e-4 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 1e-4
-                assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 2e-4
+                assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 2e-5 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 2e-5
+                assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 5e-5
     row, col = round(y[12]) - 1, round(x[12]) - 1
     star = np.s_[row - 24 : row + 25, col - 24 : col + 25]
     plus, zero = (batched[arm].get_ccd(9000001, 0, BAND_R).science[star] for arm in ("2p", "noshear"))
@@ -739,7 +748,7 @@ def test_real_nibi_tile_conditions_and_psfex_parity(tmp_path: Path) -> None:
             hdul[1].header["POLZERO1"] -= 32.0
             hdul.writeto(psf_tmp, overwrite=True)
         gate = SimpleNamespace(_star_thresh=0, _chi2_thresh=np.inf, _w_log=None)
-        ref_stamp = PSFExInterpolator.interpsfex(gate, str(psf_tmp), np.array([[1023.5, 2305.5]]))[0]
+        ref_stamp = PSFExInterpolator.interpsfex(gate, str(psf_tmp), np.array([[1024.5, 2306.5]]))[0]
         ref_stamp = ref_stamp / ref_stamp.sum()
         np.testing.assert_allclose(stamp, ref_stamp, rtol=1e-6, atol=1e-7)
     except ImportError:

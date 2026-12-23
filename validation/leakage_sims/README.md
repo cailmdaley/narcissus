@@ -40,7 +40,10 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
-The simulations leave out chromatic and brighter-fatter effects and cosmic rays.
+By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.
+With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
+
+The simulations leave out chromatic and brighter-fatter effects.
 
 ## Checks
 
