@@ -457,7 +457,8 @@ def _fit_response_and_coupling(
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
     clear = np.all([lim + 10.0 ** y_det[k][sub] > (1 + LIMIT_MARGIN) * lim for k, lim in LIMITS.items()], axis=0)
     coupling = transfer.fit_shear_coupling(
-        {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
+        # The shift is smooth, and its noise per galaxy is large: conditions, colors and blending as inputs only add scatter between seeds.
+        {k: v[sub] for k, v in {"mag_i": inp_det["mag_i"], "size": inp_det["size"], **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,
