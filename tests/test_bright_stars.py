@@ -52,7 +52,7 @@ def test_light_between_pixels_does_not_ring():
                   CD1_1=-5.2e-5, CD1_2=0.0, CD2_1=0.0, CD2_2=5.2e-5)
     psf = galsim.Moffat(beta=3.0, fwhm=2.6).drawImage(nx=51, ny=51, scale=1, dtype=float).array  # as undersampled as MegaCam at 0.5"
     canvas = np.zeros((400, 400), np.float32)
-    add_stars(canvas, ChipDrawer(header, smooth_wings(psf[None]), (0.0, 1.0, 0.0, 1.0)), [200.5], [200.5], [1e8], 120.0, 15.0, (0.0, 0.0))
+    add_stars(canvas, ChipDrawer(header, smooth_wings(psf[None]), (0.0, 1.0, 0.0, 1.0)), *np.array([[200.5], [200.5], [1e8]]), 120.0, 15.0, (0.0, 0.0))
     assert canvas.min() > 0
     for line in (canvas[199, 199:240], canvas[199:240, 199]):  # along the star's row and column
         assert np.all(abs(line[8:-1] - (line[7:-2] + line[9:]) / 2) < 0.5 * line[8:-1])
