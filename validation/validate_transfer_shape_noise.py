@@ -87,7 +87,7 @@ def fit(args) -> None:
                                            steps=args.steps, weight_decay=3e-5)
     print(f"response {time.time() - t:.0f}s", flush=True)
     coupling = transfer.fit_shear_coupling(
-        measurement, shapes, x, e_plus=e_plus, e_minus=e_minus,
+        measurement, shapes, xy, e_plus=e_plus, e_minus=e_minus,
         y_plus={k: d[f"y_plus_{v}"][det] for k, v in ARM_COLUMN.items()},
         y_minus={k: d[f"y_minus_{v}"][det] for k, v in ARM_COLUMN.items()},
         step=STEP, key=keys[2], lensing_fn=_no_lensing, steps=args.steps)

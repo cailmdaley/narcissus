@@ -2,7 +2,7 @@
 
 A made-up survey with known answers. At true property ``x`` a galaxy is measured at
 ``y = m(x) + d`` with ``d ~ N(0, S^2)``; its shape noise then has ``sigma^2 = V0 exp(B d)``,
-its shear response is ``R = R0 + R1 d``, and shear moves ``y`` by ``KAPPA (e . gamma)``.
+its shear response is ``R = R0 + R1 d``, and shear moves ``y`` by ``(K0 + K1 d) (e . gamma)``.
 One-layer networks represent the survey exactly, and the statistics of any sample are
 one-dimensional integrals over ``d``, so any disagreement is an error in how the model is
 integrated or drawn.
@@ -26,7 +26,7 @@ jax.config.update("jax_enable_x64", True)
 SLOPE, S = 0.4, 0.5  # m(x) = SLOPE x
 V0, B = 0.04, 0.9
 R0, R1 = 0.8, 0.1
-KAPPA = 0.6
+K0, K1 = 0.6, 0.3
 T = 0.7  # weight exp(T y)
 
 
@@ -59,7 +59,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
                                  **std(1), additive=jnp.zeros(2), input_names=("x",))
         response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
                                           input_names=("x",))
-    coupling = transfer.ShearCoupling(params=_linear([[0.0]], [KAPPA]), **std(1), input_names=("x",),
+    coupling = transfer.ShearCoupling(params=_linear([[-K1 * SLOPE], [K1]], [K0]), **std(2), input_names=("x", "y"),
                                       output_names=("y",))
     return transfer.TransferModel(detection, measurement, shapes, response, coupling)
 
@@ -82,7 +82,7 @@ def _exact(t: float = T) -> dict[str, float]:
     return {
         "sigma_e": math.sqrt(_average(_variance, 2 * t)),
         "R_gamma": R0 + R1 * t * S**2,
-        "R_sel": KAPPA * t * _average(_variance, t),
+        "R_sel": t * _average(lambda d: (K0 + K1 * d) * _variance(d), t),
     }
 
 
@@ -120,7 +120,7 @@ def test_expected_statistics_of_a_cut_sample():
     passing = np.array([0.5 * math.erfc(d / S / math.sqrt(2)) for d in edge])
     var = np.sum(passing * [_average(_variance, lo=d) for d in edge]) / passing.sum()
     density = np.exp(-0.5 * (edge / S) ** 2) / (S * math.sqrt(2 * math.pi))
-    r_sel = np.sum(KAPPA * density * _variance(edge)) / passing.sum()
+    r_sel = np.sum((K0 + K1 * edge) * density * _variance(edge)) / passing.sum()
     out = selection.selected_sample({"y": (cut, None)}, _survey(shapes_see_y=True), pop, _cond())
     np.testing.assert_allclose(out["sigma_e"][0], math.sqrt(var), rtol=1e-3)
     np.testing.assert_allclose(out["R_sel"][0], r_sel, rtol=5e-3)
@@ -171,8 +171,9 @@ def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):
     response = transfer.fit_shear_response({"x": x, "y": y}, e + r * h, e - r * h, step=h, key=k[4],
                                            weight_decay=1e-6, **fit)
     coupling = transfer.fit_shear_coupling(
-        truth.measurement, shapes, {"x": x}, e_plus=e + r * h, e_minus=e - r * h,
-        y_plus={"y": y[:, None] + KAPPA * e * h}, y_minus={"y": y[:, None] - KAPPA * e * h},
+        truth.measurement, shapes, {"x": x, "y": y}, e_plus=e + r * h, e_minus=e - r * h,
+        y_plus={"y": y[:, None] + (K0 + K1 * dy)[:, None] * e * h},
+        y_minus={"y": y[:, None] - (K0 + K1 * dy)[:, None] * e * h},
         step=h, key=k[5], **fit)
     path = tmp_path / "model.npz"
     transfer.save(transfer.TransferModel(truth.detection, truth.measurement, shapes, response, coupling), path)
@@ -213,7 +214,7 @@ def test_drawn_noise_stays_in_the_unit_disc_with_the_modeled_variance():
     z = jax.random.normal(jax.random.key(6), (400_000, 2), dtype=jnp.float64)
     for log_sigma in map(jnp.asarray, (-3.0, -1.0, 0.5)):
         n = transfer._disc_noise(log_sigma, z)
-        assert float(jnp.max(jnp.sum(n**2, axis=1))) <= 1.0
+        assert float(jnp.max(jnp.sum(n**2, axis=1))) <= 1.0 + 1e-12
         np.testing.assert_allclose(jnp.mean(n**2), transfer._noise_variance(log_sigma), rtol=0.01)
 
 

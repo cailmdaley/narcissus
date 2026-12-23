@@ -25,9 +25,9 @@ chooses):
   quantities, so the model is ``P(detected | x) p(y | x) p(e | x, y)`` and a
   weight or cut on the measured ``y`` also selects on shape, as it does in data.
 - `fit_shear_coupling`: how far each measured quantity moves when a galaxy is
-  sheared along its own measured ellipticity, ``dy_k = kappa_k(x) (e . gamma)``.
+  sheared along its own measured ellipticity, ``dy_k = kappa_k(x, y) (e . gamma)``.
 
-A shape or shear-response input is read as measured when its name is an output
+A shape, shear-response or shear-coupling input is read as measured when its name is an output
 of the measurement layer and not one of that layer's inputs; a name that is both
 means the true property.
 
@@ -593,98 +593,46 @@ def _expectation_from_gaussian(
     *,
     n_quad: int = 4,
 ) -> Any:
-    """Evaluate exact quadrature expectation from precomputed Gaussian-mixture moments."""
-    d = len(out_names)
+    """Expectation of ``fn`` inside ``bounds`` from precomputed Gaussian-mixture moments.
+
+    Integrates each component one quantity at a time, conditional on those before it:
+    Gauss-Hermite nodes where a quantity has no bounds, and otherwise Gauss-Legendre nodes
+    in ``t`` with the probability between the bounds set to ``t^2 (3 - 2t)``. That map crowds
+    nodes toward both ends, where the integrand has a logarithmic singularity in probability;
+    evenly spread nodes miss the tails that a steep weight picks out.
+    """
     n, n_comp = weights.shape
     dtype = weights.dtype
-    has_bounds = bounds is not None and any(
-        bounds.get(name, (None, None)) != (None, None) for name in out_names
-    )
-
-    if not has_bounds:
-        gh_x, gh_w = np.polynomial.hermite.hermgauss(n_quad)
-        nodes_1d = math.sqrt(2.0) * gh_x
-        wts_1d = gh_w / math.sqrt(math.pi)
-        grids = np.meshgrid(*([nodes_1d] * d), indexing="ij")
-        z_pts = jnp.asarray(np.stack([g.ravel() for g in grids], axis=-1), dtype=dtype)
-        w_grids = np.meshgrid(*([wts_1d] * d), indexing="ij")
-        w_pts = jnp.asarray(np.prod(np.stack([g.ravel() for g in w_grids], axis=0), axis=0), dtype=dtype)
-        y_pts = mu[:, :, None, :] + jnp.einsum("ncjk,mk->ncmj", chol, z_pts)
-        y_dict = {name: y_pts[..., k] for k, name in enumerate(out_names)}
-        vals = fn(y_dict)
-        comp_w = weights[:, :, None] * w_pts[None, None, :]
-        return jax.tree_util.tree_map(
-            lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
-            vals,
-        )
-
+    gh_x, gh_w = (jnp.asarray(a, dtype=dtype) for a in np.polynomial.hermite_e.hermegauss(n_quad))
+    gh_w = gh_w / math.sqrt(2.0 * math.pi)
     gl_x, gl_w = np.polynomial.legendre.leggauss(n_quad)
-    u = jnp.asarray(0.5 * (gl_x + 1.0), dtype=dtype)
-    w_gl = jnp.asarray(0.5 * gl_w, dtype=dtype)
-    lo_list = [bounds.get(name, (None, None))[0] for name in out_names]
-    hi_list = [bounds.get(name, (None, None))[1] for name in out_names]
+    t = 0.5 * (gl_x + 1.0)
+    u, u_w = (jnp.asarray(a, dtype=dtype) for a in (t * t * (3.0 - 2.0 * t), 3.0 * t * (1.0 - t) * gl_w))
 
-    pe0 = _bound_prob(lo_list[0], mu[..., 0], chol[..., 0, 0], is_upper=False, n=n, dtype=dtype)
-    pd0 = _bound_prob(hi_list[0], mu[..., 0], chol[..., 0, 0], is_upper=True, n=n, dtype=dtype)
-    p0 = jnp.maximum(pd0 - pe0, 0.0)
-    z0 = _norm_ppf(pe0[..., None] + p0[..., None] * u[None, None, :])
-    y0 = mu[..., 0:1] + chol[..., 0, 0:1] * z0
+    comp_w = weights[:, :, None]
+    z: list[Array] = []
+    y: list[Array] = []
+    for i, name in enumerate(out_names):
+        lo, hi = (None, None) if bounds is None else bounds.get(name, (None, None))
+        sd = chol[..., i, i:i + 1]
+        mean = mu[..., i:i + 1] + sum(chol[..., i, k:k + 1] * z[k] for k in range(i))
+        if lo is None and hi is None:
+            z_new = jnp.broadcast_to(gh_x, (*mean.shape, n_quad))
+            comp_w = comp_w[..., None] * gh_w
+        else:
+            p_lo = _bound_prob(lo, mean, sd, is_upper=False, n=n, dtype=dtype)
+            p_hi = _bound_prob(hi, mean, sd, is_upper=True, n=n, dtype=dtype)
+            inside = jnp.maximum(p_hi - p_lo, 0.0)[..., None]
+            z_new = _norm_ppf(p_lo[..., None] + inside * u)
+            comp_w = comp_w[..., None] * inside * u_w
+        y_new = mean[..., None] + sd[..., None] * z_new
+        z, y = ([jnp.repeat(a, n_quad, axis=-1) for a in old] + [new.reshape(n, n_comp, -1)]
+                for old, new in ((z, z_new), (y, y_new)))
+        comp_w = comp_w.reshape(n, n_comp, -1)
 
-    if d == 1:
-        y_dict = {out_names[0]: y0}
-        comp_w = weights[:, :, None] * p0[:, :, None] * w_gl[None, None, :]
-    elif d == 2:
-        m1 = mu[..., 1:2] + chol[..., 1, 0:1] * z0
-        s1 = chol[..., 1, 1:2]
-        pe1 = _bound_prob(lo_list[1], m1, s1, is_upper=False, n=n, dtype=dtype)
-        pd1 = _bound_prob(hi_list[1], m1, s1, is_upper=True, n=n, dtype=dtype)
-        p1 = jnp.maximum(pd1 - pe1, 0.0)
-        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])
-        y1 = m1[..., None] + s1[..., None] * z1
-        y0_2 = jnp.broadcast_to(y0[..., None], y1.shape)
-        m_pts = n_quad * n_quad
-        y_dict = {out_names[0]: y0_2.reshape(n, n_comp, m_pts), out_names[1]: y1.reshape(n, n_comp, m_pts)}
-        w2 = (p0[..., None, None] * p1[..., None] * w_gl[None, None, :, None] * w_gl[None, None, None, :]).reshape(
-            n, n_comp, m_pts
-        )
-        comp_w = weights[:, :, None] * w2
-    else:
-        m1 = mu[..., 1:2] + chol[..., 1, 0:1] * z0
-        s1 = chol[..., 1, 1:2]
-        pe1 = _bound_prob(lo_list[1], m1, s1, is_upper=False, n=n, dtype=dtype)
-        pd1 = _bound_prob(hi_list[1], m1, s1, is_upper=True, n=n, dtype=dtype)
-        p1 = jnp.maximum(pd1 - pe1, 0.0)
-        z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])
-        y1 = m1[..., None] + s1[..., None] * z1
-        m2 = mu[..., 2:3, None] + chol[..., 2, 0:1, None] * z0[..., None] + chol[..., 2, 1:2, None] * z1
-        s2 = chol[..., 2, 2:3, None]
-        pe2 = _bound_prob(lo_list[2], m2, s2, is_upper=False, n=n, dtype=dtype)
-        pd2 = _bound_prob(hi_list[2], m2, s2, is_upper=True, n=n, dtype=dtype)
-        p2 = jnp.maximum(pd2 - pe2, 0.0)
-        z2 = _norm_ppf(pe2[..., None] + p2[..., None] * u[None, None, None, None, :])
-        y2 = m2[..., None] + s2[..., None] * z2
-        y0_3 = jnp.broadcast_to(y0[..., None, None], y2.shape)
-        y1_3 = jnp.broadcast_to(y1[..., None], y2.shape)
-        m_pts = n_quad ** 3
-        y_dict = {
-            out_names[0]: y0_3.reshape(n, n_comp, m_pts),
-            out_names[1]: y1_3.reshape(n, n_comp, m_pts),
-            out_names[2]: y2.reshape(n, n_comp, m_pts),
-        }
-        w3 = (
-            p0[..., None, None, None]
-            * p1[..., None, None]
-            * p2[..., None]
-            * w_gl[None, None, :, None, None]
-            * w_gl[None, None, None, :, None]
-            * w_gl[None, None, None, None, :]
-        ).reshape(n, n_comp, m_pts)
-        comp_w = weights[:, :, None] * w3
-
-    vals = fn(y_dict)
     return jax.tree_util.tree_map(
         lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
-        vals,
+        fn(dict(zip(out_names, y))),
     )
 
 
@@ -699,10 +647,9 @@ def measurement_expectation(
 ) -> Any:
     """Exact smooth expectation ``E[1_{y in bounds} fn(y) | inputs]`` under the measurement MDN.
 
-    Supports 1, 2, or 3 outputs in ``outputs``. Without finite bounds, uses
-    tensor-product Gauss-Hermite quadrature on each Gaussian component; with
-    any finite bound, uses Genz's transform with tensor-product Gauss-Legendre
-    quadrature on ``[0, 1]^D``. ``fn`` receives a dict mapping each name in
+    Supports 1, 2, or 3 outputs in ``outputs``, with ``n_quad`` nodes per output on
+    each Gaussian component: Gauss-Hermite for an output without bounds, and
+    Gauss-Legendre between the bounds otherwise. ``fn`` receives a dict mapping each name in
     ``outputs`` to an array of shape ``(N, C, M)`` and returns an array or
     pytree of arrays with leading shape ``(N, C, M)``. Differentiable.
     """
@@ -1102,17 +1049,20 @@ def fit_shear_coupling(
     """Fit how far measured quantities move when an object is sheared along its measured ellipticity.
 
     With ``xi_k = 0.5 (dy_k / dgamma) . e`` from the sheared arms and
-    ``v = 0.5 |e|^2``, the fitted ``kappa_k(x)`` satisfies
-    ``E[xi_k - xi_geom_k | x] = kappa_k(x) E[v | x]``, where ``xi_geom`` is the part
-    the lensed *inputs* already carry through ``measurement`` (zero without an
-    ``e_abs`` input).
+    ``v = 0.5 |e|^2``, the fitted ``kappa_k`` satisfies
+    ``E[xi_k - xi_geom_k | inputs] = kappa_k(inputs) E[v | inputs]``, where ``xi_geom``
+    is the part the lensed true properties already carry through ``measurement`` (zero
+    without an ``e_abs`` input).
 
     Parameters
     ----------
     measurement, shapes
         Fitted `Measurement` and `Shapes` layers.
     inputs
-        Mapping from input name to length-``N`` array on detected training rows.
+        Mapping from input name to length-``N`` array on detected training rows. Include
+        the measured quantities that shape depends on: how far a quantity moves per
+        ``e . gamma`` can depend on them, and so then does the selection response of a
+        weight or cut.
     e_plus, e_minus
         Sheared-arm ellipticities, shape ``(N, 2)`` (columns for components 1 and 2);
         entries may be ``NaN`` when one component pair is absent.
@@ -1173,16 +1123,18 @@ def fit_shear_coupling(
     mean, scale = _moments(x)
     target = (xi / root_v[:, None]).astype(np.float32)
     w = (np.ones(len(rows)) if weight is None else np.asarray(weight, dtype=np.float64)[rows]) * 0.5 * count
+    xs = (x - mean) / scale
+    whiten = _whitening(xs)
     k_init, k_fit = jax.random.split(key)
     params = _init_mlp(k_init, (x.shape[1], *hidden, len(out_names)))
     start = np.sum(w[:, None] * xi, axis=0) / np.sum(w * root_v**2)
     params = [*params[:-1], (params[-1][0] * 0.1, jnp.asarray(start, jnp.float32))]
     params = _adam(
         partial(_coupling_loss, delta=huber_delta, weight_decay=float(weight_decay)), params,
-        ((x - mean) / scale, target, root_v.astype(np.float32), w.astype(np.float32)),
+        (xs @ whiten, target, root_v.astype(np.float32), w.astype(np.float32)),
         key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
     )
-    return ShearCoupling(params=params, mean=mean, scale=scale, input_names=names, output_names=out_names)
+    return ShearCoupling(params=_unwhiten(params, whiten), mean=mean, scale=scale, input_names=names, output_names=out_names)
 
 
 def sample_shapes(
@@ -1340,7 +1292,7 @@ def apply(
         if model.shapes is not None:
             measured = {
                 name: out[name]
-                for layer in (model.shapes, model.response)
+                for layer in (model.shapes, model.response, model.coupling)
                 for name in _measured_inputs(layer, model.measurement)
             }
             out["e"] = sample_shapes(model.shapes, {**cols, **measured}, ext["e_int"], ext["e_psf"], ext["z_shape"],
@@ -1349,7 +1301,7 @@ def apply(
         out["p_det"] = p_det
         out["weight"] = (ext["u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
         if model.coupling is not None:
-            shift = _evaluate(model.coupling, cols) * jnp.sum(out["e"] * ext["gamma"], axis=-1, keepdims=True)
+            shift = _evaluate(model.coupling, {**cols, **measured}) * jnp.sum(out["e"] * ext["gamma"], axis=-1, keepdims=True)
             for k, name in enumerate(model.coupling.output_names):
                 out[name] = out[name] + shift[:, k]
         return out
