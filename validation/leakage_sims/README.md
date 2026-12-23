@@ -9,8 +9,8 @@ With `truth.py --slices`, a block is drawn in 14 arms: each of six slices sheare
 A slice's galaxies are sheared in shape and in position about the center of their close group (links of 4" and 0.01 in redshift), and everything else stays the same.
 
 SKiLLS has fewer faint galaxies than deep fields do: 0.78 of COSMOS2020's count at r = 24 to 25, too few beyond z = 1.2, none beyond 2.5, and twice too many at z = 0.38 to 0.55.
-With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnitude at which COSMOS2020 has as many galaxies in its redshift slice, and galaxies beyond z = 2.5 are added.
-`deep_counts.py` makes the table.
+With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnitude at which the deep fields have as many galaxies in its redshift slice, and galaxies beyond z = 2.5 are added.
+`deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
 
@@ -33,7 +33,7 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
 | 11 | `mock_closure.py` | The same estimators on a catalog-level mock of each block, beside the images |
 | 12 | `verdict_figure.py` | Each estimator's α and β minus the direct answer, on the images and on the mock |
-| 13 | `residual_check.py` | Residuals of the simulated held-out stars beside the real ones |
+| 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, as many arms at a time as fit in the node's memory:
 

@@ -75,7 +75,7 @@ With every galaxy included, one tile compares $m$ between the renderers to only 
 
 ## Limitations
 
-- `run_shapepipe` takes simulated images only. For them ShapePipe skips its own masking and weighting and takes the weights and flags you give it, so you test it from star selection onward.
+- `run_shapepipe` takes simulated images only. For them ShapePipe skips its own masking and weighting by default and takes the weights and flags you give it. To test those steps too, draw exposures [as CFHT delivers them](images.md#turn-a-chip-into-one-as-cfht-delivers-it) and put `exposure_masking: weightmask` in `config`.
 - The `metadetect`, Tractor, and `genshear` adapters need those packages installed; `measure` has no AnaCal adapter.
 - Injections next to unsheared real neighbors give only the diagonal shear response. For cross-redshift blending, use [`blending`](blending.md) on synthetic scenes.
 - Not differentiable: `measure` calls external codes.
