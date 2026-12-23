@@ -19,10 +19,10 @@ UNIT = 1e-8  # of the star's flux in one pixel; every light below is in it, and 
 HALO_SLOPE = 2.39
 SHELF, SHELF_SCALE = 1.15, 560.0  # exponential
 DISC, DISC_RADIUS, DISC_SHIFT = 1.0, 265.0, 0.0062  # reflection; its shift is a fraction of the way to the field's center
-SPIKE, SPIKE_SLOPE, SPIKE_SCALE = 829.0, 1.36, 128.0  # each arm's light in one pixel of its length
+SPIKE, SPIKE_SLOPE, SPIKE_SCALE = 580.0, 1.36, 128.0  # each arm's light in one pixel of its length
 SPIKE_WIDTH, SPIKE_SPREAD = 2.82, 0.015
 # @sc [decision:images_and_psf.bright_star_light]
-FULL_WELL = 1e5  # charge a pixel holds before it spills [ADU]
+FULL_WELL = 1.3e5  # charge a pixel holds before it spills [ADU]
 JOIN = (22.0, 32.0)  # the PSF model's light gives way to this one
 # The halo of each of the 19 exposures, to draw from for an exposure without a measured one.
 HALOS = (6.7, 9.1, 10.9, 10.9, 11.1, 11.2, 11.4, 11.6, 11.6, 17.4, 17.7, 18.9, 21.4, 22.5, 24.8, 26.0, 26.5, 29.5, 30.9)
