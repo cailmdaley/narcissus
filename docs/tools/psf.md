@@ -77,14 +77,15 @@ Regenerate the fit with `validation/leakage_sims/fit_residual_prior.py`.
 
 Use `smooth_wings` before you draw bright stars with a PSFEx model.
 The model's images carry the pixel noise of the stars they were fitted to, and a star of r = 17.5 scales it to more than twice the sky noise per pixel.
-The function keeps the core, inside 5 pixels, and continues each image beyond 9 pixels as r^(-11/3), the wing of atmospheric turbulence, with a dipole and a quadrupole in angle.
-It is linear in the images, so it smooths the PSF at every position of the chip.
+The function keeps the core, inside 5 pixels, and continues the mean PSF of the chip beyond 9 pixels as r^(-11/3), the wing of atmospheric turbulence, with a dipole and a quadrupole in angle.
+The images that say how the PSF changes across the chip fade out between 6 and 9 pixels.
 
 ```python
 basis = psf.smooth_wings(basis)  # (B, 51, 51) -> (B, 65, 65)
 ```
 
-- **The core stays.** On 211 chips of six UNIONS exposures (seeing 0.49″ to 0.93″), the adaptive-moment ellipticity changes by at most 1 × 10⁻⁴ and the size by at most 1.5 × 10⁻⁴, at the chip's center and near its corners.
+- **The core stays.** On 211 chips of six UNIONS exposures (seeing 0.49″ to 0.93″), the adaptive-moment ellipticity changes by at most 6 × 10⁻⁵ at the chip's center. Near the corners it changes by 2 × 10⁻⁵ rms, and by up to 4 × 10⁻⁴ on seven chips. The size changes by at most 3 × 10⁻⁴.
+- **The wing does not change across a chip.** In 1,931 real stars of r = 17.2 to 18.8, the light at 10 to 20 pixels, as a share of the core's, follows the pattern of the fitted model's own wings with a slope of 0.05 ± 0.04: that pattern is noise. With one wing per chip, the share of a drawn star's light within 10 pixels varies by 0.06% rms across the chip.
 - **The wing is the real one.** Per unit of Gaia flux, the median light around real stars of r = 13 to 15 is 1.00 to 1.04 times the smooth wing from 10 to 40 pixels in two exposures (131 and 130 stars), and 0.93 to 1.11 times, with errors of 0.06 to 0.09, in a third. No wing was fitted to these stars.
 - **False detections go.** With the survey's single-exposure SExtractor thresholds, 400 drawn stars of r = 17.5 to 18 have 2.6 ± 0.2 detections each at 2″ to 4.5″ with the fitted model, and none with smooth wings.
 
