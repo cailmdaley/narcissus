@@ -42,7 +42,7 @@ We measured these on UNIONS tile 253.246, with the tests in `tests/test_slice1_i
 | Check | Reference | Agreement |
 |---|---|---|
 | `PsfExField` stamp on a real CCD | ShapePipe's `PSFExInterpolator.interpsfex` | within $10^{-6}$ relative, $10^{-7}$ absolute per pixel |
-| Size of the PSF drawn on 849 exposures, with `usable_chips` | 210,860 real stars on 727 of them | off by over 10% for 2.6% of the stars, and for 4.1% in the sharpest exposures; with ShapePipe's cuts, for 3.9% and 19.6% |
+| Size of the PSF drawn on 849 exposures, with `usable_chips` | 210,860 real stars on 727 of them | off by over 10% for 2.6% of the stars, and for 4.0% in the sharpest exposures (17,181 stars); with ShapePipe's cuts, for 3.9% and 19.5% |
 | Exposure conditions | the coadd's own history | 8 exposures, 58 overlapping CCDs, correct overscan trim and saturation on every CCD |
 | `noise_var` of 84 real chips | the measured sky at 1.53 electrons per ADU and 4 electrons of read noise | predicts 0.997 of the sky on average, with 3% scatter between chips |
 | `noise_var` of a chip drawn with galaxies, stars, and known noise | the noise drawn | within 0.2%, with and without masked pixels |
