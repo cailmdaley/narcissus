@@ -303,10 +303,13 @@ def prepare() -> None:
         g_a = np.full(n_ora, np.nan, dtype=np.float32)
         s_a = np.full(n_ora, np.nan, dtype=np.float32)
         t_a = np.full(n_ora, np.nan, dtype=np.float32)
+        m_a = np.full(n_ora, np.nan, dtype=np.float32)
         g_a[ma] = np.asarray(np.load(ad / "g.npy", mmap_mode="r"))[ia, comp]
         s_a[ma] = np.asarray(np.load(ad / "s2n.npy", mmap_mode="r"))[ia]
         t_a[ma] = np.asarray(np.load(ad / "T_ratio.npy", mmap_mode="r"))[ia]
+        m_a[ma] = _luptitude_np(np.asarray(np.load(ad / "flux_i.npy", mmap_mode="r"))[ia].astype(np.float64), SOFT_TRUE)
         arm_arrays[f"arm_{arm}_g"] = g_a
+        arm_arrays[f"arm_{arm}_mag"] = m_a
         arm_arrays[f"arm_{arm}_s2n"] = s_a
         arm_arrays[f"arm_{arm}_tr"] = t_a
         del ka, oa, kas
@@ -1553,7 +1556,6 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
     e_obs = ora["e_obs"]
     bins = ora["som_bin"]
     arm_bins = ora["arm_bin"]
-    true_mag_i = ora["true_mag_i"]
     z = ora["z"]
     reg = ora["region"]
     m_max, s_min, t_min = FIDUCIAL_CUT if cut is None else cut
@@ -1573,19 +1575,18 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
     # between +gamma and -gamma arms contribute their full selection response R_sel.
     arm_w = {}
     arm_g = {}
-    mi_arm = np.where(det, mag_i.astype(np.float64), true_mag_i.astype(np.float64))
     for arm in ("1p", "1m", "2p", "2m"):
         ga = ora[f"arm_{arm}_g"].astype(np.float64)
         sa = ora[f"arm_{arm}_s2n"].astype(np.float64)
         ta = ora[f"arm_{arm}_tr"].astype(np.float64)
-        mag_ok = (mi_arm <= m_max) if m_max < 24.69 else np.ones(len(det), dtype=bool)
-        oka = np.isfinite(ga) & (sa >= s_min) & (ta >= t_min) & mag_ok & (arm_bins >= 0)
+        ma = ora[f"arm_{arm}_mag"].astype(np.float64)
+        oka = np.isfinite(ga) & (sa >= s_min) & (ta >= t_min) & (ma <= m_max) & (arm_bins >= 0)
         if weight_mode == "uniform":
             wa = np.where(oka, 1.0, 0.0)
         elif weight_mode == "des_iv":
             wa = np.where(oka, _assign_des_w_grid(np.where(oka, sa, 10.0), np.where(oka, ta, 0.5), ora["w_grid"]), 0.0)
         else:
-            wa = np.where(oka, _weight_poly_np(mi_arm, np.where(oka, sa, 10.0), np.where(oka, ta, 0.5), phi_w), 0.0)
+            wa = np.where(oka, _weight_poly_np(np.where(oka, ma, 22.0), np.where(oka, sa, 10.0), np.where(oka, ta, 0.5), phi_w), 0.0)
         arm_w[arm] = wa
         arm_g[arm] = np.where(oka, ga, 0.0)
 
@@ -1625,9 +1626,6 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
         mb_b = np.zeros(N_BINS)
         inv_t_b = np.zeros(N_BINS)
         mean_mag = np.zeros(N_BINS)
-        r_g_err = np.zeros(N_BINS)
-        r_sel_err = np.zeros(N_BINS)
-        r_tot_err = np.zeros(N_BINS)
 
         for b in range(N_BINS):
             mb = row_mask & ok_noshear & (bins == b)
@@ -1644,11 +1642,9 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
             inv_t_b[b] = float(np.sum(wp * ws * inv_t_row[mb])) / s1_s
             mean_mag[b] = float(np.sum(wp * ws * mag_row[mb])) / s1_s
 
-            # Paired-arm R_total, R_gamma, R_sel with influence-function standard errors
+            # Paired-arm R_total, R_gamma, R_sel
             in_b = row_mask & (arm_bins == b)
             rt_c, rg_c = [], []
-            psi_t = np.zeros(int(in_b.sum()), dtype=np.float64)
-            psi_g = np.zeros(int(in_b.sum()), dtype=np.float64)
             wp_b = pop_w[in_b]
             for kp, km in (("1p", "1m"), ("2p", "2m")):
                 wp_p = wp_b * arm_w[kp][in_b]
@@ -1660,22 +1656,16 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
                 mp = float(np.sum(wp_p * gp) / sp)
                 mm = float(np.sum(wp_m * gm) / sm)
                 rt_c.append((mp - mm) / (2.0 * SHEAR_STEP))
-                psi_t += 0.5 * (wp_p * (gp - mp) / sp - wp_m * (gm - mm) / sm) / (2.0 * SHEAR_STEP)
 
                 both = (wp_p > 0) & (wp_m > 0)
                 wb = np.where(both, 0.5 * (wp_p + wp_m), 0.0)
                 sb = max(float(wb.sum()), 1e-30)
                 ri = np.where(both, (gp - gm) / (2.0 * SHEAR_STEP), 0.0)
-                rg = float(np.sum(wb * ri) / sb)
-                rg_c.append(rg)
-                psi_g += 0.5 * wb * (ri - rg) / sb
+                rg_c.append(float(np.sum(wb * ri) / sb))
 
             r_tot[b] = 0.5 * (rt_c[0] + rt_c[1])
             r_g[b] = 0.5 * (rg_c[0] + rg_c[1])
             r_sel[b] = r_tot[b] - r_g[b]
-            r_tot_err[b] = math.sqrt(float(np.sum(psi_t * psi_t)))
-            r_g_err[b] = math.sqrt(float(np.sum(psi_g * psi_g)))
-            r_sel_err[b] = math.sqrt(float(np.sum((psi_t - psi_g) ** 2)))
 
             # Effective response-weighted n(z) (using rows with valid pair response, else mean r_g[b])
             r_use = np.where(r_cnt[mb] > 0, r_obj[mb], r_g[b])
@@ -1702,7 +1692,6 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
         return dict(
             sigma_s8=s8, n_eff=n_eff, sigma_e=sig_e, z_mean=z_mean, nz=nz,
             R_gamma=r_g, R_sel=r_sel, R_total=r_tot,
-            R_gamma_err=r_g_err, R_sel_err=r_sel_err, R_total_err=r_tot_err,
             sigma_dz=sig_dz, sigma_m=sig_m, budget_components=comps, mean_mag_i=mean_mag,
         )
 
@@ -1740,11 +1729,11 @@ def _oracle_eval(ora, density_scale, budget, fisher_jit, *, cut=None, weight_mod
         "z_mean_err": jk_err(jk_zm).tolist(),
         "nz": full["nz"].tolist(),
         "R_gamma": full["R_gamma"].tolist(),
-        "R_gamma_err": np.hypot(jk_err(jk_rg), full["R_gamma_err"]).tolist(),
+        "R_gamma_err": jk_err(jk_rg).tolist(),
         "R_sel": full["R_sel"].tolist(),
-        "R_sel_err": np.hypot(jk_err(jk_rs), full["R_sel_err"]).tolist(),
+        "R_sel_err": jk_err(jk_rs).tolist(),
         "R_total": full["R_total"].tolist(),
-        "R_total_err": np.hypot(jk_err(jk_rt), full["R_total_err"]).tolist(),
+        "R_total_err": jk_err(jk_rt).tolist(),
         "sigma_dz": full["sigma_dz"].tolist(),
         "sigma_m": full["sigma_m"].tolist(),
         "budget_components": {k: np.asarray(v).tolist() for k, v in full["budget_components"].items()},
