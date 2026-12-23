@@ -171,7 +171,7 @@ def conditions(names, mean, scale, n_quad: int) -> dict:
     return {
         "outputs": names, "z_edges": Z_EDGES, "cuts_fn": lambda phi, inp: BOX, "lensing_fn": _no_lensing,
         "weight_fn": lambda y, phi, inp: quadratic_weight(y, phi, mean, scale),
-        "n_quad": n_quad, "chunk_size": 4096,
+        "n_quad": n_quad, "chunk_size": 2**17 // n_quad ** len(MEASURED),
     }
 
 
