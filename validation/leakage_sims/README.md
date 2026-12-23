@@ -8,6 +8,10 @@ The same scripts also shear one slice of true redshift at a time, to measure how
 With `truth.py --slices`, a block is drawn in 14 arms: each of six slices sheared by +0.025 and -0.025 in both components, and all galaxies sheared together.
 A slice's galaxies are sheared in shape and in position about the center of their close group (links of 4" and 0.01 in redshift), and everything else stays the same.
 
+SKiLLS has fewer faint galaxies than deep fields do: 0.78 of COSMOS2020's count at r = 24 to 25, too few beyond z = 1.2, none beyond 2.5, and twice too many at z = 0.38 to 0.55.
+With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnitude at which COSMOS2020 has as many galaxies in its redshift slice, and galaxies beyond z = 2.5 are added.
+`deep_counts.py` makes the table.
+
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
 
 | Step | Script | Result |
