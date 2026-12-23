@@ -100,7 +100,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | Physical PSF oracle, PSF models, truth sampling, rendering, injection, and coaddition | `psf`, `sampling`, `rendering`, `injection`, `coaddition` |
-| `measure` | Measurement adapters, truth matching, and undeblended companions | `sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`, `match`, `neighbours` |
+| `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `selection`, `closure` |
 | `redshift` | Redshift distributions from photometry and clustering | `calibration`, `redshift_clustering`, `frostz` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
@@ -140,5 +140,5 @@ Gradients don't help or aren't available in four places:
 
 - **Amortized simulation-based inference.** Neural posterior estimation ([`inference.fit_posterior`](tools/inference.md)) trains on simulated $(\theta, d)$ pairs and needs no gradients.
 - **Discrete counts, detection, and hard cuts.** You can't differentiate through Poisson galaxy draws (`galaxies.clustering.sample_galaxies`), Bernoulli detection, or hard selection cuts. Use `galaxies.clustering.expected_counts` and weighted `observe.emulated.observe` as the smooth surrogates.
-- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SExtractor, SEP, ShapePipe, metadetect) or photon shooting in `images.psf.PhysicalPsfField`.
+- **External C and C++ codes.** You can't differentiate through `observe.pixels` (C++ GalSim, SWarp, SEP, ShapePipe) or photon shooting in `images.psf.PhysicalPsfField`.
 - **Conditioning on a simple mask.** On a contiguous mask with homogeneous noise, a one-step harmonic heuristic agrees within about 1% of gradient-based conditioning at roughly 30 times lower cost ([`condition`](tools/condition.md)).

@@ -9,7 +9,7 @@ On a machine with internet access:
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"            # core plus the reference codes: GLASS, CAMB, healpy, pytest, matplotlib
 pip install -e ".[theory]"         # cloelib power spectra
-pip install -e ".[pixel,measure]"  # GalSim, astropy, fitsio for rendering, injection, and measurement
+pip install -e ".[pixel,measure]"  # GalSim, astropy, fitsio, and sep for rendering, injection, and measurement
 pip install -e ".[jax-galsim]"     # the optional differentiable renderer
 pip install -e ".[emulators]"      # Equinox, Optax, and FlowJAX for transfer and population emulators
 pip install -e ".[inference]"      # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE

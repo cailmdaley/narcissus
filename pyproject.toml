@@ -60,7 +60,10 @@ psf = [
 ]
 measure = [
     "astropy>=7.2.0",
-    "fitsio>=1.4.2",
+    "galsim>=2.8.5",
+    "h5py>=3.16.0",
+    "pyyaml",
+    "sep>=1.4.1",
 ]
 emulators = [
     "equinox>=0.13.8",

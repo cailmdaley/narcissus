@@ -67,7 +67,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 **Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 
-- [`measure`](tools/measure.md): SExtractor, SEP, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
+- [`measure`](tools/measure.md): ShapePipe on simulated tiles, SEP for quick tests, and the match back to the truth.
 - [`neighbours`](tools/neighbours.md): the true companions that a detection catalog didn't deblend.
 
 **Observe** (`narcissus.observe`): true catalog to measured catalog through pixels, an emulator, or an analytic model under one signature.

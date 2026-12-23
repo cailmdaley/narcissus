@@ -15,6 +15,7 @@ Not differentiable: external codes.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from enum import StrEnum
 import os
 from pathlib import Path
 import subprocess
@@ -30,9 +31,7 @@ from narcissus.contracts import (
     Spin2Convention,
 )
 
-from .metadetect import MdetStep
-
-__all__ = ["read_final_cat", "run_shapepipe", "split_images"]
+__all__ = ["MdetStep", "read_final_cat", "run_shapepipe", "split_images"]
 
 # ShapePipe metacal shear step (ngmix_package/ngmix.py: metacal_pars['step'] = 0.01).
 # @sc [decision:images_and_psf.measurement_matching_and_response]
@@ -40,6 +39,16 @@ SHAPEPIPE_METACAL_STEP = 0.01
 # Standard UNIONS intrinsic shape-noise dispersion per component for inverse-variance weights.
 # @sc [decision:images_and_psf.measurement_matching_and_response]
 DEFAULT_SHAPE_NOISE_SIGMA = 0.26
+
+
+class MdetStep(StrEnum):
+    """The metacalibrated image a row was measured on: unsheared, or sheared by a step along one component."""
+
+    NOSHEAR = "noshear"
+    STEP_1P = "1p"
+    STEP_1M = "1m"
+    STEP_2P = "2p"
+    STEP_2M = "2m"
 
 
 def run_shapepipe(

@@ -54,10 +54,10 @@ def companion_census(
 ) -> CompanionCensus:
     """List the truth companions of every detected object, and whether each was deblended.
 
-    An object counts as detected when `match` gave it a detection as that detection's best truth
-    entry. A companion without one, next to a primary with one, is an undeblended companion: its
-    light is in the primary's measurement and nothing in the measured catalogue says so. A
-    companion near two detected objects is listed under both.
+    An object counts as detected when `match` gave it a detection. A companion without one, next to
+    a primary with one, is an undeblended companion: its light is in the primary's measurement and
+    nothing in the measured catalogue says so. A companion near two detected objects is listed under
+    both.
 
     Parameters
     ----------
@@ -75,7 +75,7 @@ def companion_census(
     rows = np.flatnonzero(matched["injected"])
     xyz = _radec_to_xyz(truth["ra"][rows], truth["dec"][rows])
     flux = _extract_truth_flux(truth, band)[rows]
-    detected = (matched["detected"] & matched["is_unique_truth_entry"])[rows]
+    detected = matched["detected"][rows]
 
     pairs = cKDTree(xyz).query_pairs(_arcsec_to_chord(max_sep_arcsec), output_type="ndarray")
     primary, companion = np.concatenate([pairs, pairs[:, ::-1]]).T

@@ -223,15 +223,14 @@ decisions:
   measurement_matching_and_response:
     label: Hungarian truth matching and shear response from metacalibrated images
     rationale: >-
-      `measure.match.match` defaults to connected-component 1-to-1 Hungarian
-      assignment (`mode = "assignment"`, `match_radius_arcsec = 0.5`,
-      `dmag_limit = 1.0`, outer-joining every truth row).
-      `measure.read_final_cat` reads ShapePipe's five metacalibrated images
-      (Sheldon & Huff 2017) as five catalogues, each with its own detections and
-      inverse-variance weights (`SHAPEPIPE_METACAL_STEP = 0.01`,
-      `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`), so that a difference of their mean
-      shapes includes the selection response. Values: match::mode = "assignment";
-      match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
+      `measure.match.match` runs connected-component 1-to-1 Hungarian
+      assignment (`match_radius_arcsec = 0.5`, `dmag_limit = 1.0`,
+      outer-joining every truth row). `measure.read_final_cat` reads ShapePipe's
+      five metacalibrated images (Sheldon & Huff 2017) as five catalogues, each
+      with its own detections and inverse-variance weights
+      (`SHAPEPIPE_METACAL_STEP = 0.01`, `DEFAULT_SHAPE_NOISE_SIGMA = 0.26`), so
+      that a difference of their mean shapes includes the selection response.
+      Values: match::match_radius_arcsec = 0.5; match::dmag_limit = 1.0;
       SHAPEPIPE_METACAL_STEP = 0.01; DEFAULT_SHAPE_NOISE_SIGMA = 0.26.
     options:
       hungarian_metacal_response:

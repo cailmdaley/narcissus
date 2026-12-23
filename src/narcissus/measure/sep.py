@@ -1,8 +1,9 @@
-"""`sep` (Source Extractor in Python) + GalSim HSM measurement adapter returning `MeasuredCatalog`.
+"""Quick stand-in for a measurement: `sep` (Source Extractor in Python) and GalSim HSM shapes.
 
-Runs SExtractor-compatible convolution detection (`filter_type="conv"` with the
-UNIONS 7x7 Gaussian kernel), Kron photometry, half-light radius estimation, and
-optional GalSim HSM `REGAUSS` PSF-corrected shear measurement.
+Detection with the UNIONS 7x7 Gaussian kernel, Kron photometry, half-light radii, and optional
+`REGAUSS` shapes, in process and in seconds. It is for quick tests of the machinery only: it does not
+mask neighbours, so it is biased on blends, and nothing about photometry, blending or shear follows from
+it. Those need the survey's own pipeline, `narcissus.measure.run_shapepipe`.
 
 Not differentiable: discrete source detection and C++ HSM shape estimation.
 """
@@ -25,9 +26,21 @@ from narcissus.contracts import (
     Reddening,
     Spin2Convention,
 )
-from narcissus.measure import sextractor
 
 __all__ = ["SepConfig", "run_sep"]
+
+# Detection filter: a Gaussian of FWHM 3 pixels (ShapePipe's gauss_3.0_7x7.conv).
+DETECTION_KERNEL = np.array(
+    [
+        [0.004963, 0.021388, 0.051328, 0.068707, 0.051328, 0.021388, 0.004963],
+        [0.021388, 0.092163, 0.221178, 0.296069, 0.221178, 0.092163, 0.021388],
+        [0.051328, 0.221178, 0.530797, 0.710525, 0.530797, 0.221178, 0.051328],
+        [0.068707, 0.296069, 0.710525, 0.951108, 0.710525, 0.296069, 0.068707],
+        [0.051328, 0.221178, 0.530797, 0.710525, 0.530797, 0.221178, 0.051328],
+        [0.021388, 0.092163, 0.221178, 0.296069, 0.221178, 0.092163, 0.021388],
+        [0.004963, 0.021388, 0.051328, 0.068707, 0.051328, 0.021388, 0.004963],
+    ]
+)
 
 
 @dataclass(frozen=True)
@@ -48,14 +61,13 @@ class SepConfig:
     adapter_version: str = "sep-hsm-v1"
 
 
-def _default_conv_kernel() -> np.ndarray:
-    rows = [
-        [float(x) for x in line.split()]
-        for line in sextractor.DEFAULT_GAUSS_3_7X7_CONV.splitlines()
-        if line.strip() and not line.strip().startswith(("#", "CONV"))
-    ]
-    k = np.asarray(rows, dtype=np.float64)
-    return k / k.sum()
+def _pixel_scale(header: fits.Header) -> float:
+    """Pixel scale [arcsec] from a FITS header's `CD` matrix, or from `CDELT` without one."""
+    if "CD1_1" in header:
+        det = header["CD1_1"] * header["CD2_2"] - header.get("CD1_2", 0.0) * header.get("CD2_1", 0.0)
+    else:
+        det = header["CDELT1"] * header["CDELT2"]
+    return float(np.sqrt(abs(det)) * 3600.0)
 
 
 def _measure_hsm_shapes(
@@ -130,7 +142,7 @@ def run_sep(
         err=err,
         mask=mask,
         minarea=config.detect_minarea,
-        filter_kernel=_default_conv_kernel(),
+        filter_kernel=DETECTION_KERNEL / DETECTION_KERNEL.sum(),
         filter_type=config.filter_type,
         deblend_nthresh=32,
         deblend_cont=0.002,
@@ -139,7 +151,7 @@ def run_sep(
     n = len(objs)
     band = config.band
     zp = float(header.get("PHOTZP", config.zeropoint))
-    pixel_scale = sextractor._pixel_scale_from_header(header) or 0.187
+    pixel_scale = _pixel_scale(header)
     flux_scale = float(10.0 ** (0.4 * (22.5 - zp)))
     meta = CatalogMetadata(
         spin2=config.spin2,
