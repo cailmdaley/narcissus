@@ -51,8 +51,29 @@ Pass `distortion`, one shear and growth `(g1, g2, dT/T)` per object, to give eac
 `inject` with `renderer="batched"` and the [PSF leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) both draw this way.
 Use GalSim for truncated profiles, bulge-plus-disk galaxies, and any other PSF.
 
+## Turn a chip into one as CFHT delivers it
+
+A pipeline that finds cosmic rays and builds weight maps itself needs the sky level, the gains, and the cosmic rays.
+`as_delivered` adds them to a noise-free chip and returns integers in ADU, clipped at MegaCam's ceiling:
+
+```python
+from narcissus.images import amplifiers, as_delivered, cosmic_rays, sky_level
+
+gain, read_noise = amplifiers(header)                          # per column, from the chip's header
+sky = sky_level(rms, gain, read_noise)                         # the sky that explains a noise of `rms` ADU
+rays = rms * cosmic_rays(library, rng)                         # one chip's worth of real cosmic rays
+chip = as_delivered(light, sky, gain, read_noise, normal, rays)
+```
+
+`normal` holds one unit normal deviate per pixel.
+Pass the same `normal` and `rays` for another shear, and the images keep their noise and their cosmic rays.
+`library` is a file of real cosmic rays cut from 32 UNIONS exposures (`cosmic_rays.npz`, not in this repository).
+To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings` to `validation/leakage_sims/draw.py`, and set `exposure_masking: weightmask` in ShapePipe's run config.
+
 ## Validation
 
+- **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.986 to 1.008 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 382 to 998 cosmic rays per chip against 398 to 851. It finds 98% of the rays drawn.
+- **False cosmic rays**, on the 40 chips of one exposure drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`. One of 78,000 galaxies brighter than r = 24.5 then has a spot within 3 pixels of its center.
 - **JAX against C++ GalSim**, MegaCam-like stamps in `float64` at matched FFT size: pixels agree to $2.1$ to $4.7\times10^{-10}$ of peak, with no difference in adaptive-moment shape; shear responses by autodiff match finite differences to $8.0\times10^{-10}$ rms per galaxy.
 - **Injection off, and `dark=True`**: bit-identical to the real exposures.
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.
