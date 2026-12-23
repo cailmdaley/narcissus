@@ -886,8 +886,11 @@ def _layer_state_for_chunk(
 ):
     """Detection and MDN moments and their (kappa, shear) JVP tangents.
 
-    With a shear-coupling layer the shear tangent of the MDN moments is zero: that
-    layer carries the whole motion of the measured quantities.
+    With a shear-coupling layer the shear tangent is zero, because that layer carries the
+    whole effect of shear. Detection usually includes cuts on the measured quantities, and
+    the objects shear brings across such a cut arrive at its edge: the shift of the
+    measured quantities puts them there, while a change of the detection probability would
+    spread them over every measured value.
     """
     from . import transfer
 
@@ -905,16 +908,15 @@ def _layer_state_for_chunk(
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
     state0, d_kap = jax.jvp(lambda k: _state(k, zero), (zero,), (one,))
-    _, d_shr = jax.jvp(lambda s: _state(zero, s), (zero,), (one,))
+    if model.coupling is not None:
+        return state0, d_kap, jax.tree_util.tree_map(jnp.zeros_like, d_kap), c_e_abs, c_e_psf_sq
 
     # A shear along the intrinsic ellipticity moves the mean measured shape by A |e_int|, so the
     # tangent of the lensed inputs enters the mean shear with 0.5 * A * |e_int|.
+    _, d_shr = jax.jvp(lambda s: _state(zero, s), (zero,), (one,))
     a_obj = 1.0 if model.shapes is None else transfer._mean_shape_slope(model.measurement, model.shapes, chunk_inputs)
     scale_geom = 0.5 * a_obj * c_e_abs
     d_shr = jax.tree_util.tree_map(lambda t: t * scale_geom.reshape((-1,) + (1,) * (t.ndim - 1)), d_shr)
-    if model.coupling is not None:
-        d_shr = (d_shr[0], *(jnp.zeros_like(t) for t in d_shr[1:4]), d_shr[4])
-
     return state0, d_kap, d_shr, c_e_abs, c_e_psf_sq
 
 
@@ -1000,11 +1002,10 @@ def selected_sample(
       weighted by ``pop_weight * bin_prob * E[W] * R_gamma``;
     - ``z_mid``: redshift bin centres ``(n_z,)``;
     - ``R_gamma``, ``R_sel``, ``R_total``: mean per-object shear response,
-      selection response, and their sum, each ``(n_bins,)``. The selection response is
-      the forward-mode shear JVP of detection and of the measured quantities; these
-      move by ``kappa_k (e . gamma)``, which carries probability and shape variance
-      across cuts and weight gradients, or without a coupling layer as the lensed true
-      properties move them;
+      selection response, and their sum, each ``(n_bins,)``. With a shear-coupling layer
+      shear moves the measured quantities by ``kappa_k (e . gamma)``, which carries
+      probability and shape variance across cuts and weight gradients; without one it
+      changes detection and the measured quantities through the lensed true properties;
     - ``magnification_slope``, ``alpha_mag``, ``s_mag``: ``d ln N / d kappa``,
       ``0.5 * d ln N / d kappa``, and ``0.2 * d ln N / d kappa``, each ``(n_bins,)``;
     - ``fraction``: expected selected fraction of the parent population ``(n_bins,)``;

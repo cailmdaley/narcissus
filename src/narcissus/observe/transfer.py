@@ -209,9 +209,9 @@ class ShearCoupling:
 
     ``e`` is the object's own measured ellipticity: shear along it makes the
     object look, for example, larger, and shear across it does nothing at first order.
-    This is the whole effect of shear on the measured quantities. In a model with this layer
-    the measurement layer sees the unsheared true properties, and an output not
-    listed in ``output_names`` does not move.
+    This is the whole effect of shear on the measured quantities and on the cuts applied to
+    them. In a model with this layer the detection and measurement layers see the unsheared
+    true properties, and an output not listed in ``output_names`` does not move.
 
     Attributes
     ----------
