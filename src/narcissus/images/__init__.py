@@ -5,7 +5,7 @@
 - `multiband_sampling`: 6-band UNIONS Blanton-Roweis/Pickles population and chromatic truth sampler.
 - `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
   batched Sersic stamps on a fixed FFT grid (`fast_jax`).
-- `multiband`: 6-band UNIONS GPU tile renderer, real-sky Balrog injection, and FITS export to ShapePipe.
+- `multiband`: how the PSF changes with color, and the PSF of a tile's six bands from its stars.
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
 - `chip`: point sources and Sérsic galaxies added to one chip in batches, each with the PSF of its own position.
 - `injection`: sources added to single exposures, with GalSim or `chip`.

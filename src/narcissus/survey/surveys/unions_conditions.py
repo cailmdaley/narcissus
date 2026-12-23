@@ -455,7 +455,7 @@ class PsfExModel:
         if self.poldeg1 == 0:
             stamps = np.broadcast_to(self.basis[0][None, :, :], (n_pts, *self.basis.shape[1:])).copy()
         else:
-            coeffs = psfex_terms(self.frame, xa, ya, len(self.basis))
+            coeffs = psfex_terms(self.frame, xa + 1.0, ya + 1.0, len(self.basis))
             stamps = np.tensordot(coeffs, self.basis, axes=([1], [0]))
 
         if resample_to_native and not np.isclose(self.psf_samp, 1.0):

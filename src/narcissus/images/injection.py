@@ -123,9 +123,6 @@ class NoiseMetadata:
             if corr.ndim != 2:
                 raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
 from narcissus.survey.surveys.unions_conditions import (
-    CCD_NX,
-    CCD_NY,
-    OVERSCAN_X,
     PsfExField,
     _resample_psfex_to_native,
     trim_megacam_array,

@@ -1,6 +1,6 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
-    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz]
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz] [--smooth-wings]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
 one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
@@ -10,8 +10,10 @@ brighter than r = 22.5, so the PSF fits agree.
 
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
-star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps each chip's model (`basis`, `frame`)
-and its error (`grids`), to evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is Gaussian,
+star gets the PSF of its own position. --smooth-wings replaces the pixel noise in the wings of the
+PSFEx model (`narcissus.images.psf.smooth_wings`). OUT/truepsf/<exposure>.npz keeps each chip's model
+(`basis`, `frame`) and its error (`grids`), to evaluate it anywhere. Geometry, zero points and flag
+maps are the real exposure's. The noise is Gaussian,
 with the variance of the chip's sky plus that of each arm's own light at the amplifier's gain; every
 pixel has one random number, shared by all arms.
 
@@ -39,6 +41,7 @@ from narcissus.images.delivered import amplifiers, as_delivered, cosmic_rays, sk
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
+from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.unions_conditions import PsfExModel
 from truth import tangent_plane
 
@@ -50,7 +53,7 @@ def exposure_sky(cfg, exp, heads):
     return float(np.median([sky_level(rms, *amplifiers(h)) for rms, h in zip(cfg["rms"][exp], heads)])) if cfg["rays"] else 0.0
 
 
-def exposure_psf(exp, cfg, prior, stars):
+def exposure_psf(exp, cfg, prior, stars, smooth=False):
     """Real PSFEx models of an exposure (a failed chip takes the nearest good one's) and one draw of their error."""
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
@@ -69,7 +72,8 @@ def exposure_psf(exp, cfg, prior, stars):
     grids = draw_residual_grids({k: stars[k][m] for k in ("x1", "y1", "ccd", "snr", "d")}, {c: focal(w) for c, w in enumerate(wcs)},
                                 tuple(ResidualPrior(**json.loads(str(prior[f"prior_{k}"]))) for k in "et"),
                                 static=dict(enumerate(prior["static"])), seed=[cfg["seed"], int(exp), 7])
-    return dict(basis=np.stack([models[c].basis for c in source]).astype("f4"), frame=np.array([models[c].frame for c in source]),
+    basis = [smooth_wings(models[c].basis) if smooth else models[c].basis for c in source]
+    return dict(basis=np.stack(basis).astype("f4"), frame=np.array([models[c].frame for c in source]),
                 grids=np.stack([grids[c] for c in range(40)]).astype("f4"), source=source, n_stars=m.sum())
 
 
@@ -205,8 +209,8 @@ def coadd(task):
 
 
 def make_psf(task):
-    exp, cfg, prior, stars, out = task
-    np.savez(out / f"truepsf/{exp}.npz", **exposure_psf(exp, cfg, prior, stars))
+    exp, cfg, prior, stars, smooth, out = task
+    np.savez(out / f"truepsf/{exp}.npz", **exposure_psf(exp, cfg, prior, stars, smooth))
 
 
 if __name__ == "__main__":
@@ -216,6 +220,7 @@ if __name__ == "__main__":
     p.add_argument("--arms", nargs="+", help="draw only these")
     p.add_argument("--delivered", default="", metavar="RAYS.npz", help="exposures as CFHT delivers them; arms without and with these cosmic rays")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
+    p.add_argument("--smooth-wings", action="store_true", help="draw with the PSFEx models' cores and noiseless wings")
     a = p.parse_args()
     cfg = json.load(open(a.block)) | dict(rays=a.delivered)
     exps = a.exposures or list(cfg["rms"])
@@ -227,7 +232,7 @@ if __name__ == "__main__":
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
     with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth, a.arms)) as pool:
-        list(pool.map(make_psf, [(e, cfg, prior, stars, a.out) for e in exps]))
+        list(pool.map(make_psf, [(e, cfg, prior, stars, a.smooth_wings, a.out) for e in exps]))
         print("true PSFs drawn", flush=True)
         for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):
             if r[1] == 39:
