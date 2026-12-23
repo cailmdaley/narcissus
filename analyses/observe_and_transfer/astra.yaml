@@ -176,13 +176,19 @@ decisions:
       shape regression (`fit_shapes`), an unbiased shear-response MLP weighted
       0.5 on 1-pair rows and 1.0 on 2-pair rows to avoid 4-arm intersection
       selection bias, and local blending features (`neighbour_features`,
-      `radius_arcsec = 5.0`).
+      `radius_arcsec = 5.0`). The factorization is P(detected | x) p(y | x)
+      p(e | x, y): shape noise, shear response, and the shift of the measured
+      quantities under shear depend on the measured quantities y as well as the
+      true properties x, because a cut or weight on y also selects on shape.
+      Shape noise is isotropic and bounded by the unit disc.
       Values: fit_detection::calibration_fraction = 0.1;
       fit_measurement::n_components = 8;
       neighbour_features::radius_arcsec = 5.0.
     options:
       platt_det_mdn_equivariant_shape:
-        label: Platt-calibrated detection MLP + 8-component MDN + equivariant shapes
+        label: Platt-calibrated detection MLP + 8-component MDN + equivariant shapes given true and measured quantities
+      shape_given_true_only:
+        label: Equivariant shapes given true properties only, independent of the measured quantities
       lookup_table:
         label: Binned empirical lookup table in magnitude and seeing
 
