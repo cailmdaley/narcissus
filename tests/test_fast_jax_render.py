@@ -21,6 +21,11 @@ def _wcs(jacobian):
     return galsim.JacobianWCS(*np.ravel(jacobian))
 
 
+def _interpolated(image, **kwargs):
+    """The PSF that samples define between pixels, for GalSim."""
+    return galsim.InterpolatedImage(galsim.Image(image, **kwargs), x_interpolant=galsim.Lanczos(4), flux=1.0, gsparams=TIGHT)
+
+
 def _one_psf(image, n_obj, fft_size, dtype=np.float64):
     """The coefficients and basis transforms that give ``n_obj`` objects the PSF ``image``."""
     image = np.asarray(image, dtype)
@@ -44,7 +49,9 @@ def test_sersic_galaxies_match_untruncated_galsim(dtype, psf_side):
     psf = galsim.Moffat(beta=3.5, fwhm=3.5, flux=0.92).shear(g1=0.02, g2=-0.015) + galsim.Moffat(
         beta=2.2, fwhm=6.1, flux=0.08).shear(g1=-0.01, g2=0.01)
     psf = psf.withGSParams(TIGHT)
-    coefficients, basis_k = _one_psf(psf.drawImage(nx=psf_side, ny=psf_side, scale=1.0, dtype=float).array, n_obj, fft_size, dtype)
+    image = psf.drawImage(nx=psf_side, ny=psf_side, scale=1.0, dtype=float).array
+    coefficients, basis_k = _one_psf(image, n_obj, fft_size, dtype)
+    psf = _interpolated(image, scale=1.0)
     f = lambda v: jnp.asarray(v, dtype)
     stamps = np.asarray(render_batch_psf_basis(f(flux), f(dx), f(dy), coefficients, basis_k, (f(hlr), f(n), f(g1), f(g2)),
                                                f(jacobians), nx=nx, ny=ny, fft_size=fft_size))
@@ -53,13 +60,13 @@ def test_sersic_galaxies_match_untruncated_galsim(dtype, psf_side):
         wcs = _wcs(jacobians[i])
         gal = galsim.Sersic(n=n[i], half_light_radius=hlr[i], flux=flux[i], gsparams=TIGHT).shear(g1=g1[i], g2=g2[i])
         ref = galsim.Convolve([gal, wcs.profileToWorld(psf)], gsparams=TIGHT).drawImage(
-            nx=nx, ny=ny, wcs=wcs, offset=(dx[i], dy[i]), dtype=float).array
+            nx=nx, ny=ny, wcs=wcs, offset=(dx[i], dy[i]), method="no_pixel", dtype=float).array
         m, r = (galsim.hsm.FindAdaptiveMom(galsim.ImageD(np.array(a, float), scale=1.0)) for a in (stamps[i], ref))
         errors = dict(pixel=np.abs(stamps[i] - ref).max() / ref.max(), flux=stamps[i].sum() / ref.sum() - 1.0,
                       x=m.moments_centroid.x - r.moments_centroid.x, y=m.moments_centroid.y - r.moments_centroid.y,
                       g1=m.observed_shape.g1 - r.observed_shape.g1, g2=m.observed_shape.g2 - r.observed_shape.g2)
         print(f"n={n[i]} hlr={hlr[i]:.2f}", " ".join(f"{k}={v:.1e}" for k, v in errors.items()))
-        assert errors["pixel"] < 1e-4 and abs(errors["flux"]) < 5e-4
+        assert errors["pixel"] < 2e-5 and abs(errors["flux"]) < 5e-4
         assert max(abs(errors["x"]), abs(errors["y"])) < 1e-5
         assert max(abs(errors["g1"]), abs(errors["g2"])) < 1e-5
 
@@ -69,7 +76,9 @@ def test_shear_response_matches_galsim():
     side, fft_size, step = 65, 256, 0.025
     wcs = _wcs(J)
     psf = galsim.Moffat(beta=3.5, fwhm=0.65).shear(g1=0.025, g2=-0.018)
-    coefficients, basis_k = _one_psf(psf.drawImage(nx=51, ny=51, wcs=wcs, method="no_pixel", dtype=float).array, 2, fft_size)
+    image = psf.drawImage(nx=51, ny=51, wcs=wcs, method="no_pixel", dtype=float).array
+    coefficients, basis_k = _one_psf(image, 2, fft_size)
+    psf = _interpolated(image, wcs=wcs)
     hlr, n = np.array([0.15, 0.60]), np.array([4.0, 1.5])
     intrinsic = [galsim.Shear(g1=0.20, g2=-0.15), galsim.Shear(g1=-0.25, g2=0.18)]
     dx, dy = np.array([0.27, -0.31]), np.array([-0.18, 0.42])
@@ -91,8 +100,8 @@ def test_shear_response_matches_galsim():
             for i in range(2)]))
     ours, theirs = np.array(ours), np.array(theirs)
     print("shape", np.abs(ours - theirs).max(), "response", np.abs(np.subtract(*ours) - np.subtract(*theirs)).max() / (2 * step))
-    np.testing.assert_allclose(ours, theirs, rtol=0, atol=5e-6)
-    np.testing.assert_allclose(np.subtract(*ours) / (2 * step), np.subtract(*theirs) / (2 * step), rtol=0, atol=1e-5)
+    np.testing.assert_allclose(ours, theirs, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(np.subtract(*ours) / (2 * step), np.subtract(*theirs) / (2 * step), rtol=0, atol=2e-6)
 
 
 def test_gradients_match_finite_differences():

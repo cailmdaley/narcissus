@@ -25,7 +25,7 @@ The test takes about six minutes on 8 cores.
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |
 | `theory` (analytic, `PowerSpectrumCorrection`, `cloelib`) | 7 | 4.6e-15 | 7.5e-11 | 1.8e-10 |
 | `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 8.7e-16 | 7.4e-11 | 4.3e-10 |
-| `images.fast_jax` (Sérsic galaxies, their PSFs and Jacobians, point sources) | 3 | 4.7e-14 | 4.2e-11 | 1.4e-10 |
+| `images.fast_jax` (Sérsic galaxies, their PSFs and Jacobians, point sources) | 3 | 8.8e-13 | 2.9e-11 | 1.4e-10 |
 
 Each number is the maximum relative error in that module.
 The medians over all cases but `cloelib` are 4.8e-16, 5.4e-12, and 3.4e-11.

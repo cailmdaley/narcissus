@@ -70,7 +70,7 @@ To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings`
 
 - **Gain and sky level** on 480 amplifiers of six real exposures: `sky_level` of the measured white noise gives 0.997 of the measured sky, with 3% scatter between amplifiers. On ten drawn chips, faint galaxies included, the scatter of the pixels is 0.997 of the real chips'.
 - **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.980 to 1.022 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 379 to 986 cosmic rays per chip against 375 to 851. It finds 98% of the rays drawn.
-- **False cosmic rays**, on the 40 chips of one exposure drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`. One of 78,000 galaxies brighter than r = 24.5 then has a spot within 3 pixels of its center.
+- **False cosmic rays**, on exposures drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`, in median seeing. In 23 exposures with seeing from 0.42 to 0.83″, 1 in 24,000 galaxies brighter than r = 24.5 has a spot within 3 pixels of its center, and at worst 1 in 7,000.
 - **Injection off, and `dark=True`**: bit-identical to the real exposures.
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.
 - **Against `MultiBand_ImSim`**, the UNIONS image-simulation code, on 20 blended SKiLLS tiles with matched physics: isolated-galaxy shear bias $m_{\mathrm{iso}} = -16.96\pm3.84$ against $-16.57\pm3.82\times10^{-3}$, a paired difference of $-0.40\pm1.60\times10^{-3}$ ($-0.25\sigma$).

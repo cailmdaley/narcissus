@@ -35,17 +35,20 @@ A sheared Sérsic profile's Fourier transform depends on the wavevector only thr
 On first call (about 0.15 s), `sersic_hankel_table` builds a table of the transform $\hat{S}_n(q)$ with FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ in steps of 0.025 and $q \in [10^{-3}, 10^{4}]$.
 `eval_sersic_hankel` interpolates it with a bicubic Catmull-Rom spline in $(n, \ln q)$, whose first derivatives are continuous, and returns 1 below the table and 0 above it.
 Each stamp multiplies $\hat{S}_n(q)$, evaluated at the sky wavevectors $J^{-\mathsf{T}} \mathbf{k}$, by the object's PSF transform and a subpixel phase, then applies an inverse FFT and crops.
+Between pixels, the PSF is its samples interpolated with PSFEx's Lanczos-4 kernel.
+A Fourier shift of a star would ring by $10^{-3}$ of its flux at 0.5″ seeing.
 
 `psf_basis_kspace` transforms the basis images once, together with their derivatives with respect to shear and size, so a PSF for every object costs no more than one PSF for all.
 
 ## Validation
 
-`tests/test_fast_jax_render.py` and `tests/test_paired_draws.py` compare the stamps with C++ GalSim at `folding_threshold=1e-4`:
+`tests/test_fast_jax_render.py` and `tests/test_paired_draws.py` compare the stamps with C++ GalSim at `folding_threshold=1e-4`, which takes the same PSF samples and interpolates them with `Lanczos(4)`:
 
-- **Eight galaxies**, $n$ from 0.4 to 6, half-light radii of 0.4 to 0.7 arcsec, each sheared, off-center, and with its own MegaCam-like Jacobian, on 48×40 stamps with `fft_size=256`: pixels agree to $4\times10^{-5}$ of the peak, fluxes to $3\times10^{-4}$ ($10^{-4}$ for $n \le 5$), and adaptive-moment ellipticities to $1.3\times10^{-6}$, in both `float64` and `float32`.
-- **Response to a shear** of ±0.025, for a compact $n = 4$ galaxy and an extended one: within $1.1\times10^{-6}$ of GalSim's.
+- **Eight galaxies**, $n$ from 0.4 to 6, half-light radii of 0.4 to 0.7 arcsec, each sheared, off-center, and with its own MegaCam-like Jacobian, on 48×40 stamps with `fft_size=256`: pixels agree to $9\times10^{-6}$ of the peak, fluxes to $3\times10^{-4}$ ($10^{-4}$ for $n \le 5$), and adaptive-moment ellipticities to $1.3\times10^{-6}$, in both `float64` and `float32`.
+- **Response to a shear** of ±0.025, for a compact $n = 4$ galaxy and an extended one: within $2\times10^{-7}$ of GalSim's.
+- **Stars between pixels** at 0.5″ seeing: within $10^{-5}$ of the flux of GalSim's `Lanczos(4)`.
 - **A PSF for every object**: drawn stars recover a PSF shear of 0.004 to $2\times10^{-5}$, and a galaxy with its own distorted PSF matches GalSim to $5\times10^{-5}$ in ellipticity.
-- **Gradients** with respect to the galaxy, its PSF, and its Jacobian: within $3\times10^{-7}$ of finite differences with a step of $10^{-6}$; the [gradients study](../studies/gradients.md) has the stricter test.
+- **Gradients** with respect to the galaxy, its PSF, and its Jacobian: within $2\times10^{-7}$ of finite differences with a step of $10^{-6}$; the [gradients study](../studies/gradients.md) has the stricter test.
 
 [`images`](images.md#validation) gives the comparison on a real chip.
 
