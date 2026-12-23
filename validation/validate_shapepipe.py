@@ -28,6 +28,7 @@ KIT = Path(os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims"))
 TILE = "183.277"
 BAND = "cfis_megacam_r"
 R_MAX, HALF_TILE = 25.5, 0.27 * 3600
+FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
 # ShapePipe's settings: the PSF fitted to stars, detection on each metacalibrated image.
 CONFIG = dict(
     machine="candide", psf_model="psfex", tile_detection="sextractor", native_detection_cols=True,
@@ -51,15 +52,14 @@ def survey():
             raw = fits.Header.fromstring(str(kit["heads"][ccd + 1]))
             hdr = uc.trim_megacam_header(raw)
             ra_min, ra_max, dec_min, dec_max = uc._sky_bbox_from_wcs(WCS(hdr), uc.CCD_NX, uc.CCD_NY)
-            gain, amp_gains, _, empirical = uc.parse_amp_gains(raw)
             rows.append(dict(
                 exp_id=int(exp), ccd_id=ccd, band=BAND, ra_min=ra_min, ra_max=ra_max, dec_min=dec_min, dec_max=dec_max,
                 wcs_header=hdr.tostring(sep="\n", endcard=False, padding=False), naxis1=uc.CCD_NX, naxis2=uc.CCD_NY,
                 pixel_scale=uc._wcs_pixel_scale_arcsec(hdr), trim_offset_x=-float(uc.OVERSCAN_X), trim_offset_y=0.0,
-                zeropoint=hdr["PHOTZP"], exptime=hdr["EXPTIME"], sky_bg=0.0, noise_var=block["rms"][exp][ccd] ** 2,
-                gain=gain, blank_sky_var_ratio=1.0, saturation_adu=uc.UNIONS_SATURATION_ADU, airmass=hdr["AIRMASS"],
+                zeropoint=hdr["PHOTZP"], exptime=hdr["EXPTIME"], sky_bg=0.0, noise_var=(block["rms"][exp][ccd] / FAINT_LIGHT) ** 2,
+                gain=uc.GAIN, blank_sky_var_ratio=1.0, saturation_adu=uc.UNIONS_SATURATION_ADU, airmass=hdr["AIRMASS"],
                 zenith_pa=0.0, mjd=hdr["MJD-OBS"], mask_flags=0, image_path="", weight_path="", mask_path="",
-                noise_corr_path="", amp_gains=amp_gains, gain_is_empirical=empirical,
+                noise_corr_path="",
             ))
             if f"psf{ccd}" in kit.files and kit[f"psf{ccd}"].size:
                 models[int(exp), ccd] = uc.PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{ccd}"].tobytes()))

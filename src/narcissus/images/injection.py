@@ -3,8 +3,8 @@
 Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4, §5.4, §6):
 - Single-exposure injection only (no coadd-level injection).
 - Strict noise ordering for `bg="real"`: render onto zero buffer, add Poisson shot noise
-  using per-amplifier/empirical gain with exposure+CCD CRN seeds, add real CCD science
-  image last, update variance/weight planes, and clip saturation on injected pixels.
+  at the chip's gain with exposure+CCD CRN seeds, add real CCD science image last,
+  update variance/weight planes, and clip saturation on injected pixels.
 
 A `Renderer` draws the light; what follows is the same for both. ``"galsim"`` draws one object at a time
 with C++ GalSim, for any profile and any PSF. ``"batched"`` draws point sources and untruncated Sérsic
@@ -179,24 +179,6 @@ def _draw_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndar
     """
     z = rng.standard_normal(size=lam.shape)
     return np.where(lam > 0.0, z * np.sqrt(np.maximum(lam, 0.0)), 0.0)
-
-
-def _build_gain_map(
-    ny: int,
-    nx: int,
-    gain: float,
-    amp_gains: list[float] | np.ndarray | None,
-    amp_split_x: int | None,
-) -> np.ndarray:
-    """Build per-pixel gain map [e-/ADU] supporting 1-amp and 2-amp MegaCam CCDs."""
-    g_map = np.full((ny, nx), float(gain), dtype=np.float64)
-    if amp_gains is not None and len(amp_gains) >= 2:
-        ga, gb = float(amp_gains[0]), float(amp_gains[1])
-        if ga > 0.0 and gb > 0.0:
-            split = int(amp_split_x) if (amp_split_x is not None and 0 < int(amp_split_x) < nx) else (nx // 2)
-            g_map[:, :split] = ga
-            g_map[:, split:] = gb
-    return g_map
 
 
 def _to_galsim_shear(
@@ -703,8 +685,6 @@ def inject_arms(
         noise_var = float(row["noise_var"])
         blank_var_ratio = float(row.get("blank_sky_var_ratio", 1.0))
         gain = float(row["gain"])
-        amp_gains = row.get("amp_gains")
-        amp_split_x = row.get("amp_split_x")
         sat_adu = float(row["saturation_adu"])
         if cond.instrument is not None and np.isfinite(cond.instrument.saturation_adu):
             sat_adu = min(sat_adu, float(cond.instrument.saturation_adu))
@@ -728,7 +708,6 @@ def inject_arms(
                 flg_orig = None
                 has_real_wht = False
 
-        gain_map = _build_gain_map(ny, nx, gain, amp_gains, amp_split_x)
         flux_scale = 10.0 ** (0.4 * (zp - NANOMAGGY_ZP))
 
         # Project all arms to CCD pixel coordinates (pre-filtering to CCD sky bbox + 0.3 deg
@@ -902,9 +881,9 @@ def inject_arms(
                         rng_shot = np.random.default_rng(
                             [shot_seed, exp_id, ccd_id, _stable_arm_salt(name), arm_idx + 1]
                         )
-                    lam = np.maximum(syn, 0.0) * gain_map
+                    lam = np.maximum(syn, 0.0) * gain
                     shot_delta = (
-                        _draw_poisson_residual(lam, rng_shot) / gain_map
+                        _draw_poisson_residual(lam, rng_shot) / gain
                         if (apply_noise and include_shot_noise)
                         else 0.0
                     )
@@ -922,7 +901,7 @@ def inject_arms(
                     ).astype(np.float32)
 
                     delta_var = (
-                        np.maximum(syn, 0.0) / gain_map
+                        np.maximum(syn, 0.0) / gain
                         if (update_variance_plane and include_shot_noise)
                         else np.zeros((ny, nx), dtype=np.float64)
                     )
@@ -961,8 +940,8 @@ def inject_arms(
                         rng_bg = np.random.default_rng([bg_seed, exp_id, ccd_id, salt, arm_idx + 1])
                     sign = -1.0 if nc_mode is NoiseCancellation.INVERT else 1.0
                     if include_shot_noise:
-                        lam = np.maximum(syn, 0.0) * gain_map
-                        shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain_map)
+                        lam = np.maximum(syn, 0.0) * gain
+                        shot_delta = sign * (_draw_poisson_residual(lam, rng_shot) / gain)
                     else:
                         shot_delta = 0.0
                     sky_noise = (
@@ -978,7 +957,7 @@ def inject_arms(
                 newly_sat = (total >= sat_adu) if do_sat else np.zeros((ny, nx), dtype=bool)
                 sci_out = (np.minimum(total, sat_adu) if do_sat else total).astype(np.float32)
                 delta_var = (
-                    (np.maximum(syn, 0.0) / gain_map)
+                    (np.maximum(syn, 0.0) / gain)
                     if (apply_noise and include_shot_noise and update_variance_plane)
                     else np.zeros((ny, nx), dtype=np.float64)
                 )

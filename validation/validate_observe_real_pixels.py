@@ -144,8 +144,6 @@ def _make_dithered_tile_survey(
             "mjd": np.full(n_exp, 59000.0),
             "mask_flags": np.zeros(n_exp, dtype=np.int32),
             "image_path": [""] * n_exp, "weight_path": [""] * n_exp, "mask_path": [""] * n_exp, "noise_corr_path": [""] * n_exp,
-            "amp_gains": [[1.6, 1.6]] * n_exp, "gain_is_empirical": np.zeros(n_exp, dtype=bool),
-            "amp_split_x": np.full(n_exp, nx // 2, dtype=np.int32),
         },
         metadata=ExposureMetadata(spin2=Spin2Convention.IAU, seed_manifest={"shot_noise": 1, "background": 2}, survey="synthetic_dithered"),
     )

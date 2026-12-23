@@ -1,7 +1,7 @@
 """UNIONS MegaCam single-exposure observing conditions and PSFEx field loader.
 
 Loads real UNIONS CFIS single-exposure CCD metadata, overscan-trimmed TAN+PV
-production WCS headers, per-amplifier gains, sky noise estimates, and Run-1
+production WCS headers, sky level and white noise, and Run-1
 PSFEx models into the `narcissus.contracts` `SurveyConditions`, `ExposureTable`,
 and `PsfField` contracts.
 """
@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from astropy.io import fits
 from astropy.wcs import FITSFixedWarning, WCS
 import numpy as np
+from scipy.ndimage import gaussian_filter
 
 if TYPE_CHECKING:
     import jax
@@ -110,7 +111,11 @@ CCD_NX = 2048
 CCD_NY = 4612
 OVERSCAN_X = 32
 UNIONS_SATURATION_ADU = 32600.0
-DEFAULT_GAIN = 1.6
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAIN, GAINA, and GAINB are those of the raw images
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+READ_NOISE = 4.0  # electrons
+DEFAULT_GAIN = GAIN  # the name `sp_validation` imports
 PSFEX_PATTERN = "star_split_ratio_80"
 PSFEX_STAR_THRESH = 22
 PSFEX_CHI2_THRESH = 2.0
@@ -124,7 +129,6 @@ DEFAULT_SEED_MANIFEST: dict[str, int] = {
 }
 
 _EXP_RE = re.compile(r"(\d{7})p\.fits")
-_SEC_RE = re.compile(r"\[(\d+):(\d+),(\d+):(\d+)\]")
 
 
 def parse_history_exposures(header: fits.Header) -> list[int]:
@@ -176,95 +180,26 @@ def trim_megacam_array(
     )
 
 
-def sky_stats(
-    data: np.ndarray,
-    good: np.ndarray,
-    *,
-    mesh: int = 128,
-) -> tuple[float, float]:
-    """Estimate CCD sky background median and 3-sigma clipped noise RMS [ADU]."""
-    arr = np.asarray(data, dtype=np.float64)
-    mask = np.asarray(good, dtype=bool)
-    valid = arr[mask & np.isfinite(arr)]
-    if valid.size == 0:
+def sky_stats(data: np.ndarray, good: np.ndarray) -> tuple[float, float]:
+    """Sky level and white noise [ADU] of a chip, from its ``good`` pixels.
+
+    The noise is the clipped rms of the differences between neighboring blank pixels, over sqrt(2): the
+    scatter of the pixels themselves also contains the galaxies too faint to detect. A pixel is blank when
+    the image, smoothed, is less than 1.5 sigma above the sky there. Smoothing matters: pixels picked for
+    their own low value caught few photons, and have 3% less photon noise than the sky.
+    """
+    if not good.any():
         return 0.0, 1.0
-    sky_bg = float(np.median(valid))
-
-    ny = (arr.shape[0] // mesh) * mesh
-    nx = (arr.shape[1] // mesh) * mesh
-    if ny >= mesh and nx >= mesh:
-        d = np.where(mask[:ny, :nx], arr[:ny, :nx], np.nan)
-        blocks = d.reshape(ny // mesh, mesh, nx // mesh, mesh)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            bkg = np.nanmedian(blocks, axis=(1, 3))
-        resid = d - np.repeat(np.repeat(bkg, mesh, axis=0), mesh, axis=1)
-        r = resid[np.isfinite(resid)]
-    else:
-        r = valid - sky_bg
-
-    if r.size < 16:
-        return sky_bg, float(max(np.std(valid), 1e-6))
-
-    med = float(np.median(r))
-    sigma = float(1.4826 * np.median(np.abs(r - med)))
-    if not np.isfinite(sigma) or sigma <= 0.0:
-        sigma = float(np.std(r))
+    data = data.astype(np.float32)
+    sky = np.median(data[good])
+    excess = gaussian_filter(np.where(good, data, sky), 2.0)
+    excess -= np.median(excess[good])
+    blank = good & (excess < 1.5 * 1.4826 * np.median(np.abs(excess[good])))
+    diff = (data[:, 1:] - data[:, :-1])[blank[:, 1:] & blank[:, :-1]]
+    rms = 1.4826 * np.median(np.abs(diff))
     for _ in range(5):
-        clipped = r[np.abs(r - med) < 3.0 * sigma]
-        if clipped.size < 16:
-            break
-        med = float(np.median(clipped))
-        sigma = float(clipped.std() / 0.986572)
-    return sky_bg, float(max(sigma, 1e-6))
-
-
-def parse_amp_gains(
-    header: fits.Header,
-    *,
-    sky_bg: float | None = None,
-    noise_var: float | None = None,
-    overscan_x: int = OVERSCAN_X,
-    nx: int = CCD_NX,
-) -> tuple[float, list[float], int, bool]:
-    """Extract per-amplifier gains (e-/ADU) and trimmed split column, with empirical fallback."""
-    split_x = nx // 2
-    dseca = header.get("DSECA")
-    if isinstance(dseca, str):
-        m = _SEC_RE.search(dseca)
-        if m is not None:
-            x_end_raw = int(m.group(2))
-            candidate = x_end_raw - overscan_x
-            if 0 < candidate < nx:
-                split_x = candidate
-
-    gain_a = header.get("GAINA")
-    gain_b = header.get("GAINB")
-    gain_hdr = header.get("GAIN")
-    if (
-        gain_a is not None
-        and gain_b is not None
-        and float(gain_a) > 0.0
-        and float(gain_b) > 0.0
-    ):
-        ga, gb = float(gain_a), float(gain_b)
-        mean_g = float(gain_hdr) if (gain_hdr is not None and float(gain_hdr) > 0.0) else 0.5 * (ga + gb)
-        return mean_g, [ga, gb], split_x, False
-
-    if gain_hdr is not None and float(gain_hdr) > 0.0:
-        g = float(gain_hdr)
-        return g, [g], split_x, False
-
-    if (
-        sky_bg is not None
-        and noise_var is not None
-        and sky_bg > 0.0
-        and noise_var > 0.0
-    ):
-        g_emp = float(np.clip(sky_bg / noise_var, 0.1, 20.0))
-        return g_emp, [g_emp], split_x, True
-
-    return DEFAULT_GAIN, [DEFAULT_GAIN], split_x, True
+        rms = diff[np.abs(diff) < 3.0 * rms].std() / 0.986572
+    return float(sky), float(rms / np.sqrt(2.0))
 
 
 def _wcs_pixel_scale_arcsec(header: fits.Header) -> float:
@@ -765,8 +700,8 @@ def build_exposure_table(
     """Build a UNIONS MegaCam `ExposureTable` for `exposure_ids` under `exposures_dir`.
 
     Reads each exposure's 40-CCD FITS MEF (and `.weight` / `.flag` files when present),
-    trims the MegaCam overscan, measures 3-sigma clipped sky background and noise variance
-    when `compute_sky_stats=True`, and optionally filters CCDs to those overlapping
+    trims the MegaCam overscan, measures the sky level and the variance of the white noise
+    (`sky_stats`) when `compute_sky_stats=True`, and optionally filters CCDs to those overlapping
     `tile_bbox = (ra_min, ra_max, dec_min, dec_max)`.
     """
     exp_dir = Path(exposures_dir)
@@ -800,12 +735,8 @@ def build_exposure_table(
         "weight_path": [],
         "mask_path": [],
         "noise_corr_path": [],
-        "amp_gains": [],
-        "gain_is_empirical": [],
         "fscale": [],
-        "rdnoise": [],
         "ext_hdu": [],
-        "amp_split_x": [],
         "raw_naxis1": [],
         "raw_naxis2": [],
     }
@@ -848,26 +779,15 @@ def build_exposure_table(
                                 flg = trim_megacam_array(hdul_flg[ccd_id + 1].data, overscan_x=overscan, nx=nx, ny=ny)
                                 good &= flg == 0
                             sky_bg, rms = sky_stats(sci, good)
-                            noise_var = rms * rms
                         else:
-                            sky_bg = float(raw_hdr.get("SKYLEVEL", 0.0))
-                            rms = float(raw_hdr.get("SKYSIGMA", 10.0))
-                            noise_var = rms * rms
+                            sky_bg, rms = 0.0, 10.0
 
-                        gain, amp_gains, amp_split_x, gain_is_emp = parse_amp_gains(
-                            raw_hdr,
-                            sky_bg=sky_bg,
-                            noise_var=noise_var,
-                            overscan_x=overscan,
-                            nx=nx,
-                        )
                         zp = float(raw_hdr.get("PHOTZP", 30.0))
                         fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
                         exptime = float(raw_hdr.get("EXPTIME", 1.0))
                         airmass = float(raw_hdr.get("AIRMASS", 1.0))
                         zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
                         mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
-                        rdnoise = float(raw_hdr.get("RDNOISE", 5.0))
 
                         rows["exp_id"].append(eid)
                         rows["ccd_id"].append(ccd_id)
@@ -885,8 +805,8 @@ def build_exposure_table(
                         rows["zeropoint"].append(zp)
                         rows["exptime"].append(exptime)
                         rows["sky_bg"].append(sky_bg)
-                        rows["noise_var"].append(noise_var)
-                        rows["gain"].append(gain)
+                        rows["noise_var"].append(rms**2)
+                        rows["gain"].append(GAIN)
                         rows["blank_sky_var_ratio"].append(1.0)
                         rows["saturation_adu"].append(UNIONS_SATURATION_ADU)
                         rows["airmass"].append(airmass)
@@ -897,12 +817,8 @@ def build_exposure_table(
                         rows["weight_path"].append(str(wht_path) if wht_path.exists() else "")
                         rows["mask_path"].append(str(flg_path) if flg_path.exists() else "")
                         rows["noise_corr_path"].append("")
-                        rows["amp_gains"].append(amp_gains)
-                        rows["gain_is_empirical"].append(gain_is_emp)
                         rows["fscale"].append(fscale)
-                        rows["rdnoise"].append(rdnoise)
                         rows["ext_hdu"].append(ccd_id + 1)
-                        rows["amp_split_x"].append(amp_split_x)
                         rows["raw_naxis1"].append(raw_nx)
                         rows["raw_naxis2"].append(raw_ny)
                 finally:
@@ -924,9 +840,7 @@ def build_exposure_table(
             "dec_min": np.asarray(rows["dec_min"], dtype=np.float64),
             "dec_max": np.asarray(rows["dec_max"], dtype=np.float64),
             "fscale": np.asarray(rows["fscale"], dtype=np.float32),
-            "rdnoise": np.asarray(rows["rdnoise"], dtype=np.float32),
             "ext_hdu": np.asarray(rows["ext_hdu"], dtype=np.int32),
-            "amp_split_x": np.asarray(rows["amp_split_x"], dtype=np.int32),
             "raw_naxis1": np.asarray(rows["raw_naxis1"], dtype=np.int32),
             "raw_naxis2": np.asarray(rows["raw_naxis2"], dtype=np.int32),
         },
@@ -964,8 +878,8 @@ def load_tile_conditions(
         Deterministic CRN seed manifest embedded in ``ExposureMetadata``.
     compute_sky_stats : bool
         When ``True``, reads trimmed science, weight, and flag planes to measure
-        per-CCD ``sky_bg`` and 3-sigma clipped ``noise_var``. When ``False``,
-        fills placeholder sky stats from header values without reading pixel arrays.
+        each CCD's ``sky_bg`` and ``noise_var`` (`sky_stats`). When ``False``, reads no
+        pixels and fills in a sky of 0 and a noise of 10 ADU.
     ccd_filter : {"overlap", "all"}
         Keep only CCDs whose trimmed sky bounding box overlaps the tile (``"overlap"``)
         or keep all 40 CCDs of every contributing exposure (``"all"``).
@@ -1020,7 +934,7 @@ def load_tile_conditions(
         detection_bands=(BAND_R,),
         edge_buffer_px=250,
         saturation_adu=UNIONS_SATURATION_ADU,
-        gain_default=DEFAULT_GAIN,
+        gain_default=GAIN,
     )
 
     return UnionsTileConditions(
