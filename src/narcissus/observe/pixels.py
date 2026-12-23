@@ -10,6 +10,7 @@ measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextracto
 checkout), ``config`` (its run config, passed through) and ``outdir``, and needs the 40 chips of
 every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
+``cond["nthreads"]`` cores draw and coadd the images (default 1).
 ``cond["images_dir"]`` keeps the drawn images there; by default they are deleted.
 
 Returns length-``n`` NumPy arrays aligned to ``c`` matching
@@ -175,7 +176,10 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
         survey, exposures=ExposureTable(exps.table, dataclasses.replace(exps.metadata, seed_manifest=seed_manifest))
     )
 
-    image_set = injection.inject(truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band)
+    cores = int(cond.get("nthreads", 1))
+    image_set = injection.inject(
+        truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band, nproc=cores
+    )
     for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
     kept = cond.get("images_dir")
     with contextlib.nullcontext(kept) if kept else tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
@@ -188,7 +192,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
             outdir=tmp,
             container=cond.get("container"),
             swarp_bin=cond.get("swarp_bin"),
-            nthreads=int(cond.get("nthreads", 1)),
+            nthreads=cores,
             subtract_back=cond.get("subtract_back"),
             shapepipe_naming=for_shapepipe,
             exp_outdir=f"{tmp}/exposures" if for_shapepipe else None,
