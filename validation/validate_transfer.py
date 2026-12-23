@@ -1151,7 +1151,7 @@ def selection_prepare(n_random: int) -> None:
 
 
 def _features(r_b):
-    """`features(truth, conditions)` for `transfer.observer`, in JAX, for one pixel's conditions."""
+    """`features(truth, conditions)`: the model's inputs, in JAX, for one pixel's conditions."""
     import jax.numpy as jnp
 
     def features(truth, cond):
@@ -1213,6 +1213,11 @@ def selection_run() -> None:
         t = time.time()
         rows = perm[:N_SOURCE_POPULATION] if name == "sources" else perm[:N_LENS_POPULATION]
         phot_model = transfer.TransferModel(model.detection, model.measurement)
+
+        def observe(truth, conditions, latents, phot_model=phot_model):
+            inputs = features(truth, conditions)
+            return {**inputs, **transfer.apply(phot_model, inputs, latents, selection="expected")}
+
         if phot_model.measurement is not None:
             keys_d = jax.random.split(jax.random.key(5), n_draws)
             lat_d = jax.vmap(lambda k: transfer.draw_latents(k, phot_model, len(rows)))(keys_d)
@@ -1221,7 +1226,7 @@ def selection_run() -> None:
         frac, nz = selection.selection_function(cut, {k: v[rows] for k, v in truth.items()}, z[rows], lat_d,
                                                 z_edges=jnp.asarray(Z_EDGES_SEL),
                                                 conditions=mean_stars if name.endswith("mean_stars") else cond,
-                                                observe=transfer.observer(model, features),
+                                                observe=observe,
                                                 batch_size=batch)
         out[f"fraction_{name}"], out[f"nz_{name}"] = np.asarray(frac), np.asarray(nz)
         timing[name] = time.time() - t

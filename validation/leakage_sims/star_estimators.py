@@ -14,7 +14,15 @@ with one of three templates rho:
 
 `direct` is `direct_leakage.regress` on the same galaxies. Blocks are added pair by pair, as one survey
 would be, and jackknifed. Each estimator is run on the measured shapes and on noiseless ones built from
-the direct answer and the true PSF error of each galaxy, which isolates what the template gets wrong."""
+the direct answer and the true PSF error of each galaxy, which isolates what the template gets wrong.
+
+Twenty blocks are a small survey: noise in rho pulls beta toward zero, which it does not do over thousands of
+square degrees. Two exact symmetries remove most of that noise and leave every expectation as it is:
+
+- rho uses the true shape of each star in place of the measured one, since two stars have independent noise. tau
+  keeps the measured stars: their noise is in the galaxies' PSF where that is fitted to every star.
+- Every template is averaged with the one for the opposite sign of the true PSF ellipticity (`flipped`), since the
+  PSF error does not know that sign. This cancels chance alignments of the PSF with its error."""
 import glob
 import os
 import sys
@@ -65,9 +73,10 @@ def read_block(n, config, remake=None):
     g = dict(concatenate(parts), half=np.repeat([0, 1], [len(p["e"]) for p in parts]))
     g = {k: v[np.unique(g["id"], return_index=True)[1]] for k, v in g.items()}
     s = held_out_stars(outs)
-    where, pdq = np.stack([s["RA"], s["DEC"]], 1), star_quantities(*star_and_model(s))
+    where, (star, model) = np.stack([s["RA"], s["DEC"]], 1), star_and_model(s)
     if remake:
-        g, pdq = remake(g, s, outs)
+        g, star, model = remake(g, s, outs)
+    pdq, quiet = star_quantities(star, model), star_quantities(s["true"], model)
     dec = g["world"][:, 1].mean()
     of_gal, of_star = cells(g["world"], dec), cells(where, dec)
     used, index, n_gal = np.unique(of_gal, axis=0, return_inverse=True, return_counts=True)
@@ -75,18 +84,27 @@ def read_block(n, config, remake=None):
     inside = np.array([lookup.get(tuple(c), 0) for c in of_star])
     n_star = np.unique(of_star, axis=0, return_inverse=True, return_counts=True)
     n_star = n_star[2][n_star[1].ravel()]
-    keep = inside > 0
-    return dict(g, star_world=where[keep], pdq=pdq[keep], star_weight=(inside / n_star)[keep])
+    keep = (inside > 0) & np.isfinite(quiet).all((1, 2))
+    return dict(g, star_world=where[keep], pdq=pdq[keep], quiet=quiet[keep], star_weight=(inside / n_star)[keep])
 
 
 def center(blocks):
     """Subtract survey means: of the shapes over galaxies, of p, d, q over stars and over galaxies."""
-    stars = np.concatenate([b["pdq"] for b in blocks])
-    mean = stars.mean(0)
+    mean, quiet = (np.concatenate([b[k] for b in blocks]).mean(0) for k in ("pdq", "quiet"))
     e = np.concatenate([b["e"] for b in blocks]).mean(0)
     x = np.concatenate([b["x"] for b in blocks]).mean(0)
     for b in blocks:
-        b["pdq"], b["e"], b["x"] = b["pdq"] - mean, b["e"] - e, b["x"] - x
+        b["pdq"], b["quiet"], b["e"], b["x"] = b["pdq"] - mean, b["quiet"] - quiet, b["e"] - e, b["x"] - x
+
+
+def flipped(b):
+    """The block with the true PSF ellipticity t reversed and the same PSF errors d: p = t - d becomes -t - d, and q changes sign."""
+
+    def flip(v, error):
+        return np.stack([-v[:, :, 0] - 2 * error, v[:, :, 1], -v[:, :, 2]], 2)
+
+    error = b["quiet"][:, :, 1]
+    return dict(b, x=flip(b["x"], b["x"][:, :, 1]), pdq=flip(b["pdq"], error), quiet=flip(b["quiet"], error))
 
 
 def pair_sums(world1, g1, w1, world2, g2, w2):
@@ -97,14 +115,21 @@ def pair_sums(world1, g1, w1, world2, g2, w2):
     return np.stack([gg.xip * gg.weight, gg.weight])
 
 
-def block_sums(b):
-    """Pair sums (two shapes: measured, noiseless), each (3 star quantities, columns, 2, theta)."""
-    sw, pdq, w = b["star_world"], b["pdq"], b["star_weight"]
+def template_sums(b):
+    """Pair sums of each template, (3 star quantities, 3 columns, 2, theta)."""
+    sw, pdq, quiet, w = b["star_world"], b["pdq"], b["quiet"], b["star_weight"]
     one_s, one_g = np.ones(len(sw)), np.ones(len(b["e"]))
-    tau = lambda e: np.stack([pair_sums(b["world"], e, one_g, sw, pdq[:, :, i], one_s) for i in range(3)])
-    rho = lambda weight: np.stack([[pair_sums(sw, pdq[:, :, j], weight, sw, pdq[:, :, i], one_s) for j in range(3)] for i in range(3)])
+    rho = lambda weight: np.stack([[pair_sums(sw, quiet[:, :, j], weight, sw, quiet[:, :, i], one_s) for j in range(3)] for i in range(3)])
     at_gal = np.stack([[pair_sums(b["world"], b["x"][:, :, j], one_g, sw, pdq[:, :, i], one_s) for j in range(3)] for i in range(3)])
-    return dict(tau=tau(b["e"]), plain=rho(one_s), weighted=rho(w), galaxies=at_gal)
+    return dict(plain=rho(one_s), weighted=rho(w), galaxies=at_gal)
+
+
+def block_sums(b):
+    """Pair sums of tau, (3 star quantities, 2, theta), and of the templates averaged with those of the flipped block."""
+    one_s, one_g = np.ones(len(b["pdq"])), np.ones(len(b["e"]))
+    tau = np.stack([pair_sums(b["world"], b["e"], one_g, b["star_world"], b["pdq"][:, :, i], one_s) for i in range(3)])
+    one, other = template_sums(b), template_sums(flipped(b))
+    return dict(tau=tau, **{k: (one[k] + other[k]) / 2 for k in one})
 
 
 def solve(tau, rho, pairs, var):
