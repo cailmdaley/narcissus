@@ -62,8 +62,9 @@ outputs:
     type: metric
     format: json
     description: >-
-      Scores ShapePipe's `rung2_nonaffine`, with and without star colors, at
-      held-out stars and galaxies of 16 simulated 40-chip exposures
+      Scores ShapePipe's fit to the stars' pixels (`stack5`, `rung2_nonaffine`),
+      given exact colors and the simulator's own spectra (and without colors),
+      at held-out stars and galaxies of 16 simulated 40-chip exposures
       (`validation/results/shapepipe_psf.json`).
     decisions:
       - psf_model
@@ -273,9 +274,11 @@ findings:
       - artifact: psf_sky_floor_validation#committed
   shapepipe_psf_fit_against_truth:
     claim: >-
-      ShapePipe's default PSF fit errs by (6.01 +- 0.24)e-6 in ellipticity
-      variance per component at galaxies of 16 simulated exposures, as its own
-      error estimate says (ratio 1.04 +- 0.07), and by -0.18% +- 0.03% in mean
-      size.
+      ShapePipe's fit to the stars' pixels (`stack5`), given exact colors and
+      the simulator's own spectra, errs by (6.05 +- 0.23)e-6 in ellipticity
+      variance per component at galaxies of 16 simulated exposures, matching its
+      own error estimate (ratio 1.05 +- 0.07), and by +0.01% +- 0.03% in mean
+      size (against +0.50% +- 0.04% without colors; mean size agrees by
+      construction because `pixel_sim` matches the model's lambda^-0.95 slope).
     evidence:
       - artifact: shapepipe_psf#committed
