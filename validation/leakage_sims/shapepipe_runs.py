@@ -1,13 +1,13 @@
 """Write one ShapePipe run config per arm for a drawn block.
 
-    shapepipe_runs.py BLOCK.json OUT
+    shapepipe_runs.py BLOCK.json OUT [--per-image]
 
 ShapePipe does everything from here: star selection with 10% held out, PSF fit, detection on the
-coadd, metacalibration. The PSF settings are those of the v2.1.0 release candidate. The survey's manual
-mask, which vetoes PSF stars near defects of the real sky, is replaced by an empty map: the simulated
-sky has none of them."""
+coadd, metacalibration; with --per-image it detects again on each metacalibrated image. The PSF
+settings are those of the v2.1.0 release candidate. The survey's manual mask, which vetoes PSF stars
+near defects of the real sky, is replaced by an empty map: the simulated sky has none of them."""
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import healsparse
@@ -15,24 +15,28 @@ import numpy as np
 import yaml
 
 from block import K
-from draw import ARMS
 
 if __name__ == "__main__":
-    cfg, out = json.load(open(sys.argv[1])), Path(sys.argv[2]).resolve()
+    p = argparse.ArgumentParser()
+    p.add_argument("block", type=Path), p.add_argument("out", type=Path)
+    p.add_argument("--per-image", action="store_true")
+    a = p.parse_args()
+    cfg, out = json.loads(a.block.read_text()), a.out.resolve()
+    detection = dict(tile_detection="sextractor", native_detection_cols=True) if a.per_image else {}
     (out / "tiles.txt").write_text("".join(t + "\n" for t in cfg["tiles"]))
     np.savez(out / "no_binaries.npz", ra=np.empty(0), dec=np.empty(0))  # the simulated stars are single
     (out / "no_masks").mkdir(exist_ok=True)
     empty = healsparse.HealSparseMap.make_empty(32, 131072, bool)
     empty[0] = True  # a map needs one pixel; this one is on the equator, outside the survey
     empty.write(f"{out}/no_masks/mask_ugriz_nside131072_n8.hsp", clobber=True)
-    for arm in ARMS:
+    for arm in (out / "arms.txt").read_text().split():
         images = f"{out}/{arm}/images"
         yaml.safe_dump(dict(
-            run=f"leak_{Path(sys.argv[1]).stem}_{arm}", input_type="image_sims", machine="candide", tile_list=f"{out}/tiles.txt", retrieve="symlink",
+            run=f"leak_{a.block.stem}_{arm}", input_type="image_sims", machine="candide", tile_list=f"{out}/tiles.txt", retrieve="symlink",
             inputs=dict(tiles=f"{images}/SP_tiles", exposures=f"{images}/SP_exp", masks=f"{out}/no_masks"),
             container=f"{K}/sif/sandbox", outputs=dict(products_dir=f"{out}/runs/{arm}"), shards=dict(publish_exp=True),
             clean=True, clean_tiles=True, persist_exp=["psf_model", "psfex_cat"], single_epoch=False,
             psf_model="psfex", psf_star_selection="star_selection_hsm_gaia_90", gaia_binary_cat=f"{out}/no_binaries.npz",
             psfex_reg_prior="joint_stars", psfex_reg_lambda=120, psfex_reg_lambda_lin=40, psf_reserve_ref_n=12, stamp_phase=True,
-            metacal_noise="fusion", metacal_psf="fitgauss", ngmix_backend="numba", pythonpath=f"{K}/kit/stack1-site",
+            metacal_noise="fusion", metacal_psf="fitgauss", ngmix_backend="numba", pythonpath=f"{K}/kit/stack1-site", **detection,
             apptainer_args=f"--bind {out} --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1"), open(out / f"{arm}.yaml", "w"), sort_keys=False)

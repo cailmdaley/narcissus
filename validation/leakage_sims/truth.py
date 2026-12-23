@@ -1,21 +1,26 @@
-"""Input galaxies and stars of one simulated block, in both orientations.
+"""Input galaxies and stars of one simulated block, and the arms to draw them in.
 
-    truth.py BLOCK.json OUT.npz
+    truth.py BLOCK.json OUT.npz            galaxies at 0 and 90 degrees, noise sign + and -
+    truth.py BLOCK.json OUT.npz --slices   one true-redshift slice sheared at a time, + and -
 
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
-turns by 90 degrees about its flux-weighted centre; the rest turn in place. Positions are arcsec toward West and North on
+turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
+4", and a slice's galaxies are sheared in shape and in position about their group's centre while its
+other members stay put. Positions are arcsec toward West and North on
 the tangent plane at ``centre``, good to 1 mas. Stars are uniform at the block's density, with TRILEGAL magnitudes."""
+import argparse
 import glob
 import json
-import sys
 
 import numpy as np
 from astropy.wcs import WCS
 
-from narcissus.images.pairing import friends_of_friends, quarter_turn
+from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 
-LINK_ARCSEC, R_ANCHOR, R_MAX = 2.5, 24.5, 27.0
+R_ANCHOR, R_MAX = 24.5, 27.0
+SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges of slices 1 to 4; slice 0 is every galaxy outside them
+SHEAR = 0.025  # of both components
 
 
 def tangent_plane(ra, dec):
@@ -49,7 +54,30 @@ def read_skills(pattern, patch, half):
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
-def main(cfg, out):
+def quarter_turns(x, y, e1, e2, flux, mag, z):
+    """Galaxies as catalogued and turned by 90 degrees, each under sky noise and its negative."""
+    group = friends_of_friends(x, y, 2.5, anchor=mag < R_ANCHOR)
+    x90, y90 = quarter_turn(x, y, flux, group)
+    columns = dict(X90=x90, Y90=y90, G1_90=-e1, G2_90=-e2)
+    layers = {"0": (["X0", "Y0", "G1", "G2"], None), "90": (["X90", "Y90", "G1_90", "G2_90"], None)}
+    return group, columns, layers, dict(r0p=(["0"], 1), r0m=(["0"], -1), r9p=(["90"], 1), r9m=(["90"], -1))
+
+
+def slices(x, y, e1, e2, flux, mag, z):
+    """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z4m`) and all of them (`allp`, `allm`)."""
+    group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
+    columns = dict(SLICE=np.digitize(z, SLICES) % len(SLICES))
+    layers, n = {}, range(len(SLICES))
+    for name, g in (("p", SHEAR), ("m", -SHEAR)):
+        moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
+        columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
+        layers |= {f"{s}{name}": ([f"X_{name}", f"Y_{name}", f"G1_{name}", f"G2_{name}"], s) for s in n}
+    layers |= {f"{s}0": (["X0", "Y0", "G1", "G2"], s) for s in n}
+    arms = {f"z{s}{name}": ([f"{t}{name if t == s else 0}" for t in n], 1) for s in n for name in "pm"}
+    return group, columns, layers, arms | {f"all{name}": ([f"{t}{name}" for t in n], 1) for name in "pm"}
+
+
+def main(cfg, out, make_arms):
     centre = np.mean(cfg["tile_centres"], 0)
     plane, patch = tangent_plane(*centre), tangent_plane(*cfg["patch_centre"])
     chips = [np.array(c) for c in cfg["exposure_corners"].values()]
@@ -62,15 +90,12 @@ def main(cfg, out):
     x, y = x[keep] * 3600, y[keep] * 3600
     q = np.clip(g["Q"], 0.05, 1.0)
     e = (1 - q) / (1 + q)
-    flux = 10 ** (-0.4 * (g["MAG"] - 30))
-    group = friends_of_friends(x, y, LINK_ARCSEC, anchor=g["MAG"] < R_ANCHOR)
-    x90, y90 = quarter_turn(x, y, flux, group)
+    e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
+    group, columns, layers, arms = make_arms(x, y, e1, e2, 10 ** (-0.4 * (g["MAG"] - 30)), g["MAG"], g["Z"])
     size = np.bincount(group)[group]
-    seen = (g["MAG"] < R_ANCHOR) & (size > 1)
-    f4 = lambda v: v.astype("f4")
-    gal = dict(X0=f4(x), Y0=f4(y), X90=f4(x90), Y90=f4(y90), MAG=f4(g["MAG"]), Z=f4(g["Z"]), HLR=f4(g["RE"] * np.sqrt(q)),
-               N=f4(np.clip(g["N"], 0.3, 6.2)), G1=f4(e * np.cos(np.radians(2 * g["PA"]))), G2=f4(e * np.sin(np.radians(2 * g["PA"]))),
-               GROUP_SIZE=size.astype("i4"), SKILLS_INDEX=g["SKILLS_INDEX"].astype("i4"))
+    gal = dict(X0=x, Y0=y, MAG=g["MAG"], Z=g["Z"], HLR=g["RE"] * np.sqrt(q), N=np.clip(g["N"], 0.3, 6.2), G1=e1, G2=e2,
+               GROUP_SIZE=size, SKILLS_INDEX=g["SKILLS_INDEX"]) | columns
+    gal = {k: v.astype("i4" if v.dtype.kind == "i" else "f4") for k, v in gal.items()}
 
     rng = np.random.default_rng([cfg["seed"], 1])
     n = rng.poisson(cfg["star_density"] * (2 * half) ** 2)
@@ -78,10 +103,14 @@ def main(cfg, out):
     on = near_exposures(plane, sx, sy, chips)
     pops = np.load(cfg["star_magnitudes"])  # r magnitudes of 10 deg^2 of each TRILEGAL field
     pop = min(pops.files, key=lambda k: abs(len(pops[k]) / 10 - cfg["star_density"]))
-    np.savez(out, **{f"gal_{k}": v for k, v in gal.items()}, centre=centre, star_X=f4(sx[on] * 3600), star_Y=f4(sy[on] * 3600), star_MAG=rng.choice(pops[pop], on.sum()))
-    print(f"{len(x)} galaxies ({(size > 1).mean():.2f} in groups, largest {size.max()}), r < {R_ANCHOR} blends moved by "
-          f"{np.percentile(np.hypot(x90 - x, y90 - y)[seen], [50, 95]).round(2)} arcsec (50, 95%); {on.sum()} stars from {pop}")
+    np.savez(out, **{f"gal_{k}": v for k, v in gal.items()}, arms=json.dumps(dict(layers=layers, arms=arms)), centre=centre,
+             star_X=(sx[on] * 3600).astype("f4"), star_Y=(sy[on] * 3600).astype("f4"), star_MAG=rng.choice(pops[pop], on.sum()))
+    print(f"{len(x)} galaxies ({(size > 1).mean():.2f} in groups, largest {size.max()}); {on.sum()} stars from {pop}; arms {' '.join(arms)}")
 
 
 if __name__ == "__main__":
-    main(json.load(open(sys.argv[1])), sys.argv[2])
+    p = argparse.ArgumentParser()
+    p.add_argument("block"), p.add_argument("out")
+    p.add_argument("--slices", action="store_true")
+    a = p.parse_args()
+    main(json.load(open(a.block)), a.out, slices if a.slices else quarter_turns)
