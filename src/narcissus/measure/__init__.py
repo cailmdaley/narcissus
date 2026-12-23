@@ -4,7 +4,7 @@
   code and return a `MeasuredCatalog`.
 - `match`: the function joining measured objects to the truth catalogue.
 - `neighbours`: the neighbour mask, and the companions a detection catalogue failed to deblend.
-- `response`: shear response split into its shear and selection parts.
+- `response`: shear response of a mean shape, from metacalibrated images or from sheared simulations.
 - `blending`: shear bias and effective redshift distribution from matched catalogues.
 
 The adapters' functions are also available from the package itself. An adapter such as
@@ -40,7 +40,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "run_sextractor",
             "sextractor_fits_to_measured_catalog",
         ],
-        "shapepipe": ["ShapePipeConfig", "run_shapepipe", "shapepipe_cat_to_measured_catalog"],
+        "shapepipe": ["read_final_cat", "run_shapepipe"],
         "tractor": [
             "TractorConfig",
             "TractorExposure",

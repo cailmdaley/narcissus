@@ -2,13 +2,20 @@
 
 Composes single-exposure C++ GalSim injection (`images.injection.inject`),
 coaddition (`images.coaddition.coadd` with explicit ``cond["coadd"]``), a
-measurement adapter (explicit ``cond["measure"]``: ``"sextractor"``, ``"sep"``,
-``"metadetect"``, or ``"genshear"``), and Hungarian matching (`measure.match`).
+measurement adapter (explicit ``cond["measure"]``: ``"shapepipe"``, ``"sextractor"``,
+``"sep"``, ``"metadetect"``, or ``"genshear"``), and Hungarian matching (`measure.match`).
+
+``"shapepipe"`` runs the UNIONS pipeline itself, star selection and PSF fit included
+(`measure.run_shapepipe`). It takes ``cond["shapepipe"]``, a dict with ``repo`` (a ShapePipe
+checkout), ``config`` (its run config, passed through) and ``outdir``, and needs the 40 chips of
+every exposure in ``cond["survey"]`` and ``cond["coadd"] = "swarp"``.
 
 Returns length-``n`` NumPy arrays aligned to ``c`` matching
 `narcissus.observe.emulated.observe`: ``ra``, ``dec``, ``p_det``, ``weight``,
-``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. Not differentiable: takes an
-integer ``seed``.
+``mag``, ``hlr``, ``snr``, and ``e`` ``(n, 2)``. ``"shapepipe"`` and ``"metadetect"``
+detect on each metacalibrated image: these arrays are then the unsheared image's, and
+``measured`` holds the catalogues of all five, for `measure.response.mean_response`.
+Not differentiable: takes an integer ``seed``.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import warnings
 
 from astropy.wcs import FITSFixedWarning, WCS
 import numpy as np
+import pyarrow.compute as pc
 
 from narcissus.contracts import (
     BackgroundMode,
@@ -34,7 +42,7 @@ from narcissus.contracts import (
     TruthCatalog,
 )
 from narcissus.images import coaddition, injection
-from narcissus.measure import genshear, metadetect, sep, sextractor
+from narcissus.measure import genshear, metadetect, sep, sextractor, shapepipe
 from narcissus.measure.match import match
 
 __all__ = ["observe"]
@@ -86,6 +94,13 @@ def _measure(
     method = str(cond["measure"]).lower()
     header = cset.read_header()
     zp = float(header.get("PHOTZP", 30.0))
+    if method == "shapepipe":
+        sp = cond["shapepipe"]
+        images = cset.science_path.parent
+        cats = shapepipe.run_shapepipe(
+            images, images / "exposures", [cset.tile_id], sp["config"], sp["outdir"], shapepipe=sp["repo"]
+        )
+        return shapepipe.read_final_cat(cats[cset.tile_id], band=band, zeropoint=zp, seed_manifest=seed_manifest)
     if method == "sextractor":
         sex_params = dict(cond.get("sex_params") or {})
         bg = cond.get("bg", BackgroundMode.SYNTHETIC)
@@ -141,11 +156,11 @@ def _measure(
             },
             metadata=meta,
         )
-    raise ValueError(f"cond['measure'] must be 'sextractor', 'sep', 'metadetect', or 'genshear'; got {method!r}.")
+    raise ValueError(f"cond['measure'] must be 'shapepipe', 'sextractor', 'sep', 'metadetect', or 'genshear'; got {method!r}.")
 
 
 # @sc [decision:observe_and_transfer.observation_layer]
-def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: int = 0) -> dict[str, np.ndarray]:
+def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: int = 0) -> dict[str, Any]:
     """Run the pixel oracle on truth catalogue ``c`` using explicit ``cond["coadd"]`` and ``cond["measure"]``."""
     survey: SurveyConditions = cond["survey"]
     band = str(cond["band"])
@@ -158,6 +173,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     )
 
     image_set = injection.inject(truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band)
+    for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
     with tempfile.TemporaryDirectory(prefix="narcissus_pixels_") as tmp:
         cset = coaddition.coadd(
             image_set,
@@ -170,12 +186,20 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
             swarp_bin=cond.get("swarp_bin"),
             nthreads=int(cond.get("nthreads", 1)),
             subtract_back=cond.get("subtract_back"),
+            shapepipe_naming=for_shapepipe,
+            exp_outdir=f"{tmp}/exposures" if for_shapepipe else None,
         )
         measured = _measure(cset, seeded_survey, cond, band, seed_manifest)
 
+    five_images = "mdet_step" in measured.column_names
+    galaxies = (
+        dataclasses.replace(measured, table=measured.table.filter(pc.field("mdet_step") == "noshear"))
+        if five_images
+        else measured
+    )
     flux_col = f"flux_{band}"
     matched = match(
-        truth, measured, band=band, injected=image_set.injected, injection_flag=image_set.injection_flags,
+        truth, galaxies, band=band, injected=image_set.injected, injection_flag=image_set.injection_flags,
         include_measured_columns=("ra", "dec", flux_col, "hlr_obs", "snr", "e1", "e2"),
     )
 
@@ -193,7 +217,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
         or (isinstance(c, Mapping) and "weight" in c and c["weight"] is not None)
         else np.ones(len(truth), dtype=phot_dtype)
     )
-    out: dict[str, np.ndarray] = {
+    out: dict[str, Any] = {
         "ra": np.where(det & np.isfinite(ra_m), ra_m, np.asarray(truth["ra"], dtype=np.float64)),
         "dec": np.where(det & np.isfinite(dec_m), dec_m, np.asarray(truth["dec"], dtype=np.float64)),
         "p_det": p_det, "weight": (base_w * p_det).astype(phot_dtype),
@@ -202,6 +226,8 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
         "e": np.column_stack([matched["e1"], matched["e2"]]).astype(phot_dtype),
     }
 
+    if five_images:
+        out["measured"] = measured
     sel: Mapping[str, tuple[Any, ...]] = cond.get("selection") or {}
     if sel:
         keep = det.copy()

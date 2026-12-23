@@ -23,12 +23,11 @@ from narcissus.contracts import (
     TruthCatalog,
 )
 from narcissus.measure import (
-    ShapePipeConfig,
     sextractor_fits_to_measured_catalog,
-    shapepipe_cat_to_measured_catalog,
 )
 from narcissus.measure.match import BaselineMatchFlag, BlendFlag, match
-from narcissus.measure.shapepipe import _format_sp_run_yaml
+from narcissus.measure.response import mean_response
+from narcissus.measure.shapepipe import read_final_cat, run_shapepipe
 
 pytestmark = pytest.mark.decision("images_and_psf.measurement_matching_and_response")
 
@@ -526,84 +525,122 @@ def test_sextractor_fits_to_measured_catalog_contract(tmp_path: Path) -> None:
         np.testing.assert_array_equal(reloaded[col], meas[col])
 
 
-def test_shapepipe_hdf5_to_measured_catalog_and_yaml(tmp_path: Path) -> None:
+IMAGES = ("NOSHEAR", "1P", "1M", "2P", "2M")
+
+
+def _write_final_cat(path: Path, per_image: bool) -> None:
+    """A made-up `final_cat`: two tile rows, the first with two galaxies on some of its images.
+
+    Each image's shapes are its own galaxies' intrinsic shapes plus 0.8 times its shear. With per-image
+    detection, slot 0 of row 1 is galaxy A on three images and galaxy B on `1P` and `2M`.
+    """
     h5py = pytest.importorskip("h5py")
+    shape = {"A": (0.30, 0.10), "B": (-0.30, -0.10), "C": (0.05, -0.20)}
+    shear = {"NOSHEAR": (0, 0), "1P": (0.01, 0), "1M": (-0.01, 0), "2P": (0, 0.01), "2M": (0, -0.01)}
+    # Galaxy in each (row, slot), and None where an image has nothing there.
+    slots = {im: ["A", "B", "C"] for im in IMAGES}
+    slots["1P"] = slots["2M"] = ["B", "A", "C"]
+    slots["1M"] = ["A", "B", None]
+    if not per_image:
+        slots = {im: ["A", "B", "C"] for im in IMAGES}
+    cols: dict[str, np.ndarray] = {
+        "NUMBER": np.array([1, 1, 2] if per_image else [1, 2, 3]),
+        "TILE_UNIQUE_ID": 253246000000 + np.array([1, 1, 2] if per_image else [1, 2, 3]),
+        "XWIN_WORLD": np.array([150.81, 150.81, 150.83] if per_image else [150.81, 150.82, 150.83]),
+        "YWIN_WORLD": np.array([33.01, 33.01, 33.03]),
+        "FLAGS": np.array([3, 3, 0]),
+        "MASK_4_Stars": np.array([False, False, True]),
+        "NGMIX_MCAL_FLAGS": np.array([0, 0, 0]),
+    }
+    if per_image:
+        cols["NGMIX_SLOT"] = np.array([0, 1, 0])
+    for im, found in slots.items():
+        there = np.array([g is not None for g in found])
+        for i in (1, 2):
+            cols[f"NGMIX_G{i}_{im}"] = np.array(
+                [-10.0 if g is None else shape[g][i - 1] + 0.8 * shear[im][i - 1] for g in found]
+            )
+            cols[f"NGMIX_G{i}_ERR_{im}"] = np.where(there, 0.05, -10.0)
+            cols[f"NGMIX_G{i}_PSF_ORIG_{im}"] = np.where(there, 0.01, -10.0)
+        cols[f"NGMIX_FLAGS_{im}"] = np.where(there, 0, 1)
+        cols[f"NGMIX_T_{im}"] = np.where(there, 0.36, 0.0)
+        cols[f"NGMIX_T_PSF_ORIG_{im}"] = np.where(there, 0.22, 0.0)
+        cols[f"NGMIX_SNR_{im}"] = np.where(there, 20.0, 0.0)
+        cols[f"NGMIX_FLUX_{im}"] = np.where(there, 1000.0, 0.0)
+        cols[f"NGMIX_FLUX_ERR_{im}"] = np.where(there, 50.0, -1.0)
+        if per_image:
+            cols[f"NGMIX_DETECTED_{im}"] = there.astype(int)
+            offset = np.array([{"A": 0.0, "B": 2.0, "C": 0.0, None: np.nan}[g] for g in found]) / 3600.0
+            cols[f"NGMIX_RA_{im}"], cols[f"NGMIX_DEC_{im}"] = cols["XWIN_WORLD"], cols["YWIN_WORLD"] + offset
+    with h5py.File(path, "w") as f:
+        for name, col in cols.items():
+            f[name] = col
 
-    cat_path = tmp_path / "final_cat-253.246.hdf5"
-    with h5py.File(cat_path, "w") as f:
-        f.create_dataset("TILE_UNIQUE_ID", data=np.array([253246000001, 253246000002, 253246000003], dtype=np.int64))
-        f.create_dataset("NUMBER", data=np.array([1, 2, 3], dtype=np.int64))
-        f.create_dataset("TILE_ID", data=np.array([253.246, 253.246, 253.246], dtype=np.float64))
-        f.create_dataset("XWIN_WORLD", data=np.array([150.81, 150.82, 150.83], dtype=np.float64))
-        f.create_dataset("YWIN_WORLD", data=np.array([33.01, 33.02, 33.03], dtype=np.float64))
-        f.create_dataset("NGMIX_G1_NOSHEAR", data=np.array([0.12, -0.05, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G2_NOSHEAR", data=np.array([-0.08, 0.21, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G1_ERR_NOSHEAR", data=np.array([0.04, 0.06, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G2_ERR_NOSHEAR", data=np.array([0.04, 0.06, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G1_1P", data=np.array([0.128, -0.042, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G1_1M", data=np.array([0.112, -0.058, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G2_2P", data=np.array([-0.072, 0.218, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_G2_2M", data=np.array([-0.088, 0.202, np.nan], dtype=np.float64))
-        f.create_dataset("NGMIX_T_NOSHEAR", data=np.array([0.36, 0.64, -10.0], dtype=np.float64))
-        f.create_dataset("NGMIX_MCAL_FLAGS", data=np.array([0, 0, 4096], dtype=np.int32))
-        f.create_dataset("NGMIX_G1_PSF_ORIG_NOSHEAR", data=np.array([0.01, 0.01, 0.01], dtype=np.float32))
-        f.create_dataset("NGMIX_G2_PSF_ORIG_NOSHEAR", data=np.array([-0.01, -0.01, -0.01], dtype=np.float32))
-        f.create_dataset("NGMIX_T_PSF_ORIG_NOSHEAR", data=np.array([0.22, 0.22, 0.22], dtype=np.float32))
-        f.create_dataset("FLUX_AUTO", data=np.array([2000.0, 5000.0, 300.0], dtype=np.float32))
-        f.create_dataset("FLUXERR_AUTO", data=np.array([40.0, 100.0, 30.0], dtype=np.float32))
-        f.create_dataset("FLUX_APER", data=np.array([1500.0, 4000.0, 250.0], dtype=np.float32))
-        f.create_dataset("FLUXERR_APER", data=np.array([30.0, 80.0, 25.0], dtype=np.float32))
-        f.create_dataset("FLUX_RADIUS", data=np.array([2.5, 3.5, 2.0], dtype=np.float32))
-        f.create_dataset("SNR_WIN", data=np.array([35.0, 60.0, 8.0], dtype=np.float32))
-        f.create_dataset("FLAGS", data=np.array([0, 0, 2], dtype=np.int32))
-        f.create_dataset("MASK_4_Stars", data=np.array([False, True, False], dtype=np.bool_))
 
-    meas = shapepipe_cat_to_measured_catalog(cat_path, pixel_scale_arcsec=0.185768)
-    assert meas.metadata.spin2 is Spin2Convention.IAU
-    assert meas.metadata.ellipticity_type is EllipticityType.SHEAR
-    assert meas.metadata.detection_bands == (BAND_R,)
-    assert meas["ra"].dtype == np.float64
-    np.testing.assert_allclose(meas["e1"][:2], [0.12, -0.05], atol=1e-6)
-    np.testing.assert_allclose(meas["r11"][:2], [0.8, 0.8], atol=1e-5)
-    np.testing.assert_allclose(meas["r22"][:2], [0.8, 0.8], atol=1e-5)
-    assert meas["weight"][0] > 0.0 and meas["weight"][1] > 0.0 and meas["weight"][2] == 0.0
-    np.testing.assert_allclose(meas["hlr_obs"][0], np.sqrt(0.36 * np.log(2.0)), rtol=1e-5)
-    # Row 2 had NGMIX_MCAL_FLAGS != 0 -> falls back to FLUX_RADIUS * pixel_scale.
-    np.testing.assert_allclose(meas["hlr_obs"][2], 2.0 * 0.185768, rtol=1e-5)
-    assert "mask_4_stars" in meas.extra_columns
-    np.testing.assert_array_equal(meas["mask_4_stars"], [False, True, False])
+def test_final_cat_per_image_detection_is_five_catalogues(tmp_path: Path) -> None:
+    """A row's images hold different galaxies, so the response comes from mean shapes, not from rows."""
+    path = tmp_path / "final_cat-253.246.hdf5"
+    _write_final_cat(path, per_image=True)
+    cat = read_final_cat(path)
+    step = cat["mdet_step"]
+    assert {s: int((step == s).sum()) for s in set(step)} == {"noshear": 3, "1p": 3, "1m": 2, "2p": 3, "2m": 3}
+    assert len(np.unique(cat["meas_id"])) == len(cat)
+    assert "r11" not in cat.column_names
+    # Positions are each galaxy's own, and a missing detection never leaves its sentinel shape behind.
+    first = (step == "1p") & (cat["ngmix_slot"] == 0) & (cat["number"] == 1)
+    np.testing.assert_allclose(cat["dec"][first], 33.01 + 2.0 / 3600.0, rtol=0, atol=1e-9)
+    assert cat["e1"].min() > -1.0
+    np.testing.assert_array_equal(cat["sex_flags"][step == "2p"], [3, 3, 0])
 
-    # Parquet roundtrip check.
-    out_pq = tmp_path / "sp_measured.parquet"
-    meas.write_parquet(out_pq)
-    reloaded = MeasuredCatalog.read_parquet(out_pq)
-    assert reloaded.metadata == meas.metadata
-    assert reloaded.column_names == meas.column_names
-    for col in meas.column_names:
-        np.testing.assert_array_equal(reloaded[col], meas[col])
+    # Galaxies A and B only: each image holds both, in whichever slots.
+    pair = np.where(cat["number"] == 1, cat["weight"], 0.0)
+    r = mean_response(np.stack([cat["e1"], cat["e2"]]), pair, step, patch=cat["ngmix_slot"])
+    np.testing.assert_allclose(r.response, 0.8 * np.eye(2), atol=1e-5)
+    np.testing.assert_allclose(r.shear, 0.0, atol=1e-6)
 
-    # Check ShapePipe YAML generator encodes UNIONS v2 / pos0p7 conventions cleanly.
-    cfg = ShapePipeConfig(
-        tile_id="253.246",
-        tiles_dir=tmp_path / "tiles",
-        exposures_dir=tmp_path / "exposures",
-        shapepipe_repo=tmp_path / "shapepipe",
-        snakemake_env=tmp_path / "snakemake-env",
-        masks_dir=tmp_path / "masks",
-    )
-    yml = _format_sp_run_yaml(
-        cfg,
-        run_name="test_run",
-        tile_list_path=tmp_path / "tiles.txt",
-        run_dir=tmp_path / "run",
-        products_dir=tmp_path / "prod",
-        index_db=tmp_path / "idx.sqlite",
-        tile_store_root=tmp_path / "ts",
-        container_path=tmp_path / "sp.sif",
-    )
-    assert "psfex_config: default_0p7.psfex" in yml
-    assert "blend_handling: uberseg" in yml
-    assert "tile_detection: sextractor" in yml
+    # The same numbers differenced along each row, as is right for one detection, give nonsense here.
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(path) as f:
+        by_row = (f["NGMIX_G1_1P"][:1] - f["NGMIX_G1_1M"][:1]) / 0.02
+    assert abs(by_row[0] - 0.8) > 10.0
+
+
+def test_final_cat_detected_once(tmp_path: Path) -> None:
+    path = tmp_path / "final_cat-253.246.hdf5"
+    _write_final_cat(path, per_image=False)
+    cat = read_final_cat(path)
+    galaxies = cat["mdet_step"] == "noshear"
+    assert len(cat) == 15 and galaxies.sum() == 3
+    np.testing.assert_allclose(cat["ra"][galaxies], [150.81, 150.82, 150.83])
+    np.testing.assert_allclose(cat["r11"][galaxies], 0.8, atol=1e-5)
+    assert np.all(np.isnan(cat["r11"][~galaxies]))
+    np.testing.assert_allclose(cat["hlr_obs"][galaxies], np.sqrt(0.36 * np.log(2.0)), rtol=1e-6)
+    np.testing.assert_allclose(cat[f"flux_{BAND_R}"][galaxies], 1.0, rtol=1e-6)
+
+    cat.write_parquet(tmp_path / "cat.parquet")
+    again = MeasuredCatalog.read_parquet(tmp_path / "cat.parquet")
+    assert again.metadata == cat.metadata and again.column_names == cat.column_names
+
+
+def test_run_shapepipe_passes_the_config_through(tmp_path: Path) -> None:
+    """Unknown settings reach ShapePipe unchanged; only this run's paths are added."""
+    yaml = pytest.importorskip("yaml")
+    sp = tmp_path / "shapepipe/workflow/bin/sp"
+    sp.parent.mkdir(parents=True)
+    sp.write_text('#!/bin/sh\necho "$SP_PROFILE $*" > "$(dirname "$4")/called"\n[ -e "$(dirname "$4")/finish" ] && touch "$(dirname "$4")/COMPLETE.json"\nexit 0\n')
+    sp.chmod(0o755)
+    config = {"machine": "candide", "new_option": {"a": [1, 2]}, "inputs": {"masks": "/masks"}}
+    out = tmp_path / "run_a"
+    args = (tmp_path / "tiles", tmp_path / "exp", ["253.246"], config, out)
+    with pytest.raises(RuntimeError, match="did not finish"):
+        run_shapepipe(*args, shapepipe=tmp_path / "shapepipe")
+    (out / "finish").touch()
+    cats = run_shapepipe(*args, shapepipe=tmp_path / "shapepipe")
+    assert cats == {"253.246": out / "products/tiles/25/253.246/final_cat-253.246.hdf5"}
+    assert (out / "called").read_text().split() == ["candide", "run", "--in-allocation", "-c", str(out / "run.yaml")]
+    written = yaml.safe_load((out / "run.yaml").read_text())
+    assert written["new_option"] == {"a": [1, 2]} and written["inputs"]["masks"] == "/masks"
+    assert written["inputs"]["tiles"] == str(tmp_path / "tiles") and written["input_type"] == "image_sims"
 
 
 def test_match_empty_catalogs() -> None:
