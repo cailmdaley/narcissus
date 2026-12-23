@@ -1,0 +1,265 @@
+"""Draw one block four times and leave it as ShapePipe's image-simulation input.
+
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64
+
+The four arms `r0p r0m r9p r9m` are galaxies as catalogued or turned by 90 degrees (`r0`, `r9`), with
+the sky noise's sign kept or flipped (`p`, `m`); no shear. Stars are the same in all four, and the
+noise keeps its sign within 26 pixels of every star brighter than r = 22.5, so the four PSF fits agree.
+
+The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
+conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
+star gets the PSF of its own position. OUT/truepsf/<exposure>.npz keeps what `true_psf` needs to
+evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's; the noise is
+Gaussian at the chip's sky rms."""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import current_process, get_context
+from pathlib import Path
+
+os.environ.setdefault("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1")
+
+import galsim
+import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
+
+from block import K, NX, NY, OVERSCAN, chip_header, tile_header
+from fit_residual_prior import load
+from narcissus.images.pairing import noise_sign
+from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
+from narcissus.images.psf.star_residuals import interp_grid
+from truth import tangent_plane
+
+ARMS = {"r0p": (0, 1), "r0m": (0, -1), "r9p": (90, 1), "r9m": (90, -1)}
+MARGIN = 128  # pixels off the chip from which objects still leave light on it
+STAR_MAG, STAR_RADIUS = 22.5, 26
+CELLS = (4, 8)  # chip cells sharing one WCS Jacobian
+STAMPS = ((65, 128), (129, 256), (255, 512))  # stamp side, FFT side
+
+
+def read_psfex(raw):
+    """A real PSFEx model as (basis images, polynomial zero points and scales on trimmed pixels, passes ShapePipe's gate)."""
+    hdu = fits.HDUList.fromstring(raw.tobytes())[1]
+    h = hdu.header
+    assert h["PSF_SAMP"] == 1.0 and h["POLDEG1"] == 2
+    basis = np.asarray(hdu.data["PSF_MASK"][0], np.float32)
+    frame = [h["POLZERO1"] - OVERSCAN, h["POLSCAL1"], h["POLZERO2"], h["POLSCAL2"]]
+    return basis, frame, h["ACCEPTED"] >= 22 and h["CHI2"] <= 2
+
+
+def psfex_poly(frame, x1, y1):
+    """PSFEx's polynomial terms 1, x, x^2, y, xy, y^2 at 1-based pixels."""
+    x, y = (np.asarray(x1) - frame[0]) / frame[1], (np.asarray(y1) - frame[2]) / frame[3]
+    return np.stack([np.ones_like(x), x, x * x, y, x * y, y * y], 1)
+
+
+def true_psf(psf, ccd, x1, y1):
+    """The PSF the images were drawn with: polynomial terms and ``(g1, g2, dT/T)`` at 1-based pixels."""
+    return psfex_poly(psf["frame"][ccd], x1, y1), interp_grid(psf["grids"][ccd], x1, y1)
+
+
+def exposure_psf(exp, cfg, prior, stars):
+    """Real PSFEx models of an exposure (a failed chip takes the nearest good one's) and one draw of their error."""
+    kit = np.load(f"{K}/kit/exp/{exp}.npz")
+    heads = [chip_header(t) for t in kit["heads"][1:]]
+    wcs = [WCS(h) for h in heads]
+    models = [read_psfex(kit[f"psf{c}"]) if f"psf{c}" in kit.files and kit[f"psf{c}"].size else None for c in range(40)]
+    good = [c for c in range(40) if models[c] and models[c][2]]
+    centre = np.array([w.all_pix2world([[NX / 2, NY / 2]], 1)[0] for w in wcs])
+    plane = tangent_plane(*centre.mean(0))
+    at = plane.all_world2pix(centre, 0)
+    source = np.array([good[int(np.argmin(np.hypot(*(at[good] - at[c]).T)))] for c in range(40)])
+
+    def focal(w):
+        return lambda x, y: plane.all_world2pix(w.all_pix2world(np.stack([x, y], 1), 1), 0) * 60.0
+
+    m = (stars["exposure"] == int(exp)) & np.isin(stars["ccd"], good)
+    grids = draw_residual_grids({k: stars[k][m] for k in ("x1", "y1", "ccd", "snr", "d")}, {c: focal(w) for c, w in enumerate(wcs)},
+                                tuple(ResidualPrior(**json.loads(str(prior[f"prior_{k}"]))) for k in "et"),
+                                static=dict(enumerate(prior["static"])), seed=[cfg["seed"], int(exp), 7])
+    return dict(basis=np.stack([models[c][0] for c in source]), frame=np.array([models[c][1] for c in source]),
+                grids=np.stack([grids[c] for c in range(40)]).astype("f4"), source=source, n_stars=m.sum())
+
+
+def on_chip(wcs, plane, x, y):
+    """Objects near one chip, from tangent-plane arcsec: their indices and 1-based pixels."""
+    edge = plane.all_world2pix(wcs.all_pix2world([[1, 1], [NX, 1], [1, NY], [NX, NY]], 1), 0) * 3600
+    lo, hi = edge.min(0) - 30, edge.max(0) + 30
+    i = np.flatnonzero((x > lo[0]) & (x < hi[0]) & (y > lo[1]) & (y < hi[1]))
+    px, py = wcs.all_world2pix(plane.all_pix2world(np.stack([x[i], y[i]], 1).astype(float) / 3600, 0), 1).T
+    ok = (px > 1 - MARGIN) & (px < NX + MARGIN) & (py > 1 - MARGIN) & (py < NY + MARGIN)
+    return i[ok], px[ok], py[ok]
+
+
+def add_stamps(canvas, stamps, ix, iy):
+    half = stamps.shape[1] // 2
+    for s, x0, y0 in zip(stamps, ix - 1 - half, iy - 1 - half):
+        xl, xh, yl, yh = max(0, x0), min(NX, x0 + s.shape[1]), max(0, y0), min(NY, y0 + s.shape[0])
+        if xl < xh and yl < yh:
+            canvas[yl:yh, xl:xh] += s[yl - y0 : yh - y0, xl - x0 : xh - x0]
+
+
+class ChipDrawer:
+    """Draws objects on one chip, each with the true PSF at its position."""
+
+    def __init__(self, psf, ccd, header):
+        from narcissus.images.fast_jax import psf_basis_kspace
+
+        self.psf, self.ccd = psf, ccd
+        w = galsim.GSFitsWCS(header=header)
+        centres = [np.array([[w.local(galsim.PositionD((i + 0.5) * NX / CELLS[0], (j + 0.5) * NY / CELLS[1])).getMatrix()
+                              for i in range(CELLS[0])] for j in range(CELLS[1])])]
+        self.jac = centres[0].astype(np.float32)
+        middle = w.local(galsim.PositionD(NX / 2, NY / 2)).getMatrix()
+        self.basis_k = {f: psf_basis_kspace(psf["basis"][ccd].astype(np.float32), middle, f) for _, f in STAMPS}
+
+    def add(self, canvas, x, y, flux, size, sersic=None, batch=128):
+        """Add objects at 1-based pixels ``x, y``; ``size`` indexes `STAMPS`; ``sersic = (hlr, n, g1, g2)``."""
+        from narcissus.images.fast_jax import psf_basis_coefficients, render_batch_psf_basis
+
+        poly, distortion = true_psf(self.psf, self.ccd, x, y)
+        coef = psf_basis_coefficients(self.psf["basis"][self.ccd].sum((1, 2)), poly, distortion).astype(np.float32)
+        ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
+        cell = (np.clip((y / NY * CELLS[1]).astype(int), 0, CELLS[1] - 1), np.clip((x / NX * CELLS[0]).astype(int), 0, CELLS[0] - 1))
+        jac = self.jac[cell]
+        for s, (side, fft) in enumerate(STAMPS):
+            todo = np.flatnonzero(size == s)
+            nb = batch >> (2 * s)
+            for k in range(0, len(todo), nb):
+                i = todo[k : k + nb]
+                j = np.resize(i, nb)  # a fixed batch length compiles once; the repeats are dropped below
+                f = lambda v: np.asarray(v[j], np.float32)
+                stamps = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft],
+                                                None if sersic is None else tuple(f(v) for v in sersic), jac[j],
+                                                nx=side, ny=side, fft_size=fft)
+                add_stamps(canvas, np.asarray(stamps)[: len(i)], ix[i], iy[i])
+
+
+def start_worker(path):
+    """Pin a worker to one core, which also keeps XLA from opening a thread per core of the node in each, and load the input catalogue."""
+    global TRUTH
+    cores = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
+    TRUTH = dict(np.load(path))
+
+
+def draw_chip(task):
+    exp, ccd, cfg, out = task
+    psf = dict(np.load(out / f"truepsf/{exp}.npz"))
+    header = chip_header(np.load(f"{K}/kit/exp/{exp}.npz")["heads"][ccd + 1])
+    wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
+    drawer = ChipDrawer(psf, ccd, header)
+    flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
+
+    i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
+    mag = TRUTH["star_MAG"][i]
+    sky = np.zeros((NY, NX), np.float32)
+    drawer.add(sky, sx, sy, flux(mag), np.zeros(len(i), int))
+    noise = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(0.0, cfg["rms"][exp][ccd], (NY, NX)).astype(np.float32)
+    bright = mag < STAR_MAG
+    signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
+    n_gal = 0
+    for angle in (0, 90):
+        i, x, y = on_chip(wcs, plane, TRUTH[f"gal_X{angle}"], TRUTH[f"gal_Y{angle}"])
+        g = {k: TRUTH[f"gal_{k}"][i] for k in ("MAG", "HLR", "N", "G1", "G2")}
+        turn = 1.0 if angle == 0 else -1.0
+        size = np.where((g["HLR"] > 1.2) | ((g["MAG"] < 19.5) & (g["HLR"] > 0.5)), 2, np.where((g["HLR"] > 0.5) | (g["MAG"] < 21), 1, 0))
+        image = sky.copy()
+        drawer.add(image, x, y, flux(g["MAG"]), size, (g["HLR"], g["N"], turn * g["G1"], turn * g["G2"]))
+        n_gal = len(i)
+        for arm, (a, s) in ARMS.items():
+            if a == angle:
+                np.save(out / f"tmp/{exp}-{ccd:02d}-{arm}.npy", image + noise * signs[s])
+    return exp, ccd, n_gal, int(bright.sum())
+
+
+def replace(hdus, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fits.HDUList(hdus).writeto(tmp, overwrite=True)
+    os.replace(tmp, path)
+
+
+def assemble(task):
+    """Exposure files in ShapePipe's layout: one image per arm, one weight and flag map for all."""
+    exp, part, out = task
+    kit = np.load(f"{K}/kit/exp/{exp}.npz")
+    heads = [chip_header(t) for t in kit["heads"][1:]]
+    if part in ARMS:
+        files = [out / f"tmp/{exp}-{c:02d}-{part}.npy" for c in range(40)]
+        data, path = map(np.load, files), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
+    else:
+        flag = kit["flag"]
+        data = flag.astype(np.int16) if part == "flag" else (flag == 0).astype(np.float32)
+        files, path = [], out / f"shared/simu_{part}-{exp}.fits"
+    replace([fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))] + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)], path)
+    for f in files:
+        f.unlink()
+    if part not in ARMS:
+        for arm in ARMS:
+            link = out / f"{arm}/images/SP_exp/{path.name}"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            os.link(path, link)
+
+
+def coadd(task):
+    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is."""
+    tile, arm, out, threads = task
+    header, exps = tile_header(tile)
+    name = tile.replace(".", "-")
+    tmp, sp = out / f"tmp/swarp-{name}-{arm}", out / f"{arm}/images"
+    tmp.mkdir(parents=True, exist_ok=True)
+    (sp / "SP_tiles").mkdir(parents=True, exist_ok=True)
+    image, weight = tmp / f"CFIS_simu_image-{name}.fits", tmp / f"CFIS_simu_weight-{name}.fits"
+    keys = "NAXIS NAXIS1 NAXIS2 EQUINOX RADESYS CTYPE1 CUNIT1 CRVAL1 CRPIX1 CD1_1 CD1_2 CTYPE2 CUNIT2 CRVAL2 CRPIX2 CD2_1 CD2_2".split()
+    image.with_suffix(".head").write_text(fits.Header([(k, header[k]) for k in keys]).tostring(sep="\n", endcard=True) + "\n")
+    files = lambda kind: ",".join(str(sp / f"SP_exp/simu_{kind}-{e}.fits") for e in exps)
+    options = dict(IMAGEOUT_NAME=image, WEIGHTOUT_NAME=weight, WEIGHT_TYPE="MAP_WEIGHT", WEIGHT_IMAGE=files("weight"), COMBINE_TYPE="WEIGHTED",
+                   RESAMPLING_TYPE="LANCZOS3", SUBTRACT_BACK="N", FSCALE_KEYWORD="FSCALE", GAIN_KEYWORD="GAIN", COPY_KEYWORDS="OBJECT,FILTER",
+                   RESAMPLE_DIR=tmp, VMEM_DIR=tmp, MEM_MAX=4096, COMBINE_BUFSIZE=4096, NTHREADS=threads, WRITE_XML="N", VERBOSE_TYPE="QUIET")
+    subprocess.run(["/softs/astromatic/bin/swarp", files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
+                   check=True, cwd=tmp, env=dict(os.environ, LD_LIBRARY_PATH=f"{K}/lib"))  # SWarp's own cfitsio
+    with fits.open(image, mode="update") as f:
+        h = f[0].header
+        h.remove("HISTORY", ignore_missing=True, remove_all=True)
+        for line in header["HISTORY"]:
+            h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", str(line).strip()))
+    for f in (weight, image):
+        shutil.move(f, sp / "SP_tiles" / f.name)
+    shutil.rmtree(tmp)
+
+
+def make_psf(task):
+    exp, cfg, prior, stars, out = task
+    np.savez(out / f"truepsf/{exp}.npz", **exposure_psf(exp, cfg, prior, stars))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("block"), p.add_argument("truth"), p.add_argument("prior"), p.add_argument("out", type=Path)
+    p.add_argument("-j", type=int, default=os.cpu_count())
+    p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
+    a = p.parse_args()
+    cfg = json.load(open(a.block))
+    exps = a.exposures or list(cfg["rms"])
+    for d in ("truepsf", "tmp", "shared"):
+        (a.out / d).mkdir(parents=True, exist_ok=True)
+    stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
+    stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
+    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth,)) as pool:
+        list(pool.map(make_psf, [(e, cfg, prior, stars, a.out) for e in exps]))
+        print("true PSFs drawn", flush=True)
+        for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):
+            if r[1] == 39:
+                print("exposure %s drawn (last chip: %d galaxies, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
+        list(pool.map(assemble, [(e, part, a.out) for e in exps for part in ("weight", "flag", *ARMS)]))
+        if not a.exposures:
+            list(pool.map(coadd, [(t, arm, a.out, 4) for t in cfg["tiles"] for arm in ARMS]))
+    shutil.rmtree(a.out / "tmp")
+    print("done", flush=True)

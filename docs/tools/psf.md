@@ -59,3 +59,16 @@ Tests live in `tests/test_psf.py`, `tests/test_psf_chromatic.py`, `tests/test_co
 - Not differentiable: `PhysicalPsfField` shoots photons in GalSim; `fp6`, `gp8`, and `closure` use NumPy, SciPy, and `treecorr`.
 - Local runs use 512–1024 m periodic screens over 6–8 CCDs; full 40-CCD, 100-exposure, 200 s runs with 4096 m screens or $N = 64$ ladders need a cluster (~10–15 CPU core-hours).
 - `simulate_star_moments` uses unweighted second moments rather than adaptive (HSM) moments so components add linearly.
+
+## Random draws of a PSF model's error
+
+Use `draw_residual_grids` when a simulation needs a true PSF that differs from a fitted chip-wise model the way real PSFs do.
+It returns one random realization of the model's error in ellipticity and size over an exposure, conditional on that exposure's held-out stars.
+A posterior mean, such as `gp8_residual_grids` returns, is too smooth between the stars.
+
+`fit_residual_prior` splits the error into noise of the chip polynomial's fit and structure the polynomial can't follow.
+On 354,791 held-out stars of 849 UNIONS exposures, the ellipticity error of the PSFEx model is 0.0033 rms per component.
+Fit noise makes up 70% of that variance and unresolved structure 30% (0.0018 rms).
+The two-part model reproduces the measured pair covariance to 0.5 × 10⁻⁶ from 0.5′ to 12′.
+Below 0.25′ it is low by 2.7 ± 1.1 × 10⁻⁶ out of 13 × 10⁻⁶.
+Regenerate the fit with `validation/leakage_sims/fit_residual_prior.py`.

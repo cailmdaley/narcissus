@@ -86,11 +86,12 @@ def ccd_grid(nx: int = 2048, ny: int = 4612):
 
 
 def interp_grid(grid: np.ndarray, x1: np.ndarray, y1: np.ndarray, nx: int = 2048, ny: int = 4612) -> np.ndarray:
-    """Bilinear interpolation of a ``(3, GRID_NY, GRID_NX)`` residual grid at 1-based pixels: ``(N, 3)``."""
+    """Bilinear interpolation of a residual grid ``(3, any ny, any nx)`` whose outer nodes are the
+    chip's corner pixels, at 1-based pixels: ``(N, 3)``."""
     from scipy.ndimage import map_coordinates
 
-    gx = (np.asarray(x1, float) - 1.0) / (nx - 1.0) * (GRID_NX - 1)
-    gy = (np.asarray(y1, float) - 1.0) / (ny - 1.0) * (GRID_NY - 1)
+    gx = (np.asarray(x1, float) - 1.0) / (nx - 1.0) * (np.shape(grid)[2] - 1)
+    gy = (np.asarray(y1, float) - 1.0) / (ny - 1.0) * (np.shape(grid)[1] - 1)
     return np.stack([map_coordinates(g, [gy, gx], order=1, mode="nearest") for g in grid], axis=1)
 
 

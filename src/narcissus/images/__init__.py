@@ -6,6 +6,7 @@
 - `rendering`: galaxy and star stamps, with GalSim, the differentiable JAX-GalSim, or
   batched Sersic stamps on a fixed FFT grid (`fast_jax`).
 - `multiband`: 6-band UNIONS GPU tile renderer, real-sky Balrog injection, and FITS export to ShapePipe.
+- `pairing`: second draws of a sky, turned by 90 degrees or with flipped noise, that cancel shape and pixel noise.
 - `injection`: sources added to single exposures.
 - `coaddition`: injected exposures coadded with SWarp.
 
@@ -16,7 +17,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "injection", "coaddition"],
+    ["psf", "sampling", "multiband_sampling", "rendering", "multiband", "pairing", "injection", "coaddition"],
     {
         "rendering": [
             "JAX_SUPPORTED_PROFILES",
@@ -28,6 +29,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "render_batch",
             "render_stamp",
         ],
+        "pairing": ["friends_of_friends", "noise_sign", "quarter_turn"],
         "injection": [
             "DEFAULT_FOLDING_THRESHOLD",
             "DEFAULT_MAX_FFT_SIZE",

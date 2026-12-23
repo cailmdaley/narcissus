@@ -54,3 +54,10 @@ Reproduce with `python validation/validate_fast_jax.py` (and `JAX_PLATFORMS=cpu 
 - **Native-grid PSF sampling**: `render_batch` draws the PSF at native pixel `scale` before convolving, so strongly undersampled PSFs ($\mathrm{FWHM} \lesssim 2.5$ px) can alias high-$k$ PSF power compared with GalSim's oversampled k-space convolution.
 - **Validation boundary**: `render_batch` raises `ValueError` on non-finite inputs, `n` outside `[0.3, 6.2]`, `|g| >= 1`, `hlr <= 0`, or `mu <= 0`. Calling `render_sersic_batch` directly inside `jit`/`grad` bypasses host validation and silently clamps `n` and regularizes $1 - |g|^2$.
 - **Fixed PSF per batch**: the PSF is drawn once with C++ GalSim and is not differentiable; `spergel` and `method="phot"` raise.
+
+## A PSF for every object
+
+`render_batch_psf_basis` gives each object in a batch its own PSF, drawn from one linear model such as PSFEx's.
+`psf_basis_kspace` transforms the model's images once per chip, together with their derivatives with respect to shear and size, and `psf_basis_coefficients` combines them for each object.
+The derivatives make small distortions of the PSF first-order terms, so a size change of `dT/T` is off by about its square.
+Drawn stars recover an input PSF shear of 0.004 to 2 × 10⁻⁵, and a galaxy with its own distorted PSF matches GalSim to 5 × 10⁻⁵ in ellipticity (`tests/test_paired_draws.py`).

@@ -19,6 +19,8 @@ Separates fitted/assumed PSF models from physical ground-based PSF truth:
   and reference model fitters (`closure`, `rho_statistics`, `wiener_bound`,
   `shrinkage_bias`, `shear_bias_from_rho`, `angular_power_spectrum`,
   `fit_predict_poly_ccd`, `fit_predict_fp6_gp8`).
+- `residual_draw`: random draws of a chip-wise PSF model's error over an exposure, conditional on
+  its held-out stars (`ResidualPrior`, `fit_residual_prior`, `draw_residual_grids`).
 - `benchmark`: progressive difficulty ladder and held-out pathology benchmark harness
   (`benchmark`, `BENCHMARK_LEVELS`, `HELDOUT_LEVEL`, `generate_benchmark_case`,
   `evaluate_benchmark_case`).
@@ -43,6 +45,7 @@ from . import (
     physical,
     pixel_models,
     pixel_sim,
+    residual_draw,
     scoring,
     wrappers,
 )
@@ -143,6 +146,12 @@ from .scoring import (
     slice_trace,
     wiener_bound,
 )
+from .residual_draw import (
+    ResidualPrior,
+    draw_residual_grids,
+    fit_residual_prior,
+    residual_pairs,
+)
 from .wrappers import (
     PiffPsfField,
     PsfExField,
@@ -228,6 +237,7 @@ __all__ = [
     "PsfExModel",
     "RC2_JOINT_SCALES",
     "RC2_STAR_FIELD_SCALES",
+    "ResidualPrior",
     "SiteConfig",
     "SpatialPriorConfig",
     "StarContaminationConfig",
@@ -255,6 +265,7 @@ __all__ = [
     "compare_pixel_crb_vs_hsm",
     "cramer_rao",
     "draw_psf_latents",
+    "draw_residual_grids",
     "enu_sky_basis",
     "evaluate_benchmark_case",
     "exposure_spatial_crb",
@@ -273,6 +284,7 @@ __all__ = [
     "fit_predict_real_psfex_ccd",
     "fit_predict_wavediff_oracle",
     "fit_predict_wiener_oracle",
+    "fit_residual_prior",
     "flat_sky_eb_power_from_cov",
     "flat_sky_eb_power_from_maps",
     "focal_plane",
@@ -310,6 +322,8 @@ __all__ = [
     "r0_from_cn2",
     "render_gaussian_psf_stamp",
     "render_physical_psf_grid",
+    "residual_draw",
+    "residual_pairs",
     "rho_statistics",
     "run_star_split_metacal",
     "score_pixel_model_on_exposure",

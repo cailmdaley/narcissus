@@ -182,6 +182,145 @@ def _psf_kspace(psf_image: jax.Array, fft_size: int) -> jax.Array:
     return psf_k
 
 
+def _stamp_centre(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
+    """Position of a stamp's true centre relative to the FFT origin at ``fft_size // 2``."""
+    x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
+    return x_start + 0.5 * (nx - 1) - fft_size // 2, y_start + 0.5 * (ny - 1) - fft_size // 2
+
+
+def _crop(total_k: jax.Array, nx: int, ny: int, fft_size: int) -> jax.Array:
+    """Stamps ``(N, ny, nx)`` cut from the middle of the inverse transforms of ``total_k``."""
+    x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
+    images = jnp.fft.fftshift(jnp.fft.irfft2(total_k, s=(fft_size, fft_size)), axes=(-2, -1))
+    return images[:, y_start : y_start + ny, x_start : x_start + nx]
+
+
+def _sersic_kspace(flux, hlr, sersic_n, g1, g2, mu, dx, dy, *, nx, ny, fft_size, scale, wcs_jacobian, dtype):
+    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of the galaxies of `render_sersic_batch`, no PSF."""
+    flux = jnp.asarray(flux, dtype=dtype)
+    hlr = jnp.asarray(hlr, dtype=dtype)
+    sersic_n = jnp.asarray(sersic_n, dtype=dtype)
+    g1 = jnp.asarray(g1, dtype=dtype)
+    g2 = jnp.asarray(g2, dtype=dtype)
+    mu = jnp.asarray(mu, dtype=dtype)
+    dx = jnp.asarray(dx, dtype=dtype)
+    dy = jnp.asarray(dy, dtype=dtype)
+    kx, ky = _kgrid(fft_size, dtype)
+    base_x, base_y = _stamp_centre(nx, ny, fft_size)
+
+    # Shear then magnify, as GSObject.shear(g).magnify(mu): the profile's covariance
+    # scales by mu * J J^T with J = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
+    scale_sq = mu / jnp.maximum(1.0 - g1 * g1 - g2 * g2, 1e-6)
+    m_xx = ((1.0 + g1) ** 2 + g2 * g2) * scale_sq
+    m_yy = ((1.0 - g1) ** 2 + g2 * g2) * scale_sq
+    m_xy = 2.0 * g2 * scale_sq
+
+    if wcs_jacobian is None:
+        scale_arr = jnp.asarray(scale, dtype=dtype)
+        hlr_pix = hlr / scale_arr
+
+        def one(f, r_e, n, mxx, mxy, myy, sx, sy):
+            q = r_e * jnp.sqrt(jnp.maximum(mxx * kx * kx + 2.0 * mxy * kx * ky + myy * ky * ky, 0.0) + 1e-30)
+            amp = eval_sersic_hankel(n, q, dtype=dtype)
+            return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+        gal_k = jax.vmap(one)(flux * mu, hlr_pix, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
+    else:
+        J = jnp.asarray(wcs_jacobian, dtype=dtype)
+        if J.ndim == 2 and J.shape == (2, 2):
+            JinvT = jnp.linalg.inv(J).T
+            ku = JinvT[0, 0] * kx + JinvT[0, 1] * ky
+            kv = JinvT[1, 0] * kx + JinvT[1, 1] * ky
+
+            def one_shared(f, r_e, n, mxx, mxy, myy, sx, sy):
+                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
+                amp = eval_sersic_hankel(n, q, dtype=dtype)
+                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+            gal_k = jax.vmap(one_shared)(flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
+        elif J.ndim == 3 and J.shape[1:] == (2, 2):
+            JinvT = jnp.swapaxes(jnp.linalg.inv(J), -2, -1)
+
+            def one_per_obj(f, r_e, n, mxx, mxy, myy, sx, sy, jinvt):
+                ku = jinvt[0, 0] * kx + jinvt[0, 1] * ky
+                kv = jinvt[1, 0] * kx + jinvt[1, 1] * ky
+                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
+                amp = eval_sersic_hankel(n, q, dtype=dtype)
+                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
+
+            gal_k = jax.vmap(one_per_obj)(
+                flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy, JinvT
+            )
+        else:
+            raise ValueError(f"wcs_jacobian must have shape (2, 2) or (N, 2, 2); got {J.shape}.")
+    return gal_k
+
+
+def psf_basis_kspace(basis: jax.Array, wcs_jacobian: jax.Array, fft_size: int) -> jax.Array:
+    """Transforms of a linear PSF model's basis images and of their small distortions.
+
+    ``basis`` is ``(B, P, P)`` on the pixel grid (a PSFEx model's images, pixel response included).
+    Returns ``(4 B, fft_size, fft_size // 2 + 1)``: the images, then their derivatives with respect
+    to a shear ``g1``, a shear ``g2`` and a fractional growth ``dT/T`` of the area, all applied in
+    the sky frame of the local Jacobian ``wcs_jacobian``. Any PSF of the model, distorted to first
+    order, is a sum of these with the coefficients of `psf_basis_coefficients`."""
+    basis = jnp.asarray(basis)
+    dtype = basis.dtype
+    J = jnp.asarray(wcs_jacobian, dtype=dtype)
+    kx, ky = _kgrid(fft_size, dtype)
+    JinvT = jnp.linalg.inv(J).T
+    ku, kv = JinvT[0, 0] * kx + JinvT[0, 1] * ky, JinvT[1, 0] * kx + JinvT[1, 1] * ky
+    c = jnp.arange(basis.shape[-1], dtype=dtype) - 0.5 * (basis.shape[-1] - 1)
+    x, y = jnp.meshgrid(c, c, indexing="xy")
+    transform = jax.vmap(lambda im: _psf_kspace(im, fft_size))
+    f = transform(basis)
+    fu = -1j * transform(basis * (J[0, 0] * x + J[0, 1] * y))  # df/dku is the transform of -i u f(u, v)
+    fv = -1j * transform(basis * (J[1, 0] * x + J[1, 1] * y))
+    return jnp.concatenate([f, ku * fu - kv * fv, kv * fu + ku * fv, 0.5 * (ku * fu + kv * fv)])
+
+
+def psf_basis_coefficients(basis_flux, poly, distortion) -> np.ndarray:
+    """Coefficients ``(N, 4 B)`` on `psf_basis_kspace` of unit-flux PSFs.
+
+    ``basis_flux`` ``(B,)`` is each basis image's sum, ``poly`` ``(N, B)`` the model's polynomial
+    terms at each object, and ``distortion`` ``(N, 3)`` the shear and growth ``(g1, g2, dT/T)``."""
+    a = np.asarray(poly, float) / (np.asarray(poly, float) @ np.asarray(basis_flux, float))[:, None]
+    d = np.asarray(distortion, float)
+    return np.concatenate([a, *(a * d[:, k : k + 1] for k in range(3))], axis=1)
+
+
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
+def render_batch_psf_basis(
+    flux: jax.Array,
+    dx: jax.Array,
+    dy: jax.Array,
+    psf_coefficients: jax.Array,
+    basis_k: jax.Array,
+    sersic: tuple[jax.Array, jax.Array, jax.Array, jax.Array] | None,
+    wcs_jacobian: jax.Array | None,
+    *,
+    nx: int,
+    ny: int,
+    fft_size: int,
+) -> jax.Array:
+    """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
+
+    As `render_sersic_batch` with ``convolve_pixel=False``, but the PSF of object ``i`` is
+    ``psf_coefficients[i] @ basis_k`` (`psf_basis_coefficients`, `psf_basis_kspace`), so a chip whose
+    PSF changes from object to object costs no more than one with a single PSF. ``sersic`` is
+    ``(hlr, n, g1, g2)``; ``None`` draws point sources."""
+    dtype = flux.dtype
+    if sersic is None:
+        kx, ky = _kgrid(fft_size, dtype)
+        bx, by = _stamp_centre(nx, ny, fft_size)
+        obj_k = flux[:, None, None] * jnp.exp(-1j * (kx * (bx + dx)[:, None, None] + ky * (by + dy)[:, None, None]))
+    else:
+        obj_k = _sersic_kspace(flux, *sersic, jnp.ones_like(flux), dx, dy, nx=nx, ny=ny, fft_size=fft_size,
+                               scale=None, wcs_jacobian=wcs_jacobian, dtype=dtype)
+    psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
+    return _crop(obj_k * psf_k, nx, ny, fft_size)
+
+
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "convolve_pixel"))
 def render_sersic_batch(
     flux: jax.Array,
@@ -240,67 +379,10 @@ def render_sersic_batch(
         *([] if wcs_jacobian is None else [wcs_jacobian]),
         jnp.float32,
     )
-    flux = jnp.asarray(flux, dtype=dtype)
-    hlr = jnp.asarray(hlr, dtype=dtype)
-    sersic_n = jnp.asarray(sersic_n, dtype=dtype)
-    g1 = jnp.asarray(g1, dtype=dtype)
-    g2 = jnp.asarray(g2, dtype=dtype)
-    mu = jnp.asarray(mu, dtype=dtype)
-    dx = jnp.asarray(dx, dtype=dtype)
-    dy = jnp.asarray(dy, dtype=dtype)
+    gal_k = _sersic_kspace(flux, hlr, sersic_n, g1, g2, mu, dx, dy, nx=nx, ny=ny, fft_size=fft_size,
+                           scale=scale, wcs_jacobian=wcs_jacobian, dtype=dtype)
     kx, ky = _kgrid(fft_size, dtype)
-    x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
-    # Position of each stamp's true centre relative to the FFT origin at fft_size // 2.
-    base_x = x_start + 0.5 * (nx - 1) - fft_size // 2
-    base_y = y_start + 0.5 * (ny - 1) - fft_size // 2
-
-    # Shear then magnify, as GSObject.shear(g).magnify(mu): the profile's covariance
-    # scales by mu * J J^T with J = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
-    scale_sq = mu / jnp.maximum(1.0 - g1 * g1 - g2 * g2, 1e-6)
-    m_xx = ((1.0 + g1) ** 2 + g2 * g2) * scale_sq
-    m_yy = ((1.0 - g1) ** 2 + g2 * g2) * scale_sq
-    m_xy = 2.0 * g2 * scale_sq
-
-    if wcs_jacobian is None:
-        scale_arr = jnp.asarray(scale, dtype=dtype)
-        hlr_pix = hlr / scale_arr
-
-        def one(f, r_e, n, mxx, mxy, myy, sx, sy):
-            q = r_e * jnp.sqrt(jnp.maximum(mxx * kx * kx + 2.0 * mxy * kx * ky + myy * ky * ky, 0.0) + 1e-30)
-            amp = eval_sersic_hankel(n, q, dtype=dtype)
-            return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-        gal_k = jax.vmap(one)(flux * mu, hlr_pix, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
-    else:
-        J = jnp.asarray(wcs_jacobian, dtype=dtype)
-        if J.ndim == 2 and J.shape == (2, 2):
-            JinvT = jnp.linalg.inv(J).T
-            ku = JinvT[0, 0] * kx + JinvT[0, 1] * ky
-            kv = JinvT[1, 0] * kx + JinvT[1, 1] * ky
-
-            def one_shared(f, r_e, n, mxx, mxy, myy, sx, sy):
-                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
-                amp = eval_sersic_hankel(n, q, dtype=dtype)
-                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-            gal_k = jax.vmap(one_shared)(flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy)
-        elif J.ndim == 3 and J.shape[1:] == (2, 2):
-            JinvT = jnp.swapaxes(jnp.linalg.inv(J), -2, -1)
-
-            def one_per_obj(f, r_e, n, mxx, mxy, myy, sx, sy, jinvt):
-                ku = jinvt[0, 0] * kx + jinvt[0, 1] * ky
-                kv = jinvt[1, 0] * kx + jinvt[1, 1] * ky
-                q = r_e * jnp.sqrt(jnp.maximum(mxx * ku * ku + 2.0 * mxy * ku * kv + myy * kv * kv, 0.0) + 1e-30)
-                amp = eval_sersic_hankel(n, q, dtype=dtype)
-                return f * amp * jnp.exp(-1j * (kx * sx + ky * sy))
-
-            gal_k = jax.vmap(one_per_obj)(
-                flux * mu, hlr, sersic_n, m_xx, m_xy, m_yy, base_x + dx, base_y + dy, JinvT
-            )
-        else:
-            raise ValueError(f"wcs_jacobian must have shape (2, 2) or (N, 2, 2); got {J.shape}.")
     total_k = gal_k * _psf_kspace(psf_image.astype(dtype), fft_size)[None]
     if convolve_pixel:
         total_k = total_k * (jnp.sinc(kx / (2.0 * jnp.pi)) * jnp.sinc(ky / (2.0 * jnp.pi)))[None]
-    images = jnp.fft.fftshift(jnp.fft.irfft2(total_k, s=(fft_size, fft_size)), axes=(-2, -1))
-    return images[:, y_start : y_start + ny, x_start : x_start + nx]
+    return _crop(total_k, nx, ny, fft_size)
