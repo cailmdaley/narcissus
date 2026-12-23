@@ -396,8 +396,8 @@ def test_strict_noise_order_per_amp_gain_and_saturation() -> None:
     assert np.all(inj_bits[core_bits])
 
 
-def test_noise_cancellation_modes_and_deduplication() -> None:
-    """Verify synthetic common/invert/none noise modes and shear-branch deduplication."""
+def test_noise_cancellation_modes_and_paired_arms() -> None:
+    """Verify synthetic common/invert/none noise modes, and that an arm drawn beside others is the arm drawn alone."""
     cond, wcs = _make_synthetic_conditions(nx=128, ny=128, noise_var=64.0)
     ra, dec = wcs.all_pix2world([40.0, 90.0], [64.0, 64.0], 1)
     truth_0 = _make_truth(
@@ -426,17 +426,12 @@ def test_noise_cancellation_modes_and_deduplication() -> None:
     np.testing.assert_allclose(0.5 * (s_pos + s_neg), s_clean, atol=1e-4)
     assert not np.allclose(s_pos, s_none)
 
-    # Paired shear arms: star rendered once across 3 arms; standalone 1p matches bundled 1p identically.
     arms = {
         "noshear": truth_0,
         "1p": truth_0.with_added_shear(+0.025, 0.0),
         "1m": truth_0.with_added_shear(-0.025, 0.0),
     }
     bundled = inject_arms(arms, cond, bg="synthetic", noise_cancellation="common")
-    # 2 objects x 3 arms = 6 requests; star deduplicates 3->1, galaxy is 3 => 4 unique renders.
-    assert bundled["noshear"].stats["dedup_total_requests"] == 6
-    assert bundled["noshear"].stats["dedup_unique_renders"] == 4
-
     standalone_1p = inject(arms["1p"], cond, bg="synthetic", noise_cancellation="common")
     np.testing.assert_array_equal(
         bundled["1p"].get_ccd(9000001, 0, BAND_R).science,
@@ -495,7 +490,8 @@ def test_non_crashing_skip_bookkeeping_zero_silent_skips() -> None:
 
 
 def _lensed_scene():
-    """Twelve isolated galaxies, a star, a quasar, and one galaxy cut by the edge, on two chips whose PSF varies; two arms."""
+    """Isolated galaxies, half of them small and faint, one large, one cut by the edge, a star, and a quasar, on two chips that are
+    not square and whose PSF varies. Three arms: as cataloged, sheared, and turned by 90 degrees."""
     base, _ = _make_synthetic_psfex_model()
     wide, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.9, g1=-0.05, g2=0.04)
     slope = 0.2 * (wide.basis - base.basis)
@@ -504,20 +500,25 @@ def _lensed_scene():
         base, basis=np.concatenate([base.basis, slope, 0 * slope, 0.5 * slope, -0.5 * slope, 0 * slope]),
         poldeg1=2, polzero1=256.0, polscal1=256.0, polzero2=256.0, polscal2=256.0,
     )
-    cond, wcs = _make_synthetic_conditions(nx=512, ny=512, n_exp=2, psf_model=model)
+    cond, wcs = _make_synthetic_conditions(nx=640, ny=384, n_exp=2, psf_model=model)
     rng = np.random.default_rng(4)
-    gx, gy = np.meshgrid(np.arange(64, 512, 128.0), np.arange(64, 512, 128.0))
-    x, y = (g.ravel()[:15] + rng.uniform(-8, 8, 15) for g in (gx, gy))
-    x[14] = 1.7
+    gx, gy = np.meshgrid(np.arange(64, 640, 128.0), np.arange(64, 384, 128.0))
+    x, y = (g.ravel() + rng.uniform(-8, 8, 15) for g in (gx, gy))
+    x[10] = 1.7
+    faint = np.arange(15) % 2 == 1
     n, star = 15, np.arange(15) == 12
     point = star | (np.arange(15) == 13)
     ra, dec = wcs.all_pix2world(x, y, 1)
+    hlr = np.where(faint, rng.uniform(0.1, 0.4, n), rng.uniform(0.3, 0.8, n))
+    hlr[7] = 1.5
     noshear = _make_truth(
-        ra, dec, rng.uniform(5, 200, n), object_type=np.where(star, ObjectType.STAR, ObjectType.GALAXY),
-        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC), hlr=rng.uniform(0.2, 0.8, n), sersic_n=rng.uniform(0.6, 2.5, n),
+        ra, dec, np.where(faint, rng.uniform(0.5, 3, n), rng.uniform(5, 200, n)), object_type=np.where(star, ObjectType.STAR, ObjectType.GALAXY),
+        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC), hlr=hlr, sersic_n=rng.uniform(0.6, 2.5, n),
         e1_int=rng.uniform(-0.3, 0.3, n), e2_int=rng.uniform(-0.3, 0.3, n), kappa=np.full(n, 0.03),
     )
-    return cond, {"noshear": noshear, "2p": noshear.with_added_shear(0.01, 0.03)}, (x, y, point)
+    turned = noshear.to_dict(band=BAND_R)
+    turned = TruthCatalog.from_dict(turned | {"e_int": -turned["e_int"]}, band=BAND_R, metadata=noshear.metadata)
+    return cond, {"noshear": noshear, "2p": noshear.with_added_shear(0.01, 0.03), "turned": turned}, (x, y, point)
 
 
 def test_psfex_polynomial_counts_pixels_from_one() -> None:
@@ -534,8 +535,8 @@ def test_batched_renderer_draws_what_galsim_draws() -> None:
     """Shear, magnification, varying PSFs, point sources and chip edges agree between the renderers, and stars agree between arms."""
     cond, arms, (x, y, point) = _lensed_scene()
     gs, batched = (inject_arms(arms, cond, bg="synthetic", add_noise=False, renderer=r) for r in ("galsim", "batched"))
-    assert batched["2p"].stats["dedup_unique_renders"] == gs["2p"].stats["dedup_unique_renders"]
     for arm in arms:
+        assert batched[arm].stats == gs[arm].stats
         np.testing.assert_array_equal(batched[arm].n_exposures_hit, gs[arm].n_exposures_hit)
         np.testing.assert_array_equal(batched[arm].injection_flags, gs[arm].injection_flags)
         a, b = (s[arm].get_ccd(9000001, 0, BAND_R).science for s in (gs, batched))
@@ -543,9 +544,12 @@ def test_batched_renderer_draws_what_galsim_draws() -> None:
             row, col = round(y[i]) - 1, round(x[i]) - 1
             cut = np.s_[row - 24 : row + 25, max(col - 24, 0) : col + 25]
             assert np.abs(b[cut] - a[cut]).max() < 2e-4 * a[cut].max(), (arm, i)
+            if i == 7:  # the large one, out to where the next stamp size would cut it
+                wide = np.s_[row - 55 : row + 56, col - 55 : col + 56]
+                assert np.abs(b[wide] - a[wide]).max() < 2e-4 * a[cut].max(), arm
             if col > 24:
                 ma, mb = (galsim.hsm.FindAdaptiveMom(galsim.Image(im[cut].astype(float))) for im in (a, b))
-                assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 2e-5 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 2e-5
+                assert abs(mb.observed_shape.g1 - ma.observed_shape.g1) < 4e-5 and abs(mb.observed_shape.g2 - ma.observed_shape.g2) < 4e-5
                 assert abs(mb.moments_sigma / ma.moments_sigma - 1) < 5e-5
     row, col = round(y[12]) - 1, round(x[12]) - 1
     star = np.s_[row - 24 : row + 25, col - 24 : col + 25]

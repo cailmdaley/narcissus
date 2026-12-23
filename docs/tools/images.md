@@ -49,6 +49,7 @@ The light is noiseless; you add the sky, noise, and saturation.
 Any PSF that is a sum of basis images times PSFEx's polynomial terms works.
 Pass `distortion`, one shear and growth `(g1, g2, dT/T)` per object, to give each object a PSF slightly different from the model's.
 `inject` with `renderer="batched"` and the [PSF leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) both draw this way.
+Galaxies are cut at stamps of 65, 129, or 255 pixels, which loses 0.3% of the light at $r = 21$ to 23; `inject` ignores `stamp_max` and `gsparams` when it draws this way.
 Use GalSim for truncated profiles, bulge-plus-disk galaxies, and any other PSF.
 
 ## Turn a chip into one as CFHT delivers it
