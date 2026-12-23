@@ -100,6 +100,7 @@ Each study is a worked analysis that uses several tools together.
 
 - [3×2pt closure to cosmology](studies/closure.md): 64 UNIONS-scale mock catalogs, measured and fitted end to end.
 - [Selection optimization through an emulated detector](studies/selection-optimisation.md): gradient-based cosmic-shear cut and weight optimization through the DES Y6 transfer emulator, with held-out Balrog oracle closure.
+- [The shape noise of a weighted sample](studies/shape-noise-of-weights.md): the transfer emulator's shape noise and optimized weights against ShapePipe on simulated UNIONS tiles.
 - [DES Y6 source redshifts](studies/des-y6.md): redshift calibration on public DES Y6 data.
 - [UNIONS photometry and spectroscopic redshifts](studies/unions-photometry.md): redshift calibration on 199 deg² of UNIONS DR6.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.

@@ -39,6 +39,8 @@ ZP = 30.0
 SOFT_TRUE = 1.0      # luptitude softening for true fluxes (counts at zero point 30, i.e. mag 30)
 SOFT_MEAS = 10.0     # luptitude softening for measured fluxes (mag 27.5)
 STEP = 0.01          # metadetect applied shear per arm
+LIMITS = {"log_s2n": 10.0, "log_T_ratio": 0.5}  # the DES catalogue keeps s2n and T_ratio above these
+LIMIT_MARGIN = 0.06  # the shift under shear is fitted this far above the limits, where pairs of arms are complete
 MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 SP_NAMES = {
@@ -58,6 +60,8 @@ DERIVED_INPUTS = [f"margin_{b}" for b in BANDS]
 BLEND_INPUTS = ["blend_flux", "blend_dmag", "blend_dist"]
 INPUTS = TRUTH_INPUTS + COND_INPUTS + DERIVED_INPUTS + BLEND_INPUTS
 OUTPUTS = [f"dmag_{b}" for b in BANDS] + [f"log_flux_err_{b}" for b in BANDS] + ["log_s2n", "log_T_ratio"]
+# Measured quantities the shape and response layers see: those the selection study cuts and weights on.
+SHAPE_MEASURED = ("dmag_i", "log_s2n", "log_T_ratio")
 
 
 def luptitude(flux, soft):
@@ -415,22 +419,21 @@ def _fit_response_and_coupling(
     d,
     det: np.ndarray,
     inp_det: dict[str, np.ndarray],
-    measurement,
-    shapes,
+    y_det: dict[str, np.ndarray],
     r_sel: float,
     key_resp,
     key_coup,
     steps: int,
     n_coupling: int = 2_000_000,
 ):
-    """Fit ``1 / N_inj``-weighted `ShearResponse` and `ShearCoupling` on training-sky detections."""
+    """Fit ``1 / N_inj``-weighted `ShearResponse` (given ``y_det`` too) and `ShearCoupling` on training-sky detections."""
     from narcissus.observe import transfer
 
     w_det = _inv_ninj_weights(d["ra"][det], d["dec"][det], WORK / "train_det_pop_weight.npy")
     arms = d["e_arms"]
     has_pair = (np.isfinite(arms[:, 0]) & np.isfinite(arms[:, 1])) | (np.isfinite(arms[:, 2]) & np.isfinite(arms[:, 3]))
     response = transfer.fit_shear_response(
-        {k: v[has_pair] for k, v in inp_det.items()},
+        {k: v[has_pair] for k, v in {**inp_det, **y_det}.items()},
         arms[has_pair][:, [0, 2]],
         arms[has_pair][:, [1, 3]],
         step=STEP,
@@ -442,7 +445,7 @@ def _fit_response_and_coupling(
         steps=steps,
     )
 
-    # Fit residual observable-shear shift delta_xi(x) and response-residual slopes c_R(x) on training-sky paired arms.
+    # Fit how far log_s2n and log_T_ratio move under shear along the measured ellipticity.
     rng = np.random.default_rng(17)
     pair_idx = np.flatnonzero(has_pair)
     if len(pair_idx) > n_coupling:
@@ -451,22 +454,18 @@ def _fit_response_and_coupling(
         sub = pair_idx
     det_rows = np.flatnonzero(det)[sub]
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
+    clear = np.all([lim + 10.0 ** y_det[k][sub] > (1 + LIMIT_MARGIN) * lim for k, lim in LIMITS.items()], axis=0)
     coupling = transfer.fit_shear_coupling(
-        measurement,
-        shapes,
-        response,
-        {k: v[sub] for k, v in inp_det.items()},
+        {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,
         y_minus=y_minus,
-        y_obs=None,
         step=STEP,
-        weight=w_det[sub],
+        weight=np.where(clear, w_det[sub], 0.0),
         hidden=(32, 32),
         steps=min(steps, 25_000),
-        obs_weight_decay=3e-5,
-        huber_delta=2.0,
+        limits=LIMITS,
         key=key_coup,
     )
     return response, coupling, int(has_pair.sum())
@@ -498,14 +497,15 @@ def fit(steps: int, blend: bool) -> None:
     timing["measurement_s"] = time.time() - t
 
     t = time.time()
-    shapes = transfer.fit_shapes(inp_det, d["e_int"], d["e_psf"], d["e_obs"], key=keys[2], steps=steps)
+    y_det = {k: outputs[k] for k in SHAPE_MEASURED}
+    shapes = transfer.fit_shapes({**inp_det, **y_det}, d["e_int"], d["e_psf"], d["e_obs"], key=keys[2], steps=steps)
     timing["shapes_s"] = time.time() - t
 
     summary = json.loads((WORK / "response_summary.json").read_text())
     r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
     t = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, measurement, shapes, r_sel, keys[3], keys[4], steps
+        d, det, inp_det, y_det, r_sel, keys[3], keys[4], steps
     )
     jax.block_until_ready(response.params)
     timing["response_and_coupling_s"] = time.time() - t
@@ -547,7 +547,7 @@ def fit_response(steps: int, blend: bool) -> None:
     k_resp, k_coup = jax.random.split(jax.random.key(3), 2)
     t0 = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, model.measurement, model.shapes, r_sel, k_resp, k_coup, steps
+        d, det, inp_det, {k: d[f"out_{k}"] for k in SHAPE_MEASURED}, r_sel, k_resp, k_coup, steps
     )
     jax.block_until_ready(response.params)
     updated = transfer.TransferModel(model.detection, model.measurement, model.shapes, response, coupling)
@@ -697,7 +697,8 @@ def check(blend: bool) -> None:
     # Shapes and response.
     e_int, e_psf, e_obs = d["e_int"], d["e_psf"], d["e_obs"]
     e_fn = jax.jit(lambda inp, ei, ep, z_s: transfer.sample_shapes(model.shapes, inp, ei, ep, z_s))
-    e_emu = _chunked(lambda s: np.asarray(e_fn({k: v[s] for k, v in inp_det.items()}, e_int[s], e_psf[s],
+    drawn = {**inp_det, **{k: samp[k] for k in SHAPE_MEASURED}}
+    e_emu = _chunked(lambda s: np.asarray(e_fn({k: v[s] for k, v in drawn.items()}, e_int[s], e_psf[s],
                                                 jax.random.normal(jax.random.key(7 + s.start), (s.stop - s.start, 2)))), nd)
     def leakage(e):
         return [float(np.polyfit(e_psf[:, c], e[:, c], 1)[0]) for c in (0, 1)]
@@ -713,10 +714,9 @@ def check(blend: bool) -> None:
     arms = d["e_arms"]
     ok = np.all(np.isfinite(arms), axis=1)
     r_obj = (arms[ok][:, 0] - arms[ok][:, 1] + arms[ok][:, 2] - arms[ok][:, 3]) / (4 * STEP)
-    r_fn = jax.jit(lambda inp: transfer._mlp(model.response.params,
-                                             (transfer._stack(inp, model.response.input_names) - model.response.mean)
-                                             / model.response.scale)[:, 0])
-    inp_ok = {k: v[ok] for k, v in inp_det.items()}
+    r_fn = jax.jit(lambda inp: transfer._evaluate(model.response, inp)[:, 0])
+    inp_y = {**inp_det, **{k: outputs[k] for k in SHAPE_MEASURED}}
+    inp_ok = {k: v[ok] for k, v in inp_y.items()}
     r_emu = _chunked(lambda s: np.asarray(r_fn({k: v[s] for k, v in inp_ok.items()})), int(ok.sum()))
     s2n_edges = np.array([10, 15, 20, 30, 50, 100, 300, 1e5])
     sb = np.digitize(d["meas_s2n"][ok], s2n_edges) - 1
@@ -732,7 +732,7 @@ def check(blend: bool) -> None:
         + np.where(ok2, (arms[:, 2] - arms[:, 3]) / (2 * STEP), 0.0)
     )[has_p] / cnt_p[has_p]
     w_pair = w_test_det[has_p] * (0.5 * cnt_p[has_p])
-    inp_hp = {k: v[has_p] for k, v in inp_det.items()}
+    inp_hp = {k: v[has_p] for k, v in inp_y.items()}
     r_emu_hp = _chunked(lambda s: np.asarray(r_fn({k: v[s] for k, v in inp_hp.items()})), int(has_p.sum()))
     sb_hp = np.digitize(d["meas_s2n"][has_p], s2n_edges) - 1
     w_obs_mean = float(np.average(r_pair, weights=w_pair))

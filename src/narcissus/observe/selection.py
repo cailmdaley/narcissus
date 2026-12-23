@@ -788,43 +788,14 @@ def selection_function(
     return jax.lax.map(one_pixel, conditions, batch_size=batch_size)
 
 
-def _default_lensing(
-    inputs: Mapping[str, Array],
-    kappa: Array,
-    shear_u: Array,
-    e_abs: Array,
-) -> dict[str, Array]:
-    """Apply convergence ``kappa`` and radial shear tangent ``shear_u`` to emulator inputs."""
-    mu = (1.0 - kappa) ** (-2.0)
-    dm = -2.5 * jnp.log10(mu)
-    shear_t = 1.0 + shear_u * (4.0 * e_abs / (1.0 + e_abs**2))
-    out: dict[str, Array] = {}
-    for k, v in inputs.items():
-        if k == "mag" or k.startswith("mag_"):
-            out[k] = v + dm
-        elif k.startswith("margin_"):
-            out[k] = v - dm
-        elif k == "e_abs":
-            out[k] = v + shear_u * (1.0 - v**2)
-        elif k == "size":
-            out[k] = jnp.arcsinh(jnp.sinh(v) * mu * shear_t)
-        elif k == "hlr":
-            out[k] = v * jnp.sqrt(mu * shear_t)
-        elif k == "blend_flux":
-            out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
-        elif k == "blend_dmag":
-            out[k] = jnp.where(v < 10.0, v - dm, v)
-        else:
-            out[k] = v
-    return out
-
-
 def _extract_population_arrays(
     model: Any,
     population: Mapping[str, ArrayLike],
     cond: Mapping[str, Any],
 ) -> tuple[dict[str, Array], Array, Array, Array, Array, Array, Array, Array, Array, Any]:
     """Unpack population inputs, weights, bin probabilities, redshift indices, and shapes."""
+    from . import transfer
+
     z = jnp.asarray(population["z"])
     dtype = z.dtype if jnp.issubdtype(z.dtype, jnp.floating) else jnp.float32
     z = z.astype(dtype)
@@ -854,9 +825,10 @@ def _extract_population_arrays(
     else:
         req_names = dict.fromkeys(
             name
-            for layer in (model.detection, model.measurement, model.shapes, model.response, getattr(model, "coupling", None))
+            for layer in (model.detection, model.measurement, model.shapes, model.response, model.coupling)
             if layer is not None
             for name in layer.input_names
+            if name not in transfer._measured_inputs(layer, model.measurement)
         )
         inp_all = {
             name: (
@@ -887,6 +859,22 @@ def _extract_population_arrays(
     return inp_all, pop_w, bin_prob, z_edges, z_idx, z_in, e_abs, e_psf_sq, z, dtype
 
 
+def _quadrature_outputs(model: Any, outputs: Sequence[str]) -> tuple[str, ...]:
+    """Measured quantities to integrate over: the selection's own, then any other the shape layers take as inputs."""
+    from . import transfer
+
+    names = tuple(dict.fromkeys((
+        *outputs,
+        *transfer._measured_inputs(model.shapes, model.measurement),
+        *transfer._measured_inputs(model.response, model.measurement),
+        *transfer._measured_inputs(model.coupling, model.measurement),
+    )))
+    if len(names) > 3:
+        raise ValueError(f"selected_sample integrates over at most 3 measured quantities; "
+                         f"the selection and the shape layers together use {names}")
+    return names
+
+
 def _layer_state_for_chunk(
     model: Any,
     chunk_inputs: Mapping[str, Array],
@@ -896,33 +884,21 @@ def _layer_state_for_chunk(
     lensing_fn: Callable[..., dict[str, Array]] | None,
     dtype: Any,
 ):
-    """Evaluate static layer outputs and (kappa, shear) JVP tangents of detection + MDN moments."""
+    """Detection and MDN moments and their (kappa, shear) JVP tangents.
+
+    With a shear-coupling layer the shear tangent is zero, because that layer carries the
+    whole effect of shear. Detection usually includes cuts on the measured quantities, and
+    the objects shear brings across such a cut arrive at its edge: the shift of the
+    measured quantities puts them there, while a change of the detection probability would
+    spread them over every measured value.
+    """
     from . import transfer
 
     chunk_size = c_e_abs.shape[0]
-    if model.response is not None:
-        xr = (transfer._stack(chunk_inputs, model.response.input_names) - model.response.mean) / model.response.scale
-        r_obj = transfer._mlp(model.response.params, xr)[:, 0].astype(dtype)
-    else:
-        r_obj = jnp.ones(chunk_size, dtype=dtype)
-
-    if model.shapes is not None:
-        xsh = (transfer._stack(chunk_inputs, model.shapes.input_names) - model.shapes.mean) / model.shapes.scale
-        a_obj, alpha_obj, log_sig = transfer._shape_coefficients(model.shapes.params, xsh)
-        a_obj = a_obj.astype(dtype)
-        alpha_obj = alpha_obj.astype(dtype)
-        sig_obj = jnp.exp(log_sig.astype(dtype))
-    else:
-        a_obj = jnp.ones(chunk_size, dtype=dtype)
-        alpha_obj = jnp.zeros(chunk_size, dtype=dtype)
-        sig_obj = jnp.zeros(chunk_size, dtype=dtype)
-
-    var_e_obj = 0.5 * (a_obj**2 * c_e_abs**2 + alpha_obj**2 * c_e_psf_sq) + sig_obj**2
+    lens = transfer._lensing_inputs if lensing_fn is None else lensing_fn
 
     def _state(kap: Array, shu: Array):
-        inp_l = lensing_fn(chunk_inputs, kap, shu, c_e_abs) if lensing_fn is not None else _default_lensing(
-            chunk_inputs, kap, shu, c_e_abs
-        )
+        inp_l = lens(chunk_inputs, kap, shu, c_e_abs)
         p_det = transfer.detection_probability(model.detection, inp_l).astype(dtype)
         if model.measurement is not None and len(outputs) > 0:
             w_m, mu_m, chol_m = transfer._sub_gaussian(model.measurement, inp_l, outputs)
@@ -932,45 +908,16 @@ def _layer_state_for_chunk(
     zero = jnp.asarray(0.0, dtype=dtype)
     one = jnp.asarray(1.0, dtype=dtype)
     state0, d_kap = jax.jvp(lambda k: _state(k, zero), (zero,), (one,))
+    if model.coupling is not None:
+        return state0, d_kap, jax.tree_util.tree_map(jnp.zeros_like, d_kap), c_e_abs, c_e_psf_sq
+
+    # A shear along the intrinsic ellipticity moves the mean measured shape by A |e_int|, so the
+    # tangent of the lensed inputs enters the mean shear with 0.5 * A * |e_int|.
     _, d_shr = jax.jvp(lambda s: _state(zero, s), (zero,), (one,))
-
-    # Scale geometric shear tangent by 0.5 * A * |e_int| and add any calibrated residual
-    # observable-shear shift delta_xi(x) directly onto the MDN mean tangent.
+    a_obj = 1.0 if model.shapes is None else transfer._mean_shape_slope(model.measurement, model.shapes, chunk_inputs)
     scale_geom = 0.5 * a_obj * c_e_abs
-    dp_s, dw_s, dmu_s, dchol_s, dinp_s = d_shr
-    dp_eff = dp_s * scale_geom
-    dw_eff = dw_s * scale_geom[:, None]
-    dmu_eff = dmu_s * scale_geom[:, None, None]
-    dchol_eff = dchol_s * scale_geom[:, None, None, None]
-    dinp_eff = {k: v * scale_geom for k, v in dinp_s.items()}
-
-    coupling = getattr(model, "coupling", None)
-    d_out = len(outputs)
-    c_r = jnp.zeros((chunk_size, max(d_out, 1)), dtype=dtype)
-    if coupling is not None and model.measurement is not None and d_out > 0:
-        xc = (transfer._stack(chunk_inputs, coupling.input_names) - coupling.mean) / coupling.scale
-        if coupling.obs_params is not None and coupling.obs_output_names:
-            dxi_all = transfer._mlp(coupling.obs_params, xc).astype(dtype)
-            dxi_cols = [
-                dxi_all[:, coupling.obs_output_names.index(name)]
-                if name in coupling.obs_output_names
-                else jnp.zeros(chunk_size, dtype=dtype)
-                for name in outputs
-            ]
-            dxi_mat = jnp.stack(dxi_cols, axis=-1)
-            dmu_eff = dmu_eff + dxi_mat[:, None, :]
-        if coupling.resp_params is not None and coupling.resp_output_names:
-            cr_all = transfer._mlp(coupling.resp_params, xc).astype(dtype)
-            cr_cols = [
-                cr_all[:, coupling.resp_output_names.index(name)]
-                if name in coupling.resp_output_names
-                else jnp.zeros(chunk_size, dtype=dtype)
-                for name in outputs
-            ]
-            c_r = jnp.stack(cr_cols, axis=-1)
-
-    d_shr_eff = (dp_eff, dw_eff, dmu_eff, dchol_eff, dinp_eff)
-    return r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r
+    d_shr = jax.tree_util.tree_map(lambda t: t * scale_geom.reshape((-1,) + (1,) * (t.ndim - 1)), d_shr)
+    return state0, d_kap, d_shr, c_e_abs, c_e_psf_sq
 
 
 def prepare_sample_cache(
@@ -987,7 +934,7 @@ def prepare_sample_cache(
     inp_all, pop_w, bin_prob, z_edges, z_idx, z_in, e_abs, e_psf_sq, _, dtype = _extract_population_arrays(
         model, population, cond
     )
-    outputs = tuple(cond.get("outputs", ()))
+    outputs = _quadrature_outputs(model, cond.get("outputs", ()))
     lensing_fn = cond.get("lensing_fn")
     n = pop_w.shape[0]
     chunk_size = min(int(cond.get("chunk_size", 4096)), n)
@@ -1029,7 +976,6 @@ def prepare_sample_cache(
         "bin_prob_chunks": _chunk_arr(bin_prob),
         "z_idx_chunks": _chunk_arr(z_idx),
         "z_in_chunks": _chunk_arr(z_in),
-        "e_abs_chunks": _chunk_arr(e_abs),
         "mask_chunks": mask_chunks,
     }
 
@@ -1044,7 +990,10 @@ def selected_sample(
 
     Evaluates exact expected selection weights over ``model.measurement`` (via
     `transfer.measurement_box_prob` or `transfer.measurement_expectation`) and
-    computes per tomographic bin:
+    computes per tomographic bin the sums below. The shape variance
+    ``v = E[|e|^2 | x, y] / 2`` and the shear response ``R`` are evaluated at the
+    measured quantities ``y`` when the shape layers take them, inside the same
+    integral as the weight, so a weight that also selects on shape is charged for it.
 
     - ``n_eff``: effective source number density ``(n_bins,)`` in ``arcmin^-2``
       (scaled by ``cond.get("density_scale", 1.0)``);
@@ -1053,15 +1002,19 @@ def selected_sample(
       weighted by ``pop_weight * bin_prob * E[W] * R_gamma``;
     - ``z_mid``: redshift bin centres ``(n_z,)``;
     - ``R_gamma``, ``R_sel``, ``R_total``: mean per-object shear response,
-      selection response (via exact forward-mode shear JVP), and their sum,
-      each ``(n_bins,)``;
+      selection response, and their sum, each ``(n_bins,)``. With a shear-coupling layer
+      shear moves each measured quantity in proportion to ``e . gamma``, which carries
+      probability and shape variance across cuts and weight gradients; without one it
+      changes detection and the measured quantities through the lensed true properties;
     - ``magnification_slope``, ``alpha_mag``, ``s_mag``: ``d ln N / d kappa``,
       ``0.5 * d ln N / d kappa``, and ``0.2 * d ln N / d kappa``, each ``(n_bins,)``;
     - ``fraction``: expected selected fraction of the parent population ``(n_bins,)``;
     - ``moments``: dict of weighted expected summaries per bin ``(n_bins,)`` when
       ``cond["summary_fn"]`` is supplied.
 
-    Every output is smooth and differentiable with respect to ``phi``.
+    Every output is smooth and differentiable with respect to ``phi``; a gradient
+    evaluates each of the ``cond["chunk_size"]`` blocks of objects again, so its
+    memory is set by the block and not by the size of the population.
     Pass ``cond["cache"] = prepare_sample_cache(model, population, cond)`` to
     reuse precomputed layer evaluations and lensing tangents across steps.
     """
@@ -1104,6 +1057,7 @@ def selected_sample(
             outputs = tuple(sample_b) if sample_b else ()
         else:
             outputs = ()
+        outputs = _quadrature_outputs(model, outputs)
         chunk_size = min(int(cond.get("chunk_size", 4096)), n)
         n_chunks = -(-n // chunk_size)
         pad = n_chunks * chunk_size - n
@@ -1118,89 +1072,112 @@ def selected_sample(
             mask_valid = jnp.concatenate([mask_valid, jnp.zeros(pad, dtype=dtype)], axis=0)
         mask_chunks = mask_valid.reshape(n_chunks, chunk_size)
 
-    coupling = getattr(model, "coupling", None)
-    has_resp_slope = bool(
-        coupling is not None
-        and coupling.resp_params is not None
-        and any(name in coupling.resp_output_names for name in outputs)
+    shapes_see_y = bool(
+        transfer._measured_inputs(model.shapes, model.measurement)
+        or transfer._measured_inputs(model.response, model.measurement)
+        or transfer._measured_inputs(model.coupling, model.measurement)
+        or (model.coupling is not None and any(limit is not None for limit in model.coupling.limits))
     )
+    box_only = weight_fn is None and summary_fn is None and not shapes_see_y
 
-    def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid):
-        r_obj, a_obj, var_e_obj, state0, d_kap, d_shr_eff, c_r = layer_state
+    def _eval_from_layer(layer_state, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_valid):
+        state0, d_kap, d_shr, c_e_abs, c_e_psf_sq = layer_state
         p_det0, w_m0, mu_m0, chol_m0, inp0 = state0
+        inp_y = {k: v[:, None, None] for k, v in inp0.items()}
+        one = jnp.ones((p_det0.shape[0], 1, 1), dtype=dtype)
 
-        def _expected_weight_from_state(st):
+        def _shape_terms(y: dict[str, Array]) -> tuple[Array, Array]:
+            """Shape variance per component and shear response at (x, y), broadcastable to ``(N, C, M)``."""
+            var_e, r = 0.5 * c_e_abs[:, None, None] ** 2, one
+            if model.shapes is not None:
+                cols = {**inp_y, **transfer._measured_columns(model.shapes, model.measurement, y)}
+                a, alpha, log_sig = jnp.moveaxis(transfer._evaluate(model.shapes, cols).astype(dtype), -1, 0)
+                var_e = a**2 * var_e + 0.5 * alpha**2 * c_e_psf_sq[:, None, None] + transfer._noise_variance(log_sig)
+            if model.response is not None:
+                cols = {**inp_y, **transfer._measured_columns(model.response, model.measurement, y)}
+                r = transfer._evaluate(model.response, cols)[..., 0].astype(dtype)
+            return var_e, r
+
+        def _shift(y: dict[str, Array]) -> dict[str, Array]:
+            """Shift ``dy_k`` of each integrated quantity per unit shear along the measured ellipticity."""
+            cols = {**inp_y, **transfer._measured_columns(model.coupling, model.measurement, y)}
+            layer = model.coupling
+            kappa = transfer._shift_per_shear(layer, cols).astype(dtype)
+            return {k: kappa[..., i] if limit is None else kappa[..., i] * transfer._shift_slope(
+                        transfer._in_fitted_range(model.measurement, k, y[k]), limit)
+                    for i, (k, limit) in enumerate(zip(layer.output_names, layer.limits)) if k in outputs}
+
+        def _shear_flow(y: dict[str, Array]) -> Array:
+            """``-div(p v kappa) / p`` over the measured quantities: the change of ``p v`` at ``y`` per unit shear."""
+            offset = jnp.stack([y[k] for k in outputs], axis=-2) - mu_m0[..., None]
+            pull = jax.scipy.linalg.cho_solve((chol_m0, True), offset)  # minus the gradient of the component's ln p
+            total = jnp.zeros_like(offset[..., 0, :])
+            for k in _shift({name: v[:1, :1, :1] for name, v in y.items()}):
+                flux, slope = jax.jvp(
+                    lambda t: jnp.broadcast_to(_shape_terms({**y, k: t})[0] * _shift({**y, k: t})[k], t.shape),
+                    (y[k],), (jnp.ones_like(y[k]),))
+                total = total + flux * pull[..., outputs.index(k), :] - slope
+            return total
+
+        def _bounds(inp_l):
+            return cuts_fn(phi, inp_l) if cuts_fn is not None else (phi if weight_fn is None else None)
+
+        def _weight(y: dict[str, Array], inp_l) -> Array:
+            return one if weight_fn is None else weight_fn(y, phi, inp_l).astype(dtype)
+
+        def _expected_weight(st):
             p_d, wm, mum, chm, inp_l = st
-            if model.measurement is None:
+            bounds = _bounds(inp_l)
+            if weight_fn is not None:
+                return p_d * transfer._expectation_from_gaussian(
+                    wm, mum, chm, lambda y: _weight(y, inp_l), outputs, bounds=bounds, n_quad=n_quad
+                ).astype(dtype)
+            if model.measurement is None or not bounds:
                 return p_d
-            bounds = cuts_fn(phi, inp_l) if cuts_fn is not None else (phi if weight_fn is None else None)
-            if weight_fn is None:
-                if not bounds:
-                    return p_d
-                return p_d * transfer._box_prob_from_gaussian(wm, mum, chm, outputs, bounds, n_quad=n_quad).astype(dtype)
-            ew = transfer._expectation_from_gaussian(
-                wm, mum, chm, lambda y: weight_fn(y, phi, inp_l), outputs, bounds=bounds, n_quad=n_quad
-            )
-            return p_d * ew.astype(dtype)
+            box = {name: bounds.get(name, (None, None)) for name in outputs}
+            return p_d * transfer._box_prob_from_gaussian(wm, mum, chm, outputs, box, n_quad=n_quad).astype(dtype)
 
-        bounds0 = cuts_fn(phi, inp0) if cuts_fn is not None else (phi if weight_fn is None else None)
-        if model.measurement is None:
-            e_w1 = p_det0
-            e_w2 = p_det0
-            e_wr = p_det0 * r_obj
-            e_mom: dict[str, Array] = {}
-        elif weight_fn is None and summary_fn is None and not has_resp_slope:
-            p_box = (
-                transfer._box_prob_from_gaussian(w_m0, mu_m0, chol_m0, outputs, bounds0, n_quad=n_quad).astype(dtype)
-                if bounds0
-                else jnp.ones_like(p_det0)
-            )
-            e_w1 = p_det0 * p_box
-            e_w2 = e_w1
-            e_wr = e_w1 * r_obj
-            e_mom = {}
+        e_mom: dict[str, Array] = {}
+        if model.measurement is None or box_only:
+            var_e, r = (t[:, 0, 0] for t in _shape_terms({}))
+            e_w1 = e_w2 = _expected_weight(state0)
+            e_w2v, e_wr, e_wvr = e_w1 * var_e, e_w1 * r, e_w1 * var_e * r
         else:
-            y_bar = jnp.sum(w_m0[..., None] * mu_m0, axis=1)
-
-            def _fused(y: dict[str, Array]) -> tuple[Array, Array, Array, dict[str, Array]]:
-                if weight_fn is not None:
-                    w_y = weight_fn(y, phi, inp0).astype(dtype)
-                else:
-                    w_y = jnp.ones_like(next(iter(y.values())), dtype=dtype)
-                if has_resp_slope:
-                    dr_y = jnp.zeros_like(w_y)
-                    for k_i, name in enumerate(outputs):
-                        dr_y = dr_y + c_r[:, None, None, k_i] * (y[name].astype(dtype) - y_bar[:, None, None, k_i])
-                    dr_y = jnp.clip(dr_y, -0.5, 0.5)
-                    wr_y = w_y * (r_obj[:, None, None] + dr_y)
-                else:
-                    wr_y = w_y * r_obj[:, None, None]
+            def _fused(y: dict[str, Array]):
+                w = _weight(y, inp0)
+                var_e, r = _shape_terms(y)
                 moms = summary_fn(y, inp0) if summary_fn is not None else {}
-                return w_y, w_y * w_y, wr_y, {k: w_y * v.astype(dtype) for k, v in moms.items()}
+                flow = w * _shear_flow(y) if model.coupling is not None else jnp.zeros_like(w)
+                sums = (w, w * w, w * w * var_e, w * r, w * var_e * r, flow)
+                return sums, {k: w * v.astype(dtype) for k, v in moms.items()}
 
-            w1_c, w2_c, wr_c, mom_c = transfer._expectation_from_gaussian(
-                w_m0, mu_m0, chol_m0, _fused, outputs, bounds=bounds0, n_quad=n_quad
+            sums, e_mom = jax.tree_util.tree_map(
+                lambda v: p_det0 * v.astype(dtype),
+                transfer._expectation_from_gaussian(
+                    w_m0, mu_m0, chol_m0, _fused, outputs, bounds=_bounds(inp0), n_quad=n_quad
+                ),
             )
-            e_w1 = p_det0 * w1_c.astype(dtype)
-            e_w2 = p_det0 * w2_c.astype(dtype)
-            e_wr = p_det0 * wr_c.astype(dtype)
-            e_mom = {k: p_det0 * v.astype(dtype) for k, v in mom_c.items()}
+            e_w1, e_w2, e_w2v, e_wr, e_wvr, e_flow = sums
 
-        _, dw_dkappa = jax.jvp(_expected_weight_from_state, (state0,), (d_kap,))
-        _, dw_dshear_eff = jax.jvp(_expected_weight_from_state, (state0,), (d_shr_eff,))
-
+        _, dw_dkappa = jax.jvp(_expected_weight, (state0,), (d_kap,))
+        _, dw_dshear = jax.jvp(_expected_weight, (state0,), (d_shr,))
+        if model.coupling is not None:
+            if box_only and model.measurement is not None:
+                kappa = _shift({})
+                d_mu = jnp.stack([kappa[k][..., 0] if k in kappa else jnp.zeros_like(p_det0)[:, None] for k in outputs], -1)
+                at_mu = lambda mu: _expected_weight((p_det0, w_m0, mu, chol_m0, inp0))  # noqa: E731
+                e_flow = var_e * jax.jvp(at_mu, (mu_m0,), (jnp.broadcast_to(d_mu, mu_m0.shape),))[1]
+            dw_dshear = dw_dshear + e_flow
         if model.detection.ellipticity_slope is not None:
             beta = model.detection.ellipticity_slope[0].astype(dtype)
-            rsel_extra = 2.0 * beta * r_obj * e_w1 * (1.0 - p_det0) * var_e_obj
-        else:
-            rsel_extra = jnp.zeros_like(p_det0)
+            dw_dshear = dw_dshear + 2.0 * beta * (1.0 - p_det0) * e_wvr
 
         wb = (c_pop_w * c_valid)[:, None] * c_bin_prob
         s1 = jnp.einsum("nb,n->b", wb, e_w1)
         s2 = jnp.einsum("nb,n->b", wb, e_w2)
-        ve = jnp.einsum("nb,n->b", wb, e_w2 * var_e_obj)
+        ve = jnp.einsum("nb,n->b", wb, e_w2v)
         sr = jnp.einsum("nb,n->b", wb, e_wr)
-        ssel = jnp.einsum("nb,n->b", wb, dw_dshear_eff + rsel_extra)
+        ssel = jnp.einsum("nb,n->b", wb, dw_dshear)
         skap = jnp.einsum("nb,n->b", wb, dw_dkappa)
 
         w_nz = wb * (e_wr * c_z_in)[:, None]
@@ -1215,37 +1192,36 @@ def selected_sample(
             cache["bin_prob_chunks"],
             cache["z_idx_chunks"],
             cache["z_in_chunks"],
-            cache["e_abs_chunks"],
             cache["mask_chunks"],
         )
         if n_chunks == 1:
             one = jax.tree_util.tree_map(lambda x: x[0], chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _eval_from_layer(*one)
         else:
-            outs = jax.lax.map(lambda c: _eval_from_layer(*c), chunks)
+            outs = jax.lax.map(jax.checkpoint(lambda c: _eval_from_layer(*c)), chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
             mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
     else:
-        def _chunk_eval(c_inp, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_e_psf_sq, c_valid):
+        def _chunk_eval(c_inp, c_e_abs, c_e_psf_sq, *c_rest):
             ls = _layer_state_for_chunk(model, c_inp, c_e_abs, c_e_psf_sq, outputs, lensing_fn, dtype)
-            return _eval_from_layer(ls, c_pop_w, c_bin_prob, c_z_idx, c_z_in, c_e_abs, c_valid)
+            return _eval_from_layer(ls, *c_rest)
 
         if n_chunks == 1:
             s1, s2, ve, sr, ssel, skap, nz_raw, mom_sums = _chunk_eval(
-                inp_all, pop_w, bin_prob, z_idx, z_in, e_abs, e_psf_sq, mask_chunks[0]
+                inp_all, e_abs, e_psf_sq, pop_w, bin_prob, z_idx, z_in, mask_chunks[0]
             )
         else:
             chunks = (
                 {k: _chunk_arr(v) for k, v in inp_all.items()},
+                _chunk_arr(e_abs),
+                _chunk_arr(e_psf_sq),
                 _chunk_arr(pop_w),
                 _chunk_arr(bin_prob),
                 _chunk_arr(z_idx),
                 _chunk_arr(z_in),
-                _chunk_arr(e_abs),
-                _chunk_arr(e_psf_sq),
                 mask_chunks,
             )
-            outs = jax.lax.map(lambda c: _chunk_eval(*c), chunks)
+            outs = jax.lax.map(jax.checkpoint(lambda c: _chunk_eval(*c)), chunks)
             s1, s2, ve, sr, ssel, skap, nz_raw = (jnp.sum(x, axis=0) for x in outs[:7])
             mom_sums = jax.tree_util.tree_map(lambda x: jnp.sum(x, axis=0), outs[7])
 
