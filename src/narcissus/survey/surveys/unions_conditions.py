@@ -259,45 +259,17 @@ def _bboxes_overlap(
     return any(not (s1 < t0 or t1 < s0) for s0, s1 in a_segs for t0, t1 in b_segs)
 
 
-def _lanczos_kernel(x: np.ndarray, order: int = 3) -> np.ndarray:
-    ax = np.abs(x)
-    out = np.zeros_like(ax, dtype=np.float64)
-    in_support = ax < order
-    xs = ax[in_support]
-    out[in_support] = np.sinc(xs) * np.sinc(xs / order)
-    return out
-
-
-def _resample_psfex_to_native(
-    stamps: np.ndarray,
-    sampling: float,
-    offsets: np.ndarray | None = None,
-) -> np.ndarray:
-    """Resample sub-sampled PSFEx model stamps onto the native pixel grid with Lanczos-3."""
-    if np.isclose(sampling, 1.0) and offsets is None:
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
+def _resample_psfex_to_native(stamps: np.ndarray, sampling: float, order: int = 3) -> np.ndarray:
+    """PSFEx model stamps sampled every ``sampling`` pixels, read at the pixels with PSFEx's Lanczos-3 kernel."""
+    if np.isclose(sampling, 1.0):
         return stamps
     n_model = stamps.shape[-1]
     n_native = int(n_model * sampling) | 1
-    if offsets is None:
-        offsets = np.zeros((stamps.shape[0], 2), dtype=np.float64)
-
-    native_idx = np.arange(n_native, dtype=np.float64) - (n_native // 2)
-    model_idx = np.arange(n_model, dtype=np.float64) - (n_model // 2)
-
-    out = np.empty((stamps.shape[0], n_native, n_native), dtype=np.float64)
-    for k in range(stamps.shape[0]):
-        dx, dy = float(offsets[k, 0]), float(offsets[k, 1])
-        # Map native coordinates back to model grid coordinates.
-        mx = (native_idx - dx) / sampling
-        my = (native_idx - dy) / sampling
-        kx = _lanczos_kernel(mx[:, None] - model_idx[None, :], order=3)
-        ky = _lanczos_kernel(my[:, None] - model_idx[None, :], order=3)
-        kx_sum = kx.sum(axis=1, keepdims=True)
-        ky_sum = ky.sum(axis=1, keepdims=True)
-        kx = np.where(kx_sum != 0.0, kx / np.where(kx_sum != 0.0, kx_sum, 1.0), 0.0)
-        ky = np.where(ky_sum != 0.0, ky / np.where(ky_sum != 0.0, ky_sum, 1.0), 0.0)
-        out[k] = ky @ stamps[k] @ kx.T
-    return out
+    t = (np.arange(n_native) - n_native // 2)[:, None] / sampling - (np.arange(n_model) - n_model // 2)
+    kernel = np.sinc(t) * np.sinc(t / order) * (abs(t) < order)
+    kernel /= kernel.sum(1, keepdims=True)
+    return kernel @ stamps @ kernel.T
 
 
 def psfex_terms(frame: Sequence[float], x: np.ndarray, y: np.ndarray, n_basis: int) -> np.ndarray:
@@ -401,16 +373,17 @@ class PsfExModel:
         return stamps / np.where(sums != 0.0, sums, 1.0)
 
 
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
 class PsfExField:
     """PSFEx `PsfField` backed by Run-1 exposure `.tar` archives or explicit CCD models.
 
     Conforms to `narcissus.contracts.PsfField` with `includes_pixel=True`,
-    `stamp_origin=StampOrigin.TRUE_CENTER`, and `interpolant="lanczos15"`.
+    `stamp_origin=StampOrigin.TRUE_CENTER`, and PSFEx's own kernel between pixels, `interpolant="lanczos3"`.
     """
 
     includes_pixel: bool = True
     stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
-    interpolant: str = "lanczos15"
+    interpolant: str = "lanczos3"
     color_bounds: Mapping[str, tuple[float, float]] | None = None
     apodize_params: tuple[float, float] | None = None
     calib_flux_radius: float | None = None

@@ -39,6 +39,7 @@ from narcissus.images import (
     inject_arms,
 )
 from narcissus.images.delivered import pixel_noise
+from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
 from narcissus.images.injection import InjectionMask, NoiseCancellation
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
@@ -290,7 +291,7 @@ def test_protocols() -> None:
     assert isinstance(cond.psf_true, PsfField)
     assert cond.psf_true.includes_pixel is True
     assert cond.psf_true.stamp_origin is StampOrigin.TRUE_CENTER
-    assert cond.psf_true.interpolant == "lanczos15"
+    assert cond.psf_true.interpolant == "lanczos3"
 
 
 def test_rung2_gate1_injection_off_and_dark_mode_bit_identical() -> None:
@@ -576,6 +577,11 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
     psf_model, analytic_psf = _make_synthetic_psfex_model(
         fwhm_arcsec=0.70, scale_arcsec=scale, g1=0.025, g2=-0.015, stamp_size=51
     )
+    # PSFEx fits samples whose interpolation is the star, so they are the star divided by the kernel's transform.
+    seen = psf_model.basis[0]
+    k = _lanczos_transform(2 * np.pi * np.fft.fftfreq(102))
+    psf_model = dataclasses.replace(psf_model, basis=np.fft.ifft2(np.fft.fft2(seen, (102, 102)) / (k[:, None] * k)).real[None, :51, :51])
+    np.testing.assert_allclose(galaxy_psf(psf_model.basis[0]), seen, atol=1e-5 * seen.max())
     cond, wcs = _make_synthetic_conditions(
         nx=512, ny=512, noise_var=0.0, saturation_adu=float("inf"), psf_model=psf_model
     )
@@ -616,7 +622,7 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
     assert centroid_rms < 0.02, f"Centroid RMS {centroid_rms:.5f} px >= 0.02 px"
     assert max_flux_rel < 0.01, f"Max flux rel error {max_flux_rel:.5f} >= 1%"
 
-    # PSF-convolved shear accuracy: compare Lanczos(15)+no_pixel PsfExField render vs exact analytic PSF.
+    # PSF-convolved shear accuracy: compare PsfExField render vs exact analytic PSF.
     gs_params = default_gsparams()
     hdr = fits.Header.fromstring(cond.exposures["wcs_header"][0], sep="\n")
     gwcs = galsim.GSFitsWCS(header=hdr)
@@ -642,7 +648,7 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
         )
         return float(res.corrected_e1), float(res.corrected_e2)
 
-    psf_cut = psf_model.basis[0]
+    psf_cut = seen
     g_inj = {}
     g_exact = {}
     for label, (dg1, dg2) in [("1p", (0.02, 0.0)), ("1m", (-0.02, 0.0)), ("2p", (0.0, 0.02)), ("2m", (0.0, -0.02))]:
@@ -659,19 +665,19 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
             method="auto",
             dtype=np.float64,
         ).array
-        # Direct pixel-level & HSM shear comparison between Lanczos(15) PSFEx and exact analytic PSF.
+        # Direct pixel-level & HSM shear comparison between PSFEx and exact analytic PSF.
         g_inj[label] = _measure_hsm_g(cut_inj, psf_cut)
         g_exact[label] = _measure_hsm_g(im_exact, psf_cut)
 
-    # Compare multiplicative response ratio (Lanczos15 vs exact analytic PSF): bias must be < 1e-4.
+    # Compare multiplicative response ratio (PSFEx vs exact analytic PSF): bias must be < 1e-4.
     r1_inj = (g_inj["1p"][0] - g_inj["1m"][0]) / (2.0 * 0.04)
     r1_exact = (g_exact["1p"][0] - g_exact["1m"][0]) / (2.0 * 0.04)
     r2_inj = (g_inj["2p"][1] - g_inj["2m"][1]) / (2.0 * 0.04)
     r2_exact = (g_exact["2p"][1] - g_exact["2m"][1]) / (2.0 * 0.04)
     dm1 = abs(r1_inj / r1_exact - 1.0)
     dm2 = abs(r2_inj / r2_exact - 1.0)
-    assert dm1 < 1e-4, f"Lanczos(15) PSF shear bias |dm1|={dm1:.2e} >= 1e-4"
-    assert dm2 < 1e-4, f"Lanczos(15) PSF shear bias |dm2|={dm2:.2e} >= 1e-4"
+    assert dm1 < 1e-4, f"PSFEx shear bias |dm1|={dm1:.2e} >= 1e-4"
+    assert dm2 < 1e-4, f"PSFEx shear bias |dm2|={dm2:.2e} >= 1e-4"
 
 
 @pytest.mark.skipif(not HAS_SWARP, reason="SWarp binary not available on PATH")

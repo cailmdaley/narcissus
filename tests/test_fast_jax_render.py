@@ -23,7 +23,7 @@ def _wcs(jacobian):
 
 def _interpolated(image, **kwargs):
     """The PSF that samples define between pixels, for GalSim."""
-    return galsim.InterpolatedImage(galsim.Image(image, **kwargs), x_interpolant=galsim.Lanczos(4), flux=1.0, gsparams=TIGHT)
+    return galsim.InterpolatedImage(galsim.Image(image, **kwargs), x_interpolant=galsim.Lanczos(3), flux=1.0, gsparams=TIGHT)
 
 
 def _one_psf(image, n_obj, fft_size, dtype=np.float64):

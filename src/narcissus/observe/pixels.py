@@ -50,6 +50,7 @@ from narcissus.contracts import (
     TruthCatalog,
 )
 from narcissus.images import coaddition, injection
+from narcissus.images.fast_jax import galaxy_psf
 from narcissus.measure import sep, shapepipe
 from narcissus.measure.match import match
 
@@ -77,12 +78,10 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
             continue
         ra_c = 0.5 * (float(t["ra_min"][i].as_py()) + float(t["ra_max"][i].as_py()))
         dec_c = 0.5 * (float(t["dec_min"][i].as_py()) + float(t["dec_max"][i].as_py()))
-        arr = np.asarray(
-            psf_field.eval(
-                ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band
-            ).image,
-            dtype=np.float64,
-        )
+        psf = psf_field.eval(ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band)
+        arr = np.asarray(psf.image, dtype=np.float64)
+        if psf.interpolant == "lanczos3":  # samples of a PSFEx model
+            arr = galaxy_psf(arr)
         if stamps and arr.shape != stamps[0].shape:
             continue
         nv = float(t["noise_var"][i].as_py()) if "noise_var" in names else 1.0

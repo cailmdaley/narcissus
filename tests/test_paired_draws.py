@@ -54,7 +54,7 @@ def test_galaxy_matches_galsim_with_its_own_psf():
     wcs = galsim.JacobianWCS(*J.ravel())
     gsp = galsim.GSParams(folding_threshold=1e-4, maximum_fft_size=16384)
     psf = galsim.InterpolatedImage(galsim.Image(np.tensordot(poly[0], basis, 1), wcs=wcs), flux=1.0,
-                                   x_interpolant=galsim.Lanczos(4), gsparams=gsp)
+                                   x_interpolant=galsim.Lanczos(3), gsparams=gsp)
     psf = psf.shear(galsim.Shear(g1=d[0, 0], g2=d[0, 1])).dilate(np.sqrt(1 + d[0, 2]))
     gal = galsim.Sersic(n=1.5, half_light_radius=0.4, flux=100.0, gsparams=gsp).shear(g1=0.2, g2=-0.1)
     ref = galsim.Convolve([gal, psf], gsparams=gsp).drawImage(nx=65, ny=65, wcs=wcs, offset=(0.3, -0.2), method="no_pixel").array
@@ -69,7 +69,7 @@ def test_stars_between_pixels_read_the_interpolated_psf():
     dx, dy = np.array([0.5, 0.0, 0.3]), np.array([0.5, -0.5, -0.2])
     got = render_batch_psf_basis(jnp.ones(3), jnp.asarray(dx), jnp.asarray(dy), coef, psf_basis_kspace(psf[None], 0.187 * np.eye(2), 128),
                                  None, None, nx=65, ny=65, fft_size=128)
-    model = galsim.InterpolatedImage(galsim.Image(psf, scale=1), x_interpolant=galsim.Lanczos(4), flux=1.0)
+    model = galsim.InterpolatedImage(galsim.Image(psf, scale=1), x_interpolant=galsim.Lanczos(3), flux=1.0)
     for g, x, y in zip(got, dx, dy):
         want = model.drawImage(nx=65, ny=65, scale=1, offset=(x, y), method="no_pixel", dtype=float).array
         np.testing.assert_allclose(g, want, atol=1e-5)

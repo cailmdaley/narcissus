@@ -32,7 +32,7 @@ from astropy.wcs import WCS
 
 from block import K, NX, NY, chip_header
 from narcissus.images.chip import ChipDrawer, pin_worker
-from narcissus.images.fast_jax import render_batch_psf_basis
+from narcissus.images.fast_jax import galaxy_psf, render_batch_psf_basis
 from narcissus.images.psf.star_residuals import interp_grid
 from truth import ARMS
 
@@ -57,8 +57,8 @@ def catalog(out, arm):
 
 
 def true_stamps(psf, ccd, header, x, y):
-    """Noiseless stamps of the PSF the images were drawn with, centered, at 1-based pixels."""
-    drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
+    """Noiseless stamps of the PSF the galaxies were drawn with, centered, at 1-based pixels."""
+    drawer = ChipDrawer(header, galaxy_psf(psf["basis"][ccd]), psf["frame"][ccd])
     coef = drawer.psf_coefficients(x, y, interp_grid(psf["grids"][ccd], x, y))
     one, zero = np.ones(BATCH, np.float32), np.zeros(BATCH, np.float32)
     out = [np.asarray(render_batch_psf_basis(one, zero, zero, coef[np.resize(np.arange(k, min(k + BATCH, len(x))), BATCH)], drawer.basis_k[128],

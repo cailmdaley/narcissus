@@ -155,16 +155,19 @@ decisions:
     label: Value of the drawn PSF between the samples of its model
     rationale: >-
       A PSFEx model has about one sample per pixel, and PSFEx interpolates them
-      with a Lanczos-4 kernel when it fits stars between pixels. Drawing stars
-      and galaxies with the same kernel gives what the model says a real star
-      looks like. A Fourier shift rings along the star's row and column in sharp
-      seeing, by up to 1.4e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
-      real stars don't show, and makes stars up to 0.9% and galaxies 0.3%
-      smaller than the kernel does.
-      Values: LANCZOS_ORDER = 4.
+      with a Lanczos-3 kernel (`INTERPTYPE` in its `vignet.h`) when it fits stars
+      between pixels. Drawing with the same kernel gives the star that the model
+      predicts. A Fourier shift rings along the star's row and column in sharp
+      seeing, by up to 1e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
+      real stars don't show, and draws stars up to 1.5% and galaxies' PSF up to
+      0.75% larger (adaptive-moment T) than the kernel does. Both renderers of
+      `images.inject` use the kernel. A galaxy is convolved with the interpolated
+      PSF, `fast_jax.galaxy_psf`, so measure with that and not with the samples.
+      Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3";
+      _resample_psfex_to_native::order = 3.
     options:
-      lanczos_4:
-        label: Lanczos-4 interpolation of the samples, for stars and galaxies
+      lanczos_3:
+        label: Lanczos-3 interpolation of the samples, for stars and galaxies
       fourier_shift:
         label: Phase in Fourier space, as if the model had no light beyond the pixels' highest frequency
 

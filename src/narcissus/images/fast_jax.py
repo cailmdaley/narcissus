@@ -230,7 +230,7 @@ def psf_basis_coefficients(basis_flux, poly, distortion) -> np.ndarray:
 
 
 # @sc [decision:images_and_psf.drawn_psf_between_pixels]
-LANCZOS_ORDER = 4
+LANCZOS_ORDER = 3
 
 
 def _lanczos_weights(t, xp=jnp):
@@ -243,7 +243,7 @@ def _lanczos_shift(k: jax.Array, d: jax.Array) -> jax.Array:
     """Factors ``(N, len(k))`` that move a sampled image by ``d`` pixels and read it at the pixels again.
 
     For a whole number of pixels it is the phase ``exp(-i k d)``. In between, a phase would ring over the
-    whole image wherever the image has light at the pixels' highest frequency; this reaches four pixels."""
+    whole image wherever the image has light at the pixels' highest frequency; this reaches three pixels."""
     whole = jnp.rint(d)
     j = jnp.arange(-LANCZOS_ORDER, LANCZOS_ORDER + 1, dtype=d.dtype)
     return jnp.exp(-1j * k * whole[:, None]) * (_lanczos_weights(j - (d - whole)[:, None]) @ jnp.exp(-1j * j[:, None] * k))
@@ -254,6 +254,18 @@ def _lanczos_transform(k: np.ndarray) -> np.ndarray:
     fraction = (np.arange(256) + 0.5) / 256
     t = fraction[:, None] + np.arange(-LANCZOS_ORDER, LANCZOS_ORDER)
     return np.cos(np.multiply.outer(k, t)).reshape(len(k), -1) @ _lanczos_weights(t, np).ravel() / len(fraction)
+
+
+def galaxy_psf(samples) -> np.ndarray:
+    """The PSF that a drawn galaxy is convolved with, on the pixels, from the PSF model's samples ``(..., P, P)``.
+
+    It is the samples times the transform of the kernel that interpolates them. Divide by it, not by the
+    samples, when you measure drawn galaxies with their own PSF: the samples of a UNIONS PSFEx model raise the
+    shear of metacalibration by 3e-3 to 28e-3, more for smaller galaxies."""
+    samples = np.asarray(samples, float)
+    n = samples.shape[-1]
+    k = _lanczos_transform(2 * np.pi * np.fft.fftfreq(2 * n))
+    return np.fft.ifft2(np.fft.fft2(samples, (2 * n, 2 * n)) * k[:, None] * k).real[..., :n, :n]
 
 
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
@@ -272,7 +284,7 @@ def render_batch_psf_basis(
 ) -> jax.Array:
     """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
 
-    Between pixels the model is its samples interpolated with a Lanczos-4 kernel, as PSFEx defines it.
+    Between pixels the model is its samples interpolated with a Lanczos-3 kernel, as PSFEx defines it.
     A star reads that function at the pixels. A galaxy is convolved with it; its own light is taken to
     be negligible beyond the pixels' highest frequency, which is good to 1e-3 of its peak at 0.5" seeing.
 

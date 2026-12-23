@@ -9,8 +9,9 @@ Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4,
 A `Renderer` draws the light; what follows is the same for both. ``"galsim"`` draws one object at a time
 with C++ GalSim, for any profile and any PSF. ``"batched"`` draws point sources and untruncated Sérsic
 galaxies with PSFEx models through `images.chip`, about 600 times faster. With GalSim:
-- `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, `Lanczos(15)` PSF stamp
-  interpolation, `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp bounds with a sub-pixel offset.
+- `GSParams(folding_threshold=1e-4, maximum_fft_size=32768)`, PSF stamps interpolated with their field's own
+  kernel (`Lanczos(3)` for PSFEx models), `method="no_pixel"` when `psf.includes_pixel`, and explicit stamp
+  bounds with a sub-pixel offset.
 - One stamp size per object, from the unsheared galaxy, in all paired arms (`noshear`/`1p`/`1m`/`mag_p`), and
   zero silent skips (`InjectionFlag` bitmask).
 """
@@ -832,7 +833,10 @@ def inject_arms(
                             lensed = _apply_lensing(
                                 prof, **kind, **{k: float(c[k][oi]) for k in ("gamma1", "gamma2", "kappa")}, apply_lensing_mu=apply_lensing_mu,
                             )
-                            stamp_im = galsim.Convolve([lensed, psf], gsparams=gs_params).drawImage(
+                            # A point source is its PSF. A convolution would cut the light beyond the PSF's maxk.
+                            point = isinstance(lensed, galsim.DeltaFunction)
+                            seen = psf * lensed.flux if point else galsim.Convolve([lensed, psf], gsparams=gs_params)
+                            stamp_im = seen.drawImage(
                                 nx=stamp_sizes[oi], ny=stamp_sizes[oi], wcs=lw, center=galsim.PositionD(x[oi], y[oi]),
                                 method=draw_method, dtype=np.float64,
                             )
