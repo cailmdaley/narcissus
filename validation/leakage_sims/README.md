@@ -26,6 +26,9 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 7 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
 | 9 | `star_estimators.py` | The same from the held-out stars, with three choices of the ρ template |
+| 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
+| 11 | `mock_closure.py` | The same estimators on a catalog-level mock of each block, beside the images |
+| 12 | `residual_check.py` | Residuals of the simulated held-out stars beside the real ones |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, a pair of arms at a time:
 

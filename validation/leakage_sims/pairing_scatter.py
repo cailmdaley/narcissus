@@ -8,7 +8,6 @@ import sys
 
 import h5py
 import numpy as np
-from astropy.wcs import WCS
 from scipy.spatial import cKDTree
 
 from truth import ARMS, tangent_plane

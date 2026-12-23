@@ -1,6 +1,6 @@
 """Leakage read off directly, from the true and the fitted PSF each galaxy had.
 
-    direct_leakage.py TRUTH.npz OUT/every_star [TRUTH.npz OUT/every_star ...]
+    direct_leakage.py [--selected] TRUTH.npz OUT/every_star [TRUTH.npz OUT/every_star ...]
 
 Regresses calibrated galaxy shapes, averaged over the four draws, on what the PSF did at the galaxy
 itself (`collect.py`), averaged over its exposures with their weights:
@@ -8,7 +8,9 @@ itself (`collect.py`), averaged over its exposures with their weights:
     e = alpha g_fit + beta (g_true - g_fit) + eta g_fit (T_true - T_fit) / T_fit + a constant
 
 No star enters, so this is the answer the star-based estimators should return. Galaxies are weighted
-equally; errors come from a bootstrap over 6' cells."""
+equally; errors come from a bootstrap over 6' cells. By default the galaxies are those selected in all
+four draws, whose leakage is the response of their shapes alone; --selected takes every selected object
+of every draw, where selection leaks too."""
 import sys
 
 import h5py
@@ -39,7 +41,7 @@ def predictors(true, fit):
 
 
 def matched(truth, out):
-    """Galaxies selected in all four draws: input galaxy, position, mean shape, mean predictors, S/N, size and 6' cell."""
+    """Galaxies selected in all four draws: input galaxy, row in `r0p/catalog`, position, mean shape, mean predictors, S/N, size and 6' cell."""
     arms = {a: read_arm(out, a, truth) for a in ARMS}
     first = {a: np.unique(c["id"], return_index=True) for a, c in arms.items()}
     common = sorted(set.intersection(*(set(v[0]) for v in first.values())))
@@ -50,8 +52,22 @@ def matched(truth, out):
     world = np.stack([mean("XWIN_WORLD"), mean("YWIN_WORLD")], 1)
     sky = tangent_plane(*truth["centre"]).all_world2pix(world, 0) * 10
     ok = np.isfinite(x).all((1, 2))
-    return dict(id=np.array(common)[ok], world=world[ok], e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+    return dict(id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], x=x[ok], snr=mean("NGMIX_SNR_NOSHEAR")[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
                 cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
+
+
+def selected(truth, out):
+    """Every selected object of every draw, with its own size and S/N; adds what selection does to `matched`."""
+    parts = []
+    for a in ARMS:
+        c = read_arm(out, a, truth)
+        x = predictors(*galaxy_psfs(out, a, c["row"]))
+        world = np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1)
+        ok = np.isfinite(x).all((1, 2))
+        parts.append(dict(id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=c["NGMIX_SNR_NOSHEAR"][ok], size=(c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"])[ok]))
+    g = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    sky = tangent_plane(*truth["centre"]).all_world2pix(g["world"], 0) * 10
+    return dict(g, cell=np.unique(np.floor(sky), axis=0, return_inverse=True)[1].ravel())
 
 
 def concatenate(parts):
@@ -76,8 +92,10 @@ def regress(e, x, cell, n_boot=500, seed=1):
 
 
 if __name__ == "__main__":
-    g = concatenate([matched(dict(np.load(t)), o) for t, o in zip(sys.argv[1::2], sys.argv[2::2])])
-    print(len(g["e"]), "galaxies in all four draws; rms of fitted PSF g", g["x"][:, :, 0].std(0).round(4), "of true - fitted", g["x"][:, :, 1].std(0).round(5))
+    every = sys.argv[1] == "--selected"
+    paths = sys.argv[1 + every:]
+    g = concatenate([(selected if every else matched)(dict(np.load(t)), o) for t, o in zip(paths[::2], paths[1::2])])
+    print(len(g["e"]), "objects selected in any draw;" if every else "galaxies in all four draws;", "rms of fitted PSF g", g["x"][:, :, 0].std(0).round(4), "of true - fitted", g["x"][:, :, 1].std(0).round(5))
 
     def show(name, m):
         cell = np.unique(g["cell"][m], return_inverse=True)[1]

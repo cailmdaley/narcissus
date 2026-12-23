@@ -31,29 +31,43 @@ CELL = 0.45  # degrees
 
 
 def held_out_stars(outs):
-    """Positions, exposure and (p, d, q) of the held-out stars of a block, each star of an exposure once."""
+    """Columns of the held-out stars of a block with a good shape, each star of an exposure once."""
     parts = []
     for out in outs:
         with h5py.File(f"{out}/catalog.h5") as h:
             parts.append({k: v[:] for k, v in h["r0p/stars"].items()})
     s = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     s = {k: v[np.unique(np.stack([s["exposure"], s["ccd"], s["x"], s["y"]], 1), axis=0, return_index=True)[1]] for k, v in s.items()}
-    star, model = (np.stack([s[f"HSM_{q}_{w}"] for q in ("G1", "G2")], 1) for w in ("STAR", "PSF"))
-    size = 1 - s["HSM_T_PSF"] / s["HSM_T_STAR"]
-    ok = (s["HSM_FLAG_STAR"] == 0) & (s["HSM_FLAG_PSF"] == 0) & (np.abs(size) < 0.3) & (np.abs(star - model) < 0.1).all(1)
-    return np.stack([s["RA"], s["DEC"]], 1)[ok], np.stack([model, star - model, star * size[:, None]], 2)[ok], s["exposure"][ok]
+    star, model = star_and_model(s)
+    ok = (s["HSM_FLAG_STAR"] == 0) & (s["HSM_FLAG_PSF"] == 0) & (np.abs(1 - model[:, 2] / star[:, 2]) < 0.3) & (np.abs(star - model)[:, :2] < 0.1).all(1)
+    return {k: v[ok] for k, v in s.items()}
+
+
+def star_and_model(s):
+    """(g1, g2, T) of each star and of the PSF model at its place."""
+    return tuple(np.stack([s[f"HSM_{q}_{w}"] for q in ("G1", "G2", "T")], 1) for w in ("STAR", "PSF"))
+
+
+def star_quantities(star, model):
+    """p, d and q of each star, (N, component, 3)."""
+    return np.stack([model[:, :2], (star - model)[:, :2], star[:, :2] * (1 - model[:, 2] / star[:, 2])[:, None]], 2)
 
 
 def cells(world, dec):
     return np.floor(np.stack([world[:, 0] * np.cos(np.radians(dec)), world[:, 1]], 1) / CELL).astype(int)
 
 
-def read_block(n, config):
+def read_block(n, config, remake=None):
+    """Galaxies and held-out stars of a block; ``remake(galaxies, stars, outs)`` may change either."""
     truth = dict(np.load(f"{K}/truth/{n}.npz"))
     outs = [f"{K}/results/blocks/{n}{h}/{config}" for h in "ab"]
-    g = concatenate([matched(truth, o) for o in outs])
+    parts = [matched(truth, o) for o in outs]
+    g = dict(concatenate(parts), half=np.repeat([0, 1], [len(p["e"]) for p in parts]))
     g = {k: v[np.unique(g["id"], return_index=True)[1]] for k, v in g.items()}
-    where, pdq, _ = held_out_stars(outs)
+    s = held_out_stars(outs)
+    where, pdq = np.stack([s["RA"], s["DEC"]], 1), star_quantities(*star_and_model(s))
+    if remake:
+        g, pdq = remake(g, s, outs)
     dec = g["world"][:, 1].mean()
     of_gal, of_star = cells(g["world"], dec), cells(where, dec)
     used, index, n_gal = np.unique(of_gal, axis=0, return_inverse=True, return_counts=True)
@@ -110,32 +124,41 @@ def estimate(sums, var, theta):
     return {k: np.stack([solve(t, rho, pairs, var) for t in (ratio["tau"], noiseless)]) for k, rho in templates.items()}
 
 
-if __name__ == "__main__":
-    config, out = sys.argv[1:3]
-    names = sys.argv[3:] or sorted({os.path.basename(p)[:2] for p in glob.glob(f"{K}/results/blocks/??b") if os.path.exists(f"{p}/{config}/catalog.h5") and os.path.exists(f"{p[:-1]}a/{config}/catalog.h5")})
-    blocks = [read_block(n, config) for n in names]
+def ready(config):
+    """Blocks with both halves collected."""
+    halves = {os.path.basename(os.path.dirname(os.path.dirname(p))) for p in glob.glob(f"{K}/results/blocks/*/{config}/catalog.h5")}
+    return sorted(h[:2] for h in halves if h.endswith("a") and h[:2] + "b" in halves)
+
+
+def compare(blocks):
+    """Each estimator's theta (measured, noiseless) with its jackknife samples over blocks, and the pair sums."""
     center(blocks)
     var = np.concatenate([b["pdq"] for b in blocks]).var(0).mean(0)
     sums = [block_sums(b) for b in blocks]
-    direct = lambda use: regress(*(np.concatenate([blocks[i][k] for i in use]) for k in ("e", "x")), concatenate([blocks[i] for i in use])["cell"], n_boot=2)[0]
-    total = lambda use: {k: sum(sums[i][k] for i in use) for k in sums[0]}
-    everything = list(range(len(blocks)))
-    theta = direct(everything)
-    full = dict(estimate(total(everything), var, theta), direct=np.stack([theta, theta]))
-    samples = {k: [] for k in full}
-    for i in everything if len(blocks) > 1 else []:
-        use = [j for j in everything if j != i]
-        t = direct(use)
-        for k, v in dict(estimate(total(use), var, t), direct=np.stack([t, t])).items():
-            samples[k].append(v)
+
+    def theta(use):
+        t = regress(*(np.concatenate([blocks[i][k] for i in use]) for k in ("e", "x")), concatenate([blocks[i] for i in use])["cell"], n_boot=2)[0]
+        return dict(estimate({k: sum(sums[i][k] for i in use) for k in sums[0]}, var, t), direct=np.stack([t, t]))
+
     n = len(blocks)
-    print(config, n, "blocks,", sum(len(b["e"]) for b in blocks), "galaxies,", sum(len(b["pdq"]) for b in blocks), "held-out stars")
+    samples = [theta([j for j in range(n) if j != i]) for i in range(n)] if n > 1 else []
+    return theta(range(n)), {k: np.array([s[k] for s in samples]) for k in (samples[0] if samples else ())}, sums
+
+
+def jackknife_error(samples):
+    return np.sqrt((len(samples) - 1) / len(samples) * ((samples - samples.mean(0)) ** 2).sum(0))
+
+
+if __name__ == "__main__":
+    config, out = sys.argv[1:3]
+    names = sys.argv[3:] or ready(config)
+    blocks = [read_block(n, config) for n in names]
+    full, samples, sums = compare(blocks)
+    print(config, len(blocks), "blocks,", sum(len(b["e"]) for b in blocks), "galaxies,", sum(len(b["pdq"]) for b in blocks), "held-out stars")
     keep = dict(names=names, theta_bins=np.geomspace(THETA["min_sep"], THETA["max_sep"], THETA["nbins"] + 1), **{f"sum_{k}": np.stack([s[k] for s in sums]) for k in sums[0]})
     for k, v in full.items():
-        s = np.array(samples[k]) if n > 1 else np.full((1, 2, 3), np.nan)  # one block gives no error
-        d = s - (np.array(samples["direct"]) if n > 1 else 0)
-        err = lambda x: np.sqrt((len(x) - 1) / len(x) * ((x - x.mean(0)) ** 2).sum(0))
-        keep |= {k: v, f"{k}_err": err(s), f"{k}_minus_direct_err": err(d)}
+        err, derr = (jackknife_error(samples[k]), jackknife_error(samples[k] - samples["direct"])) if samples else (np.full((2, 3), np.nan),) * 2
+        keep |= {k: v, f"{k}_err": err, f"{k}_minus_direct_err": derr}
         for i, shapes in enumerate(("measured", "noiseless")):
-            print(f"{k:12s} {shapes:9s} " + "  ".join(f"{q} {v[i, j]:+.4f} +- {err(s)[i, j]:.4f} (minus direct {v[i, j] - theta[j]:+.4f} +- {err(d)[i, j]:.4f})" for j, q in enumerate(("alpha", "beta", "eta"))))
+            print(f"{k:12s} {shapes:9s} " + "  ".join(f"{q} {v[i, j]:+.4f} +- {err[i, j]:.4f} (minus direct {(v - full['direct'])[i, j]:+.4f} +- {derr[i, j]:.4f})" for j, q in enumerate(("alpha", "beta", "eta"))))
     np.savez(out, **keep)
