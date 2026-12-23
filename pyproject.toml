@@ -78,9 +78,6 @@ nbody-emulator = [
     "jax_nbody_emulator @ git+https://github.com/dsjamieson/jax_nbody_emulator.git@55a95dc",
     "flax>=0.12",
 ]
-clustering = [
-    "treecorr",
-]
 dev = [
     "beartype>=0.20.0",
     "camb>=2.0.5",
@@ -92,6 +89,7 @@ dev = [
     "matplotlib>=3.11.1",
     "pytest>=9.2.0",
     "scipy>=1.18.1",
+    "treecorr",
 ]
 docs = [
     "mkdocs<2",

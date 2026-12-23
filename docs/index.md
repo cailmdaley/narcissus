@@ -78,11 +78,10 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
 - [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
 
-**Redshift** (`narcissus.redshift`): redshift distributions from photometry and from clustering.
+**Redshift** (`narcissus.redshift`): photometric redshifts of simulated galaxies, and groups of similar objects. To calibrate a measured $n(z)$, call `sp_validation.nz`.
 
-- [`calibration`](tools/calibration.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-- [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalized $n(z)$ likelihood.
 - [`frostz`](tools/frostz.md): differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$, plus tomographic weights from any code's $p(z)$ and their correlated shot noise.
+- [`calibration`](tools/calibration.md): self-organizing maps with a plain or a noise-aware flux distance.
 
 **Full shape** (`narcissus.fullshape`): three-dimensional clustering in redshift space.
 
@@ -101,8 +100,6 @@ Each study is a worked analysis that uses several tools together.
 - [3×2pt closure to cosmology](studies/closure.md): 64 UNIONS-scale mock catalogs, measured and fitted end to end.
 - [Selection optimization through an emulated detector](studies/selection-optimisation.md): gradient-based cosmic-shear cut and weight optimization through the DES Y6 transfer emulator, with held-out Balrog oracle closure.
 - [The shape noise of a weighted sample](studies/shape-noise-of-weights.md): the transfer emulator's shape noise and optimized weights against ShapePipe on simulated UNIONS tiles.
-- [DES Y6 source redshifts](studies/des-y6.md): redshift calibration on public DES Y6 data.
-- [UNIONS photometry and spectroscopic redshifts](studies/unions-photometry.md): redshift calibration on 199 deg² of UNIONS DR6.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): the statistics for which the Born approximation is accurate, and those for which it isn't.
 - [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
