@@ -21,10 +21,8 @@ import os
 import tarfile
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import current_process, get_context
+from multiprocessing import get_context
 from pathlib import Path
-
-os.environ.setdefault("XLA_FLAGS", "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1")
 
 import galsim
 import h5py
@@ -33,7 +31,9 @@ import yaml
 from astropy.wcs import WCS
 
 from block import K, NX, NY, chip_header
-from draw import true_psf
+from narcissus.images.chip import ChipDrawer, pin_worker
+from narcissus.images.fast_jax import render_batch_psf_basis
+from narcissus.images.psf.star_residuals import interp_grid
 from truth import ARMS
 
 SIDE, BATCH = 51, 128
@@ -58,14 +58,10 @@ def catalog(out, arm):
 
 def true_stamps(psf, ccd, header, x, y):
     """Noiseless stamps of the PSF the images were drawn with, centered, at 1-based pixels."""
-    from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
-
-    middle = galsim.GSFitsWCS(header=header).local(galsim.PositionD(NX / 2, NY / 2)).getMatrix()
-    basis = psf["basis"][ccd].astype(np.float32)
-    coef = psf_basis_coefficients(basis.sum((1, 2)), *true_psf(psf, ccd, x, y)).astype(np.float32)
-    basis_k = psf_basis_kspace(basis, middle, 128)
+    drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
+    coef = drawer.psf_coefficients(x, y, interp_grid(psf["grids"][ccd], x, y))
     one, zero = np.ones(BATCH, np.float32), np.zeros(BATCH, np.float32)
-    out = [np.asarray(render_batch_psf_basis(one, zero, zero, coef[np.resize(np.arange(k, min(k + BATCH, len(x))), BATCH)], basis_k,
+    out = [np.asarray(render_batch_psf_basis(one, zero, zero, coef[np.resize(np.arange(k, min(k + BATCH, len(x))), BATCH)], drawer.basis_k[128],
                                              None, None, nx=SIDE, ny=SIDE, fft_size=128)) for k in range(0, len(x), BATCH)]
     return np.concatenate(out)[: len(x)] if len(x) else np.zeros((0, SIDE, SIDE))
 
@@ -123,10 +119,8 @@ def chip(task):
 
 
 def start_worker(positions):
-    """Pin a worker to one core, which also keeps XLA from opening a thread per core of the node in each."""
     global POSITIONS
-    cores = sorted(os.sched_getaffinity(0))
-    os.sched_setaffinity(0, {cores[current_process()._identity[0] % len(cores)]})
+    pin_worker()
     POSITIONS = positions
 
 
