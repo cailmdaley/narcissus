@@ -7,7 +7,10 @@ Entry (i, s) is the change of bin i's calibrated mean shear per unit shear of sl
 slices share their edges; bin 0 lies below them and bin 5 above. Tiles are found at any depth under
 CATALOGUES, and one that lacks a slice's draw is left out; if every tile has the draws with all galaxies
 sheared, the last column is their response. The calibration is the bin's own metacalibration response:
-the difference of mean shapes between sheared images, each over its own detections. Errors are a
+the difference of mean shapes between sheared images, each over its own detections. Where the bin itself
+is sheared, by g in both components, its mean shape bends: for <e> = R0 g (1 + a |g|^2) the slope R11
+is R0 (1 + 4 a g^2) but <e1>/g is R0 (1 + 2 a g^2), which (R11 + R22 - R12 - R21) / 2 / (1 + 2 g^2)
+equals to second order. That is used there, and the plain slope printed beside it. Errors are a
 jackknife over square cells of the sky, `--cells` on a side per tile.
 
 Off the diagonal only the rows within `--radius` arcsec of a galaxy of the sheared slice are summed, and
@@ -74,15 +77,21 @@ def sums(path, z_column, cells, centre, sample, radius):
 
 
 def responses(s):
-    """``{arm: sums}`` to the table (bins + all, slices + all sheared if drawn) and the same of the far rows alone."""
+    """``{arm: sums}`` to three tables (bins + all, slices + all sheared if drawn): the responses, those of
+    the far rows alone, and the responses with the plain slope as calibration everywhere."""
     mean = {arm: v[1:] / v[0] for arm, v in s.items()}  # quantity, bin, image
-    table = np.empty((2, N + 1, N + ("allp" in s)))
+    table = np.empty((3, N + 1, N + ("allp" in s)))
     for k, name in enumerate(SHEARED + ["all"] * ("allp" in s)):
         p, m = mean[name + "p"], mean[name + "m"]
-        both = 0.5 * (p + m)
-        r = np.stack([both[c, :, 2 * c + 1] - both[c, :, 2 * c + 2] for c in (0, 1)]) / STEP
+        both = 0.5 * (p + m)[:2]
+        r = (both[:, :, 1::2] - both[:, :, 2::2]) / STEP  # shape component, bin, sheared component
+        plain = np.stack([r[0, :, 0], r[1, :, 1]])
+        bent = (plain.sum(0) - r[0, :, 1] - r[1, :, 0]) / 2 / (1 + 2 * SHEAR**2)
+        itself = np.full(N + 1, k == N) | (np.arange(N + 1) == k)
         change = (p - m).mean(-1) / (2 * SHEAR)
-        table[:, :, k] = ((change[:2] - change[2:]) / r).mean(0), (change[2:] / r).mean(0)
+        near = change[:2] - change[2:]
+        slope = (near / plain).mean(0)
+        table[:, :, k] = np.where(itself, near.mean(0) / bent, slope), (change[2:] / plain).mean(0), slope
     return table
 
 
@@ -119,9 +128,9 @@ if __name__ == "__main__":
     p.add_argument("--radius", type=float, default=5.0)
     a = p.parse_args()
     total, tiles = load(a.catalogues, a.z, a.cells, a.sample, a.radius)
-    (table, far), dev = jackknife(total)
+    (table, far, plain), dev = jackknife(total)
     number = total["z0p"].sum(-1)[0, :, 0]
-    np.savez(a.out, table=table, far=far, deviations=dev, number=number, tiles=tiles)
+    np.savez(a.out, table=table, far=far, plain=plain, deviations=dev, number=number, tiles=tiles)
     names = [f"<{SLICES[0]}", *(f"{lo}-{hi}" for lo, hi in zip(SLICES, SLICES[1:])), f">{SLICES[-1]}", "all"]
     print(f"{tiles} tiles, {a.sample} sample, {a.z}; x 1e-3; rows: redshift bin; columns: sheared slice")
     for title, t, d in (("response", table, dev[:, 0]), ("rows far from the sheared slice", far, dev[:, 1])):
@@ -133,6 +142,10 @@ if __name__ == "__main__":
     def combined(i, w):
         return f"{1e3 * table[i, : len(w)] @ w:7.2f}±{1e3 * np.sqrt(((dev[:, 0, i, : len(w)] @ w) ** 2).sum()):5.2f}"
 
+    print("a bin's response to its own slice, and to everything sheared, with the plain slope as calibration")
+    err = np.sqrt((dev[:, 2] ** 2).sum(0))
+    for i, name in enumerate(names):
+        print(f"{name:>10} " + " ".join(f"{1e3 * plain[i, k]:8.2f}±{1e3 * err[i, k]:5.2f}" for k in {i, table.shape[1] - 1} if k < table.shape[1]))
     for i, name in enumerate(names):
         line = f"{name:>10}" + (f"   all other slices {combined(i, 1.0 - np.eye(N)[i])}" if i < N else "")
         if 1 <= i <= 4:
