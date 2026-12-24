@@ -157,18 +157,20 @@ def sample_stars(cfg, count, rng):
     return pop, dict(MAG=rng.choice(pops[pop], count).astype("f4"))
 
 
-def quarter_turns(x, y, e1, e2, flux, mag, z, bulge=None):
+def quarter_turns(x, y, e1, e2, flux, mag, z, bulge=None, disk=None):
     """Galaxies as catalogued and turned by 90 degrees, each under sky noise and its negative."""
     group = friends_of_friends(x, y, 2.5, anchor=mag < R_ANCHOR)
     x90, y90 = quarter_turn(x, y, flux, group)
     columns = dict(X90=x90, Y90=y90, G1_90=-e1, G2_90=-e2)
+    if disk is not None:
+        columns |= dict(DG1_90=-disk[0], DG2_90=-disk[1])
     if bulge is not None:
         columns |= dict(BG1_90=-bulge[0], BG2_90=-bulge[1])
     layers = {"0": (["X0", "Y0", "G1", "G2"], None), "90": (["X90", "Y90", "G1_90", "G2_90"], None)}
     return group, columns, layers, {arm: ([angle], sign) for arm, (angle, sign) in ARMS.items()}
 
 
-def slices(x, y, e1, e2, flux, mag, z, bulge=None):
+def slices(x, y, e1, e2, flux, mag, z, bulge=None, disk=None):
     """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z5m`) and all of them (`allp`, `allm`)."""
     group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR, z=z)
     columns = dict(SLICE=np.digitize(z, SLICES))
@@ -176,6 +178,9 @@ def slices(x, y, e1, e2, flux, mag, z, bulge=None):
     for name, g in (("p", SHEAR), ("m", -SHEAR)):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
+        if disk is not None:
+            dg1, dg2 = shear_ellipticity(disk[0], disk[1], g, g)
+            columns |= {f"DG1_{name}": dg1, f"DG2_{name}": dg2}
         if bulge is not None:
             bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], g, g)
             columns |= {f"BG1_{name}": bg1, f"BG2_{name}": bg2}
@@ -185,13 +190,16 @@ def slices(x, y, e1, e2, flux, mag, z, bulge=None):
     return group, columns, layers, arms | {f"all{name}": ([f"{t}{name}" for t in n], 1) for name in "pm"}
 
 
-def shears(x, y, e1, e2, flux, mag, z, bulge=None):
+def shears(x, y, e1, e2, flux, mag, z, bulge=None, disk=None):
     """Every galaxy sheared by +-0.025 in one component (`1p2z`, `1m2z`, `1z2p`, `1z2m`), each close group about its centre."""
     group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
     columns, layers = {}, {}
     for arm, g in {"1p2z": (SHEAR, 0.0), "1m2z": (-SHEAR, 0.0), "1z2p": (0.0, SHEAR), "1z2m": (0.0, -SHEAR)}.items():
         names = [f"{k}_{arm}" for k in ("X", "Y", "G1", "G2")]
         columns |= dict(zip(names, shear_in_groups(x, y, e1, e2, flux, group, *g)))
+        if disk is not None:
+            dg1, dg2 = shear_ellipticity(disk[0], disk[1], *g)
+            columns |= {f"DG1_{arm}": dg1, f"DG2_{arm}": dg2}
         if bulge is not None:
             bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], *g)
             columns |= {f"BG1_{arm}": bg1, f"BG2_{arm}": bg2}
@@ -216,22 +224,25 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     q = np.clip(g["Q"], 0.05, 1.0)
     hlr = g["RE"] * np.sqrt(q)
     sersic_n = np.clip(g["N"], 0.3, 6.2)
+    e = (1 - q) / (1 + q)
+    e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
     if bulge_disk:
         bd = bulge_disk_parameters(hlr, sersic_n, q, g["PA"])
-        e1, e2 = bd["disk_e1"], bd["disk_e2"]
+        disk_e = (bd["disk_e1"], bd["disk_e2"])
         bulge_e = (bd["bulge_e1"], bd["bulge_e2"])
     else:
-        e = (1 - q) / (1 + q)
-        e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
-        bulge_e = None
-    group, columns, layers, arms = make_arms(x, y, e1, e2, 10 ** (-0.4 * (g["MAG"] - 30)), g["MAG"], g["Z"], bulge=bulge_e)
+        disk_e = bulge_e = None
+    group, columns, layers, arms = make_arms(
+        x, y, e1, e2, 10 ** (-0.4 * (g["MAG"] - 30)), g["MAG"], g["Z"], bulge=bulge_e, disk=disk_e,
+    )
     size = np.bincount(group)[group]
     gal = dict(X0=x, Y0=y, MAG=g["MAG"], Z=g["Z"], HLR=hlr, N=sersic_n, G1=e1, G2=e2,
                GROUP_SIZE=size, SKILLS_INDEX=g["SKILLS_INDEX"]) | columns
     if bulge_disk:
         gal |= dict(
             BULGE_FRAC=bd["bulge_frac_r"], BULGE_HLR=bd["bulge_hlr"], DISK_HLR=bd["disk_hlr"],
-            BULGE_N=bd["bulge_n"], DISK_N=bd["disk_n"], BG1=bd["bulge_e1"], BG2=bd["bulge_e2"],
+            BULGE_N=bd["bulge_n"], DISK_N=bd["disk_n"],
+            DG1=bd["disk_e1"], DG2=bd["disk_e2"], BG1=bd["bulge_e1"], BG2=bd["bulge_e2"],
         )
     color_table = np.load(colors) if colors else (counts_table if (counts_table is not None and "col_r" in counts_table.files) else None)
     if color_table is not None:

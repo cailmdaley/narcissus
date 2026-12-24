@@ -192,13 +192,16 @@ def star_magnitudes(r, bands, cfg):
     return {b: r + column(b) - column("r") for b in bands}
 
 
-def galaxies_of(truth, layers, parts, bulge=False):
+def galaxies_of(truth, layers, parts, prefix=""):
     """Position and shape of every galaxy in one arm: a layer moves its own slice of redshift, or all galaxies."""
     out = np.zeros((4, len(truth["gal_MAG"])))
     for part in parts:
         columns, only = layers[part]
         mine = slice(None) if only is None else truth["gal_SLICE"] == only
-        cols = [columns[0], columns[1], f"B{columns[2]}", f"B{columns[3]}"] if bulge else columns
+        if prefix and f"gal_{prefix}{columns[2]}" in truth:
+            cols = [columns[0], columns[1], f"{prefix}{columns[2]}", f"{prefix}{columns[3]}"]
+        else:
+            cols = columns
         for v, c in zip(out, cols):
             v[mine] = truth[f"gal_{c}"][mine]
     return out
@@ -264,8 +267,9 @@ def patch(task):
         for arm in arms:
             x, y, g1, g2 = gal[arm]
             if "bf" in gal:
+                dg1, dg2 = gal[f"d_{arm}"]
                 bg1, bg2 = gal[f"b_{arm}"]
-                draw(out[arm], x, y, seen * gal["flux"] * (1.0 - gal["bf"]), p, gal["size"], (gal["d_hlr"], gal["d_n"], g1, g2))
+                draw(out[arm], x, y, seen * gal["flux"] * (1.0 - gal["bf"]), p, gal["size"], (gal["d_hlr"], gal["d_n"], dg1, dg2))
                 draw(out[arm], x, y, seen * gal["flux"] * gal["bf"], p, gal["size"], (gal["b_hlr"], gal["b_n"], bg1, bg2))
             else:
                 draw(out[arm], x, y, seen * gal["flux"], p, gal["size"], (gal["hlr"], gal["n"], g1, g2))
@@ -298,7 +302,9 @@ def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band, singl
         x, y, g1, g2 = galaxies_of(truth, layers, parts)[:, i]
         gal[arm] = np.stack([*pixel(x, y), g1, g2])
         if use_bd:
-            _, _, bg1, bg2 = galaxies_of(truth, layers, parts, bulge=True)[:, i]
+            _, _, dg1, dg2 = galaxies_of(truth, layers, parts, prefix="D")[:, i]
+            _, _, bg1, bg2 = galaxies_of(truth, layers, parts, prefix="B")[:, i]
+            gal[f"d_{arm}"] = np.stack([dg1, dg2])
             gal[f"b_{arm}"] = np.stack([bg1, bg2])
     i = near(truth["star_X"], truth["star_Y"])
     stars = np.stack([*pixel(truth["star_X"][i], truth["star_Y"][i]), flux(star_mag[i])])

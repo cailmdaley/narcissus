@@ -135,3 +135,46 @@ def test_bulge_disk_conserves_flux_size_and_shear():
     for i in range(10):
         ref = galsim.Shear(g1=g1_s, g2=g2_s) + galsim.Shear(g1=float(bd["bulge_e1"][i]), g2=float(bd["bulge_e2"][i]))
         np.testing.assert_allclose([e1_out[i], e2_out[i]], [ref.g1, ref.g2], atol=1e-12)
+
+
+def test_truth_bulge_disk_preserves_single_component_ellipticity():
+    """truth.py arms keep total single-component (G1, G2) separate from disk (DG1, DG2) and bulge (BG1, BG2)."""
+    import importlib.util
+    from pathlib import Path
+
+    truth_path = Path(__file__).resolve().parents[1] / "validation" / "leakage_sims" / "truth.py"
+    spec = importlib.util.spec_from_file_location("leakage_sims_truth", truth_path)
+    truth_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(truth_mod)
+
+    rng = np.random.default_rng(11)
+    n = 30
+    x, y = rng.uniform(-100, 100, (2, n))
+    q = rng.uniform(0.25, 0.85, n)
+    pa = rng.uniform(0.0, 180.0, n)
+    hlr = rng.uniform(0.3, 1.0, n)
+    sersic_n = rng.uniform(0.8, 3.5, n)
+    mag = rng.uniform(20.0, 24.5, n)
+    flux = 10.0 ** (-0.4 * (mag - 30.0))
+    z = rng.uniform(0.2, 1.1, n)
+
+    e_tot = (1.0 - q) / (1.0 + q)
+    e1 = e_tot * np.cos(np.radians(2.0 * pa))
+    e2 = e_tot * np.sin(np.radians(2.0 * pa))
+    bd = bulge_disk_parameters(hlr, sersic_n, q, pa)
+
+    for make_arms, suffix in ((truth_mod.quarter_turns, "90"), (truth_mod.slices, "p"), (truth_mod.shears, "1p2z")):
+        _, cols, _, _ = make_arms(
+            x, y, e1, e2, flux, mag, z,
+            bulge=(bd["bulge_e1"], bd["bulge_e2"]),
+            disk=(bd["disk_e1"], bd["disk_e2"]),
+        )
+        assert f"DG1_{suffix}" in cols and f"BG1_{suffix}" in cols
+        # Disk ellipticity must be strictly flatter than single-component total ellipticity
+        assert np.mean(np.hypot(cols[f"DG1_{suffix}"], cols[f"DG2_{suffix}"])) > np.mean(
+            np.hypot(cols[f"G1_{suffix}"], cols[f"G2_{suffix}"])
+        ) + 1e-2
+        # Single-component G1/G2 must match running without bulge/disk
+        _, cols_single, _, _ = make_arms(x, y, e1, e2, flux, mag, z)
+        np.testing.assert_allclose(cols[f"G1_{suffix}"], cols_single[f"G1_{suffix}"])
+        np.testing.assert_allclose(cols[f"G2_{suffix}"], cols_single[f"G2_{suffix}"])

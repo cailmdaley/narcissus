@@ -126,7 +126,10 @@ def draw_chip(task):
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
-    use_chromatic = not cfg.get("achromatic", False)
+    # Apply chromatic PSF only when both stars and galaxies carry spectral moments,
+    # so legacy recipes (stars with TRILEGAL colors, galaxies without COSMOS2020 colors)
+    # do not inject an unphysical star-minus-galaxy chromatic mismatch.
+    use_chromatic = (not cfg.get("achromatic", False)) and ("gal_B_LN" in TRUTH) and ("star_B_LN" in TRUTH)
     obs_geom = exposure_observing_geometry(header) if use_chromatic else None
     t_psf = chip_psf_trace_arcsec2(psf["basis"][ccd, 0]) if use_chromatic else 0.18
 
@@ -173,10 +176,13 @@ def draw_chip(task):
             bf = TRUTH["gal_BULGE_FRAC"][i]
             d_hlr, b_hlr = TRUTH["gal_DISK_HLR"][i], TRUTH["gal_BULGE_HLR"][i]
             d_n, b_n = TRUTH["gal_DISK_N"][i], TRUTH["gal_BULGE_N"][i]
+            d1_key, d2_key = f"gal_D{columns[2]}", f"gal_D{columns[3]}"
+            dg1 = TRUTH[d1_key][i] if d1_key in TRUTH else g1[i]
+            dg2 = TRUTH[d2_key][i] if d2_key in TRUTH else g2[i]
             bg1, bg2 = TRUTH[f"gal_B{columns[2]}"][i], TRUTH[f"gal_B{columns[3]}"][i]
             f_tot = flux(mag)
             size_idx = stamp_index(mag, np.maximum(d_hlr, b_hlr))
-            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, g1[i], g2[i]), gal_dist)
+            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, dg1, dg2), gal_dist)
             drawer.add(drawn[name], px, py, f_tot * bf, size_idx, (b_hlr, b_n, bg1, bg2), gal_dist)
         else:
             hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
