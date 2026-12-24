@@ -1,7 +1,7 @@
 """Run ShapePipe, the UNIONS shape pipeline, on simulated tiles and read its catalogues.
 
 `run_shapepipe` hands a directory of tiles and exposures to ShapePipe's own workflow
-(`workflow/bin/sp run --in-allocation`) with the run config you give it. This module knows none of
+(`workflow/bin/sp run`) with the run config you give it. This module knows none of
 ShapePipe's settings: the config is ShapePipe's, passed through unchanged.
 
 `read_final_cat` reads a tile's `final_cat` as the five catalogues it holds, one per metacalibrated
@@ -98,7 +98,7 @@ def run_shapepipe(
     }
     (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
     done = subprocess.run(
-        [str(Path(shapepipe) / "workflow/bin/sp"), "run", "--in-allocation", "-c", str(out / "run.yaml")],
+        [str(Path(shapepipe) / "workflow/bin/sp"), "run", "-c", str(out / "run.yaml")],
         env={**os.environ, "SP_PROFILE": str(config["machine"])},
         check=False,
     )
