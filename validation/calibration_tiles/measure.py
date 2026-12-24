@@ -20,6 +20,8 @@ import yaml
 
 SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
 MB_PER_CORE = 3500  # what Snakemake may plan for; the node has 755 GB, with the memory disk in it
+IMAGE = Path.home() / ".cache/shapepipe/shapepipe-env-92de3d17f7a8.sif"
+LOCAL = Path("/dev/shm") / os.environ["USER"] / "sp"  # the node's memory disk: every sp run's work, and the image unpacked once
 
 
 def config_for(run, pair, shear, with_z):
@@ -28,7 +30,7 @@ def config_for(run, pair, shear, with_z):
     if not with_z:
         config["tractor"]["bands"] = ",".join(b for b in config["tractor"]["bands"].split(",") if b != "z")
         config.pop("hsc_z_dir", None)
-    return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}} | config
+    return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}, "container": str(LOCAL / "image")} | config
 
 
 def one(run, pair, tiles, shear, with_z, cores):
@@ -36,7 +38,7 @@ def one(run, pair, tiles, shear, with_z, cores):
 
     images = run.parents[1] / "images" / pair / f"{shear}-rays" / "images"
     out = run / "out" / f"{pair}_{tiles[0]}_{shear}"
-    os.environ["SLURM_TMPDIR"] = f"/dev/shm/{os.environ['USER']}-sp"
+    os.environ["SLURM_TMPDIR"] = str(LOCAL)
     os.environ["SLURM_MEM_PER_NODE"] = str(cores * MB_PER_CORE)
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, config_for(run, pair, shear, with_z), out, shapepipe=run / "shapepipe")
 
@@ -66,6 +68,10 @@ if __name__ == "__main__":
     todo = [(pair, shear) for pair in a.pairs for shear in SHEARS
             if (pairs[pair]["subaru_z"] == "1" or not fits_z)
             and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
+    if todo and not (LOCAL / "image").is_dir():  # several sp runs that unpack the image at once fail
+        LOCAL.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["apptainer", "build", "--sandbox", LOCAL / "image", IMAGE], check=True, capture_output=True,
+                       env=os.environ | {"APPTAINER_TMPDIR": str(LOCAL), "APPTAINER_CACHEDIR": str(LOCAL)})
     cores = sorted(os.sched_getaffinity(0))
     free = [cores[i : i + a.cores] for i in range(0, len(cores) - a.cores + 1, a.cores)]
 
