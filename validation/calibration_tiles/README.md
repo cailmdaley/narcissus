@@ -10,7 +10,7 @@ python pairs.py $S                                                      # in the
 CLUSTER=trillium sbatch --output=$S/logs/draw-%j.out $H/run_draw.sh $S 4 000 001 002 003
 python measure.py $S r-and-z --config $S/configs/r-and-z.yaml --shapepipe CHECKOUT    # once, on the login node
 CLUSTER=trillium sbatch --output=$S/logs/measure-%j.out $H/run_measure.sh $S r-and-z 24 000 001 ...
-python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*/*/final_cat-*.hdf5" --real "REAL/**/final_cat-*.hdf5"
+python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*/*/final_cat-*.hdf5" --real "REAL/**/final_cat-*.hdf5" ...
 ```
 
 | Script | Does |
@@ -19,6 +19,6 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 | `draw_pair.sh SET PAIR CORES` | Truth with COSMOS2020 colors and bulge-plus-disk galaxies, r exposures as CFHT delivers them with cosmic rays, u, g, i and z coadds with the noise and PSF of tile 254.289, its HSC PSF model in each z coadd, and the stars as Gaia files. It draws on `/dev/shm` and keeps the exposures with cosmic rays only |
 | `run_draw.sh SET AT_ONCE PAIR ...` | `draw_pair.sh` on one node, AT_ONCE pairs at a time |
 | `measure.py`, `run_measure.sh SET RUN CORES PAIR ...` | One `sp run` of two tiles for each pair and shear, as many at once as the node has cores for |
-| `against_real.py` | Galaxies and stars per square degree by r magnitude, r − z, the S/N that z adds at r-band S/N 10 to 15, and the sky noise, against real tiles |
+| `against_real.py` | Tile by tile against real tiles: r and z noise, galaxies and stars per square degree, r − z, and the S/N that z adds at r-band S/N 10 to 15, each set against the depth or star density that drives it |
 
 A pair takes 12 minutes to draw on a whole node and 85 GB of disk.
