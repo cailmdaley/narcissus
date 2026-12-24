@@ -44,7 +44,7 @@ import numpy as np
 import numpyro.distributions as dist
 
 from ..cosmology import spectra, theory
-from ..fields import alignments, lognormal, sht
+from ..fields import alignments, lensing, lognormal, sht
 from ..galaxies import clustering
 from . import shear
 
@@ -68,7 +68,7 @@ def _lens_fields(
     delta: Float[Array, "n_shells npix"],
     theta: Mapping[str, Float[ArrayLike, "..."]],
     cond: Mapping[str, Any],
-) -> tuple[Float[Array, "n_lens npix"], dict[str, Array], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"]]:
+) -> tuple[Float[Array, "n_lens npix"], dict[str, Array], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"] | None]:
     shells = cond["shells"]
     nside, lmax = int(cond["nside"]), int(cond["lmax"])
     rdtype = delta.dtype
@@ -109,7 +109,13 @@ def _lens_fields(
     w_lens = jnp.broadcast_to(jnp.asarray(cond["lens_weight"], dtype=rdtype), (n_lens, npix))
     mean_counts = ngal * (clustering.ARCMIN2_SPHERE / npix) * w_lens
     lam = mean_counts * jnp.maximum(1.0 + delta_g, 0.0)
-    return delta_g, proj_basis, lam, mean_counts
+    lens_mag_alpha = theta.get("lens_mag_alpha", cond.get("lens_mag_alpha"))
+    kappa_lens = None
+    if lens_mag_alpha is not None:
+        kappa_lens = lensing.born_tomographic_convergence(cosmo, shells, delta, z_lens, nz_lens)
+        alpha_l = jnp.broadcast_to(jnp.asarray(lens_mag_alpha, dtype=rdtype), (n_lens,))[:, None]
+        lam = lam * jnp.maximum(1.0 + 2.0 * (alpha_l - 1.0) * kappa_lens, 0.0)
+    return delta_g, proj_basis, lam, mean_counts, kappa_lens
 
 
 def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
@@ -132,8 +138,10 @@ def simulate(
     """Run the deterministic tomographic 3x2pt forward model and return the full trace."""
     cosmo, delta = _forward_matter(theta, latents, cond)
     fields, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
-    delta_g, proj_basis, lam, mean_counts = _lens_fields(cosmo, delta, theta, cond)
+    delta_g, proj_basis, lam, mean_counts, kappa_lens = _lens_fields(cosmo, delta, theta, cond)
     fields = {**fields, "delta_g": delta_g, "basis": proj_basis}
+    if kappa_lens is not None:
+        fields["kappa_lens"] = kappa_lens
 
     obs_lens = lam > 0.0
     sigma_lens = jnp.where(obs_lens, jnp.sqrt(jnp.where(obs_lens, lam, 1.0)), 0.0)
@@ -141,7 +149,10 @@ def simulate(
     delta_hat = (counts - mean_counts) / jnp.mean(mean_counts, axis=-1, keepdims=True)
 
     e_mod, rotation_angle = shear._intrinsic_shapes(latents, cond, delta.dtype)
-    c, c_hat, shear_maps, _ = shear._paint_and_observe(theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond)
+    c, c_hat, shear_maps, _ = shear._paint_and_observe(
+        theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond,
+        source_number=fields.get("source_number"),
+    )
 
     lmax = int(cond["lmax"])
     ell_edges = cond["ell_edges"]
@@ -179,11 +190,15 @@ def log_density(
     z_matter = jnp.asarray(latents["matter"])
     log_latents = -0.5 * jnp.sum(z_matter * z_matter)
     cosmo, delta = _forward_matter(theta, latents, cond)
-    _, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
-    delta_g, _, lam, mean_counts = _lens_fields(cosmo, delta, theta, cond)
+    fields, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
+    delta_g, _, lam, mean_counts, kappa_lens = _lens_fields(cosmo, delta, theta, cond)
 
     obs_lens = mean_counts > 0.0
     mu_lens = mean_counts * (1.0 + delta_g)
+    if kappa_lens is not None:
+        lens_mag_alpha = theta.get("lens_mag_alpha", cond.get("lens_mag_alpha"))
+        alpha_l = jnp.broadcast_to(jnp.asarray(lens_mag_alpha, dtype=delta.dtype), (delta_g.shape[0],))[:, None]
+        mu_lens = mu_lens * (1.0 + 2.0 * (alpha_l - 1.0) * kappa_lens)
     var_lens = jnp.maximum(lam, 1e-2 * mean_counts)
     sigma_lens = jnp.sqrt(jnp.where(obs_lens, var_lens, 1.0))
     log_like_lens = jnp.where(
@@ -191,5 +206,8 @@ def log_density(
         dist.Normal(mu_lens, sigma_lens).log_prob(jnp.asarray(data["lens"], dtype=delta.dtype)),
         0.0,
     ).sum()
-    log_like_shear = shear._source_log_like(theta, tuple(alms), delta.dtype, data["shear"], cond, latents)
+    log_like_shear = shear._source_log_like(
+        theta, tuple(alms), delta.dtype, data["shear"], cond, latents,
+        source_number=fields.get("source_number"),
+    )
     return shear._log_prior(theta, cond["priors"]) + log_latents + log_like_lens + log_like_shear

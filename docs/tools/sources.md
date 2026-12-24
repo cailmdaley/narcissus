@@ -51,6 +51,29 @@ Their size depends on the bispectrum of convergence and density, which lognormal
 ![Change of the shear spectrum and correlation function from reduced shear, magnification bias, source clustering and density-dependent shear bias](../figures/sources_validation.png)
 *In the lowest bin, source clustering is the largest effect; magnification bias appears in $\xi_+$ only when you weight pairs by source number.*
 
+## Discrete source catalogs
+
+When you need a discrete source catalog that responds to cosmology—rather than a noiseless pixel mean—call `sources.sample_sources`.
+It composes [`clustering`](clustering.md), [`population`](population.md), and [`catalog`](catalog.md) on the same lightcone shells, with independent switches for `source_clustering`, `deflection`, `magnification`, and `magnify_size`:
+
+```python
+cat = sources.sample_sources(
+    deltas, kappa_alm, shells, key,
+    tables=tables,
+    detection_band="cfht_megacam-r",
+    mag_limit=24.5,
+    noise=noise,
+    select=select_fn,
+    source_clustering=True,
+    deflection=True,
+    magnification=True,
+    magnify_size=True,
+)
+```
+
+Parent galaxies are drawn deeper than `mag_limit`, deflected and magnified at their own redshifts via `clustering.lens_galaxies`, passed through `population.observe` and `select`, and composed with reduced shear.
+See `validation/demo_sources_from_cosmology.py` for an end-to-end CPU example and `validation/study_sources_from_cosmology.py` for the UNIONS-depth impact measurement.
+
 ## Limitations
 
 - The output is the mean shape per pixel. For shape noise and Poisson sampling, draw a catalog ([`clustering`](clustering.md), [`catalog`](catalog.md)).
