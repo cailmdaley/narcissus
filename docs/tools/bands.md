@@ -71,6 +71,8 @@ On the simulated tiles, this method and a direct count of the galaxies that chan
 For ShapePipe's shape-weighted fluxes, they differ by 5 and 9 × 10⁻³ in bins 2 and 3.
 At equal size and signal-to-noise ratio, the relative `r` error of real galaxies is 8% larger than that of simulated ones, and about 6% larger with ShapePipe's own errors, so most of the excess doesn't come from how the release estimates its errors.
 
+With ShapePipe's per-pixel PSF and matched detection instead of its earlier defaults, the bias is no smaller: the nearest bin of the simulated tiles comes out low by 2.1% ± 0.4%, against 1.5% ± 0.4%.
+
 Bins made again on each metacalibrated image show no bias, within errors of 4 to 9 × 10⁻³ (squares).
 Fluxes in a fixed aperture don't help, because they hold the same noise.
 

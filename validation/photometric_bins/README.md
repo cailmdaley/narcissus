@@ -19,6 +19,12 @@ python whole_bias.py OBJECTS WHOLE.json
 python real_sky.py OBJECTS FROSTZ.py BUNDLE.npz REAL.json --real SAMPLE RUNDIR
 ```
 
+To see what a new setting of ShapePipe does to the bins, measure the same tiles with both and take the difference, whose error is smaller than that of either:
+
+```bash
+python whole_bias.py OBJECTS_NEW DIFFERENCE.json --against OBJECTS
+```
+
 For the v2.0.1 catalog, whose bins come from the photometry release:
 
 ```bash
