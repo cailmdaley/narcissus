@@ -1,13 +1,15 @@
 """Measure the fixed simulated tiles with a ShapePipe checkout and a run config, and score the shear bias.
 
-    measure.py SET RUN --shapepipe CHECKOUT --config CONFIG.yaml [--against RUN2] [--tiles 8] [--allocation JOBID]
+    measure.py SET RUN --shapepipe CHECKOUT --config CONFIG.yaml [--against RUN2] [--tiles 8] [--sbatch OPTIONS] [--allocation JOBID]
 
 Submits one Slurm job per pair of tiles and shear, then one that writes SET/runs/RUN/score.txt (`score.py`).
 The same command again resubmits what is missing, or only scores when nothing is. CONFIG holds ShapePipe
-settings alone; the paths are filled in here. The checkout is copied when a run starts, so editing it
-afterwards changes nothing. `--tiles` takes the first so many tiles of the set;
-a later call without it adds the rest. `--allocation` does it all in one step on every core of a Slurm
-allocation that exists, instead of new jobs, and returns when it ends.
+settings alone; the paths of the r images are filled in here, and in CONFIG's own paths {pair} and {shear}
+stand for the job's, as in hsc_z_dir: /path/{pair}/{shear}. The checkout is copied when a run starts, so
+editing it afterwards changes nothing. `--tiles` takes the first so many tiles of the set; a later call
+without it adds the rest. `--sbatch "--cpus-per-task=8 --mem=60G"` changes what each job asks for.
+`--allocation` does it all in one step on every core of a Slurm allocation that exists, instead of new jobs,
+and returns when it ends.
 
 SET holds blocks/NAME.json, truth/NAME.npz and images/NAME/<shear>/images/{SP_tiles,SP_exp}, one per block
 (README.md says how they are drawn). `exposure_masking: weightmask` in CONFIG takes the images with cosmic
@@ -15,6 +17,7 @@ rays, <shear>-rays."""
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +51,7 @@ def measure(run, number):
     from narcissus.measure.shapepipe import run_shapepipe
 
     block, tiles, shear = task = tasks(run)[number]
-    config = yaml.safe_load((run / "config.yaml").read_text()) or {}
+    config = yaml.safe_load((run / "config.yaml").read_text().replace("{pair}", block).replace("{shear}", shear)) or {}
     rays = "-rays" if config.get("exposure_masking") == "weightmask" else ""  # only weightmask finds cosmic rays
     images = run.parents[1] / "images" / block / f"{shear}{rays}" / "images"
     os.environ["SLURM_TMPDIR"] = f"/scratch/{os.environ['USER']}/{os.environ['SLURM_JOB_ID']}/{run.name}"
@@ -113,7 +116,7 @@ def submit(run, a):
     todo, after = missing(run), []
     if todo:
         job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
-                                                f"--output={run}/logs/%a-%A.out"], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
+                                                f"--output={run}/logs/%a-%A.out", *shlex.split(a.sbatch)], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
     job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
@@ -127,6 +130,7 @@ if __name__ == "__main__":
     p.add_argument("--shapepipe", type=Path), p.add_argument("--config", type=Path)
     p.add_argument("--against", help="the run to compare with, usually the accepted default's")
     p.add_argument("--tiles", type=int)
+    p.add_argument("--sbatch", default="", help="more sbatch options for the jobs that run ShapePipe")
     p.add_argument("--allocation", help="Slurm job to run in")
     p.add_argument("--job", type=int, help=argparse.SUPPRESS), p.add_argument("--fill", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args()

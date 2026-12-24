@@ -12,6 +12,8 @@ python measure.py SET NEW --shapepipe CHECKOUT --config CONFIG.yaml --against AC
 `measure.py` submits one Slurm job per pair of tiles and shear, then the scoring job, which writes `SET/runs/NEW/score.txt`.
 Repeat the command to resubmit failed jobs or to score again.
 `CONFIG.yaml` holds ShapePipe settings only, for example `psf_model: psfex`; without it ShapePipe doesn't fit a PSF to simulated stars.
+In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear of each job. `SET/five_band.yaml` uses them for the other bands' images.
+`--sbatch "--cpus-per-task=8 --mem=60G"` changes what each job asks for.
 
 `score.py` prints m, c, the response, the number of galaxies, their mean S/N, the leakage on the PSF, and the shear information, for all galaxies, and m, c, response, and number in four bins of true magnitude, or of true redshift with `--by redshift`.
 
@@ -21,6 +23,7 @@ Repeat the command to resubmit failed jobs or to score again.
 | `sbatch draw.sh SET CHECKOUT` | Draws them with a Narcissus checkout, whose commit goes to `SET/commits.txt` |
 | `gaia.py SET` | Writes the simulated stars as the Gaia files ShapePipe's star selection and star masks read |
 | `measure.py` | Runs ShapePipe, in new Slurm jobs or, with `--allocation JOBID`, on every core of one that exists |
+| `hsc_psf.py DRAWN DONOR OUT` | Copies a z coadd from `draw_coadd.py` and adds the PSF model of the real coadd it was drawn with, which ShapePipe's fit of r and z reads |
 | `score.py SET RUN [--against RUN2] [--by redshift]` | Scores |
 | `matched.py SET NEW OLD` | Splits a difference into the objects both runs keep and those only one keeps; the first part has about half the error |
 | `psf_only.sbatch` | Runs `psf_only.py` on every exposure: what the PSFs that two runs fitted do to noiseless galaxies, in each shear component, to 0.2 × 10⁻³; `psf_only_summary.py` prints it |

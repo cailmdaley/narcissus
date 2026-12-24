@@ -4,9 +4,10 @@
 
 m is sp_validation's `shear_bias(across=True)`: the response of each shear component comes from the
 simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
-it is off by about 0.5e-3, the same for every run, and its difference between two runs is less noisy. Every number is given twice: with the cuts and weights of
-sp_validation's image-simulation config, and with S/N 10 to 500, size 0.4 to 9 PSF sizes and equal weights.
-Both leave out the surroundings of simulated stars and count each galaxy in one tile only.
+it is off by about 0.5e-3, the same for every run, and its difference between two runs is less noisy. Every number is given with the cuts and weights of
+sp_validation's image-simulation config, and again with S/N 10 to 500, size 0.4 to 9 PSF sizes and equal weights.
+Where a run fitted z with r, the cuts act on the S/N in r, and a third version cuts on that of both bands.
+All leave out the surroundings of simulated stars and count each galaxy in one tile only.
 The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated image, the rows
 whose brightest true galaxy within 1" lies in it.
 
@@ -39,14 +40,18 @@ SELECTION = yaml.safe_load((ROOT / "config/calibration/mask_per_image_detection_
 PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des")
 
 
+BOTH = "survey cuts and weights, S/N cut on r and z together"
+
+
 def samples(by):
     return ["all", *(f"{by} {lo:.2f}-{hi:.2f}" for lo, hi in zip(BINS[by], BINS[by][1:]))]
 
 
-def weightings():
-    """{name: (weighting, table)}"""
+def weightings(z=False):
+    """{name: (weighting, table)}; ``z`` says that a run fitted z too."""
     survey, plain = response.Weighting.from_config(SELECTION["metacal"]), response.Weighting.from_config(PLAIN)
-    return {"survey cuts and weights": (survey, survey.fixed), "S/N > 10, equal weights": (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
+    out = {"survey cuts and weights": (survey, survey.fixed), "S/N > 10, equal weights": (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
+    return out | ({BOTH: (survey, survey.fixed)} if z else {})
 
 
 def plane(ra, dec):
@@ -64,7 +69,7 @@ def read(path):
 
 def one(job):
     """Sums of one tile under one shear, for every weighting and sample, and what the leakage and S/N need."""
-    root, block, tile, shear, path, tiles, by = job
+    root, block, tile, shear, path, tiles, by, z = job
     rows, truth = read(path), np.load(root / f"truth/{block}.npz")
     cfg = json.loads((root / f"blocks/{block}.json").read_text())
     derived, kept = pipeline.preselect(rows, SELECTION, tiles)
@@ -88,7 +93,9 @@ def one(job):
             here[seen] = match_truth(at[0][seen], at[1][seen], *galaxies)["z_brightest"]  # the value given in the redshift's place
         value[b] = here
     out = {}
-    for name, (weighting, table) in weightings().items():
+    for name, (weighting, table) in weightings(z).items():
+        if name == BOTH:  # without this column the cuts take NGMIX_SNR
+            rows = {c: v for c, v in rows.items() if not c.startswith("NGMIX_SNR_R_")}
         for k, sample in enumerate(samples(by)):
             cut = dict(rows)
             if k:  # a row outside the bin on one image leaves that image only
@@ -146,17 +153,17 @@ def error(deleted, used):
     return np.sqrt((n - 1) / n * ((d - d.mean(0)) ** 2).sum(0))
 
 
-def load(run, tiles, pool, by="magnitude"):
+def load(run, tiles, pool, by="magnitude", z=False):
     """{(weighting, sample): {shear: Sums}}, {weighting: arrays (simulation, cell, term)}"""
     jobs = []
     for task in tasks(run):
         block, pair, shear = task
         for t in pair:
             if t in tiles:
-                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by))
+                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by, z))
     done = list(pool.map(one, jobs))
     labels, sums, extra = np.arange(len(tiles) * CELLS**2), {}, {}
-    for name in weightings():
+    for name in weightings(z):
         for sample in samples(by):
             sums[name, sample] = {s: response.Sums.gather([o[name, sample] for _, shear, o in done if shear == s], labels) for s in SHEARS}
         extra[name] = [np.stack([sum(o[name, k] for _, shear, o in done if shear == s) for s in SHEARS]) for k in ("psf", "snr")]
@@ -187,6 +194,7 @@ def main(root, names, by):
     if len(tiles) == 0:
         return
     record = dict(tiles=tiles, runs={})
+    z = any("hsc_z_dir" in (yaml.safe_load((r / "config.yaml").read_text()) or {}) for r in runs)
     for r in runs:
         facts = json.loads((r / "run.json").read_text())
         cost = core_hours(r, set(tiles))
@@ -194,8 +202,8 @@ def main(root, names, by):
               f"settings {json.dumps(yaml.safe_load((r / 'config.yaml').read_text()))}")
         record["runs"][r.name] = facts | dict(core_hours=cost)
     with ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1))) as pool:
-        loaded = [load(r, tiles, pool, by) for r in runs]
-        for name, (_, table) in weightings().items():
+        loaded = [load(r, tiles, pool, by, z) for r in runs]
+        for name, (_, table) in weightings(z).items():
             scored = {s: [pool.submit(score, sums[name, s], extra[name] if s == "all" else None, table) for sums, extra in loaded] for s in samples(by)}
             for sample, futures in scored.items():
                 results = [f.result() for f in futures]
