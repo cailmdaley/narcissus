@@ -124,6 +124,7 @@ nav:
           - neighbours: tools/neighbours.md
       - Observe:
           - observe: tools/observe.md
+          - psf_leakage: tools/psf_leakage.md
           - transfer: tools/transfer.md
           - selection: tools/selection.md
       - Redshift:
