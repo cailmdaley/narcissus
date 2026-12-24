@@ -3,36 +3,50 @@
     matched.py SET NEW OLD
 
 On every sky and metacalibrated image, rows that pass the cuts are matched between the runs (mutually nearest, within 0.4 arcsec).
-'same objects' compares the two runs on matched rows only; the rest of the change is made by unmatched rows."""
+'same objects' compares the two runs on matched rows only; the rest of the change is made by unmatched rows.
+The same objects are then split by the true r magnitude and the true half-light radius of the brightest drawn galaxy within
+1 arcsec, which no shear changes."""
 import json
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+
 import numpy as np
 from scipy.spatial import cKDTree
+
 import score as S
 from sp_validation import response
-from sp_validation.image_sims.truth import apply_star_mask
+from sp_validation.image_sims.truth import apply_star_mask, match_truth
 from sp_validation.sample import pipeline
+
 root, NEW, OLD = Path(sys.argv[1]), *sys.argv[2:4]
 runs = [root / "runs" / n for n in (NEW, OLD)]
 BR = ("ns", "p1", "m1", "p2", "m2")
+MAG, SIZE = (18.0, 22.0, 23.0, 23.75, 26.0), (0.0, 0.25, 0.35, 0.5, 9.0)  # r magnitude; half-light radius in arcsec
+BINS = [("r", lo, hi) for lo, hi in zip(MAG, MAG[1:])] + [("radius", lo, hi) for lo, hi in zip(SIZE, SIZE[1:])]
+
 
 def one(job):
+    """Sums of one tile under one shear: (weighting, run, sample, branch, (w, w g1, w g2), cell); samples: all, same objects, BINS of these."""
     block, tile, shear, paths, tiles = job
-    truth = np.load(root / f"truth/{block}.npz"); cfg = json.loads((root / f"blocks/{block}.json").read_text())
+    truth = np.load(root / f"truth/{block}.npz")
+    cfg = json.loads((root / f"blocks/{block}.json").read_text())
     centre = cfg["tile_centres"][cfg["tiles"].index(tile)]
     sky, here = S.plane(*truth["centre"]), S.plane(*centre)
-    star = sky.all_pix2world(np.stack([truth["star_X"], truth["star_Y"]], 1).astype(float) / 3600, 0).T
+    radec = lambda x, y: sky.all_pix2world(np.stack([truth[x], truth[y]], 1).astype(float) / 3600, 0).T
+    star = radec("star_X", "star_Y")
+    index = np.arange(len(truth["gal_MAG"]))
+    galaxies = np.array([*radec(f"gal_X_{shear}", f"gal_Y_{shear}"), index, 10 ** (-0.4 * (truth["gal_MAG"] - 30.0))])
+    galaxies = galaxies[:, (np.abs(here.all_world2pix(galaxies[:2].T, 0)) < 0.3).all(1)]
     data = []
     for p in paths:
         rows = S.read(p)
         derived, kept = pipeline.preselect(rows, S.SELECTION, tiles)
         data.append((rows, kept[-1] & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"]), derived))
-    out = np.zeros((2, 2, 2, 5, 3, S.CELLS**2))  # weighting, run, (all, common), branch, (w, w g1, w g2), cell
-    count = np.zeros((2, 2, 2))
-    for wi, (name, (weighting, table)) in enumerate(S.weightings().items()):
+    out = np.zeros((2, 2, 2 + len(BINS), 5, 3, S.CELLS**2))
+    count = np.zeros((2, 2, 2 + len(BINS)))
+    for wi, (weighting, table) in enumerate(S.weightings().values()):
         for bi, b in enumerate(BR):
             r = []
             for rows, keep, derived in data:
@@ -44,19 +58,24 @@ def one(job):
                 xy = here.all_world2pix(np.stack([ra[on], dec[on]], 1), 0)
                 cxy = here.all_world2pix(np.stack([derived["RA"][on], derived["Dec"][on]], 1), 0)
                 i, j = np.clip((cxy + 0.25) * 2 * S.CELLS, 0, S.CELLS - 1).astype(int).T
-                r.append((xy * 3600, w, c["g1"][on], c["g2"][on], i * S.CELLS + j))
-            trees = [cKDTree(q[0]) for q in r]
-            d, j = trees[1].query(r[0][0]); _, back = trees[0].query(r[1][0])
-            common = (d < 0.4) & (back[j] == np.arange(len(d)))
-            masks = [common, np.isin(np.arange(len(r[1][0])), j[common])]
+                r.append((xy * 3600, w, c["g1"][on], c["g2"][on], i * S.CELLS + j, ra[on], dec[on]))
+            d, j = cKDTree(r[1][0]).query(r[0][0])
+            _, back = cKDTree(r[0][0]).query(r[1][0])
+            new = np.flatnonzero((d < 0.4) & (back[j] == np.arange(len(d))))
+            pair = [new, j[new]]  # rows of the same objects, in one order
+            drawn = match_truth(r[0][5][new], r[0][6][new], *galaxies)["z_brightest"]  # the galaxy's number, given in the redshift's place
+            found = np.isfinite(drawn)
+            value = {k: np.where(found, truth[t][np.where(found, drawn, 0).astype(int)], np.nan) for k, t in (("r", "gal_MAG"), ("radius", "gal_HLR"))}
+            inside = [(value[k] >= lo) & (value[k] < hi) for k, lo, hi in BINS]
             for run in range(2):
-                _, w, g1, g2, cell = r[run]
-                for k, m in enumerate((np.ones(len(w), bool), masks[run])):
+                _, w, g1, g2, cell, *_ = r[run]
+                for k, rows in enumerate([slice(None), pair[run], *(pair[run][q] for q in inside)]):
                     for q, v in enumerate((w, w * g1, w * g2)):
-                        out[wi, run, k, bi, q] = np.bincount(cell[m], v[m], S.CELLS**2)
+                        out[wi, run, k, bi, q] = np.bincount(cell[rows], v[rows], S.CELLS**2)
                     if bi == 0:
-                        count[wi, run, k] = m.sum()
+                        count[wi, run, k] = len(w[rows])
     return tile, shear, out, count
+
 
 def m12(x):
     """(sky, branch, (w, wg1, wg2)) -> m1, m2, mean, m1 - m2, S1, S2, R1, R2; response from the skies sheared across"""
@@ -66,28 +85,32 @@ def m12(x):
     m = 1e3 * (s / R - 1)
     return np.array([*m, m.mean(), m[0] - m[1], *(1e3 * s), *(1e3 * R)])
 
+
 if __name__ == "__main__":
     np.set_printoptions(precision=2, suppress=True, linewidth=200)
     tiles = sorted(set.intersection(*map(S.finished, runs)))
     jobs = [(b, t, s, [S.outdir(r, (b, p, s)) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5" for r in runs], tiles) for b, p, s in S.tasks(runs[0]) for t in p if t in tiles]
     with ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1))) as pool:
         done = list(pool.map(one, jobs))
-    X = np.stack([np.concatenate([next(o for t, s, o, _ in done if t == tile and s == shear) for tile in tiles], -1) for shear in S.SHEARS])  # sky, weighting, run, kind, branch, 3, cell
+    X = np.stack([np.concatenate([next(o for t, s, o, _ in done if t == tile and s == shear) for tile in tiles], -1) for shear in S.SHEARS])  # sky, weighting, run, sample, branch, 3, cell
     N = sum(c for *_, c in done) / 4
     used = X[:, 0, 0, 0, 0, 0].sum(0) > 0
     n = used.sum()
     err = lambda d: np.sqrt((n - 1) / n * ((d - d.mean(0)) ** 2).sum(0))
+    line = lambda name, pair, rows="": print(f"  {name:34s}", pair[0], "+-", err(pair[1]), rows)
     print(f"{NEW} minus {OLD}, {len(tiles)} tiles. columns: m1 m2 mean m1-m2 S1 S2 R1 R2, 1e-3")
     for wi, name in enumerate(S.weightings()):
-        print(name, "rows per sky: new", N[wi, 0], "older", N[wi, 1])
+        print(name, "rows per sky: new", N[wi, 0, :2], "older", N[wi, 1, :2])
         V = {}
         for run in range(2):
-            for k in range(2):
+            for k in range(X.shape[3]):
                 x = X[:, wi, run, k]
                 tot = x.sum(-1)
                 V[run, k] = (m12(tot), np.array([m12(tot - x[..., c]) for c in np.flatnonzero(used)]))
-        d = [(V[0, k][0] - V[1, k][0], V[0, k][1] - V[1, k][1]) for k in range(2)]
-        for lab, (f, l) in (("everything", d[0]), ("same objects", d[1]), ("unmatched rows' part", (d[0][0] - d[1][0], d[0][1] - d[1][1]))):
-            print(f"  {lab:22s}", f, "+-", err(l))
+        less = lambda a, b: (a[0] - b[0], a[1] - b[1])
+        d = [less(V[0, k], V[1, k]) for k in range(X.shape[3])]
+        line("everything", d[0]), line("same objects", d[1]), line("unmatched rows' part", less(d[0], d[1]))
         for run, lab in enumerate((NEW, OLD)):
-            print(f"  {lab}, all minus same objects", V[run, 0][0] - V[run, 1][0], "+-", err(V[run, 0][1] - V[run, 1][1]))
+            line(f"{lab}, all minus same objects", less(V[run, 0], V[run, 1]))
+        for k, (what, lo, hi) in enumerate(BINS, 2):
+            line(f"same objects, {what} {lo:g}-{hi:g}", d[k], f"rows {N[wi, 0, k]:.0f}")

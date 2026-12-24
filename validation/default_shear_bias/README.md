@@ -26,6 +26,7 @@ In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear o
 | `hsc_psf.py DRAWN DONOR OUT` | Copies a z coadd from `draw_coadd.py` and adds the PSF model of the real coadd it was drawn with, which ShapePipe's fit of r and z reads |
 | `score.py SET RUN [--against RUN2] [--by redshift]` | Scores |
 | `matched.py SET NEW OLD` | Splits a difference into the objects both runs keep and those only one keeps; the first part has about half the error |
+| `by_pair.py SET RUN [RUN2 ...]` | m of every pair of tiles, and the error their scatter gives, which holds what a whole tile has in common |
 | `psf_only.sbatch` | Runs `psf_only.py` on every exposure: what the PSFs that two runs fitted do to noiseless galaxies, in each shear component, to 0.2 × 10⁻³; `psf_only_summary.py` prints it |
 
 To compare with a run of another set, such as one drawn with another kernel, give its full path: `score.py SET RUN --against /path/to/set/runs/RUN2`.
@@ -38,3 +39,4 @@ m in units of 10⁻³, new minus old, with the survey's cuts and weights.
 |---|---|---|
 | Galaxies found once on the tile, instead of on every metacalibrated image | 4 | −14.6 ± 3.5 (220 other tiles: −16.2 ± 0.7) |
 | Pixel PSF and new detection (ShapePipe `895dcdd22`), instead of `707b786aa` | 20 | +3.0 ± 2.0; the PSFs alone, on noiseless galaxies, +2.3 ± 0.2 |
+| Five-band configuration (`9adf1508a`: z in the shape fit, detection on the whole sky), instead of `895dcdd22` | 20 | −2.2 ± 3.6 (± 5.1 from the scatter of the ten pairs), of which −3.5 is a fault of that commit, repaired in `73a766c79`. Its own m: −1.2 ± 2.6 (± 3.3). Objects both keep −10.8 ± 2.5, the others +8.6 ± 2.7 |

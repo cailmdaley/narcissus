@@ -30,6 +30,7 @@ SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
 CORES = 4  # small jobs fill the queue's gaps; one takes 2 to 3 hours
 # Slurm counts cores only, and masking an exposure in several jobs at once fills a node of 125 GB: n03, n08, n09, n17.
 SLURM = ["--partition=comp,pscomp", "--exclude=n03,n08,n09,n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
+DISK = "--tmp=1000000"  # a job fills up to 110 GB, which Slurm does not count: ten of them overflow a node of 894 GB, n29 to n35
 
 
 def tasks(run):
@@ -116,7 +117,7 @@ def submit(run, a):
         return print(f"{len(tasks(run)) - len(missing(run))} of {len(tasks(run))} pairs of tiles are measured; scores in {run}/score.txt")
     todo, after = missing(run), []
     if todo:
-        job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
+        job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00", DISK,
                                                 f"--output={run}/logs/%a-%A.out", *shlex.split(a.sbatch)], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
