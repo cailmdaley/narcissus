@@ -41,6 +41,6 @@ To reproduce the numbers and the figure from the simulated catalogs, run `respon
 ## Limitations
 
 - $\alpha$ depends on selection. Galaxies found in all four draws of the simulations have $\alpha = -0.045 \pm 0.004$, all of it from faint ones, while a sample that each image selects for itself has −0.004 ± 0.003. Pass the $\alpha$ of the sample you mock.
-- The response is linear in the PSF error. In the one half-field with very large errors, the largest few percent moved shapes by a third less than the small ones.
+- The response is linear in the PSF error. In the one half-field with very large errors, the largest 1% moved shapes by a third less than the small ones.
 - The coefficients come from ShapePipe's ngmix shapes in the $r$ band. Other shape codes need their own.
 - The model has no chromatic or brighter-fatter effect.
