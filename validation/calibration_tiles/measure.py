@@ -38,7 +38,7 @@ def one(run, pair, tiles, shear, with_z, cores):
 
     images = run.parents[1] / "images" / pair / f"{shear}-rays" / "images"
     out = run / "out" / f"{pair}_{tiles[0]}_{shear}"
-    os.environ["SLURM_TMPDIR"] = str(LOCAL)
+    os.environ["SLURM_TMPDIR"] = str(LOCAL / run.name)  # ShapePipe works in SLURM_TMPDIR/sp-<pair>_<tile>_<shear>: one per run
     os.environ["SLURM_MEM_PER_NODE"] = str(cores * MB_PER_CORE)
     run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, config_for(run, pair, shear, with_z), out, shapepipe=run / "shapepipe")
 
