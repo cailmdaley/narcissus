@@ -6,7 +6,7 @@ m is sp_validation's `shear_bias(across=True)`: the response of each shear compo
 simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
 it is off by about 0.5e-3, the same for every run, and its difference between two runs is less noisy. Every number is given with the cuts and weights of
 sp_validation's image-simulation config, and again with S/N 10 to 500, size 0.4 to 9 PSF sizes and equal weights.
-Where a run fitted z with r, the cuts act on the S/N in r, and a third version cuts on that of both bands.
+Where a run fitted z with r, the cuts act on the S/N in r, and in a third version the lower cut acts on that of both bands.
 All leave out the surroundings of simulated stars and count each galaxy in one tile only.
 The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated image, the rows
 whose brightest true galaxy within 1" lies in it.
@@ -40,7 +40,7 @@ SELECTION = yaml.safe_load((ROOT / "config/calibration/mask_per_image_detection_
 PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des")
 
 
-BOTH = "survey cuts and weights, S/N cut on r and z together"
+BOTH = "survey cuts and weights, lower S/N cut on r and z together"
 
 
 def samples(by):
@@ -51,7 +51,10 @@ def weightings(z=False):
     """{name: (weighting, table)}; ``z`` says that a run fitted z too."""
     survey, plain = response.Weighting.from_config(SELECTION["metacal"]), response.Weighting.from_config(PLAIN)
     out = {"survey cuts and weights": (survey, survey.fixed), "S/N > 10, equal weights": (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
-    return out | ({BOTH: (survey, survey.fixed)} if z else {})
+    if z:
+        both = response.Weighting.from_config(SELECTION["metacal"] | dict(gal_snr_min_band="both"))
+        out[BOTH] = (both, both.fixed)
+    return out
 
 
 def plane(ra, dec):
@@ -94,8 +97,6 @@ def one(job):
         value[b] = here
     out = {}
     for name, (weighting, table) in weightings(z).items():
-        if name == BOTH:  # without this column the cuts take NGMIX_SNR
-            rows = {c: v for c, v in rows.items() if not c.startswith("NGMIX_SNR_R_")}
         for k, sample in enumerate(samples(by)):
             cut = dict(rows)
             if k:  # a row outside the bin on one image leaves that image only
