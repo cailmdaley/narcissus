@@ -35,8 +35,8 @@ With `operators` (any of `"1"`, `"delta"`, `"delta2"`, `"s2"`, `"nabla2delta"`, 
 Hybrid Lagrangian bias, Lagrangian intrinsic alignments and diffuse electrons are linear combinations of these shells, so their parameters change without repainting; [Lagrangian operators](../studies/lagrangian-operators.md) describes and validates them.
 
 `lpt_shells`, `pm_shells`, and `emulator_shells` also accept any externally supplied 3D linear density field at $z = 0$ (such as a survey reconstruction) rather than white noise.
-Pass `observer=(x, y, z)` to place the observer anywhere inside the box (for example `(box_size / 2,) * 3` for an observer-centered survey grid), and pass `periodic=False` to paint only the primary `[0, box_size)^3` box without periodic replication.
-Use `constrained_linear_field` to band-limit and mask a supplied reconstruction (or, when given `latents`, `k`, `pk`, and an optional correlation curve `r_k`, to fill unobserved survey volume, masked large scales below `k_min`, and unresolved variance `1 - r(k)^2` continuously with prior power $P(k)$).
+Pass `observer=(x, y, z)` to place the observer anywhere inside the box (for example `(box_size / 2,) * 3` for an observer-centered survey grid), and pass `periodic=False` to paint only the primary `[0, box_size)^3` box without periodic replication (pixels outside the box receive $\delta = -1$, which matters for full-sky harmonic transforms).
+Use `constrained_linear_field` to band-limit and mask a supplied reconstruction (or, when given `latents`, `k`, `pk`, and an optional correlation curve `r_k`, to blend the reconstruction with white-noise prior power $P(k)$ across unobserved volume, masked large scales below `k_min`, and unresolved variance `1 - r(k)^2`; note that the real-space blend is not a 3D Hoffman–Ribak fill and suppresses power inside tapered mask edges).
 
 When `cosmo.m_nu > 0` and `neutrinos=True` (the default), `pm_particles` and `pm_shells` include massive neutrinos through the SuperEasy linear response (Chen, Upadhye & Wong 2021, arXiv:2011.12504; Pierobon et al. 2024, arXiv:2410.05816).
 They multiply the Poisson kernel by $S(k, a) = (1 - f_\nu) / [1 - f_\nu \sum_i w_i k_{{\rm FS}, i}(a)^2 / (k + k_{{\rm FS}, i}(a))^2]$ and scale the 1LPT initial momentum by $(\sqrt{1 + 24 S(k, a_{\rm init})} - 1)/4$.
@@ -80,12 +80,12 @@ Numbers in `validation/results/nbody_neutrinos_validation.json`, from `validatio
 
 *The SuperEasy transfer ratio follows CAMB, and paired PM runs reproduce the total-matter suppression on large scales.*
 
-We checked external initial-field evolution on a synthetic northern-cap lightcone (`192^3` particles in a single non-periodic `3840 Mpc` box, `observer=(1920, 1920, 200) Mpc`, 9 shells spanning $0.40 < z < 1.00$, `nside = 256`, `validation/validate_constrained_nbody.py`, `validation/results/constrained_nbody_validation.json`).
-From the true initial field, we built a noisy, 3D-masked Wiener reconstruction missing large scales ($k < 0.015\,\text{Mpc}^{-1}$) with a DESI-LRG-like $r(k)$ curve and compared predicted convergence and $E$-mode shear against the true PM lightcone:
+We checked external initial-field evolution on a synthetic northern-cap lightcone (`192^3` particles in a single non-periodic `3840 Mpc` box, Nyquist $k_{\rm Nyq} = 0.157\,\text{Mpc}^{-1}$, `observer=(1920, 1920, 200) Mpc`, 9 shells spanning $0.40 < z < 1.00$, `nside = 256`, `validation/validate_constrained_nbody.py`, `validation/results/constrained_nbody_validation.json`).
+From the true initial field, we built a noisy, 3D-masked Wiener reconstruction missing large scales ($k < 0.015\,\text{Mpc}^{-1}$) with a DESI-LRG-like $r(k)$ curve and compared predicted convergence and $E$-mode shear against the same-resolution true PM lightcone:
 
-- Moving from linear growth to `lpt_shells` (0.7 s on 16 CPU cores) raises $r(\ell \approx 290)$ from 0.368 to 0.547 and shape-noise-limited S/N from 19.1 to 22.6.
-- Evolving the same posterior mean with `pm_shells` (20.7 s) raises the small-scale transfer ratio $T(\ell \approx 290)$ from 0.398 to 0.480 while leaving $r(\ell \approx 290) = 0.550$ and S/N $= 22.7$ nearly unchanged.
-- Completing masked large scales, unresolved variance, and exterior volume with `constrained_linear_field` restores unit transfer ($T = 0.993$–$1.052$ across $100 \le \ell \le 384$) in single posterior draws, and a 4-draw average converges toward the posterior-mean correlation.
+- Moving from linear growth (4 radial samples per 200 Mpc shell, which slightly penalizes the linear baseline by radial aliasing) to `lpt_shells` (0.7 s on 16 CPU cores) raises $r(\ell \approx 290)$ from 0.368 to 0.547 and shape-noise-limited S/N from 19.1 to 22.6.
+- At this coarse resolution ($\ell \le 384$), evolving the same posterior mean with `pm_shells` (20.7 s) raises the small-scale transfer ratio $T(\ell \approx 290)$ from 0.398 to 0.480 while leaving $r(\ell \approx 290) = 0.550$ and S/N $= 22.7$ nearly unchanged.
+- Completing masked large scales, unresolved variance, and exterior volume with `constrained_linear_field` restores near-unit transfer ($T = 0.99$–$1.10$ across $100 \le \ell \le 384$, and $0.89$–$0.95$ below $\ell = 100$) in single posterior draws, and a 4-draw average converges toward the posterior-mean correlation.
 - Unit tests (`tests/test_nbody.py`) verify observer-shift parity with rolled periodic boxes, non-periodic observer-centered shells, and finite-difference gradients through `constrained_linear_field`, `lpt_shells`, and `pm_shells`.
 
 ## Limitations
