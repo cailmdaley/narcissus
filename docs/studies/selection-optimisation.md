@@ -1,19 +1,21 @@
 # Selection optimization through an emulated detector
 
 You can optimize a weak-lensing sample selection by gradient descent through Narcissus's learned detection-and-measurement emulator, and the gains survive a hard-cut closure check against the held-out Dark Energy Survey Year 6 (DES Y6) Balrog injection catalog.
-Under a calibration budget measured directly from public DES Y6 deep-field redshift catalogs and training-sky Balrog sheared arms, DES Y6's fiducial hard cuts ($i < 24.7$, $\mathrm{S/N} > 10$, $T/T_{\mathrm{PSF}} > 0.5$) already sit close to the global-cut optimum: lowering the magnitude limit to 24.04 changes the held-out Balrog marginalized cosmic-shear error $\sigma(S_8)$ from $0.00788 \pm 0.00019$ to $0.00787 \pm 0.00017$.
-Replacing uniform hard cuts with a smooth 9-parameter per-object weight $w(i, \mathrm{S/N}, T/T_{\mathrm{PSF}})$ lowers held-out Balrog $\sigma(S_8)$ to $0.00696 \pm 0.00009$ (−11.7% over DES Y6 fiducial cuts with uniform weights, and −5.6% over DES Y6's tabulated inverse-variance weights at $0.00737 \pm 0.00013$).
-The emulator predicts $\sigma(S_8)$ within 0.5% for every set of cuts and within 1.8% (1.4σ) for the weight.
-When you remove the selection dependence from the nuisance priors, the optimizer walks past the interior magnitude limit to the faint boundary of the training table, at $0.00793 \pm 0.00018$.
+Replacing DES Y6's uniform weights with a smooth 9-parameter per-object weight $w(i, \mathrm{S/N}, T/T_{\mathrm{PSF}})$ lowers the marginalized cosmic-shear error $\sigma(S_8)$ on held-out injections from $0.00789 \pm 0.00019$ to $0.00716 \pm 0.00010$, a gain of $9.2 \pm 1.0\%$.
+Over DES Y6's own inverse-variance weights ($0.00737 \pm 0.00013$), the gain is $2.9 \pm 0.4\%$.
+DES Y6's hard cuts ($i < 24.7$, $\mathrm{S/N} > 10$, $T/T_{\mathrm{PSF}} > 0.5$) are as good as the best global cuts, which change $\sigma(S_8)$ by $-0.3 \pm 1.3\%$.
+The emulator predicts $\sigma(S_8)$ within 0.2% for every set of cuts and within 1.0% (0.7σ) for the weight.
+The calibration budget behind these errors comes from public DES Y6 deep-field redshift catalogs and training-sky Balrog sheared arms.
 
 ## Setup
 
 We evaluate the fitted DES Y6 transfer emulator `des_y6_metadetect.npz` ([`transfer`](../tools/transfer.md)) through [`narcissus.observe.selection.selected_sample`](../tools/selection.md) and feed its outputs into a 15-parameter cosmic-shear Fisher forecast built with [`narcissus.cosmology.spectra.angular_cls`](../tools/spectra.md).
 
-- **Emulator, shear response, and shear coupling.** `des_y6_metadetect.npz` models detection probability, a 16-component full-covariance mixture density network (MDN) over 10 measured quantities (`dmag_{g,r,i,z}`, `log_flux_err_{g,r,i,z}`, `log_s2n`, `log_T_ratio`), spin-2 shapes, a $1/N_{\mathrm{inj}}$-weighted per-object shear response layer `response`, and a `ShearCoupling` layer (`transfer.fit_shear_coupling`) trained on 9.6 million training-sky paired sheared arms (`1p`, `1m`, `2p`, `2m`).
-  The shape, response, and coupling layers take the measured $i$ magnitude, $\mathrm{S/N}$, and $T/T_{\mathrm{PSF}}$ as inputs beside the true properties, so a cut or weight on those quantities also selects on shape.
+- **Emulator, shear response, and shear coupling.** `des_y6_metadetect.npz` models detection probability, a 16-component full-covariance mixture density network (MDN) over 10 measured quantities (`dmag_{g,r,i,z}`, `log_flux_err_{g,r,i,z}`, `log_s2n`, `log_T_ratio`), spin-2 shapes, a $1/N_{\mathrm{inj}}$-weighted per-object shear response layer `response`, and a `ShearCoupling` layer (`transfer.fit_shear_coupling`) trained on pairs of sheared arms (`1p`, `1m`, `2p`, `2m`) for 2 million training-sky detections.
+  The shape and response layers take the measured $i$ magnitude, $\mathrm{S/N}$, and $T/T_{\mathrm{PSF}}$ as inputs beside the true properties, so a cut or weight on those quantities also selects on shape.
   `selection.selected_sample` integrates cuts and smooth per-object weights over the 3D marginal MDN for $(i, \mathrm{S/N}, T/T_{\mathrm{PSF}})$, so every cut is exact in expectation without sigmoid edge-width bias.
-  Shear acts on the sample only by moving each galaxy's measured $\mathrm{S/N}$ and size along its measured ellipticity: $\ln(T/T_{\mathrm{PSF}})$ by 2.7 and $\ln(\mathrm{S/N})$ by −0.46 per unit $e \cdot \gamma$.
+  Shear acts on the sample only by moving each galaxy's measured magnitude, $\mathrm{S/N}$, and size along its measured ellipticity: per unit $e \cdot \gamma$, $\ln(T/T_{\mathrm{PSF}})$ moves by 2.81, $\ln(\mathrm{S/N})$ by −0.45, and the $i$ magnitude by +0.73; the measured averages are $2.81 \pm 0.03$, $-0.449 \pm 0.004$, and $+0.729 \pm 0.007$.
+  The coupling layer predicts this shift from five inputs: true $i$ magnitude, true size, and the three measured quantities. With all 33 inputs, two training seeds disagree by 0.3 in the magnitude shift at $i > 23.5$; with five, by 0.003.
   The selection response $R_{\mathrm{sel}}$ is the flux of shape variance that this motion carries across each cut, plus the slope of the weight inside the cuts.
   The magnification slope $\mathrm{d}\ln N / \mathrm{d}\kappa$ comes from a forward-mode derivative (`jax.jvp`) through the lensed true properties.
 - **Populations and true redshifts.** Because the DES Y6 Balrog injection table omits true redshifts, we match every injection by its deep-field object ID (`deep_y3.npz`) to public spectroscopic redshifts (`specz_matched.npz`, 18,457 objects) and, where spectra are absent, to COSMOS2020 `z_best` point redshifts (`cosmos2020_matched.npz`, 100,560 objects).
@@ -53,38 +55,45 @@ We scan `mag_i_max`, `s2n_min`, and `T_ratio_min` around $(23.6\;\mathrm{mag}, 1
 *Marginalized $\sigma(S_8)$ (top) and its derivative $\mathrm{d}\sigma(S_8)/\mathrm{d}\phi$ (bottom) from exact MDN expectations and `jax.grad` (teal lines) against 32-draw hard-cut samples and their central finite-difference slopes (orange points).*
 
 The exact-expectation curves track the hard-cut means within 0.00007 in $\sigma(S_8)$ (0.6%).
-The relative $L_2$ difference between `jax.grad` and the hard-cut central finite-difference slopes is 2.3% along `s2n_min`, 1.7% along `T_ratio_min`, and 4.2% along `mag_i_max`.
+The relative $L_2$ difference between `jax.grad` and the hard-cut central finite-difference slopes is 2.6% along `s2n_min`, 1.6% along `T_ratio_min`, and 7.4% along `mag_i_max`.
 The larger `mag_i_max` residual sits at $i_{\max} = 22.8\text{–}23.0\;\mathrm{mag}$, where cutting into the 20,000-object subset leaves few bin-4 galaxies and individual high-weight objects introduce narrow ($0.03\;\mathrm{mag}$) spikes in the instantaneous derivative that the $0.40\;\mathrm{mag}$ central difference smooths over.
 
-## Optimization path and failure mode
+## Optimization path
 
 We optimize the three global cuts with L-BFGS-B inside the emulator's valid domain ($i_{\max} \in [21.5, 24.7]\;\mathrm{mag}$, $(\mathrm{S/N})_{\min} \in [10.02, 50.0]$, $(T/T_{\mathrm{PSF}})_{\min} \in [0.505, 2.50]$) from two distant starts: near DES Y6 fiducial $(24.5, 10.5, 0.52)$ and from a conservative bright start $(22.8, 22.0, 1.10)$.
 We also optimize a 9-parameter quadratic log-weight $\ln w(u) = \sum_a \alpha_a u_a + \sum_{a \le b} \beta_{ab} u_a u_b$ (with $u = [i - 23, \log_{10}(\mathrm{S/N}/20), \log_{10}(T/T_{\mathrm{PSF}})]$, softly bounded by $6\tanh(\cdot/6)$) over the fiducial base cuts, and we run the global-cut optimization once with fixed priors held at the DES Y6 fiducial values.
 
-![Optimization paths for global cuts, per-object weights, and the fixed-prior failure](../figures/selection_optimise_path.png)
-*Honest marginalized $\sigma(S_8)$ along accepted L-BFGS-B steps (left) and the global-cut paths in $(i_{\max}, \mathrm{S/N}_{\min})$ (middle) and $(i_{\max}, (T/T_{\mathrm{PSF}})_{\min})$ (right). Both measured-budget starts converge to $(24.03\;\mathrm{mag}, 10.11\text{–}10.15, 0.505)$; the fixed-prior run walks past that point to the faint boundary.*
+![Optimization paths for global cuts, per-object weights, and fixed priors](../figures/selection_optimise_path.png)
+*Honest marginalized $\sigma(S_8)$ along accepted L-BFGS-B steps (left) and the global-cut paths in $(i_{\max}, \mathrm{S/N}_{\min})$ (middle) and $(i_{\max}, (T/T_{\mathrm{PSF}})_{\min})$ (right). Both measured-budget starts converge to $(24.65\;\mathrm{mag}, 11.0, 0.505)$; the fixed-prior run ends at DES Y6's own limits.*
 
 Three findings stand out under the measured calibration budget:
 
-- **DES Y6's fiducial hard cuts sit close to the global-cut optimum.** Both starts converge to the same objective ($\sigma(S_8) = 0.00785$, in 12 evaluations from fiducial and 17 from the bright start, against 0.00790 at DES Y6 fiducial) and the same cuts: $(i_{\max}, (\mathrm{S/N})_{\min}, (T/T_{\mathrm{PSF}})_{\min}) = (24.04\;\mathrm{mag}, 10.15, 0.505)$ and $(24.03, 10.11, 0.505)$.
-  The size cut stays at its lower bound and the $\mathrm{S/N}$ cut close to its own: a stricter one costs more galaxies than it saves in calibration error.
-  Only the magnitude limit moves, because the measured redshift systematic $\sigma_{\mathrm{RU}}(i)$ climbs steeply above $i \approx 24.2$.
-- **Smooth per-object weights deliver the real gain.** In 61 L-BFGS-B evaluations, the 9-parameter weight lowers the training-sky emulator objective to $\sigma(S_8) = 0.00704$ (−10.9% over fiducial uniform weights).
-  The learned coefficients are $\alpha = [-1.078, -0.515, +0.364]$, $\beta_{\mathrm{diag}} = [-0.179, -1.929, -0.037]$, and off-diagonals $[-0.948, +0.165, -0.831]$.
-  The weight suppresses noisy and faint galaxies, which lowers shape noise $\sigma_e$ and the calibration priors $\sigma_{\Delta z}, \sigma_m$ in every bin, without discarding galaxies outright.
-- **Fixed priors walk to the faint boundary.** Starting from $(23.2, 18.0, 0.90)$, the fixed-prior optimizer passes the honest optimum and stops at $(24.66\;\mathrm{mag}, 10.04, 0.505)$, against the faint, low-S/N, small-size edge, with honest $\sigma(S_8) = 0.00790$ instead of 0.00785.
+- **DES Y6's hard cuts are already optimal.** Both starts converge to the same objective ($\sigma(S_8) = 0.00784$, in 10 evaluations from fiducial and 15 from the bright start, against 0.00786 at DES Y6 fiducial) and nearly the same cuts: $(i_{\max}, (\mathrm{S/N})_{\min}, (T/T_{\mathrm{PSF}})_{\min}) = (24.66\;\mathrm{mag}, 10.99, 0.505)$ and $(24.64, 11.01, 0.505)$.
+  The size cut stays at its lower bound and the magnitude limit at the faint end; the $\mathrm{S/N}$ cut rises by 1, for a gain of 0.2%.
+- **A smooth per-object weight delivers the gain.** In 52 L-BFGS-B evaluations, the 9-parameter weight lowers the training-sky emulator objective to $\sigma(S_8) = 0.00718$ (−8.6% over fiducial uniform weights).
+  The learned coefficients are $\alpha = [-0.111, +1.982, +0.306]$, $\beta_{\mathrm{diag}} = [-0.035, -1.506, -0.268]$, and off-diagonals $[-0.406, +0.470, -0.128]$.
+  The weight rises with $\mathrm{S/N}$ up to about 100 and depends little on magnitude. It lowers shape noise $\sigma_e$ and the calibration priors $\sigma_{\Delta z}, \sigma_m$ in every bin, without discarding galaxies outright.
+- **Fixed priors cost nothing here.** With the nuisance priors held at their DES Y6 values, the optimizer ends at $(24.68\;\mathrm{mag}, 10.06, 0.505)$ with honest $\sigma(S_8) = 0.00786$ instead of 0.00784.
+
+**The magnitude has to move under shear.** Shear makes a galaxy aligned with it larger and fainter (+0.73 mag per unit $e \cdot \gamma$), so a weight that falls with magnitude suppresses galaxies aligned with the shear, favors those across it, and cancels part of the signal.
+If you hold the magnitude fixed in the emulator, the optimizer learns a weight that falls steeply with magnitude ($\alpha_i = -1.08$).
+Scored on held-out Balrog, that weight gains only $1.3 \pm 0.5\%$ over DES Y6's weights: its total response is about 0.01 lower in every bin, and its $\sigma(S_8)$ is $1.7 \pm 0.2\%$ larger, than those of the weight above.
 
 ## Oracle closure on held-out Balrog
 
-We apply every selection as an exact hard cut or weight to the 1,400,293 held-out Balrog injections in `test.npz` and compute uncertainties by 20-region delete-one sky jackknife combined in quadrature with paired-arm influence-function errors on $R_\gamma$, $R_{\mathrm{sel}}$, and $R_{\mathrm{total}}$.
+We apply every selection as an exact hard cut or weight to the 1,400,293 held-out Balrog injections in `test.npz` and compute uncertainties with a 20-region delete-one sky jackknife.
+All selections see the same sky, so we jackknife the ratio of two $\sigma(S_8)$ values to get the error on a gain; it is smaller than the errors on the values suggest.
+Every cut and weight on a sheared arm uses that arm's own magnitude, $\mathrm{S/N}$, and size.
 
 | Selection | Emulator $\sigma(S_8)$ | Held-out Balrog $\sigma(S_8)$ | Emulator − Balrog | Gain vs DES fid. (uniform) | Gain vs DES fid. (`w_grid_20`) | Balrog $n_{\mathrm{eff, tot}}$ [arcmin⁻²] |
 |---|---:|---:|---:|---:|---:|---:|
-| DES Y6 fiducial (uniform) | 0.00792 | $0.00788 \pm 0.00019$ | $+0.00003$ (+0.4%) | baseline | — | $9.69 \pm 0.06$ |
-| DES Y6 fiducial (`w_grid_20` inv-var) | — | $0.00737 \pm 0.00013$ | — | −6.5% | baseline | $8.75 \pm 0.05$ |
-| Optimized global cuts | 0.00788 | $0.00787 \pm 0.00017$ | $+0.00001$ (+0.1%) | −0.2% | +6.8% | $9.21 \pm 0.05$ |
-| Optimized per-object weight | 0.00708 | $0.00696 \pm 0.00009$ | $+0.00013$ (+1.8%) | **−11.7%** | **−5.6%** | $7.08 \pm 0.04$ |
-| Fixed-prior failure | 0.00792 | $0.00793 \pm 0.00018$ | $-0.00001$ (−0.2%) | +0.6% | +7.6% | $9.67 \pm 0.06$ |
+| DES Y6 fiducial (uniform) | 0.00787 | $0.00789 \pm 0.00019$ | $-0.00001$ (−0.2%) | baseline | — | $9.69 \pm 0.06$ |
+| DES Y6 fiducial (`w_grid_20` inv-var) | — | $0.00737 \pm 0.00013$ | — | $-6.5 \pm 0.7\%$ | baseline | $8.75 \pm 0.05$ |
+| Optimized global cuts | 0.00787 | $0.00787 \pm 0.00014$ | $0.00000$ (0.0%) | $-0.3 \pm 1.3\%$ | $+6.7 \pm 1.2\%$ | $9.29 \pm 0.06$ |
+| Optimized per-object weight | 0.00723 | $0.00716 \pm 0.00010$ | $+0.00007$ (+1.0%) | **$-9.2 \pm 1.0\%$** | **$-2.9 \pm 0.4\%$** | $7.45 \pm 0.05$ |
+| Cuts optimized with fixed priors | 0.00787 | $0.00787 \pm 0.00018$ | $0.00000$ (0.0%) | $-0.2 \pm 0.3\%$ | $+6.7 \pm 0.8\%$ | $9.66 \pm 0.06$ |
+
+A coupling layer trained from a second random seed leads to a weight with the same held-out $\sigma(S_8)$, to 0.03%.
 
 ![Oracle closure against held-out Balrog across bins and selections](../figures/selection_optimise_closure.png)
 *Per-bin effective density, mean redshift, shear and selection response ($R_{\mathrm{tot}}$ upper, $R_{\mathrm{sel}}$ lower), and marginalized $\sigma(S_8)$ on held-out Balrog (circles and squares with error bars) against the emulator (crosses, pluses, and diamonds).*
@@ -95,23 +104,34 @@ We apply every selection as an exact hard cut or weight to the 1,400,293 held-ou
 Per bin, on held-out Balrog:
 
 - **Density, shape noise, calibration priors, and mean redshift.** Total $n_{\mathrm{eff}}$ agrees within 0.5% for every selection.
-  Shape noise $\sigma_e$ is between 0.2% low and 1.2% high in every bin, under the weight as under the cuts: the emulator gives $0.204 / 0.219 / 0.200 / 0.235$ under the weight, where Balrog gives $0.203 / 0.218 / 0.198 / 0.234$.
-  Mean redshifts agree within 0.007, and $\sigma_{\Delta z}$ and $\sigma_m$ within 0.0003.
-- **Total shear response.** $R_{\mathrm{total}}$ agrees within 1.8σ in every bin of every selection; the 1.8σ is 0.035 in bin 2 at the optimized cuts.
+  Shape noise $\sigma_e$ is between 0.2% low and 1.4% high in every bin, under the weight as under the cuts: the emulator gives $0.210 / 0.225 / 0.205 / 0.242$ under the weight, where Balrog gives $0.209 / 0.224 / 0.202 / 0.242$.
+  Mean redshifts agree within 0.006, and $\sigma_{\Delta z}$ and $\sigma_m$ within 0.0002.
+- **Total shear response.** $R_{\mathrm{total}}$ agrees within 2.0σ in every bin of every selection; the 2.0σ is 0.011 (1.3%) in bin 2 under the weight.
   The held-out sky is small, so we also compared size cuts on all 20 million training-sky injections with $\mathrm{S/N} > 10.02$, in one bin:
 
 | $T/T_{\mathrm{PSF}}$ above | Balrog $R_{\mathrm{total}}$ | Emulator $R_{\mathrm{total}}$ |
 |---:|---:|---:|
-| 0.505 | $0.792 \pm 0.003$ | 0.785 |
-| 0.530 | $0.800 \pm 0.003$ | 0.792 |
-| 0.5554 | $0.809 \pm 0.003$ | 0.804 |
-| 0.600 | $0.822 \pm 0.003$ | 0.824 |
-| 0.700 | $0.854 \pm 0.004$ | 0.860 |
-| 0.900 | $0.919 \pm 0.005$ | 0.918 |
+| 0.505 | $0.792 \pm 0.003$ | 0.790 |
+| 0.530 | $0.800 \pm 0.003$ | 0.798 |
+| 0.5554 | $0.809 \pm 0.003$ | 0.810 |
+| 0.600 | $0.822 \pm 0.003$ | 0.830 |
+| 0.700 | $0.854 \pm 0.004$ | 0.865 |
+| 0.900 | $0.919 \pm 0.005$ | 0.919 |
 
-- **Compare totals, not the split into $R_\gamma$ and $R_{\mathrm{sel}}$.** Metadetect measures $R_\gamma$ on galaxies that pass the selection in both sheared arms, and assigns the rest to $R_{\mathrm{sel}}$.
-  Measurement noise alone moves galaxies across a cut between arms, so the split depends on more than shear; the emulator splits at the unsheared selection.
-  At fiducial cuts the emulator's $R_{\mathrm{sel}}$ is 0.02 to 0.03 higher than Balrog's in every bin, and its $R_\gamma$ is 0.006 to 0.04 lower.
+  In the four tomographic bins, at DES Y6's limits, the emulator agrees within 1% with all 38 million public pairs of the training sky:
+
+| $R_{\mathrm{total}}$ at DES Y6's limits | Bin 1 | Bin 2 | Bin 3 | Bin 4 |
+|---|---:|---:|---:|---:|
+| Balrog, training sky, 38 million pairs | $0.854 \pm 0.002$ | $0.835 \pm 0.003$ | $0.804 \pm 0.003$ | $0.679 \pm 0.004$ |
+| Balrog, held-out sky, 11 million pairs | $0.850 \pm 0.004$ | $0.813 \pm 0.006$ | $0.802 \pm 0.005$ | $0.669 \pm 0.006$ |
+| Emulator | 0.852 | 0.827 | 0.806 | 0.680 |
+
+  This table covers every deep-field galaxy; the closure above covers those with a redshift, which respond more strongly.
+- **The split into $R_\gamma$ and $R_{\mathrm{sel}}$ depends on which galaxies you average.** Metadetect averages $R_\gamma$ over galaxies that pass the selection in both sheared arms; the emulator averages over those that pass in the unsheared image.
+  A noisy galaxy near a limit responds weakly and often passes in only one arm, so metadetect's average leaves it out and its $R_\gamma$ is higher.
+  In bin 4 the emulator's response layer gives 0.627 over galaxies that pass unsheared and 0.653 over galaxies that pass in both arms, where the training sky's pairs give $0.649 \pm 0.002$.
+  What $R_\gamma$ leaves out, $R_{\mathrm{sel}}$ contains, so the total doesn't depend on the choice.
+  At fiducial cuts on the held-out sky, the emulator's $R_\gamma$ is 0.005 to 0.04 lower than Balrog's and its $R_{\mathrm{sel}}$ is 0.02 to 0.03 higher.
 - **Next to DES Y6's own limits, pairs of arms are incomplete.** A galaxy near $T/T_{\mathrm{PSF}} = 0.5$ appears in both arms only if it stayed above 0.5 in both, so the pairs that remain understate how far shear moves its size.
   We fit the coupling layer 30% above the limits, where 98% of galaxies are in both arms, and keep it constant below.
 - **A weight can run away where no galaxy is.** The weight has the form $\exp(6 \tanh(q/6))$ and can reach 400. An emulator whose shapes ignore the measured quantities doesn't charge for that, and its optimized weight reached about 300 on objects that the mixture draws outside the range of real galaxies. With shape given the measured quantities, the optimizer avoids that corner.
@@ -121,10 +141,11 @@ Per bin, on held-out Balrog:
 - **Public-catalog completeness in the calibration budget.** Because our measured budget relies solely on public DES Y6 catalogs, bin-4 $\sigma_{\Delta z}$ ($0.0166$ vs DES Y6's $0.0246$) and $\sigma_m$ ($0.0093$ vs $0.0122$) omit private multi-code photo-$z$ scatter, Balrog zero-point re-injection variance, blending-redshift terms, and image-simulation model-mismatch priors.
   Adding a steeper faint-end redshift systematic term moves the optimal global $(\mathrm{S/N})_{\min}$ cut upward; the optimization pipeline handles any differentiable budget identically.
 - **Deep-field redshifts.** True redshifts come from public spectra and COSMOS2020 `z_best` in a single 1.38 deg² deep field, so the $n(z)$ curves retain COSMOS large-scale-structure spikes and omit photometric-redshift PDF tails.
-- **Sheared-arm flux approximation in oracle closure.** The staged DES Y6 sheared arms (`fiducial_arm_{1p,1m,2p,2m}`) store `g`, `s2n`, and `T_ratio` without per-arm fluxes, so oracle closure evaluates the `mag_i` threshold and weight term using noshear `meas_mag_i` (falling back to true `mag_i` for the ~4% of arm detections absent from noshear) while applying `s2n` and `T_ratio` per arm.
 - **Fixed tomographic bins and single emulator.** Wide-SOM bin probabilities are held fixed across cuts, and we do not train a multi-region emulator ensemble to penalize emulator epistemic variance directly during optimization.
 
 ## Reproduce these numbers
+
+The inputs are public. `stage_transfer.py` and `stage_data.py` in `validation/staging/desy6/` build the tables under `$SCRATCH` on any cluster with internet access; we ran the final optimization and closure on Fir, on a 10 GB slice of an H100 GPU, in 25 minutes.
 
 Fit the emulator on Narval (GPU, about 10 minutes), then run the budget calibration, gradient check, optimization, oracle closure, and plots (about 30 minutes on one A100 GPU for the optimization, closure, and gradient check):
 

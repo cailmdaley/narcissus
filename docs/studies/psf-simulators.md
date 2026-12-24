@@ -44,7 +44,7 @@ Each cause is an option of `PhysicalPsfField` and `simulate_star_moments`, drive
 | Chip flatness | Ripple of 0.5% in size along the 4612 pixels | Ripple of 0.0015 arcsec² (`chip_flatness_delta_t`) | The same in arcsec² at any seeing |
 | Field new in every exposure | The table above | Matérn-3/2 field, 0.0046 rms, 3.2′ (`FreshSpatialConfig`) | The table above |
 | Fixed pattern against seeing | Falls as $T^{-0.72}$ to $T^{-0.86}$ | `OpticsConfig.astig_mult_shear = 0.008` | Within that range |
-| Wavelength | $T \propto \lambda^{-0.73}$ at the center, with a gradient over the field | `ChromaticConfig` | Slope within 0.05 |
+| Wavelength | $T \propto \lambda^{-0.73}$ at the center with a gradient over the field (`PhysicalPsfField`); whole PSF $T \propto \lambda^{-0.95}$ in `PixelPsfSimConfig` | `ChromaticConfig` (`size_alpha=-1.2` in `pixel_sim` after dilution by jitter, charge diffusion, and pixels) | Slope within 0.05; whole pixel PSF $\lambda^{-0.95}$ |
 | Binaries and the brighter-fatter effect | Unresolved companions; size that grows with flux | `binary_moments_from_latents`, `brighter_fatter_moments` | In `measured` only; `total` stays the true PSF |
 
 `eval_moments_low_variance` computes the scattered light of small turbulence in Fourier space instead of shooting it.
@@ -82,17 +82,17 @@ For 32 exposures:
 
 ## ShapePipe's PSF fit against the truth
 
-`validation/validate_shapepipe_psf.py` fits the training stars of 16 simulated exposures with ShapePipe's default PSF fit (`rung2_nonaffine` in `jax_psf_package`) and compares it with the truth, at the held-out stars and at 320 galaxies per exposure.
+`validation/validate_shapepipe_psf.py` fits the training stars of 16 simulated exposures with ShapePipe's fit to the stars' pixels (`stack5`, `rung2_nonaffine` in `jax_psf_package`) and compares it with the truth at the held-out stars and at 320 galaxies per exposure.
 Galaxies are bluer than stars, with a mean $g - i$ of 0.55 instead of 1.15.
-The default knows the color of every star and galaxy; the second row leaves the colors out.
+The first row gives the fit exact colors and the simulator's own spectra; the second leaves the colors out.
 
 | Error at galaxies | Ellipticity variance [$10^{-6}$] | Mean $\delta T / T$ | rms $\delta T / T$ | Squared error over ShapePipe's own estimate |
 |---|---:|---:|---:|---:|
-| ShapePipe's default | 6.01 ± 0.24 | −0.18% ± 0.03% | 0.79% | 1.04 ± 0.07 |
-| Without colors | 6.03 ± 0.24 | +0.32% ± 0.03% | 0.84% | 1.04 ± 0.07 |
+| ShapePipe's fit to the stars' pixels (`stack5`) | 6.05 ± 0.23 | +0.01% ± 0.03% | 0.76% | 1.05 ± 0.07 |
+| Without colors | 6.07 ± 0.24 | +0.50% ± 0.04% | 0.97% | 1.05 ± 0.08 |
 
 At the held-out stars both give 6.12 ± 0.27 and a mean $\delta T / T$ of +0.04% ± 0.03%.
-The `v2.1.0-rc.2` fit gave 5.86 ± 0.27 at the same galaxies (results at `8900436`); exposure by exposure, the default differs from it by +0.14 ± 0.10.
+The `v2.1.0-rc.2` fit gave 5.86 ± 0.27 at the same galaxies (results at `8900436`).
 
-- **Color.** The correction makes the PSF of these galaxies 0.50% larger, the difference of the two rows. ShapePipe took it from real stars, whose size goes as $\lambda^{-0.95}$. The true simulated PSF grows by only 0.31% to 0.34% from $g - i = 1.15$ to 0.55 (`eval_true_psf_at`, four exposures), as $\lambda^{-0.6}$: `ChromaticConfig` gives the atmosphere $\lambda^{-0.73}$, and jitter, charge diffusion, and pixels dilute it. The −0.18% is this mismatch, so don't read it as an error of ShapePipe on the sky.
+- **Color.** The correction makes the PSF of these galaxies 0.50% larger, removing the +0.50% ± 0.04% offset down to +0.01% ± 0.03% and cutting rms $\delta T / T$ from 0.97% to 0.76%. The mean size agrees by construction: `PixelPsfSimConfig` sets the atmosphere to $\lambda^{-1.2}$ so that, after dilution by jitter, charge diffusion, and pixels, the whole simulated PSF goes as $\lambda^{-0.95}$, matching ShapePipe's color model. The test shows that ShapePipe applies its color term accurately given exact colors and the simulator's spectra, not that $-0.95$ is the right exponent on the sky.
 - **Orientation.** The simulator draws all chips aligned with the focal plane, and ShapePipe expects the top half turned by 180°. The script turns them. With `--chips-as-drawn` it doesn't, and in four exposures the variance at galaxies rises from 5.9 to 10.1.

@@ -2,8 +2,8 @@
 
     slice_figure.py RESPONSES.npz OUT.png
 
-One panel per bin inside the slice edges. Blue: the response to one sheared slice; gray: the rows too far
-from that slice to respond, which should read zero. The bin's own slice is off the scale and written out."""
+One panel per bin inside the slice edges. Blue: the response to one sheared slice, from the close neighbors of the
+bin's galaxies; gray: the same read from the bin directly. The bin's own slice is off the scale and written out."""
 import sys
 
 import matplotlib
@@ -19,7 +19,7 @@ NAMES = [f"< {SLICES[0]:.2f}", *(f"{lo:.2f} to {hi:.2f}" for lo, hi in zip(SLICE
 
 if __name__ == "__main__":
     r = np.load(sys.argv[1])
-    err = np.sqrt((r["deviations"] ** 2).sum(0))
+    err = {k: np.sqrt((r[f"{k}_deviations"] ** 2).sum(0)) for k in ("table", "direct")}
     bins, x = range(1, N_SLICES - 1), np.arange(N_SLICES)
     plt.rcParams.update({"font.size": 10, "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": GRAY, "xtick.color": INK, "ytick.color": INK})
     fig, axes = plt.subplots(1, len(bins), figsize=(13, 4), sharey=True, layout="constrained")
@@ -27,10 +27,10 @@ if __name__ == "__main__":
         other = x != i
         ax.axhline(0, color=GRAY, lw=0.8)
         ax.axvspan(i - 0.4, i + 0.4, color=GRAY, alpha=0.15, lw=0)
-        ax.text(i, 0.97, f"own slice\n{r['table'][i, i]:.3f} ± {err[0, i, i]:.3f}", transform=ax.get_xaxis_transform(), ha="center", va="top", rotation=90, fontsize=9)
+        ax.text(i, 0.97, f"own slice\n{r['direct'][i, i]:.3f} ± {err['direct'][i, i]:.3f}", transform=ax.get_xaxis_transform(), ha="center", va="top", rotation=90, fontsize=9)
         style = dict(lw=0, elinewidth=1.6, capsize=0)
-        ax.errorbar(x[other] + 0.14, 1e3 * r["far"][i, :N_SLICES][other], 1e3 * err[1, i, :N_SLICES][other], marker="s", ms=5, color=GRAY, label="galaxies far from the sheared slice", **style)
-        ax.errorbar(x[other] - 0.14, 1e3 * r["table"][i, :N_SLICES][other], 1e3 * err[0, i, :N_SLICES][other], marker="o", ms=7, color=BLUE, label="response", **style)
+        ax.errorbar(x[other] + 0.14, 1e3 * r["direct"][i, :N_SLICES][other], 1e3 * err["direct"][i, :N_SLICES][other], marker="s", ms=5, color=GRAY, label="read from the bin directly", **style)
+        ax.errorbar(x[other] - 0.14, 1e3 * r["table"][i][other], 1e3 * err["table"][i][other], marker="o", ms=7, color=BLUE, label="from the bin's close neighbors", **style)
         ax.set_xticks(x, NAMES, rotation=45, ha="right")
         ax.set_title(f"bin {NAMES[i]}", loc="left", fontsize=11)
         ax.spines[["top", "right"]].set_visible(False)

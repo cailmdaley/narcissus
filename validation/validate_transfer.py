@@ -398,21 +398,22 @@ def _inv_ninj_weights(ra: np.ndarray, dec: np.ndarray, cache_path: Path | None =
 
 
 def _match_arm_observables(ra: np.ndarray, dec: np.ndarray) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """Match ``log_s2n`` and ``log_T_ratio`` from the four metadetect sheared arms."""
+    """The `SHAPE_MEASURED` quantities in the plus and minus sheared arms, matched to unsheared rows.
+
+    ``dmag_i`` comes without the true magnitude subtracted: it is the same in both arms.
+    """
     kt = _key(ra, dec)
     n = len(kt)
-    s2n_arms = np.full((n, 4), np.nan, dtype=np.float32)
-    tr_arms = np.full((n, 4), np.nan, dtype=np.float32)
+    y = {k: np.full((n, 4), np.nan, dtype=np.float32) for k in SHAPE_MEASURED}
     for c, arm in enumerate(("1p", "1m", "2p", "2m")):
         ad = _mm(f"fiducial_arm_{arm}")
         j = _join(kt, _index(_key(np.asarray(ad["ra"]), np.asarray(ad["dec"]))))
         ok = j >= 0
         idx = j[ok]
-        s2n_arms[ok, c] = np.log10(np.maximum(_gather(ad["s2n"], idx).astype(np.float64) - 10.0, 1e-3)).astype(np.float32)
-        tr_arms[ok, c] = np.log10(np.maximum(_gather(ad["T_ratio"], idx).astype(np.float64) - 0.5, 1e-4)).astype(np.float32)
-    y_plus = {"log_s2n": s2n_arms[:, [0, 2]], "log_T_ratio": tr_arms[:, [0, 2]]}
-    y_minus = {"log_s2n": s2n_arms[:, [1, 3]], "log_T_ratio": tr_arms[:, [1, 3]]}
-    return y_plus, y_minus
+        y["dmag_i"][ok, c] = luptitude(_gather(ad["flux_i"], idx).astype(np.float64), SOFT_MEAS)
+        y["log_s2n"][ok, c] = np.log10(np.maximum(_gather(ad["s2n"], idx).astype(np.float64) - 10.0, 1e-3))
+        y["log_T_ratio"][ok, c] = np.log10(np.maximum(_gather(ad["T_ratio"], idx).astype(np.float64) - 0.5, 1e-4))
+    return {k: v[:, [0, 2]] for k, v in y.items()}, {k: v[:, [1, 3]] for k, v in y.items()}
 
 
 def _fit_response_and_coupling(
@@ -445,7 +446,7 @@ def _fit_response_and_coupling(
         steps=steps,
     )
 
-    # Fit how far log_s2n and log_T_ratio move under shear along the measured ellipticity.
+    # Fit how far the measured quantities move under shear along the measured ellipticity.
     rng = np.random.default_rng(17)
     pair_idx = np.flatnonzero(has_pair)
     if len(pair_idx) > n_coupling:
@@ -456,7 +457,8 @@ def _fit_response_and_coupling(
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
     clear = np.all([lim + 10.0 ** y_det[k][sub] > (1 + LIMIT_MARGIN) * lim for k, lim in LIMITS.items()], axis=0)
     coupling = transfer.fit_shear_coupling(
-        {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
+        # The shift is smooth, and its noise per galaxy is large: conditions, colors and blending as inputs only add scatter between seeds.
+        {k: v[sub] for k, v in {"mag_i": inp_det["mag_i"], "size": inp_det["size"], **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,

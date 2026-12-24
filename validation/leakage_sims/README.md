@@ -13,6 +13,7 @@ With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnit
 `deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
+Step 9 also needs `sp_validation` and `shear_psf_leakage`: unpack a wheel of each one's `edge` branch into `$K/site`.
 
 | Step | Script | Result |
 |---|---|---|
@@ -29,10 +30,10 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 6 | `collect.py` | One file: catalogs, held-out stars, and the true and fitted PSF of each, per exposure |
 | 7 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
-| 9 | `star_estimators.py` | The same from the held-out stars, with three choices of the ρ template |
+| 9 | `star_estimators.py` | How far each of four ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
-| 11 | `mock_closure.py` | The same estimators on a catalog-level mock of each block, beside the images |
-| 12 | `verdict_figure.py` | Each estimator's α and β minus the direct answer, on the images and on the mock |
+| 11 | `mock_closure.py` | The same on a catalog-level mock of each block |
+| 12 | `verdict_figure.py` | The shifts of α and β for each template, on the images and on the mocks |
 | 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, as many arms at a time as fit in the node's memory:
@@ -40,10 +41,10 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_neighbors.py` | How much of its shear a galaxy takes from a neighbor, by separation and brightness, and each redshift bin's response to shear in each slice from that |
-| 8 | `slice_responses.py` | The same responses read directly from each bin: noisier, and the check |
-| 9 | `slice_figure.py` | The direct responses as a figure |
-| 10 | `slice_photometric_bins.py` | Whether blends enter photometric bins in proportion, so that the table can be averaged with a bin's shares |
+| 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights; with `--photoz`, in photometric bins too |
+| 8 | `slice_figure.py` | The same as a figure |
+
+`slice_responses.py` needs sp_validation's `edge` on the Python path. `photometric_bins.py` gives its rows a photometric redshift bin.
 
 To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
 
@@ -71,8 +72,10 @@ The simulations leave out chromatic and brighter-fatter effects.
 - The four arms of one exposure agree between a drawer that sums layers and one that draws each arm whole, within 0.003 ADU (the noise is 12 ADU).
 - In one half-block, averaging the four draws takes the scatter of a calibrated shape from 0.32 to 0.069 per component (0.12 at signal-to-noise 10 to 15, 0.018 above 50), for the 116,091 galaxies selected in all four. Signal-to-noise is flux over its error, as the survey cuts it, which is 1.4 to 1.5 times ShapePipe's `NGMIX_SNR` here.
 - The fitted PSF that `collect.py` evaluates at held-out stars equals ShapePipe's own star catalog to 10⁻⁹, and at galaxies it follows `NGMIX_G*_PSF_ORIG` with slopes of 0.999 and 1.000.
-- In five half-blocks, `direct_leakage.py` gives α = −0.037 ± 0.004 and β = 1.07 ± 0.05 for galaxies selected in all four draws, and α = −0.001 ± 0.005 and β = 1.16 ± 0.06 for all selected.
+- In eight half-blocks, `direct_leakage.py` gives α = −0.047 ± 0.003 and β = 1.10 ± 0.04 for galaxies selected in all four draws, and α = −0.002 ± 0.004 and β = 1.14 ± 0.04 for all selected.
 - At equal size and signal-to-noise, the simulated galaxies' mean shear response is within 9% of real ones in one patch in every cell, and within 3% above a signal-to-noise of 40 except for the smallest.
-- `response_fit.py` finds the same response to a PSF error in five half-blocks, 1.15 to 1.21 with errors of 0.02, though the seeing is even in one and varies twofold in another, because `leakage_terms` weighs each exposure by its shape information.
-- `star_estimators.py`, given the true PSF error at each galaxy as its template, returns the direct answer to four decimals.
-- On mocks of one block, true star shapes in ρ and the average over both signs of the PSF ellipticity take the scatter of β from about 0.4 to 0.1. Before, one block returned β = 0.2 to 0.5 where the answer is 1, because noise in ρ pulls a fit toward zero.
+- `response_fit.py` finds that shapes follow a PSF error by 1.18 ± 0.03 times `psf_leakage.response`, the same in eight half-blocks within 7% although the seeing is even in one and varies twofold in another, because `leakage_terms` weighs each exposure by its shape information. In 48 cells of size and signal-to-noise, the fit misses the measurement by 0.05 in β where both are precise (χ² = 149). The true PSF error moves shapes 1.00 ± 0.05 times as much as an exchange of two PSF models does.
+- ShapePipe holds out different stars in each draw (30 to 40% are shared), while a star's noise is the same in all four. `star_estimators.py` therefore pairs a draw's stars with that draw's galaxies only. In five blocks a held-out star's own error then moves β by −0.05 ± 0.06 and α by 0.003 ± 0.003, consistent with the zero they must be. Averaging the galaxies over the draws would give several times more, because the star is in the fit of the other draws.
+- The errors of two held-out stars of one exposure are independent once the true PSF is measured at each star's own fraction of a pixel. On centered stamps, they correlate at 25 × 10⁻⁸ in a half-block with two sharp, elongated exposures, where the fraction moves the ellipticity by 0.002.
+- The squared PSF error at a held-out star equals that of the nearest galaxy in the same exposure to 0.2% in six half-blocks, so stars and galaxies differ only in where they are.
+- Of a block's held-out stars, 56 to 62% lie outside its galaxies, where two stars share an exposure more often than a galaxy and a star do. With only the stars within 0.5' of a galaxy, the two rates agree within 3% at separations of 1 to 4'; with all of them they differ by 12%.

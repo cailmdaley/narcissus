@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from narcissus.galaxies.catalog import inject_systematics
-from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms
+from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage, leakage_terms, response
 
 RNG = np.random.default_rng(3)
 
@@ -47,13 +47,12 @@ def test_with_equal_seeing_leakage_agrees_with_the_templates_of_inject_systemati
     galaxy, weight = np.repeat(np.arange(n), 3), RNG.uniform(1, 2, 3 * n)
     fitted = np.concatenate([RNG.normal(size=(3 * n, 2)) * 0.01, np.full((3 * n, 1), 0.3)], 1)
     true = fitted + RNG.normal(size=(3 * n, 3)) * 0.001
-    size, snr, (a, b0, b1, eta) = RNG.uniform(0.5, 3, n), RNG.uniform(10, 100, n), (0.02, 1.2, -0.4, 0.7)
+    size, snr, (a, b, eta) = RNG.uniform(0.5, 3, n), RNG.uniform(10, 100, n), (0.02, 1.2, 0.7)
     p, t, dt = (np.asarray(average_exposures(x, weight, galaxy, n)) for x in (fitted, true, fitted[:, :2] * (true[:, 2:] / 0.3 - 1)))
-    v = size**-0.8
     pair = lambda x: tuple(jnp.asarray(x.T))
     *_, e1, e2 = inject_systematics(jnp.zeros(n), jnp.zeros(n), psf=pair(p[:, :2]), alpha=a, psf_residual=pair((t - p)[:, :2]),
-                                    beta=jnp.asarray(b0 * v + b1 * v**2 * 10 / snr), psf_size_residual=pair(dt), eta=eta)
-    got = leakage(leakage_terms(fitted, true, weight, galaxy, size, snr), [a, b0, b1, eta], response=0.8)
+                                    beta=jnp.asarray(b * response(size, snr)), psf_size_residual=pair(dt), eta=eta)
+    got = leakage(leakage_terms(fitted, true, weight, galaxy, size, snr), [a, b, eta], shear_response=0.8)
     np.testing.assert_allclose(np.asarray(got), np.stack([e1, e2], 1) / 0.8, atol=1e-14)
 
 

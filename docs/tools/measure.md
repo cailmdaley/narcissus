@@ -51,8 +51,7 @@ matched = match(truth, galaxies)        # MatchedTable, one row per object of th
 | What | Reference | Agreement |
 |---|---|---|
 | Both catalogs | `sp run` by hand on the same images | every column identical |
-| ShapePipe through `observe`, calibrated with `sp_validation.response`: shear $\pm0.025$, flux over its error 10–500, $T > 0.707$ times the reconvolved PSF's | input shear | $m = -0.035 \pm 0.023$; drawn with GalSim, $-0.017 \pm 0.022$ |
-| The same galaxies in both pairs, without the 2% whose ellipticity moves by more than 0.01 | drawn with GalSim | $m$ changes by $(-1.3 \pm 0.8)\times10^{-3}$ |
+| ShapePipe through `observe`, calibrated with `sp_validation.response` under the survey's cuts and weights (`mask_per_image_detection_im_sim.yaml`, shear $\pm0.025$, ~16,800 galaxies) | input shear | $m = -0.0012 \pm 0.0152$; drawn with GalSim, $-0.002 \pm 0.015$ |
 
 The two pairs differ mostly through ShapePipe's own fits, not through the drawn light, where the shear response agrees to $10^{-5}$ ([`images`](images.md)).
 ShapePipe refits the PSF on each set of images, which moves its ellipticity by 2 to $3\times10^{-4}$ over a whole chip, and 1% of galaxies move by more than 0.03 in ellipticity.
