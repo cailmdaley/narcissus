@@ -7,6 +7,8 @@ An object keeps its photo-z on all five images, as in the catalog, so this count
 the bin. OBJECTS are the tables of `objects.py` or `release.py`. Two references are subtracted: all galaxies together, and
 bins of the true redshift with the same edges. The second belongs in a prior that was measured in bins of true redshift.
 Edges are moved together by up to 0.05: less noise, and the same expectation where the bias varies slowly with redshift.
+An object is left out if its shapes change by more than `BROKEN` between the metacalibrated images: detection has then shredded it into tens of
+pieces on one image only, and a single one can move a bin by 5 x 10^-3. Limits from 1000 to 5000 give the same bias to 0.4 x 10^-3.
 Errors and correlations delete one 5' cell of sky at a time from all simulations at once."""
 import argparse
 import json
@@ -17,6 +19,8 @@ import pandas as pd
 
 from bin_bias import NEAR_EDGE, PAIRS, RANGE, membership, quantile_edges, with_photoz
 from score import CELLS, G, error
+
+BROKEN = 5000  # weight x shape per unit shear, summed over an object; 99.9% of the objects stay below about 300
 
 
 def sums(d, z, edges, n):
@@ -41,13 +45,15 @@ if __name__ == "__main__":
     columns = ["cell", "W", "P1", "P2", "M1", "M2", "true_Z", a.z, *(f"OK_{b}" for b in "ugriz"), *(f"{q}_{'GAAP' if a.z == 'Z_GAAP' else 'SW'}_{b}" for q in ("FLUX", "FLUXERR") for b in "griz")]
     files = sorted(a.objects.glob("*.parquet"))
     d = pd.concat([pd.read_parquet(f, columns=columns).assign(shear=f.stem.split("_")[1]) for f in files], ignore_index=True)
+    broken = d[["M1", "M2"]].abs().max(axis=1) > BROKEN
+    d = d[~broken].reset_index(drop=True)
     tiles = len({f.stem.split("_")[0] for f in files})
     n, z = tiles * CELLS**2, with_photoz(d, a.z)
     edges = np.array([RANGE[0], *a.edges, RANGE[1]]) if a.edges else quantile_edges(z, d["W"].to_numpy())
     used = np.bincount(d["cell"], minlength=n) > 0
     whole, photo, true = (deleted(*sums(d, x, e, n)) for x, e in ((z, None), (z, edges), (d["true_Z"], edges)))
     record = dict(tiles=tiles, edges=edges.tolist())
-    print(f"{tiles} tiles, {int((d['W'] > 0).sum() / 4)} objects per simulation, edges {edges.round(3)}\nm x1000 of bins 1 to 4, and the correlations 12 13 14 23 24 34")
+    print(f"{tiles} tiles, {int((d['W'] > 0).sum() / 4)} objects per simulation, {broken.sum()} shredded objects left out of all, edges {edges.round(3)}\nm x1000 of bins 1 to 4, and the correlations 12 13 14 23 24 34")
     for name, v in (("all galaxies", whole), ("photometric bins less all", photo - whole), ("true-redshift bins less all", true - whole), ("photometric bins less true-redshift bins", photo - true)):
         v = 1e3 * v
         e, c = np.ravel(error(v[1:], used)), np.corrcoef(v[1:][used].T) if v.shape[1] > 1 else np.eye(1)
