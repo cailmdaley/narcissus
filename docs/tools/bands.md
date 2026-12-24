@@ -49,7 +49,7 @@ Magnitudes come from SKiLLS for galaxies and from TRILEGAL for stars.
 ### Shear bias of photometric bins
 
 Redshift bins cut on photometry that is measured once per tile bias the shear of the galaxies in them.
-On twenty simulated tiles, each drawn under four shears with the same galaxies and noise, the nearest bin comes out low by 1.3% to 1.5%.
+On twenty simulated tiles, each drawn under four shears with the same galaxies and noise, the nearest bin comes out low by 1.3% to 1.4%.
 
 ![Shear bias of the four redshift bins, for the cuts of the new catalog and of v2.0.1, for simulated and real galaxies](../figures/photometric_bins.png)
 
@@ -66,7 +66,7 @@ How fluxes, errors, and shapes follow the shear and the noise depends mostly on 
 There the farthest bin comes out high, by 0.8% with the cuts of v2.0.1 and 1.7% with those of the new catalog.
 For the part from galaxies that change bin, this method is off by 5 and 9 × 10⁻³ in bins 2 and 3 of the simulated tiles, more than the error bars in the figure.
 
-Bins made again on each metacalibrated image show no bias (squares).
+Bins made again on each metacalibrated image show no bias, within errors of 4 to 9 × 10⁻³ (squares).
 Fluxes in a fixed aperture don't help, because they hold the same noise.
 
 The scripts and their usage are in [`validation/photometric_bins`](https://github.com/cailmdaley/narcissus/blob/main/validation/photometric_bins/README.md).
