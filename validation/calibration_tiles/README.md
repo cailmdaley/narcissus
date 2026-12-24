@@ -16,9 +16,11 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 | Script | Does |
 |---|---|
 | `pairs.py SET` | Picks five neighbor pairs from each of the 20 blocks of `leakage_sims` (half 1 is pairs 000 to 049, half 2 the rest), gives each its own seed and patch of SKiLLS, and leaves 15 pairs of each half without Subaru z, as 30% of the survey is (`SET/pairs.csv`) |
-| `draw_pair.sh SET PAIR CORES` | Truth with COSMOS2020 colors and bulge-plus-disk galaxies, r exposures as CFHT delivers them with cosmic rays, u, g, i and z coadds with the noise and PSF of tile 254.289, its HSC PSF model in each z coadd, and the stars as Gaia files. It draws on `/dev/shm` and keeps the exposures with cosmic rays only |
+| `draw_pair.sh SET PAIR CORES` | Truth with COSMOS2020 colors and bulge-plus-disk galaxies, r exposures as CFHT delivers them with cosmic rays, u, g, i and z coadds with the noise and PSF of a real donor tile, its HSC PSF model in each z coadd, and the stars as Gaia files. It draws on `/dev/shm` and keeps the exposures with cosmic rays only |
+| `SET/donors.csv` | The donor of each pair of half 2: seven real tiles at the quantiles of the real Subaru z noise (FLUXERR_z 0.12 to 0.23) and spanning its PSF size, kept with their `final_cat` in `$K/donors`, in turn. Half 1 takes 254.289 alone, deeper in z than most tiles, so the halves show whether the depth of z matters |
 | `run_draw.sh SET AT_ONCE PAIR ...` | `draw_pair.sh` on one node, AT_ONCE pairs at a time |
 | `measure.py`, `run_measure.sh SET RUN CORES PAIR ...` | One `sp run` of two tiles for each pair and shear, as many at once as the node has cores for |
+| `to_vault.py SET DEST [--watch S]` | On the data mover `tri-dm4`: each pair, once measured in every run, goes to `vos:cfis/DEST` as one tar of everything but the images, for Candide to fetch |
 | `against_real.py` | Tile by tile against real tiles: r and z noise, galaxies and stars per square degree, r − z, and the S/N that z adds at r-band S/N 10 to 15, each set against the depth or star density that drives it |
 
 A pair takes 12 minutes to draw on a whole node and 85 GB of disk.

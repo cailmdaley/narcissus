@@ -1,0 +1,85 @@
+"""Send each measured pair of calibration tiles to the CADC vault, for Candide to fetch: everything but the images.
+
+    to_vault.py SET DEST [--watch 600]        (on Trillium's data mover tri-dm4, which reaches the internet)
+
+A pair goes once every run in SET/runs has finished it (all of its COMPLETE.json; a pair without Subaru z has no
+r-and-z): one tar, DEST/<pair>.tar under vos:cfis, with SET/truth/<pair>.npz, SET/gaia/<pair>, SET/blocks/<pair>.json,
+SET/images/<pair>/truepsf, and each run's out/<pair>_* without its logs. SET/pairs.csv, SET/commits.txt and each run's
+config.yaml and run.json go along as DEST/set.tar each time. SET/vault.json records what went, with sizes and MD5 sums.
+On Candide: uvx --from vos vcp 'vos:cfis/DEST/*.tar' DIR, then untar each in DIR."""
+import argparse
+import csv
+import hashlib
+import json
+import subprocess
+import tarfile
+import time
+from pathlib import Path
+
+SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def finished(s, row):
+    tile = row["tiles"].split()[0]
+    runs = [r for r in (s / "runs").iterdir() if r.is_dir()]
+    runs = [r for r in runs if row["subaru_z"] == "1" or "r-and-z" not in r.name]
+    return all((r / "out" / f"{row['pair']}_{tile}_{shear}" / "COMPLETE.json").exists() for r in runs for shear in SHEARS)
+
+
+def send(path, dest):
+    subprocess.run(["uvx", "--from", "vos", "vcp", str(path), f"vos:cfis/{dest}/{path.name}"], check=True)
+    for _ in range(60):  # the vault reports the size some minutes after the copy
+        out = subprocess.run(["uvx", "--from", "vos", "vls", "-l", f"vos:cfis/{dest}/{path.name}"], check=True, capture_output=True, text=True).stdout
+        if str(path.stat().st_size) in out:
+            return
+        time.sleep(10)
+    raise RuntimeError(f"{path.name}: size on the vault differs: {out}")
+
+
+def one_pass(s, dest, sent):
+    tmp = s / "vault-tmp"
+    tmp.mkdir(exist_ok=True)
+    rows = [r for r in csv.DictReader(open(s / "pairs.csv")) if r["pair"] not in sent and finished(s, r)]
+    for row in rows:
+        p = row["pair"]
+        tar = tmp / f"{p}.tar"
+        with tarfile.open(tar, "w") as t:
+            for name in (f"truth/{p}.npz", f"gaia/{p}", f"blocks/{p}.json", f"images/{p}/truepsf"):
+                t.add(s / name, arcname=name)
+            for out in sorted(s.glob(f"runs/*/out/{p}_*")):
+                t.add(out, arcname=str(out.relative_to(s)), filter=lambda m: None if "/logs" in m.name else m)
+        send(tar, dest)
+        sent[p] = dict(size=tar.stat().st_size, md5=md5(tar), at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        tar.unlink()
+        (s / "vault.json").write_text(json.dumps(sent, indent=1))
+        print(f"{p}: sent, {sent[p]['size'] / 1e9:.2f} GB", flush=True)
+    if rows:
+        tar = tmp / "set.tar"
+        with tarfile.open(tar, "w") as t:
+            for name in ["pairs.csv", "commits.txt", *[str(f.relative_to(s)) for f in s.glob("runs/*/run.json")],
+                         *[str(f.relative_to(s)) for f in s.glob("runs/*/config.yaml")]]:
+                t.add(s / name, arcname=name)
+        send(tar, dest)
+        tar.unlink()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("set", type=Path), p.add_argument("dest")
+    p.add_argument("--watch", type=int, default=0, help="seconds between passes; 0 for one pass")
+    a = p.parse_args()
+    sent = json.loads((a.set / "vault.json").read_text()) if (a.set / "vault.json").exists() else {}
+    subprocess.run(["uvx", "--from", "vos", "vmkdir", "-p", f"vos:cfis/{a.dest}"], check=True)
+    while True:
+        one_pass(a.set, a.dest, sent)
+        if not a.watch:
+            break
+        time.sleep(a.watch)
