@@ -9,7 +9,7 @@ With `truth.py --slices`, a block is drawn in 14 arms: each of six slices sheare
 A slice's galaxies are sheared in shape and in position about the center of their close group (links of 4" and 0.01 in redshift), and everything else stays the same.
 
 SKiLLS has fewer faint galaxies than deep fields do: 0.78 of COSMOS2020's count at r = 24 to 25, too few beyond z = 1.2, none beyond 2.5, and twice too many at z = 0.38 to 0.55.
-With `truth.py --counts TABLE`, each galaxy keeps its place and takes the magnitude at which the deep fields have as many galaxies in its redshift slice, and galaxies beyond z = 2.5 are added.
+By default `truth.py` shifts magnitudes to the deep-field counts in each redshift slice (`$K/kit/cosmos2020_candels_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral moments) and adds galaxies beyond z = 2.5; pass `--counts TABLE` for another table or `--no-counts` for raw SKiLLS counts.
 `deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
@@ -56,7 +56,7 @@ To send a block through five-band photometry and photometric redshifts, draw the
 
 Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
-By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself.
+By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself; each exposure's weight map (`simu_weight`) carries `1 / rms²` on unflagged pixels and `0` on flagged pixels, and `draw.py` resolves SWarp from `--swarp`, `$SWARP`, `PATH`, or `/softs/astromatic/bin/swarp`.
 With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
 
 The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's stars of r = 7 to 17.5 over a block, and `draw.py --bright-stars STARS.npz` adds them with their halos, spikes, and bled charge (smooth PSF wings are enabled by default; pass `--raw-wings` to keep raw PSFEx wings).

@@ -7,7 +7,20 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
 from deep_counts import MAG, shifts
-from truth import like_deep_counts
+from truth import like_deep_counts, resolve_counts_path
+
+
+def test_resolve_counts_path_defaults_to_kit_table(tmp_path, monkeypatch):
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    table = kit / "cosmos2020_candels_colors.npz"
+    table.write_bytes(b"")
+    monkeypatch.setenv("K", str(tmp_path))
+
+    assert resolve_counts_path({}) == str(table)
+    assert resolve_counts_path({}, no_counts=True) is None
+    assert resolve_counts_path({}, counts="/custom/t.npz") == "/custom/t.npz"
+    assert resolve_counts_path({"counts": "other.npz"}) == str(kit / "other.npz")
 
 
 def test_input_takes_the_deep_fields_counts():

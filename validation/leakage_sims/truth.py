@@ -5,7 +5,9 @@
     truth.py BLOCK.json OUT.npz --shears   everything sheared by + and - 0.025 in one component at a time
 
 SKiLLS galaxies (r < 27) keep their own clustering: their patch is moved onto the block's tiles.
-``--counts TABLE`` shifts their magnitudes to the counts of deep fields in each redshift slice (`deep_counts.py`).
+By default their magnitudes are shifted to the deep-field counts in each redshift slice (`deep_counts.py`,
+`$K/kit/cosmos2020_candels_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
+moments; pass `--counts TABLE` for another table or `--no-counts` for raw SKiLLS counts).
 Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that the second orientation
 turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
 4" and 0.01 in redshift, and a slice's galaxies are sheared in shape and in position about their group's
@@ -14,6 +16,7 @@ the tangent plane at ``centre``, good to 1 mas. Stars are uniform at the block's
 import argparse
 import glob
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -271,13 +274,39 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     print(f"{len(x)} galaxies ({(size > 1).mean():.2f} in groups, largest {size.max()}); {on.sum()} stars from {pop}; arms {' '.join(arms)}{suffix}")
 
 
+DEFAULT_COUNTS_NAMES = ("cosmos2020_candels_colors.npz", "cosmos2020_candels_shift.npz")
+
+
+def resolve_counts_path(cfg, counts=None, no_counts=False):
+    """Deep-counts table to apply: explicit ``--counts``, block ``counts``, or ``$K/kit`` default."""
+    if no_counts:
+        return None
+    if counts:
+        return str(counts)
+    kit = Path(os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims")) / "kit"
+    if cfg.get("counts"):
+        p = Path(cfg["counts"])
+        return str(p if p.is_absolute() else kit / p)
+    for name in DEFAULT_COUNTS_NAMES:
+        cand = kit / name
+        if cand.is_file():
+            return str(cand)
+    raise FileNotFoundError(
+        f"Default deep-counts table not found in {kit} (tried {', '.join(DEFAULT_COUNTS_NAMES)}); "
+        "pass --counts TABLE or --no-counts."
+    )
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("out")
     p.add_argument("--slices", action="store_true"), p.add_argument("--shears", action="store_true")
-    p.add_argument("--counts", help="table of deep_counts.py (also supplies colors if built with --farmer)")
+    p.add_argument("--counts", help="table of deep_counts.py (defaults to $K/kit/cosmos2020_candels_colors.npz)")
+    p.add_argument("--no-counts", action="store_true", help="keep raw SKiLLS counts without deep-field magnitude shifting")
     p.add_argument("--colors", help="COSMOS2020 color table from deep_counts.py --farmer")
     p.add_argument("--bulge-disk", action="store_true", help="decompose galaxies into a redder, rounder bulge and bluer, flatter disk")
     a = p.parse_args()
-    main(json.load(open(a.block)), a.out, slices if a.slices else shears if a.shears else quarter_turns,
-         a.counts, a.colors, a.bulge_disk)
+    cfg = json.load(open(a.block))
+    counts = resolve_counts_path(cfg, counts=a.counts, no_counts=a.no_counts)
+    main(cfg, a.out, slices if a.slices else shears if a.shears else quarter_turns,
+         counts, a.colors, a.bulge_disk)

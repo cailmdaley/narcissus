@@ -1,7 +1,7 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
     draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz] [--raw-wings]
-            [--bright-stars STARS.npz]
+            [--bright-stars STARS.npz] [--swarp PATH]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
 one set of positions and shapes; each is drawn once, so arms that differ in one layer cost only that one.
@@ -213,8 +213,8 @@ def replace(hdus, path):
 
 
 def assemble(task):
-    """Exposure files in ShapePipe's layout: one image per arm, one weight and flag map for all."""
-    exp, part, arms, out = task
+    """Exposure files in ShapePipe's layout: one image per arm, one 1/rms^2 weight and flag map for all."""
+    exp, part, arms, out, rms = task
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
     if part in arms:
@@ -222,7 +222,11 @@ def assemble(task):
         data, path = map(np.load, files), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
     else:
         flag = kit["flag"]
-        data = flag.astype(np.int16) if part == "flag" else (flag == 0).astype(np.float32)
+        if part == "flag":
+            data = flag.astype(np.int16)
+        else:
+            inv_var = (1.0 / np.square(np.asarray(rms, dtype=np.float32)))[:, None, None]
+            data = np.where(flag == 0, inv_var, np.float32(0.0)).astype(np.float32)
         files, path = [], out / f"shared/simu_{part}-{exp}.fits"
     replace([fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))] + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)], path)
     for f in files:
@@ -233,6 +237,17 @@ def assemble(task):
             link.parent.mkdir(parents=True, exist_ok=True)
             link.unlink(missing_ok=True)
             os.link(path, link)
+
+
+def swarp_command(cfg):
+    """SWarp binary and environment: explicit ``--swarp`` / ``$SWARP``, then PATH, then Candide's path."""
+    exe = cfg.get("swarp") or os.environ.get("SWARP") or shutil.which("swarp") or "/softs/astromatic/bin/swarp"
+    env = dict(os.environ)
+    lib_dir = Path(f"{K}/lib")
+    if lib_dir.is_dir():
+        prev = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else str(lib_dir)
+    return exe, env
 
 
 def coadd(task):
@@ -251,8 +266,9 @@ def coadd(task):
     options = dict(IMAGEOUT_NAME=image, WEIGHTOUT_NAME=weight, WEIGHT_TYPE="MAP_WEIGHT", WEIGHT_IMAGE=files("weight"), COMBINE_TYPE="WEIGHTED",
                    RESAMPLING_TYPE="LANCZOS3", SUBTRACT_BACK="Y", BACK_TYPE="MANUAL", BACK_DEFAULT=",".join(map(str, skies)), FSCALE_KEYWORD="FSCALE", GAIN_KEYWORD="GAIN", COPY_KEYWORDS="OBJECT,FILTER",
                    RESAMPLE_DIR=tmp, VMEM_DIR=tmp, MEM_MAX=4096, COMBINE_BUFSIZE=4096, NTHREADS=threads, WRITE_XML="N", VERBOSE_TYPE="QUIET")
-    subprocess.run(["/softs/astromatic/bin/swarp", files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
-                   check=True, cwd=tmp, env=dict(os.environ, LD_LIBRARY_PATH=f"{K}/lib"))  # SWarp's own cfitsio
+    swarp_exe, swarp_env = swarp_command(cfg)
+    subprocess.run([swarp_exe, files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
+                   check=True, cwd=tmp, env=swarp_env)
     with fits.open(image, mode="update") as f:
         h = f[0].header
         h.remove("HISTORY", ignore_missing=True, remove_all=True)
@@ -283,11 +299,12 @@ if __name__ == "__main__":
     p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add the stars of bright_stars.py")
     p.add_argument("--achromatic", action="store_true", help="disable chromatic PSF distortion even if truth carries B_LN/V_DCR")
     p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
+    p.add_argument("--swarp", default="", help="SWarp binary (defaults to $SWARP, PATH, or /softs/astromatic/bin/swarp)")
     a = p.parse_args()
     if a.bright_stars and not a.smooth_wings:
         p.error("--bright-stars cannot be combined with --raw-wings")
     cfg = json.load(open(a.block)) | dict(rays=a.delivered, bright_stars=a.bright_stars,
-                                          achromatic=a.achromatic, single_component=a.single_component)
+                                          achromatic=a.achromatic, single_component=a.single_component, swarp=a.swarp)
     cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
@@ -303,7 +320,7 @@ if __name__ == "__main__":
         for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):
             if r[1] == 39:
                 print("exposure %s drawn (last chip: %d galaxies in all layers, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
-        list(pool.map(assemble, [(e, part, arms, a.out) for e in exps for part in ("weight", "flag", *arms)]))
+        list(pool.map(assemble, [(e, part, arms, a.out, cfg["rms"][e]) for e in exps for part in ("weight", "flag", *arms)]))
         if not a.exposures:
             list(pool.map(coadd, [(t, arm, a.out, 4, cfg) for t in cfg["tiles"] for arm in clean]))
     shutil.rmtree(a.out / "tmp")

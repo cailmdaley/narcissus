@@ -77,7 +77,8 @@ def run_shapepipe(
     outdir
         Where ShapePipe publishes its products, on a disk that outlives the job.
     shapepipe
-        ShapePipe checkout to run. `SP_SNAKEMAKE_ENV` in the environment names its Snakemake.
+        ShapePipe checkout to run. ShapePipe manages its own Snakemake environment and container in
+        `~/.cache/shapepipe`; run `sp container pull` once on a login node before offline jobs.
     """
     import yaml
 

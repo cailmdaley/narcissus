@@ -9,7 +9,7 @@
 # Half a block takes about 2.5 hours on 64 cores. Run again on the same node, it resumes after the last
 # complete ShapePipe run.
 FROM=${K:-/n17data/cdaley/scratch/psf-leakage-sims}; J=$(nproc); NODE=/scratch/$USER/$SLURM_JOB_ID
-export K=$NODE/K BINDS=$NODE SP_PROFILE=candide SP_SNAKEMAKE_ENV=/n17data/cdaley/.local/share/uv/tools/snakemake SP_ALLOC_SHARE=${SHARE:-1}
+export K=$NODE/K BINDS=$NODE SP_PROFILE=candide SP_ALLOC_SHARE=${SHARE:-1}
 export SLURM_MEM_PER_NODE=${MEM_MB:-250000}  # what ShapePipe may plan with; the rest holds /dev/shm
 MEM=/dev/shm/$USER-$SLURM_JOB_ID
 ulimit -Su hard  # ShapePipe's workers can exceed the default 1280 threads per user, after which nothing forks
@@ -41,7 +41,7 @@ for NAME in "$@"; do
   for ARM in r0p r0m r9p r9m; do
     for PSF in every_star training_stars; do
       complete $OUT/$PSF/runs/$ARM && continue
-      "$K/shapepipe/workflow/bin/sp" run --in-allocation -c "$OUT/$PSF/$ARM.yaml" > "$OUT/$PSF/$ARM.log" 2>&1
+      "$K/shapepipe/workflow/bin/sp" run -c "$OUT/$PSF/$ARM.yaml" > "$OUT/$PSF/$ARM.log" 2>&1
       say "$NAME $PSF $ARM exit $?: $(tail -n 1 "$OUT/$PSF/$ARM.log")"
     done
     complete $OUT/every_star/runs/$ARM && complete $OUT/training_stars/runs/$ARM && rm -rf "$OUT/$ARM"  # the arm's images

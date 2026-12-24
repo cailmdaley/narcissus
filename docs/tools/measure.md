@@ -18,7 +18,7 @@ measured = read_final_cat(cats["253.246"])
 ```
 
 Call `run_shapepipe` on a compute node inside a Slurm allocation, from Python outside any container, with a ShapePipe checkout from `edge`.
-Set `SP_SNAKEMAKE_ENV`, and `SLURM_TMPDIR` if your cluster doesn't.
+ShapePipe manages its own Snakemake environment and container in `~/.cache/shapepipe`; run `sp container pull` once on a login node before offline compute jobs, and set `SLURM_TMPDIR` if your cluster doesn't.
 The function fills in only the run's paths, so new ShapePipe options need no change here.
 [`images.coadd`](images.md) writes the directories with `shapepipe_naming=True` and `exp_outdir`.
 To draw and measure in one call, pass `cond["measure"] = "shapepipe"` to [`observe.pixels.observe`](observe.md).

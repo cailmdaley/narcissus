@@ -27,7 +27,7 @@ if __name__ == "__main__":
     p.add_argument("--galaxies-held-out", action="store_true")
     a = p.parse_args()
     cfg, out = json.loads(a.block.read_text()), a.out.resolve()
-    options = dict(psfex_reg_prior="rung2_nonaffine", psf_backend="cpu")
+    options = dict(psfex_reg_prior="rung2_nonaffine")
     options |= dict(psf_galaxies_held_out=True) if a.galaxies_held_out else {}
     (out / a.into).mkdir(exist_ok=True)
     (out / "tiles.txt").write_text("".join(t + "\n" for t in cfg["tiles"]))
@@ -45,6 +45,6 @@ if __name__ == "__main__":
             outputs=dict(run_dir=str(out / a.into / "work" / arm), products_dir=str(out / a.into / "runs" / arm)),
             shards=dict(publish_exp=True),
             clean=True, persist_exp=["psf_model"],
-            psf_model="psfex", psf_star_selection="star_selection_hsm_gaia_90", gaia_binary_cat=f"{out}/no_binaries.npz",
-            ngmix_backend="numba", ngmix_chunks=16, pythonpath=f"{K}/kit/stack1-site:{K}/site", **options,
+            psf_model="psfex", gaia_binary_cat=f"{out}/no_binaries.npz",
+            ngmix_backend="numba", pythonpath=f"{K}/kit/stack1-site:{K}/site", **options,
             apptainer_args=f"--bind {out},{K} --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1"), open(out / a.into / f"{arm}.yaml", "w"), sort_keys=False)
