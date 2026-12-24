@@ -28,7 +28,8 @@ import yaml
 HERE = Path(__file__).resolve().parent
 SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
 CORES = 4  # small jobs fill the queue's gaps; one takes 2 to 3 hours
-SLURM = ["--partition=comp,pscomp", "--exclude=n08,n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
+# Slurm counts cores only, and masking an exposure in several jobs at once fills a node of 125 GB: n03, n08, n09, n17.
+SLURM = ["--partition=comp,pscomp", "--exclude=n03,n08,n09,n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
 
 
 def tasks(run):
@@ -102,7 +103,7 @@ def submit(run, a):
     else:
         facts = json.loads((run / "run.json").read_text())
     (run / "run.json").write_text(json.dumps(facts | dict(tiles=a.tiles), indent=1))
-    names = subprocess.run(["squeue", "--me", "-h", "-r", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
+    names = subprocess.run(["squeue", "--me", "-h", "-r", "-t", "PD,CF,R,S", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
     name = f"{run.parents[1].name}-{run.name}"
     if f"tiles-{name}" in names:
         sys.exit(f"{run.name} is still running; its jobs are called tiles-{name}")
