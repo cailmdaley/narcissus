@@ -30,9 +30,9 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 6 | `collect.py` | One file: catalogs, held-out stars, and the true and fitted PSF of each, per exposure |
 | 7 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
-| 9 | `star_estimators.py` | How far each of four ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
+| 9 | `star_estimators.py` | How far each of six ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
-| 11 | `mock_closure.py` | The same on a catalog-level mock of each block |
+| 11 | `mock_closure.py` | The same on a catalog-level mock of each block, whose PSFs ShapePipe's own interpolation fits (`star_field`); with `--fitted-truth`, for true PSFs that vary across a chip as the sky's do |
 | 12 | `verdict_figure.py` | The shifts of α and β for each template, on the images and on the mocks |
 | 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
@@ -79,3 +79,6 @@ The simulations leave out chromatic and brighter-fatter effects.
 - The errors of two held-out stars of one exposure are independent once the true PSF is measured at each star's own fraction of a pixel. On centered stamps, they correlate at 25 × 10⁻⁸ in a half-block with two sharp, elongated exposures, where the fraction moves the ellipticity by 0.002.
 - The squared PSF error at a held-out star equals that of the nearest galaxy in the same exposure to 0.2% in six half-blocks, so stars and galaxies differ only in where they are.
 - Of a block's held-out stars, 56 to 62% lie outside its galaxies, where two stars share an exposure more often than a galaxy and a star do. With only the stars within 0.5' of a galaxy, the two rates agree within 3% at separations of 1 to 4'; with all of them they differ by 12%.
+- Held-out star pairs see 0.92 ± 0.02 of the PSF error that galaxies see at 1 to 4' on one real patch when they are weighted to the galaxies' sky, and 1.00 ± 0.02 once each star is divided by the number of exposures there and same-chip pairs count k / (k - 1) times (`overlaps_chips`).
+- `mock_closure.py` has no free parameter in its PSF fits. In two blocks its PSF error at the galaxies has 0.87 of the images' variance, and in ten blocks its three weighted templates shift β as the images do: by 0.134, 0.118, and 0.054, against 0.122 ± 0.049, 0.108 ± 0.048, and 0.054 ± 0.030.
+- The PSFs drawn here depart from a smooth focal plane by 0.0017 in the quadratic modes of a chip's ellipticity, against 0.0009 for real stars. They are PSFEx models of single chips, and the excess is noise of those fits. ShapePipe's fit to the simulated stars brings it to 0.0008.
