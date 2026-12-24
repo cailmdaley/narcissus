@@ -18,13 +18,13 @@ from star_estimators import jackknife_error
 
 plt.style.use(Path(__file__).parents[2] / "docs/assets/narcissus.mplstyle")
 THETA = np.array([0.01, 1.05, 0.9])  # alpha, beta, eta
-ROWS = (("M_plain", 0, "star pairs"), ("M_weighted", 0, "star pairs weighted\nto the galaxies' sky"), ("M_at_galaxies", 0, "PSF model at\nthe galaxies"),
+ROWS = (("M_plain", 0, "star pairs"), ("M_weighted", 0, "star pairs weighted\nto the galaxies' sky"), ("M_weighted_chips", 0, "and same-chip pairs\nmade up for"), ("M_at_galaxies", 0, "PSF model at\nthe galaxies"),
         ("M_noise", 0, "held-out stars' noise,\nstars not in the fit"), ("M_noise", 1, "held-out stars' noise,\nstars in the fit (rc.2)"))
 PANELS = ((r"$\alpha$: share of the PSF ellipticity in shapes", 0.002), (r"$\beta$: response to an error of the PSF model", 0.03))
 
 if __name__ == "__main__":
     images, out, mocks = [np.load(p) for p in sys.argv[1:3]], sys.argv[3], [np.load(p) for p in sys.argv[4:]]
-    fig, axes = plt.subplots(1, 2, figsize=(9.2, 4.6), sharey=True, layout="constrained")
+    fig, axes = plt.subplots(1, 2, figsize=(9.2, 5.2), sharey=True, layout="constrained")
     for j, (ax, (name, goal)) in enumerate(zip(axes, PANELS)):
         ax.axvspan(-goal, goal, color="0.88", lw=0)
         ax.axvline(0, color="0.35", lw=1)

@@ -21,7 +21,7 @@ from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage,
 from star_estimators import run, star_and_model
 
 jax.config.update("jax_enable_x64", True)
-FLOOR = 0.02  # ellipticity noise below which PSFEx gives a star no more weight; matches the size of its fit errors
+FLOOR = 0.006  # ellipticity noise below which PSFEx gives a star no more weight; matches how its errors correlate between galaxies 1.6 to 4 arcmin apart
 TRAINING = 9  # stars that train the PSF for each one held out
 
 
