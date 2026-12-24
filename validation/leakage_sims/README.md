@@ -32,6 +32,7 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
 | 9 | `star_estimators.py` | How far each of six ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
+| | `response_figure.py` | Response to a PSF error against size and S/N, from step 10 ([figure](../../docs/tools/psf_leakage.md)) |
 | 11 | `mock_closure.py` | The same on a catalog-level mock of each block, whose PSFs ShapePipe's own interpolation fits (`star_field`); with `--fitted-truth`, for true PSFs that vary across a chip as the sky's do |
 | 12 | `verdict_figure.py` | The shifts of α and β for each template, on the images and on the mocks |
 | 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |

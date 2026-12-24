@@ -44,6 +44,12 @@ matched = match(truth, galaxies)        # MatchedTable, one row per object of th
 
 `match` finds the one-to-one pairing within 0.5 arcsec that minimizes the total magnitude difference, and labels groups as isolated, merged, or shredded.
 
+### Compare two pipeline settings
+
+To see what a new ShapePipe setting does to the shear bias, run `validation/default_shear_bias/measure.py` on the fixed set of 20 simulated tiles on Candide.
+One command measures the tiles with your checkout and run config, and scores the paired difference from an earlier run.
+See [its README](https://github.com/cailmdaley/narcissus/blob/main/validation/default_shear_bias/README.md).
+
 ## Validation
 
 `validation/validate_shapepipe.py` ran ShapePipe on two simulations of tile 183.277 (52,951 galaxies) with opposite shears and the same noise. On 8 cores, each takes 3 minutes to draw and 26 to measure; drawing with GalSim takes 20 minutes on 24.
