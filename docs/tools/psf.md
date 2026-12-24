@@ -75,5 +75,5 @@ basis = psf.smooth_wings(basis)  # (B, 51, 51) -> (B, 65, 65)
 - **The wing is the real one.** Per unit of Gaia flux, the median light around real stars of r = 13 to 15 is 1.00 to 1.04 times the smooth wing from 10 to 40 pixels in two exposures (131 and 130 stars), and 0.93 to 1.11 times, with errors of 0.06 to 0.09, in a third. No wing was fitted to these stars.
 - **False detections go.** With the survey's single-exposure SExtractor thresholds, 400 drawn stars of r = 17.5 to 18 have 2.6 ± 0.2 detections each at 2″ to 4.5″ with the fitted model, and none with smooth wings.
 
-`validation/leakage_sims/draw.py --smooth-wings` draws a block this way.
+`validation/leakage_sims/draw.py` smooths wings by default (pass `--raw-wings` to keep the fitted model's pixel noise).
 For `observe` or `inject`, smooth the models you give to `PsfExField`: `dataclasses.replace(model, basis=psf.smooth_wings(model.basis))`.

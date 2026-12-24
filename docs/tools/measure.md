@@ -12,10 +12,7 @@ Use `run_sep` for quick tests of the machinery only: it's biased on blends, and 
 ```python
 from narcissus.measure import read_final_cat, run_shapepipe
 
-config = {                            # ShapePipe's run config, passed through unchanged
-    "machine": "candide", "psf_model": "psfex", "tile_detection": "sextractor",
-    "native_detection_cols": True, "ngmix_backend": "numba", "metacal_noise": "fusion",
-}
+config = {"machine": "candide", "psf_model": "psfex"}  # ShapePipe's run config, passed through unchanged
 cats = run_shapepipe("SP_tiles", "SP_exp", ["253.246"], config, "runs/plus", shapepipe="shapepipe")
 measured = read_final_cat(cats["253.246"])
 ```

@@ -31,10 +31,7 @@ TILE = "183.277"
 BAND = "cfis_megacam_r"
 R_MAX, HALF_TILE = 25.5, 0.27 * 3600
 # ShapePipe's settings: the PSF fitted to stars, detection on each metacalibrated image.
-CONFIG = dict(
-    machine="candide", psf_model="psfex", tile_detection="sextractor", native_detection_cols=True,
-    ngmix_backend="numba", metacal_noise="fusion",
-)
+CONFIG = dict(machine="candide", psf_model="psfex", ngmix_backend="numba")
 
 
 def survey():

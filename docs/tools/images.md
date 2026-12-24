@@ -63,14 +63,14 @@ The gains in the header belong to the raw images.
 `normal` holds one unit normal deviate per pixel.
 Pass the same `normal` and `rays` for another shear, and the images keep their noise and their cosmic rays.
 `library` is a file of real cosmic rays cut from 32 UNIONS exposures (`cosmic_rays.npz`, not in this repository).
-To draw whole blocks this way, pass `--delivered cosmic_rays.npz --smooth-wings` to `validation/leakage_sims/draw.py`, and set `exposure_masking: weightmask` in ShapePipe's run config.
+To draw whole blocks this way, pass `--delivered cosmic_rays.npz` to `validation/leakage_sims/draw.py` (smooth wings are on by default), and set `exposure_masking: weightmask` in ShapePipe's run config.
 
 ## Validation
 
 - **Gain and sky level** on 480 amplifiers of six real exposures: `sky_level` of the measured white noise gives 0.997 of the measured sky, with 3% scatter between amplifiers. On ten drawn chips, faint galaxies included, the scatter of the pixels is 0.997 of the real chips'.
 - **Noise of `inject` on a synthetic background**, one real chip redrawn with SKiLLS galaxies to r = 27 and stars: its blank pixels, faint galaxies included, scatter by 12.175 ADU against 12.212 ADU on the real chip.
 - **`as_delivered` through ShapePipe's `weightmask`**, four drawn chips beside eight real ones: `weightmask` claims 0.980 to 1.022 of the measured noise on drawn chips and 0.988 to 1.004 on real ones, and finds 379 to 986 cosmic rays per chip against 375 to 851. It finds 98% of the rays drawn.
-- **False cosmic rays**, on exposures drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the PSFEx models and 2.3 with `--smooth-wings`, in median seeing. In 23 exposures with seeing from 0.42 to 0.83″, 1 in 24,000 galaxies brighter than r = 24.5 has a spot within 3 pixels of its center, and at worst 1 in 7,000.
+- **False cosmic rays**, on exposures drawn without any: `weightmask` flags 65 spots per chip in the noisy wings of the raw PSFEx models and 2.3 with smooth wings, in median seeing. In 23 exposures with seeing from 0.42 to 0.83″, 1 in 24,000 galaxies brighter than r = 24.5 has a spot within 3 pixels of its center, and at worst 1 in 7,000.
 - **Shear bias with `weightmask`** and cosmic rays drawn in, against the exposures' delivered flags without rays: on 20 simulated tiles $m$ differs by $(-2.7\pm2.3)\times10^{-3}$, the response by $0.001\pm0.001$, and 0.69 ± 0.05% fewer galaxies are selected.
 - **Injection off, and `dark=True`**: bit-identical to the real exposures.
 - **Noiseless injection** on a blank CCD: centroid rms 0.00488 px, maximum flux error 0.0313%.

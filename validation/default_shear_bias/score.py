@@ -191,10 +191,11 @@ FORMAT = {"response": (1, "", 4), "galaxies": (1, "", 0), "mean S/N": (1, "", 2)
 def main(root, names, by):
     runs = [root / "runs" / n for n in names]
     tiles = sorted(set.intersection(*map(finished, runs)))
-    print(f"{len(tiles)} tiles, four simulations each. m and c in units of 0.001.")
+    n_variants = sum(1 for d in (root / "runs").iterdir() if d.is_dir() and (d / "run.json").exists())
+    print(f"{len(tiles)} tiles, four simulations each ({n_variants} tested variants in {root / 'runs'}). m and c in units of 0.001.")
     if len(tiles) == 0:
         return
-    record = dict(tiles=tiles, runs={})
+    record = dict(tiles=tiles, n_variants=n_variants, runs={})
     z = any("hsc_z_dir" in (yaml.safe_load((r / "config.yaml").read_text()) or {}) for r in runs)
     for r in runs:
         facts = json.loads((r / "run.json").read_text())

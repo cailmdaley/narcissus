@@ -1,6 +1,6 @@
 """Draw one block in every arm of its truth file and leave it as ShapePipe's image-simulation input.
 
-    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz] [--smooth-wings]
+    draw.py BLOCK.json TRUTH.npz PRIOR.npz OUT -j 64 [--arms z1p z1m] [--delivered RAYS.npz] [--raw-wings]
             [--bright-stars STARS.npz]
 
 An arm is a sum of galaxy layers under a noise sign (`truth.py`). A layer is some of the galaxies at
@@ -11,12 +11,12 @@ brighter than r = 22.5, so the PSF fits agree.
 
 The true PSF of each exposure is its real PSFEx model times one random draw of that model's error,
 conditional on the exposure's held-out stars (`narcissus.images.psf.residual_draw`); every galaxy and
-star gets the PSF of its own position. --smooth-wings replaces the pixel noise in the wings of the
-PSFEx model (`narcissus.images.psf.smooth_wings`). OUT/truepsf/<exposure>.npz keeps each chip's model
-(`basis`, `frame`) and its error (`grids`), to evaluate it anywhere. Geometry, zero points and flag
-maps are the real exposure's. The noise is Gaussian (`narcissus.images.delivered.pixel_noise`), with
-the variance of the chip's sky plus that of each arm's own light; every pixel has one random number,
-shared by all arms.
+star gets the PSF of its own position. By default `narcissus.images.psf.smooth_wings` replaces the
+pixel noise in the wings of the PSFEx model (`--raw-wings` keeps the fitted model's noisy wings).
+OUT/truepsf/<exposure>.npz keeps each chip's model (`basis`, `frame`) and its error (`grids`), to
+evaluate it anywhere. Geometry, zero points and flag maps are the real exposure's. The noise is
+Gaussian (`narcissus.images.delivered.pixel_noise`), with the variance of the chip's sky plus that
+of each arm's own light; every pixel has one random number, shared by all arms.
 
 --delivered draws exposures as CFHT delivers them (`narcissus.images.delivered`), with a sky level that
 explains the exposure's noise, and each arm a second time as ARM-rays, with cosmic rays from the library.
@@ -24,7 +24,7 @@ The tile of ARM-rays is that of ARM: free of cosmic rays, as if the coadd had ma
 
 --bright-stars adds the stars of `bright_stars.py` to every arm, with their halos, spikes, reflections,
 and bled charge (`narcissus.images.bright_stars`), and pixels stop at the ceiling of a delivered chip.
-Nothing flags them; it needs --smooth-wings."""
+Nothing flags them; it requires smooth wings."""
 import argparse
 import json
 import os
@@ -278,13 +278,14 @@ if __name__ == "__main__":
     p.add_argument("--arms", nargs="+", help="draw only these")
     p.add_argument("--delivered", default="", metavar="RAYS.npz", help="exposures as CFHT delivers them; arms without and with these cosmic rays")
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
-    p.add_argument("--smooth-wings", action="store_true", help="draw with the PSFEx models' cores and noiseless wings")
+    p.add_argument("--smooth-wings", dest="smooth_wings", action="store_true", default=True, help="draw with the PSFEx models' cores and noiseless wings (default)")
+    p.add_argument("--raw-wings", dest="smooth_wings", action="store_false", help="keep the raw fitted PSFEx model wings with their pixel noise")
     p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add the stars of bright_stars.py")
     p.add_argument("--achromatic", action="store_true", help="disable chromatic PSF distortion even if truth carries B_LN/V_DCR")
     p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
     a = p.parse_args()
     if a.bright_stars and not a.smooth_wings:
-        p.error("--bright-stars needs --smooth-wings")
+        p.error("--bright-stars cannot be combined with --raw-wings")
     cfg = json.load(open(a.block)) | dict(rays=a.delivered, bright_stars=a.bright_stars,
                                           achromatic=a.achromatic, single_component=a.single_component)
     cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
