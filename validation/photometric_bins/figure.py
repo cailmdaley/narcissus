@@ -1,34 +1,36 @@
-"""The bias of the four bins and its parts, for simulated and for real galaxies: figure.py REAL.json BINS.json OTHER_NOISE.json OUT.png"""
+"""The bias of the four bins, simulated and expected for real galaxies.
+
+    figure.py WHOLE.json REAL.json WHOLE_RELEASE.json REAL_RELEASE.json OUT.png [--each-image TOTAL.json]
+
+The first pair is what `whole_bias.py` and `real_sky.py` wrote for the survey's cuts and ShapePipe's photometry, the second for v2.0.1's with the release's.
+TOTAL.json holds the same sums for bins made on each metacalibrated image, from the own-colors stage of ShapePipe."""
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-real, bins, other = (json.loads(Path(f).read_text()) for f in sys.argv[1:4])
-CROSSING, RESPONSE, SUM = "#0072B2", "#D55E00", "#222222"
+EACH_IMAGE = ("new catalog's sample, its own edges | every row | image - true z", "release's sample, release's edges | every row | image - true z")
 
-
-def parts(which):
-    """Value and error of what galaxies that change bin cause, of the response inside the bins, and of the sum."""
-    shape, noise, response, total = (np.array(real[f"{which} | 20 | {k}"]) for k in ("shape", "noise", "response", "sum"))
-    return [np.array([shape[0] + noise[0], np.hypot(shape[1], noise[1])]), response, total]
-
-
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("results", type=Path, nargs=4), p.add_argument("out", type=Path), p.add_argument("--each-image", type=Path)
+a = p.parse_args()
+whole, real, whole_release, real_release = (json.loads(f.read_text()) for f in a.results)
 fig, axes = plt.subplots(1, 2, figsize=(9, 4.6), sharey=True, layout="constrained")
-for ax, which in zip(axes, ("simulated", "real")):
-    crossing, response, total = parts(which)
-    rows = [("galaxies change bin", CROSSING, "o", True, crossing), ("shapes respond differently inside a bin", RESPONSE, "s", True, response), ("both: the bias of the bin", SUM, "D", True, total)]
-    if which == "simulated":
-        rows[1:1] = [("the same, counted directly", CROSSING, "o", False, bins["all | every change, direct"])]
-        rows[3:3] = [("the same, by drawing the r noise again", RESPONSE, "s", False, other["all | 20 | response | own - another"])]
+for ax, title, w, r, key in zip(axes, ("New catalog, ShapePipe's photometry", "v2.0.1, the release's photometry"), (whole, whole_release), (real, real_release), EACH_IMAGE):
+    direct = w["photometric bins less true-redshift bins"]
+    rows = [("simulated galaxies, measured", "#222222", "D", True, (direct["m"], direct["error"])),
+            ("simulated galaxies, from how fluxes follow shear and noise", "#D55E00", "o", False, r["simulated | 20 | sum"]),
+            ("real galaxies, from the same", "#D55E00", "o", True, r["real | 20 | sum"])]
+    if a.each_image:
+        rows.append(("simulated galaxies, bins made on each metacalibrated image", "#0072B2", "s", True, json.loads(a.each_image.read_text())[key]))
     ax.axhspan(-8, 8, color="0.92", zorder=0), ax.axhline(0, color="0.5", lw=0.8, zorder=1)
     for i, (label, color, marker, full, (v, e)) in enumerate(rows):
-        ax.errorbar(np.arange(1, 5) + 0.14 * (i - (len(rows) - 1) / 2), v, e, fmt=marker, color=color, mfc=color if full else "white", ms=6, lw=1.5, label=label)
-    ax.set(title=f"{which.capitalize()} galaxies", xlabel="photometric bin", xticks=range(1, 5))
+        ax.errorbar(np.arange(1, 5) + 0.16 * (i - (len(rows) - 1) / 2), v, e, fmt=marker, color=color, mfc=color if full else "white", ms=6, lw=1.5, label=label)
+    ax.set(title=title, xlabel="redshift bin", xticks=range(1, 5))
     ax.spines[["top", "right"]].set_visible(False)
 axes[0].set_ylabel(r"shear bias $m$  [$10^{-3}$]")
-fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=3, fontsize=8, frameon=False)
 axes[1].text(4.45, -7.6, "carried in the error budget", ha="right", fontsize=8, color="0.4")
-fig.savefig(sys.argv[4], dpi=160)
+fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2, fontsize=8, frameon=False)
+fig.savefig(a.out, dpi=160)

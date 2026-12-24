@@ -168,7 +168,7 @@ def crossing(d, edges, R, n_cells, clips=(5, 20)):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("objects", type=Path), p.add_argument("out", type=Path)
-    p.add_argument("--z", default="Z_PHOT", help="column with the photo-z: Z_PHOT, or Z_GAAP from fluxes in a fixed round aperture")
+    p.add_argument("--z", default="Z_PHOT", help="column with the photo-z: Z_PHOT, or Z_GAAP from Gaussian-aperture fluxes")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
     run = a.set / "runs" / a.run

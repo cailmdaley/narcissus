@@ -3,7 +3,7 @@
     objects.py SET RUN PHOTOMETRY COLORS OUT FROSTZ.py BUNDLE.npz -j 16
 
 SET and RUN are those of `default_shear_bias/measure.py`, PHOTOMETRY/<tile>_<shear>.parquet the tables of `photometry.py`, COLORS/<pair>.npz those of `colors.py`,
-FROSTZ.py and BUNDLE.npz ShapePipe's photo-z code and its trained file, which also give `Z_GAAP`, the photo-z from the fluxes in a fixed round aperture.
+FROSTZ.py and BUNDLE.npz ShapePipe's photo-z code and its trained file, which also give `Z_GAAP`, the photo-z from ShapePipe's Gaussian-aperture fluxes.
 A galaxy that per-image detection finds in an object takes that object's bin, so a bin's mean shape needs only the sums over
 each object: P1, P2 (weight times shape) and W (weight), with the cuts, shapes and weights of sp_validation's image-simulation
 config, away from simulated stars. M1 and M2 are the same sums on the metacalibrated images, their difference per unit shear. OUT/<tile>_<shear>.parquet also has the true galaxy (`main`, the brightest within 1") with its shape before shear, and
@@ -61,33 +61,30 @@ def catalogue(run, task, tile):
     return outdir(run, task) / f"products/tiles/{tile[:2]}/{tile}/final_cat-{tile}.hdf5"
 
 
+def summed(rows, keep, cell, weighting):
+    """One row per tile object: the sums over its galaxies of weight, weight times shape, and the response of that to the metacalibrated images."""
+    number, first, back = np.unique(rows["NUMBER"], return_index=True, return_inverse=True)
+
+    def total(branch, component=None):
+        c = weighting.branch(rows, branch)
+        w = np.where(keep & response.select(c, weighting.cuts), weighting.fixed.evaluate(c["snr"], c["size"]), 0)
+        return np.bincount(back, np.where(w > 0, w * (1 if component is None else c[component]), 0), len(number))
+
+    c, metacal = weighting.branch(rows, "ns"), lambda k: (total(f"p{k}", f"g{k}") - total(f"m{k}", f"g{k}")) / (2 * STEP)
+    return pd.DataFrame(dict(OBJECT_ID=rows["OBJECT_ID"][first], cell=cell[first], W=total("ns"), P1=total("ns", "g1"), P2=total("ns", "g2"), M1=metacal(1), M2=metacal(2), snr=c["snr"][first], size=c["size"][first]))
+
+
 def one(job):
     root, run, task, tile, tiles, photometry, colors, out, code = job
     block, _, shear = task
     rows, truth = read(catalogue(run, task, tile)), dict(np.load(root / f"truth/{block}.npz"))
     cfg = json.loads((root / f"blocks/{block}.json").read_text())
     keep, cell = selected(rows, truth, cfg, tile, tiles)
-    weighting = response.Weighting.from_config(SELECTION["metacal"])
-    c = weighting.branch(rows, "ns")
-    on = keep & response.select(c, weighting.cuts)
-    w = np.where(on, weighting.fixed.evaluate(c["snr"], c["size"]), 0)
-
-    def sheared(branch, component):
-        c = weighting.branch(rows, branch)
-        on = keep & response.select(c, weighting.cuts)
-        return np.where(on, weighting.fixed.evaluate(c["snr"], c["size"]) * c[component], 0)
-
-    number, first, back = np.unique(rows["NUMBER"], return_index=True, return_inverse=True)
-    total = lambda v: np.bincount(back, np.where(on, v, 0), len(number))
-    metacal = lambda k: np.bincount(back, sheared(f"p{k}", f"g{k}") - sheared(f"m{k}", f"g{k}"), len(number)) / (2 * STEP)
-    d = pd.DataFrame(dict(OBJECT_ID=rows["OBJECT_ID"][first], cell=cell[first], n=total(1.0), W=total(w), P1=total(w * c["g1"]), P2=total(w * c["g2"]), M1=metacal(1), M2=metacal(2),
-                          snr=c["snr"][first], size=c["size"][first]))
+    d, first = summed(rows, keep, cell, response.Weighting.from_config(SELECTION["metacal"])), np.unique(rows["NUMBER"], return_index=True)[1]
     phot = pd.read_parquet(photometry / f"{tile}_{shear}.parquet")
     names = [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "FLUX_GAAP", "FLUXERR_GAAP", "OK") for b in BANDS] + ["TRACTOR_RE", "TRACTOR_N", "Z_PHOT"]
     d = d.merge(phot[["OBJECT_ID", *names]], on="OBJECT_ID", how="left", validate="1:1")
-    on_sky = (d["W"] > 0).to_numpy()
-    d["Z_GAAP"] = np.nan
-    d.loc[on_sky, "Z_GAAP"] = photoz(frostz(*code), d[on_sky])
+    d["Z_GAAP"] = photoz(frostz(*code), d)
 
     sky = plane(*truth["centre"])
     at = sky.all_world2pix(np.stack([rows["XWIN_WORLD"][first], rows["YWIN_WORLD"][first]], 1), 0) * 3600
@@ -107,7 +104,7 @@ def one(job):
     d["star"] = cKDTree(stars).query(at)[0] < 1
     d["next_object"] = cKDTree(at).query(at, k=2)[0][:, 1]
     d.to_parquet(out / f"{tile}_{shear}.parquet")
-    return tile, shear, int(on.sum())
+    return tile, shear, int((d["W"] > 0).sum())
 
 
 if __name__ == "__main__":
@@ -122,4 +119,4 @@ if __name__ == "__main__":
     a.out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(a.j) as pool:
         for tile, shear, n in pool.map(one, [(a.set, run, task, t, tiles, a.photometry, a.colors, a.out, (a.frostz, a.bundle)) for task, t in done]):
-            print(tile, shear, n, "galaxies", flush=True)
+            print(tile, shear, n, "objects with a galaxy", flush=True)

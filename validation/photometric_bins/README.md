@@ -15,9 +15,16 @@ python ../leakage_sims/draw_coadd.py BLOCK.json TRUTH.npz BANDS --arms 1p2z 1m2z
 python photometry.py FINAL_CAT.hdf5 TILE R_IMAGES BANDS BUNDLE.npz PHOTOMETRY/TILE_SHEAR.parquet
 python colors.py TRUTH.npz SKILLS COLORS/PAIR.npz
 python objects.py SET RUN PHOTOMETRY COLORS OBJECTS FROSTZ.py BUNDLE.npz
-python bin_bias.py SET RUN OBJECTS BINS.json
-python other_noise.py OBJECTS BINS.json FROSTZ.py BUNDLE.npz OTHER_NOISE.json
-python real_sky.py OBJECTS BINS.json FROSTZ.py BUNDLE.npz REAL.json --real SAMPLE RUNDIR
+python whole_bias.py OBJECTS WHOLE.json
+python real_sky.py OBJECTS FROSTZ.py BUNDLE.npz REAL.json --real SAMPLE RUNDIR
+```
+
+For the v2.0.1 catalog, whose bins come from the photometry release:
+
+```bash
+python release.py SET RUN OBJECTS AXES OBJECTS_RELEASE FROSTZ.py BUNDLE.npz --cuts release
+python whole_bias.py OBJECTS_RELEASE WHOLE_RELEASE.json --z Z_GAAP --edges 0.38 0.55 0.75
+python real_sky.py OBJECTS_RELEASE FROSTZ.py BUNDLE.npz REAL_RELEASE.json --real SAMPLE RUNDIR --release PHOTOMETRY_RELEASE --cuts 10 0.707 --edges 0.38 0.55 0.75
 ```
 
 `SET` and `RUN` are the tiles and the ShapePipe run of `default_shear_bias`, whose `measure.py` and `score.py` must be importable.
@@ -28,7 +35,9 @@ python real_sky.py OBJECTS BINS.json FROSTZ.py BUNDLE.npz REAL.json --real SAMPL
 | `photometry.py` | Runs ShapePipe's photometry and photo-z on the detections of a finished tile |
 | `colors.py` | Looks up the true magnitudes of the drawn galaxies |
 | `objects.py` | Reduces a tile under one shear to one row per object: photometry, summed weighted shapes, truth |
-| `bin_bias.py` | Gives the shear bias of each bin with sp_validation's estimator, and the crossing part with less noise |
-| `other_noise.py` | Gives both parts of what the shared `r` noise does, by binning the same galaxies with another draw of it |
+| `release.py` | Gives those rows the fluxes that the photometry release's elliptical apertures would measure, and v2.0.1's cuts |
+| `whole_bias.py` | **Gives the shear bias of each bin**, in seconds |
 | `real_sky.py` | Measures how fluxes, errors and shapes follow the shear and the noise, and applies that to real galaxies, whose colors differ from the simulated ones |
-| `figure.py` | Draws the bias of the four bins and its parts |
+| `bin_bias.py` | Gives the same bias with sp_validation's estimator, and splits off the crossing part |
+| `other_noise.py` | Gives both parts of what the shared `r` noise does, by binning the same galaxies with another draw of it |
+| `figure.py` | Draws the bias of the four bins |

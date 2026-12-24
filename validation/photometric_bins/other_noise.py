@@ -22,12 +22,12 @@ from score import CELLS, G, error
 COLUMNS = [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "OK") for b in BANDS] + ["FLUX_GAAP_r"]
 
 
-def predicted(d, side):
+def predicted(d, side, prefix="FLUX_SW"):
     """r flux from the g, i and z fluxes and the true colors, weighted by their errors."""
     top = below = 0
     for b in "giz":
         color = 10 ** (0.4 * (d[f"true_{b}"] - d["true_MAG"])).to_numpy()
-        flux, err = (d[f"{q}_{b}{side}"].to_numpy() * color for q in ("FLUX_SW", "FLUXERR_SW"))
+        flux, err = (d[f"{q}_{b}{side}"].to_numpy() * color for q in (prefix, prefix.replace("FLUX", "FLUXERR")))
         w = np.where((d[f"OK_{b}{side}"] == 1) & (err > 0), 1 / err**2, 0)
         top, below = top + w * np.nan_to_num(flux), below + w
     return top / np.where(below > 0, below, np.nan)
