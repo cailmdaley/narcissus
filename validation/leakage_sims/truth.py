@@ -31,6 +31,7 @@ SHEAR = 0.025  # per component
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2.20, 3.00, 10.0])
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
 
 
@@ -87,6 +88,7 @@ def like_deep_counts(g, x, y, table, rng):
     return out, np.concatenate([x[own], -x[far]]), np.concatenate([y[own], -y[far]])
 
 
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
 def like_deep_colors(mag_r, z, sersic_n, table, rng):
     """Match each galaxy in ``(z, r)`` to COSMOS2020 UNIONS five-band colors and ``(b_ln, V_DCR)``.
 
@@ -98,9 +100,9 @@ def like_deep_colors(mag_r, z, sersic_n, table, rng):
     cr, cz = table["col_r"], table["col_z"]
     cgi = table["col_gr"] + table["col_ri"]
     gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, len(COLOR_Z_EDGES) - 2)
-    gr = np.clip(np.digitize(np.clip(mag_r, 18.0, 25.49), COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
+    gr = np.clip(np.digitize(mag_r, COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
     tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, len(COLOR_Z_EDGES) - 2)
-    tr = np.clip(np.digitize(np.clip(cr, 18.0, 25.49), COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
+    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
 
     pick = np.empty(n_gal, dtype=np.int64)
     for iz in range(len(COLOR_Z_EDGES) - 1):
@@ -135,40 +137,43 @@ def like_deep_colors(mag_r, z, sersic_n, table, rng):
     )
 
 
-def sample_stars(cfg, count, rng):
-    """Sample stars from the matching TRILEGAL field with five-band magnitudes, ``bp_rp``, and ``(b_ln, V_DCR)``."""
+def sample_stars(cfg, count, rng, *, with_colors=False):
+    """Sample stars from the matching TRILEGAL field, adding five-band colors and ``(b_ln, V_DCR)`` when ``with_colors``."""
     pops = np.load(cfg["star_magnitudes"])
     pop = min(pops.files, key=lambda k: abs(len(pops[k]) / 10 - cfg["star_density"]))
-    tri_path = Path(cfg["star_magnitudes"]).parents[1] / "skills/stars" / f"trilegal_9band_{pop}_10deg2_default.feather"
-    if tri_path.is_file():
-        import pyarrow.feather as feather
+    if with_colors:
+        tri_path = Path(cfg["star_magnitudes"]).parents[1] / "skills/stars" / f"trilegal_9band_{pop}_10deg2_default.feather"
+        if tri_path.is_file():
+            import pyarrow.feather as feather
 
-        t = feather.read_table(tri_path, columns=["u", "g", "r", "i", "Z"])
-        r_all = t["r"].to_numpy()
-        keep = (r_all >= 17.5) & (r_all < 26.0)
-        idx = rng.integers(0, int(keep.sum()), count)
-        u, g, r, i, z = (t[c].to_numpy()[keep][idx].astype("f4") for c in ("u", "g", "r", "i", "Z"))
-        b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
-        bp_rp = star_bp_rp_from_bln(b_ln)
-        return pop, dict(
-            MAG=r, MAG_u=u, MAG_g=g, MAG_i=i, MAG_z=z,
-            BP_RP=bp_rp.astype("f4"), B_LN=b_ln.astype("f4"), V_DCR=v_dcr.astype("f4"),
-        )
+            t = feather.read_table(tri_path, columns=["u", "g", "r", "i", "Z"])
+            r_all = t["r"].to_numpy()
+            keep = (r_all >= 17.5) & (r_all < 26.0)
+            idx = rng.integers(0, int(keep.sum()), count)
+            u, g, r, i, z = (t[c].to_numpy()[keep][idx].astype("f4") for c in ("u", "g", "r", "i", "Z"))
+            b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
+            bp_rp = star_bp_rp_from_bln(b_ln)
+            return pop, dict(
+                MAG=r, MAG_u=u, MAG_g=g, MAG_i=i, MAG_z=z,
+                BP_RP=bp_rp.astype("f4"), B_LN=b_ln.astype("f4"), V_DCR=v_dcr.astype("f4"),
+            )
     return pop, dict(MAG=rng.choice(pops[pop], count).astype("f4"))
 
 
-def quarter_turns(x, y, e1, e2, flux, mag, z, bulge=None):
+def quarter_turns(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
     """Galaxies as catalogued and turned by 90 degrees, each under sky noise and its negative."""
     group = friends_of_friends(x, y, 2.5, anchor=mag < R_ANCHOR)
     x90, y90 = quarter_turn(x, y, flux, group)
     columns = dict(X90=x90, Y90=y90, G1_90=-e1, G2_90=-e2)
+    if disk is not None:
+        columns |= dict(DISK_G1_90=-disk[0], DISK_G2_90=-disk[1])
     if bulge is not None:
         columns |= dict(BG1_90=-bulge[0], BG2_90=-bulge[1])
     layers = {"0": (["X0", "Y0", "G1", "G2"], None), "90": (["X90", "Y90", "G1_90", "G2_90"], None)}
     return group, columns, layers, {arm: ([angle], sign) for arm, (angle, sign) in ARMS.items()}
 
 
-def slices(x, y, e1, e2, flux, mag, z, bulge=None):
+def slices(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
     """One redshift slice sheared at a time (`z0p`, `z0m`, ... `z5m`) and all of them (`allp`, `allm`)."""
     group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR, z=z)
     columns = dict(SLICE=np.digitize(z, SLICES))
@@ -176,6 +181,9 @@ def slices(x, y, e1, e2, flux, mag, z, bulge=None):
     for name, g in (("p", SHEAR), ("m", -SHEAR)):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
+        if disk is not None:
+            dg1, dg2 = shear_ellipticity(disk[0], disk[1], g, g)
+            columns |= {f"DISK_G1_{name}": dg1, f"DISK_G2_{name}": dg2}
         if bulge is not None:
             bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], g, g)
             columns |= {f"BG1_{name}": bg1, f"BG2_{name}": bg2}
@@ -185,13 +193,16 @@ def slices(x, y, e1, e2, flux, mag, z, bulge=None):
     return group, columns, layers, arms | {f"all{name}": ([f"{t}{name}" for t in n], 1) for name in "pm"}
 
 
-def shears(x, y, e1, e2, flux, mag, z, bulge=None):
+def shears(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
     """Every galaxy sheared by +-0.025 in one component (`1p2z`, `1m2z`, `1z2p`, `1z2m`), each close group about its centre."""
     group = friends_of_friends(x, y, 4.0, anchor=mag < R_ANCHOR)
     columns, layers = {}, {}
     for arm, g in {"1p2z": (SHEAR, 0.0), "1m2z": (-SHEAR, 0.0), "1z2p": (0.0, SHEAR), "1z2m": (0.0, -SHEAR)}.items():
         names = [f"{k}_{arm}" for k in ("X", "Y", "G1", "G2")]
         columns |= dict(zip(names, shear_in_groups(x, y, e1, e2, flux, group, *g)))
+        if disk is not None:
+            dg1, dg2 = shear_ellipticity(disk[0], disk[1], *g)
+            columns |= {f"DISK_G1_{arm}": dg1, f"DISK_G2_{arm}": dg2}
         if bulge is not None:
             bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], *g)
             columns |= {f"BG1_{arm}": bg1, f"BG2_{arm}": bg2}
@@ -216,22 +227,25 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     q = np.clip(g["Q"], 0.05, 1.0)
     hlr = g["RE"] * np.sqrt(q)
     sersic_n = np.clip(g["N"], 0.3, 6.2)
+    e = (1 - q) / (1 + q)
+    e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
     if bulge_disk:
         bd = bulge_disk_parameters(hlr, sersic_n, q, g["PA"])
-        e1, e2 = bd["disk_e1"], bd["disk_e2"]
+        disk_e = (bd["disk_e1"], bd["disk_e2"])
         bulge_e = (bd["bulge_e1"], bd["bulge_e2"])
     else:
-        e = (1 - q) / (1 + q)
-        e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
-        bulge_e = None
-    group, columns, layers, arms = make_arms(x, y, e1, e2, 10 ** (-0.4 * (g["MAG"] - 30)), g["MAG"], g["Z"], bulge=bulge_e)
+        disk_e = bulge_e = None
+    group, columns, layers, arms = make_arms(
+        x, y, e1, e2, 10 ** (-0.4 * (g["MAG"] - 30)), g["MAG"], g["Z"], disk=disk_e, bulge=bulge_e
+    )
     size = np.bincount(group)[group]
     gal = dict(X0=x, Y0=y, MAG=g["MAG"], Z=g["Z"], HLR=hlr, N=sersic_n, G1=e1, G2=e2,
                GROUP_SIZE=size, SKILLS_INDEX=g["SKILLS_INDEX"]) | columns
     if bulge_disk:
         gal |= dict(
             BULGE_FRAC=bd["bulge_frac_r"], BULGE_HLR=bd["bulge_hlr"], DISK_HLR=bd["disk_hlr"],
-            BULGE_N=bd["bulge_n"], DISK_N=bd["disk_n"], BG1=bd["bulge_e1"], BG2=bd["bulge_e2"],
+            BULGE_N=bd["bulge_n"], DISK_N=bd["disk_n"],
+            DISK_G1=bd["disk_e1"], DISK_G2=bd["disk_e2"], BG1=bd["bulge_e1"], BG2=bd["bulge_e2"],
         )
     color_table = np.load(colors) if colors else (counts_table if (counts_table is not None and "col_r" in counts_table.files) else None)
     if color_table is not None:
@@ -242,7 +256,7 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     n = rng.poisson(cfg["star_density"] * (2 * half) ** 2)
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
-    pop, star_cols = sample_stars(cfg, int(on.sum()), rng)
+    pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None)
     np.savez(out, **{f"gal_{k}": v for k, v in gal.items()}, arms=json.dumps(dict(layers=layers, arms=arms)), centre=centre,
              star_X=(sx[on] * 3600).astype("f4"), star_Y=(sy[on] * 3600).astype("f4"),
              **{f"star_{k}": v for k, v in star_cols.items()})

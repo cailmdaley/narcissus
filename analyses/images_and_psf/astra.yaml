@@ -232,6 +232,77 @@ decisions:
       bilinear:
         label: Bilinear image resampling kernel
 
+  five_band_galaxy_colors:
+    label: Five-band galaxy colors and MegaCam r spectral moments for simulated tiles
+    rationale: >-
+      Raw SKiLLS SDSS magnitudes sit 0.2 to 0.7 mag bluer than real UNIONS
+      galaxies. `deep_counts.py --farmer` dereddens COSMOS2020 FARMER galaxies
+      with the official COSMOS2020 R1_v2.2 Milky Way extinction table
+      (`COSMOS_EXTINCTION`, matching the 0.86-rescaled `EBV_MW` column),
+      transforms HSC `r` (`617 nm`) and `i` (`770 nm`) linearly in `ln lambda`
+      to CFIS `r` (`640 nm`) and Pan-STARRS `i` (`752 nm`), and evaluates
+      noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
+      `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
+      in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
+      between Sersic index `n` and `g - i`.
+      Values: COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
+      COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
+      COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515;
+      HSC_R_NM = 617.0; CFIS_R_NM = 640.0; HSC_I_NM = 770.0; PS1_I_NM = 752.0.
+    options:
+      cosmos2020_copula_frostz:
+        label: COSMOS2020 FARMER five-band templates paired by (z, r) copula with frostz spectral moments
+      skills_sdss_magnitudes:
+        label: Raw SKiLLS SDSS five-band magnitudes without COSMOS2020 rematching
+
+  bulge_disk_morphology:
+    label: Band-dependent bulge-plus-disk galaxy morphology
+    rationale: >-
+      Single-Sersic simulations keep the same size and ellipticity across
+      bands, missing the smaller `T_rz / T_r` and `<e_rz^2> / <e_r^2>` seen in
+      real bright UNIONS galaxies. `images.morphology.bulge_disk_parameters`
+      decomposes each galaxy into a smaller, rounder, redder bulge and a
+      larger, flatter, bluer disk that share position angle and cosmic shear,
+      conserve total flux in every band, and approximately preserve `r`-band
+      area and ellipticity; its parameters were tuned against real-sky
+      bright-galaxy `r+z` shape targets (`T_rz / T_r`, `<e_rz^2> / <e_r^2>`,
+      and shear-information gain).
+      Values: BULGE_DISK_COLOR_OFFSETS[u] = 1.00;
+      BULGE_DISK_COLOR_OFFSETS[g] = 0.55;
+      BULGE_DISK_COLOR_OFFSETS[i] = -0.20;
+      BULGE_DISK_COLOR_OFFSETS[z] = -0.35;
+      bulge_disk_parameters::size_ratio = 0.50;
+      bulge_disk_parameters::bulge_thickness = 0.65;
+      bulge_disk_parameters::disk_thickness = 0.20;
+      bulge_disk_parameters::min_bulge_frac = 0.10;
+      bulge_disk_parameters::max_bulge_frac = 0.90.
+    options:
+      two_component_bulge_disk:
+        label: Two-component redder bulge plus bluer disk with band-dependent B/T
+      single_sersic:
+        label: Single achromatic Sersic profile across all bands
+
+  megacam_chromatic_psf:
+    label: MegaCam r-band chromatic PSF distortions for simulated exposures
+    rationale: >-
+      `images.psf.chromatic.megacam_chromatic_distortion` applies per-object
+      atmospheric seeing (`p_see`), MegaCam wide-field corrector optics, and
+      Maunakea differential chromatic refraction (`c_dcr_size`, `c_dcr_ellip`)
+      in spectral-moment space `(b_ln, v_dcr_45)` referenced to
+      `MEGACAM_LAM_REF_NM = 644.20 nm` and the mean MegaCam star
+      `(MEGACAM_MEAN_STAR_BLN, MEGACAM_MEAN_STAR_VDCR)`, matching ShapePipe's
+      physical chromatic pixel-PSF model. `draw.py` applies chromatic shifts
+      only when both stars and galaxies carry spectral moments.
+      Values: MEGACAM_LAM_REF_NM = 644.20; MEGACAM_MEAN_STAR_BLN = 0.002638;
+      MEGACAM_MEAN_STAR_VDCR = 0.004752; MegacamChromaticParams.p_see = 0.9504;
+      MegacamChromaticParams.c_dcr_size = 1.13;
+      MegacamChromaticParams.c_dcr_ellip = 1.13.
+    options:
+      megacam_spectral_moments:
+        label: Per-object MegaCam atmospheric, WFC optics, and Maunakea DCR distortions
+      achromatic_psf:
+        label: Achromatic exposure PSF without per-object chromatic shifts
+
   measurement_matching_and_response:
     label: Hungarian truth matching and shear response from metacalibrated images
     rationale: >-

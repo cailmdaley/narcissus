@@ -298,8 +298,11 @@ def sed_weighted_psf(
 
 # MegaCam r.MP9602 / Maunakea chromatic PSF model ----------------------------------------------------------------------
 
+# @sc [decision:images_and_psf.megacam_chromatic_psf]
 MEGACAM_LAM_REF_NM: float = 644.20
+# @sc [decision:images_and_psf.megacam_chromatic_psf]
 MEGACAM_MEAN_STAR_BLN: float = 0.002638
+# @sc [decision:images_and_psf.megacam_chromatic_psf]
 MEGACAM_MEAN_STAR_VDCR: float = 47.52e-4
 _MAUNAKEA_LAT_DEG: float = 19.825252
 _MEGACAM_ARCMIN_PER_PIX: float = 0.187 / 60.0
@@ -366,6 +369,7 @@ _GAIA_BPRP_BLN = np.array(
 _GAIA_BLN_ORDER = np.argsort(_GAIA_BPRP_BLN)
 
 
+# @sc [decision:images_and_psf.megacam_chromatic_psf]
 @dataclass(frozen=True)
 class MegacamChromaticParams:
     """MegaCam r.MP9602 atmospheric, WFC optical chromaticity, and Maunakea DCR parameters."""
@@ -553,6 +557,7 @@ def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> 
     return max((mxx + myy) * pixel_scale * pixel_scale, 0.03)
 
 
+# @sc [decision:images_and_psf.megacam_chromatic_psf]
 def megacam_chromatic_distortion(
     b_ln: np.ndarray,
     v_dcr_45: np.ndarray,

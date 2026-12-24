@@ -192,13 +192,21 @@ def star_magnitudes(r, bands, cfg):
     return {b: r + column(b) - column("r") for b in bands}
 
 
-def galaxies_of(truth, layers, parts, bulge=False):
-    """Position and shape of every galaxy in one arm: a layer moves its own slice of redshift, or all galaxies."""
+def galaxies_of(truth, layers, parts, component=None):
+    """Position and shape of every galaxy in one arm: a layer moves its own slice of redshift, or all galaxies.
+
+    ``component`` selects total catalog shape (``None``), ``"disk"`` (``DISK_G*``), or ``"bulge"`` (``BG*``).
+    """
     out = np.zeros((4, len(truth["gal_MAG"])))
     for part in parts:
         columns, only = layers[part]
         mine = slice(None) if only is None else truth["gal_SLICE"] == only
-        cols = [columns[0], columns[1], f"B{columns[2]}", f"B{columns[3]}"] if bulge else columns
+        if component == "disk":
+            cols = [columns[0], columns[1], f"DISK_{columns[2]}", f"DISK_{columns[3]}"]
+        elif component == "bulge":
+            cols = [columns[0], columns[1], f"B{columns[2]}", f"B{columns[3]}"]
+        else:
+            cols = columns
         for v, c in zip(out, cols):
             v[mine] = truth[f"gal_{c}"][mine]
     return out
@@ -295,10 +303,10 @@ def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band, singl
         gal = dict(flux=flux(gal_mag[i]), bright=(r < 25) | (gal_mag[i] < 24.5), hlr=hlr, n=truth["gal_N"][i],
                    size=stamp_index(r, hlr))
     for arm, (parts, _) in arms.items():
-        x, y, g1, g2 = galaxies_of(truth, layers, parts)[:, i]
+        x, y, g1, g2 = galaxies_of(truth, layers, parts, component="disk" if use_bd else None)[:, i]
         gal[arm] = np.stack([*pixel(x, y), g1, g2])
         if use_bd:
-            _, _, bg1, bg2 = galaxies_of(truth, layers, parts, bulge=True)[:, i]
+            _, _, bg1, bg2 = galaxies_of(truth, layers, parts, component="bulge")[:, i]
             gal[f"b_{arm}"] = np.stack([bg1, bg2])
     i = near(truth["star_X"], truth["star_Y"])
     stars = np.stack([*pixel(truth["star_X"][i], truth["star_Y"][i]), flux(star_mag[i])])

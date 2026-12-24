@@ -135,3 +135,122 @@ def test_bulge_disk_conserves_flux_size_and_shear():
     for i in range(10):
         ref = galsim.Shear(g1=g1_s, g2=g2_s) + galsim.Shear(g1=float(bd["bulge_e1"][i]), g2=float(bd["bulge_e2"][i]))
         np.testing.assert_allclose([e1_out[i], e2_out[i]], [ref.g1, ref.g2], atol=1e-12)
+
+
+def test_chromatic_gating_and_legacy_star_sampling(tmp_path):
+    """Star-only moments never trigger chromatic shifts, and uncolored truth keeps the legacy star RNG sequence."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import draw
+    import truth
+
+    star_only = {"star_B_LN": np.zeros(3), "star_V_DCR": np.zeros(3)}
+    gal_only = {"gal_B_LN": np.zeros(3), "gal_V_DCR": np.zeros(3)}
+    both = star_only | gal_only
+    assert not draw.should_apply_chromatic({})
+    assert not draw.should_apply_chromatic(star_only)
+    assert not draw.should_apply_chromatic(gal_only)
+    assert draw.should_apply_chromatic(both)
+    assert not draw.should_apply_chromatic(both, achromatic=True)
+
+    # Without color mode, sample_stars uses the exact rng.choice sequence and omits chromatic columns.
+    pops_path = tmp_path / "stars.npz"
+    mags = np.linspace(18.0, 25.5, 500, dtype=np.float32)
+    np.savez(pops_path, field_a=mags)
+    cfg = {"star_magnitudes": str(pops_path), "star_density": 50.0}
+    pop, cols = truth.sample_stars(cfg, 40, np.random.default_rng(123), with_colors=False)
+    expected = np.random.default_rng(123).choice(mags, 40).astype("f4")
+    assert pop == "field_a"
+    assert set(cols) == {"MAG"}
+    np.testing.assert_array_equal(cols["MAG"], expected)
+
+
+def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
+    """With bulge+disk columns present, gal_G1/G2 keep exact catalog ellipticity while disk lives in gal_DISK_G*."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    rng = np.random.default_rng(42)
+    n = 30
+    x = rng.uniform(-100.0, 100.0, n)
+    y = rng.uniform(-100.0, 100.0, n)
+    mag = rng.uniform(20.0, 25.0, n)
+    z = rng.uniform(0.1, 1.5, n)
+    hlr = rng.uniform(0.3, 1.0, n)
+    sersic_n = np.full(n, 2.5)
+    q = np.full(n, 0.7)
+    pa = rng.uniform(0.0, 180.0, n)
+    e = (1.0 - q) / (1.0 + q)
+    e1_cat, e2_cat = e * np.cos(np.radians(2.0 * pa)), e * np.sin(np.radians(2.0 * pa))
+    bd = bulge_disk_parameters(hlr, sersic_n, q, pa)
+    # Confirm disk ellipticity genuinely differs from catalog ellipticity at q=0.7, n=2.5
+    assert np.all(np.hypot(bd["disk_e1"], bd["disk_e2"]) > np.hypot(e1_cat, e2_cat) + 0.05)
+
+    flux = 10.0 ** (-0.4 * (mag - 30.0))
+    for make_arms in (truth.quarter_turns, truth.slices, truth.shears):
+        _, cols, layers, arms = make_arms(
+            x, y, e1_cat, e2_cat, flux, mag, z,
+            disk=(bd["disk_e1"], bd["disk_e2"]), bulge=(bd["bulge_e1"], bd["bulge_e2"]),
+        )
+        truth_dict = dict(
+            gal_X0=x, gal_Y0=y, gal_MAG=mag, gal_G1=e1_cat, gal_G2=e2_cat,
+            gal_DISK_G1=bd["disk_e1"], gal_DISK_G2=bd["disk_e2"],
+            gal_BG1=bd["bulge_e1"], gal_BG2=bd["bulge_e2"],
+        ) | {f"gal_{k}": v for k, v in cols.items()}
+
+        if make_arms is truth.quarter_turns:
+            np.testing.assert_allclose(truth_dict["gal_G1_90"], -e1_cat)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_90"], -bd["disk_e1"])
+            np.testing.assert_allclose(truth_dict["gal_BG1_90"], -bd["bulge_e1"])
+        elif make_arms is truth.shears:
+            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, 0.0)
+            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, 0.0)
+            g1_b_p, g2_b_p = shear_ellipticity(bd["bulge_e1"], bd["bulge_e2"], truth.SHEAR, 0.0)
+            np.testing.assert_allclose(truth_dict["gal_G1_1p2z"], g1_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_G2_1p2z"], g2_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_1p2z"], g1_d_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G2_1p2z"], g2_d_p)
+            np.testing.assert_allclose(truth_dict["gal_BG1_1p2z"], g1_b_p)
+            np.testing.assert_allclose(truth_dict["gal_BG2_1p2z"], g2_b_p)
+        else:
+            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, truth.SHEAR)
+            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, truth.SHEAR)
+            np.testing.assert_allclose(truth_dict["gal_G1_p"], g1_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_p"], g1_d_p)
+
+
+def test_like_deep_colors_uses_faint_bin():
+    """Galaxies at r = 25.5 to 27 draw from the 25.5 to 30 color bin instead of clipping below 25.5."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    # Build a synthetic table with distinct colors in r < 25.5 vs r >= 25.5.
+    n_t = 40
+    table = dict(
+        col_r=np.concatenate([np.full(n_t, 25.0), np.full(n_t, 26.0)]),
+        col_z=np.full(2 * n_t, 0.9),
+        col_ur=np.concatenate([np.full(n_t, 1.0), np.full(n_t, 2.0)]),
+        col_gr=np.concatenate([np.full(n_t, 0.5), np.full(n_t, 1.5)]),
+        col_ri=np.concatenate([np.full(n_t, 0.3), np.full(n_t, 0.8)]),
+        col_rz=np.concatenate([np.full(n_t, 0.6), np.full(n_t, 1.2)]),
+        col_bln=np.zeros(2 * n_t),
+        col_vdcr=np.full(2 * n_t, 47e-4),
+    )
+    out = truth.like_deep_colors(
+        np.array([25.1, 26.2]), np.array([0.9, 0.9]), np.array([1.0, 1.0]), table, np.random.default_rng(0)
+    )
+    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)

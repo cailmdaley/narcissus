@@ -1,9 +1,9 @@
 """Two-component bulge-plus-disk galaxy morphology with wavelength-dependent bulge fractions.
 
 Splits a single-Sérsic galaxy into a smaller, rounder, redder bulge and a larger, flatter,
-bluer disk while preserving the galaxy's total flux in every band and its effective size
-and ellipticity in the reference ``r`` band. Both components share the galaxy's position
-angle and experience the same cosmic shear.
+bluer disk while conserving the galaxy's total flux in every band and approximately
+preserving its effective size and ellipticity in the reference ``r`` band. Both components
+share the galaxy's position angle and experience the same cosmic shear.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ __all__ = [
     "shear_ellipticity",
 ]
 
+# @sc [decision:images_and_psf.bulge_disk_morphology]
 # Bulge minus disk color offset ``(m_band - m_r)_bulge - (m_band - m_r)_disk`` [mag].
 # Positive in u, g (bulge fainter relative to disk in blue bands); negative in i, z (bulge redder).
 BULGE_DISK_COLOR_OFFSETS: dict[str, float] = {
@@ -30,6 +31,7 @@ BULGE_DISK_COLOR_OFFSETS: dict[str, float] = {
 }
 
 
+# @sc [decision:images_and_psf.bulge_disk_morphology]
 def bulge_disk_parameters(
     hlr: np.ndarray,
     sersic_n: np.ndarray,

@@ -116,6 +116,13 @@ def arms_of(truth, wanted=None):
     return {name: layer for name, layer in d["layers"].items() if name in used}, arms
 
 
+def should_apply_chromatic(truth, achromatic=False):
+    """Apply chromatic PSF distortions only when both stars and galaxies carry spectral moments."""
+    if achromatic:
+        return False
+    return all(k in truth for k in ("star_B_LN", "star_V_DCR", "gal_B_LN", "gal_V_DCR"))
+
+
 def draw_chip(task):
     exp, ccd, cfg, out = task
     psf = dict(np.load(out / f"truepsf/{exp}.npz"))
@@ -126,21 +133,19 @@ def draw_chip(task):
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
-    use_chromatic = not cfg.get("achromatic", False)
+    use_chromatic = should_apply_chromatic(TRUTH, cfg.get("achromatic", False))
     obs_geom = exposure_observing_geometry(header) if use_chromatic else None
     t_psf = chip_psf_trace_arcsec2(psf["basis"][ccd, 0]) if use_chromatic else 0.18
 
     def chrom_shift(x, y, b_ln, v_dcr):
-        if not use_chromatic or b_ln is None or v_dcr is None:
+        if not use_chromatic:
             return 0.0
         return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf)
 
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
     mag = TRUTH["star_MAG"][i]
-    star_dist = error(sx, sy) + chrom_shift(
-        sx, sy,
-        TRUTH["star_B_LN"][i] if "star_B_LN" in TRUTH else None,
-        TRUTH["star_V_DCR"][i] if "star_V_DCR" in TRUTH else None,
+    star_dist = error(sx, sy) + (
+        chrom_shift(sx, sy, TRUTH["star_B_LN"][i], TRUTH["star_V_DCR"][i]) if use_chromatic else 0.0
     )
     stars = np.zeros((NY, NX), np.float32)
     drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=star_dist)
@@ -163,20 +168,19 @@ def draw_chip(task):
             mine = TRUTH["gal_SLICE"][i] == part
             i, px, py = i[mine], px[mine], py[mine]
         mag = TRUTH["gal_MAG"][i]
-        gal_dist = error(px, py) + chrom_shift(
-            px, py,
-            TRUTH["gal_B_LN"][i] if "gal_B_LN" in TRUTH else None,
-            TRUTH["gal_V_DCR"][i] if "gal_V_DCR" in TRUTH else None,
+        gal_dist = error(px, py) + (
+            chrom_shift(px, py, TRUTH["gal_B_LN"][i], TRUTH["gal_V_DCR"][i]) if use_chromatic else 0.0
         )
         drawn[name] = np.zeros((NY, NX), np.float32)
         if use_bd:
             bf = TRUTH["gal_BULGE_FRAC"][i]
             d_hlr, b_hlr = TRUTH["gal_DISK_HLR"][i], TRUTH["gal_BULGE_HLR"][i]
             d_n, b_n = TRUTH["gal_DISK_N"][i], TRUTH["gal_BULGE_N"][i]
+            dg1, dg2 = TRUTH[f"gal_DISK_{columns[2]}"][i], TRUTH[f"gal_DISK_{columns[3]}"][i]
             bg1, bg2 = TRUTH[f"gal_B{columns[2]}"][i], TRUTH[f"gal_B{columns[3]}"][i]
             f_tot = flux(mag)
             size_idx = stamp_index(mag, np.maximum(d_hlr, b_hlr))
-            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, g1[i], g2[i]), gal_dist)
+            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, dg1, dg2), gal_dist)
             drawer.add(drawn[name], px, py, f_tot * bf, size_idx, (b_hlr, b_n, bg1, bg2), gal_dist)
         else:
             hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
