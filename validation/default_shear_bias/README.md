@@ -1,7 +1,8 @@
 # What a new ShapePipe default does to the shear bias
 
 A fixed set of simulated UNIONS tiles, each drawn under four shears (±0.025 in each component) with the same galaxies and noise, and one command that measures it with any ShapePipe checkout and run config.
-Two runs measure the same images, so the error of their difference is much smaller than the error of either.
+Two runs measure the same images, so galaxies and noise that both keep cancel in their difference.
+How much that helps depends on the change. On 20 tiles, a change of the PSF model and the detection together is known to about 2 × 10⁻³ in m, little better than either run (2.8 × 10⁻³), because the runs keep slightly different objects near the cuts. Where both find the same objects, two tiles gave 0.6 × 10⁻³.
 
 ```bash
 . /n08data/cdaley/fixed-tiles/code/env.sh        # on Candide
@@ -21,3 +22,16 @@ Repeat the command to resubmit failed jobs or to score again.
 | `gaia.py SET` | Writes the simulated stars as the Gaia files ShapePipe's star selection and star masks read |
 | `measure.py` | Runs ShapePipe, in new Slurm jobs or, with `--allocation JOBID`, on every core of one that exists |
 | `score.py SET RUN [--against RUN2]` | Scores |
+| `matched.py SET NEW OLD` | Splits a difference into the objects both runs keep and those only one keeps; the first part has about half the error |
+| `psf_only.sbatch` | Runs `psf_only.py` on every exposure: what the PSFs that two runs fitted do to noiseless galaxies, in each shear component, to 0.2 × 10⁻³; `psf_only_summary.py` prints it |
+
+To compare with a run of another set, such as one drawn with another kernel, give its full path: `score.py SET RUN --against /path/to/set/runs/RUN2`.
+
+## Results
+
+m in units of 10⁻³, new minus old, with the survey's cuts and weights.
+
+| Change | Tiles | Difference |
+|---|---|---|
+| Galaxies found once on the tile, instead of on every metacalibrated image | 4 | −14.6 ± 3.5 (220 other tiles: −16.2 ± 0.7) |
+| Pixel PSF and new detection (ShapePipe `895dcdd22`), instead of `707b786aa` | 18 | +3.1 ± 2.1; the PSFs alone, on noiseless galaxies, +2.3 ± 0.2 |
