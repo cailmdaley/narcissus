@@ -72,8 +72,8 @@ def run_shapepipe(
         Tiles to measure, such as `["253.246"]`.
     config
         ShapePipe run config, written to `<outdir>/run.yaml` as it is. Only the paths of this run
-        are filled in: `run`, `input_type`, `retrieve`, `tile_list`, `inputs.tiles`,
-        `inputs.exposures` and `outputs.products_dir`. `machine` selects ShapePipe's profile.
+        are filled in: `run`, `input_type`, `tile_list`, `inputs.tiles`, `inputs.exposures` and
+        `outputs.products_dir`. `machine` selects ShapePipe's profile.
     outdir
         Where ShapePipe publishes its products, on a disk that outlives the job.
     shapepipe
@@ -88,7 +88,6 @@ def run_shapepipe(
         **config,
         "run": out.name,
         "input_type": "image_sims",
-        "retrieve": "symlink",
         "tile_list": str(out / "tiles.txt"),
         "inputs": {
             **config.get("inputs", {}),

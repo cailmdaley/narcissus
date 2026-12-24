@@ -416,6 +416,7 @@ def test_run_shapepipe_passes_the_config_through(tmp_path: Path) -> None:
     written = yaml.safe_load((out / "run.yaml").read_text())
     assert written["new_option"] == {"a": [1, 2]} and written["inputs"]["masks"] == "/masks"
     assert written["inputs"]["tiles"] == str(tmp_path / "tiles") and written["input_type"] == "image_sims"
+    assert "retrieve" not in written
 
 
 def test_match_empty_catalogs() -> None:
