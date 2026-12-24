@@ -1,165 +1,128 @@
-"""The shear bias of photometric bins on the real sky, from simulated galaxies with other colors.
+"""The shear bias of photometric bins on the real sky.
 
     real_sky.py OBJECTS BINS.json FROSTZ.py BUNDLE.npz OUT.json --real SAMPLE RUNDIR -j 16
 
-A galaxy's photo-z follows its fluxes and errors in five bands, and the r magnitude of the prior. The bias of a bin is a sum of L x A over these
-inputs and over cells of S/N, size and photo-z, one slice of photo-z around each edge of a bin:
+Simulated galaxies are bluer than real ones, so their bins are others. But how fluxes and errors follow the shear depends on size and S/N, not
+on color. So this is measured on the simulated tiles, in a few numbers, and applied to the photometry of real galaxies. The bias has three parts:
 
-A, how an input follows the shear: sum of (weighted shape x relative change of the input per unit shear) over sum of weights, from the simulated
-   tiles. Changes beyond ``--clip`` sigma of their cell are pulled in to that.
-L, how a bin's weight follows an input: change of the bin's weight per relative change of the input, over the bin's weight and response, from
-   the galaxies that are binned. Each input of every galaxy moves by 5% either way and goes through frostz.
+- shape: every flux and error changes with the shear by (a x the galaxy's true shape), relative to itself. Galaxies change bin, and their shapes
+  with them;
+- noise: likewise by (b x the noise in its measured shape), because the r noise in the shape also sets the size and the r flux;
+- response: the shape of a galaxy responds to the sky's shear by s x (the relative noise of its r flux) more than to the shear between the
+  metacalibrated images. That averages out over all galaxies, but not in a bin that knows the noise.
 
-A second A holds what the r noise does to the response of a bin that nobody leaves (`noise_response`); the bias of a bin is the sum of both.
-
-With L from the simulated galaxies the sum must agree with `bin_bias.py`; with L from real ones it is the bias on the sky. SAMPLE is a
-calibrated run of sp_validation (`binned/`), RUNDIR the ShapePipe run it comes from. Errors are those of A."""
+a and b are quadratic in the logs of S/N and size, for each flux and error; s is linear in the log of size. Each real galaxy borrows the true shape and the shape noise of a
+simulated one of like S/N and size. The same for simulated galaxies must agree with `bin_bias.py` (shape, noise) and `other_noise.py` (response).
+SAMPLE is a calibrated run of sp_validation (`binned/`), RUNDIR the ShapePipe run it comes from. Errors leave out one tenth of the simulated sky at a time."""
 import argparse
 import json
 import os
 from pathlib import Path
 
-import h5py
 import numpy as np
 import pandas as pd
 import pyarrow.dataset as ds
 from scipy.spatial import cKDTree
 
-from bin_bias import NEAR_EDGE, PAIRS, crossing, jackknife, load, membership, nmad, quantile_edges, with_photoz
+from bin_bias import NEAR_EDGE, PAIRS, load, membership, nmad, quantile_edges, with_photoz
 from objects import BANDS, frostz, photoz
-from score import CELLS, G, error, plane
+from other_noise import COLUMNS, predicted
+from score import CELLS, G
 
-STEP = 0.05
-
-
-def inputs(prefix):
-    """The inputs of the photo-z made from the fluxes called ``prefix``."""
-    return [f"{prefix}_{b}" for b in BANDS] + [f"{prefix.replace('FLUX', 'FLUXERR')}_{b}" for b in BANDS] + ["FLUX_GAAP_r"] * (prefix != "FLUX_GAAP")
+FLUXES = [c for c in COLUMNS if not c.startswith("OK")]
+GROUPS = 10
+LEVELS = np.log([[7, 200], [0.4, 5]])  # S/N and size where the quadratics are used; beyond, the values at the border
 
 
-def scale(d, name, side=""):
-    """What an input's change is relative to: the flux, or its error where that is larger; an error itself."""
-    return np.maximum(d[name + side].to_numpy(), d[name.replace("FLUX_", "FLUXERR_") + side].to_numpy())
-
-
-def cells(d, z, q):
-    """4 x 4 cells of S/N and size, for each slice of photo-z."""
-    i, j, k = (np.searchsorted(q[name], v) for name, v in (("snr", d["snr"]), ("size", d["size"]), ("z", np.nan_to_num(z))))
-    return 5 * (4 * i + j) + k
-
-
-def coupling(d, names, q, n, clip):
-    """A for each cell and input, and the same with each patch of sky deleted."""
-    d = d[d["matched"] & d["shear"].isin([p[0] for p in PAIRS]) & (d["W"] + d["W_other"] > 0)]
-    first = d["shear"] == PAIRS[0][0]
-    P = np.where(first, d["P1"] + d["P1_other"], d["P2"] + d["P2_other"]) / 2
-    W, cell = ((d["W"] + d["W_other"]) / 2).to_numpy(), cells(d, d["fixed"], q)
-    at = d["cell"].to_numpy() * 80 + cell
-    top = np.zeros((n * 80, len(names)))
-    for j, name in enumerate(names):
-        change = (d[name] - d[f"{name}_other"]).to_numpy() / ((scale(d, name) + scale(d, name, "_other")) / 2) / (2 * G)
-        change = np.nan_to_num(change, posinf=0, neginf=0)
-        for c in range(80):
-            m = cell == c
-            change[m] = np.clip(change[m], -clip * nmad(change[m]), clip * nmad(change[m]))
-        top[:, j] = np.bincount(at, P * change, n * 80)
-    ratio = lambda t, w: t / np.where(w > 0, w, 1)[:, None]
-    return with_deletions(ratio, top.reshape(n, 80, -1), np.bincount(at, W, n * 80).reshape(n, 80))
-
-
-def with_deletions(f, *sums):
-    """``f`` of sums over patches of sky, and the same with each patch deleted."""
-    totals = [v.sum(0) for v in sums]
-    return f(*totals), np.array([f(*(t - v[i] for t, v in zip(totals, sums))) for i in range(len(sums[0]))])
-
-
-def noise_response(d, names, q, n):
-    """What the r noise does to the response inside a bin, as a second A.
-
-    Metacalibration shears the noise with the image and cancels that, on average, by noise sheared the other way. In a bin that knows
-    the noise of r, and not the added one, the average is broken. For a quantity y that follows a galaxy's inputs, the mean of y in a bin
-    changes by L x mean of (y x noise of the input) (Stein's lemma). Here y is the change of the weighted shape per unit shear of the
-    sky, less that between the metacalibrated images. The noise of an r flux is what it differs from the i flux by, given the true color;
-    the noise of i is not in the shapes. The mean of y x noise is one number times the variance of the r flux, from its quoted error."""
-    d = d[d["matched"] & d["shear"].isin([p[0] for p in PAIRS]) & (d["W"] + d["W_other"] > 0)]
-    first = d["shear"] == PAIRS[0][0]
+def simulated(folder, tiles):
+    """One row per galaxy found under both opposite shears: its true shape, shape noise, and mean photometry with its changes."""
+    d = load(folder, tiles, "Z_PHOT", also=dict.fromkeys([*COLUMNS, "FLUXERR_GAAP_r", "M1", "M2"]))
+    d = d[d["matched"] & d["shear"].isin([p[0] for p in PAIRS]) & (d["W"] + d["W_other"] > 0) & np.isfinite(d["true_i"]) & np.isfinite(d["fixed"])].reset_index(drop=True)
+    first = (d["shear"] == PAIRS[0][0]).to_numpy()
     pick = lambda k: np.where(first, d[f"{k[0]}1{k[1:]}"], d[f"{k[0]}2{k[1:]}"])
-    W, cell, patch = ((d["W"] + d["W_other"]) / 2).to_numpy(), cells(d, d["fixed"], q), d["cell"].to_numpy()
+    s = pd.DataFrame(dict(cell=d["cell"], w=(d["W"] + d["W_other"]) / 2, true=np.where(first, d["true_G1"], d["true_G2"]), z=d["fixed"]))
+    for k in ("snr", "size"):
+        s[k] = d[[k, f"{k}_other"]].where(lambda v: v > 0).mean(axis=1)
+    s["shape"] = (pick("P") + pick("P_other")) / 2 / s["w"]
     y = (pick("P") - pick("P_other")) / (2 * G) - (pick("M") + pick("M_other")) / 2
-    y -= W * y.sum() / W.sum()
-    color = 10 ** (0.4 * (d["true_i"] - d["true_MAG"])).to_numpy()
-    A, left = np.zeros((80, len(names))), np.zeros((n, 80, len(names)))
-    for j, name in enumerate(names):
-        if name[-1] == "r" and "ERR" not in name:
-            noise = np.nan_to_num(np.mean([(d[name + s] - d[name[:-1] + "i" + s] * color) / scale(d, name, s) for s in ("", "_other")], 0)).clip(-1, 1)
-            variance = np.nan_to_num((d[name.replace("FLUX_", "FLUXERR_")] / scale(d, name)).to_numpy()) ** 2
-            slope = with_deletions(lambda a, b: a / b, np.bincount(patch, y * noise, n), np.bincount(patch, W * variance, n))
-            by_cell = np.bincount(cell, W * variance, 80) / np.bincount(cell, W, 80).clip(1e-9)
-            A[:, j], left[..., j] = slope[0] * by_cell, slope[1][:, None] * by_cell
-            used = np.bincount(patch, minlength=n) > 0
-            print(f"  {name}: true minus metacalibrated response changes by {slope[0]:+.2f} +- {error(slope[1], used):.2f} times the noise of the flux")
-    return (A, left), y
-
-
-def follow(d, names, prefix, bundle, edges, R, q, workers, most):
-    """L for each bin, cell and input."""
-    d = d.iloc[:: -(-len(d) // most)].reset_index(drop=True)
-    z = "Z_GAAP" if prefix == "FLUX_GAAP" else "Z_PHOT"
-
-    def bins(d):
-        d[z] = photoz(bundle, d, prefix, workers)
-        return membership(with_photoz(d, z), edges, NEAR_EDGE)
-
-    W, base = d["W"].to_numpy(), bins(d)
-    cell, total = cells(d, d[z], q), W @ base
-    L = np.zeros((4, 80, len(names)))
-    for j, name in enumerate(names):
-        both = []
-        for sign in (1, -1):
-            moved = d.copy()
-            for column in [name] + [name + "2"] * (name[-1] == "z" and name + "2" in d):  # both z bands move together
-                moved[column] = d[column] + sign * STEP * scale(d, column)
-            both.append(bins(moved))
-        for k, v in enumerate((both[0] - both[1]).T):
-            L[k, :, j] = np.bincount(cell, W * v, 80) / (2 * STEP * R[k] * total[k])
-    return L
+    s["excess"] = y / s["w"] - y.sum() / s["w"].sum()
+    s["r_noise"] = np.nan_to_num(np.mean([(d[f"FLUX_SW_r{k}"] - predicted(d, k)) / d[f"FLUXERR_SW_r{k}"] for k in ("", "_other")], 0))
+    for c in [*FLUXES, "FLUXERR_GAAP_r"]:
+        s[c], s[f"change_{c}"] = (d[c] + d[f"{c}_other"]) / 2, (d[c] - d[f"{c}_other"]) / 2
+    for b in BANDS:
+        s[f"OK_{b}"] = d[f"OK_{b}"]
+    s = s[np.isfinite(s["snr"]) & np.isfinite(s["size"])].reset_index(drop=True)
+    level = s.groupby([pd.qcut(s["snr"], 10, labels=False), pd.qcut(s["size"], 5, labels=False)])["r_noise"].transform("median")
+    s["r_noise"] = (s["r_noise"] - level).clip(-4, 4)
+    return s
 
 
 def real(sample, run):
-    """One row per object of the calibrated real catalogue: photometry, summed weight, S/N and size."""
+    """One row per object of the calibrated real catalog: photometry, summed weight, S/N and size."""
     d = ds.dataset(sorted((sample / "binned/catalogs/calibrated/dataset").rglob("Npix=*.parquet"))).to_table(columns=["OBJECT_ID", "w_score", "SNR", "SIZE_RATIO"]).to_pandas()
-    d = d.groupby("OBJECT_ID").agg(W=("w_score", "sum"), snr=("SNR", "first"), size=("SIZE_RATIO", "first")).reset_index()
-    columns = ["OBJECT_ID"] + [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "FLUX_GAAP", "FLUXERR_GAAP", "OK") for b in (*BANDS, "z2")]
+    d = d.groupby("OBJECT_ID").agg(w=("w_score", "sum"), snr=("SNR", "first"), size=("SIZE_RATIO", "first")).reset_index()
+    columns = ["OBJECT_ID", "FLUX_GAAP_r"] + [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "OK") for b in (*BANDS, "z2")]
     tables = [pd.read_parquet(p, columns=columns) for p in sorted(run.glob("shard_*/products/tiles/*/*/tractor_phot-*.parquet"))]
     return d.merge(pd.concat(tables), on="OBJECT_ID", validate="1:1")
 
 
-def held(d, y, edges, R, n):
-    """The same as ``noise_response`` directly: sum of y over the galaxies of a bin that nobody leaves."""
-    d = d[d["matched"] & d["shear"].isin([p[0] for p in PAIRS]) & (d["W"] + d["W_other"] > 0)]
-    m, W = membership(d["fixed"], edges, NEAR_EDGE), ((d["W"] + d["W_other"]) / 2).to_numpy()[:, None]
-    return jackknife(np.hstack([y[:, None] * m, W * m]), d["cell"].to_numpy(), n, lambda s: 1e3 * s[:4] / (R * s[4:]))
+def quadratic(d):
+    x, y = (2 * (np.log(d[k]).clip(*lim) - lim.mean()) / np.ptp(lim) for k, lim in zip(("snr", "size"), LEVELS))
+    return np.stack([np.ones(len(d)), x, y, x * x, x * y, y * y], 1)
 
 
-def report(label, names, L, A, used, direct=None):
-    """Bias of each bin and its error over patches of sky, in all and by input, x1000; its difference from ``direct`` if given."""
-    full, left = 1e3 * np.einsum("kcj,cj->kj", L, A[0]), 1e3 * np.einsum("kcj,pcj->pkj", L, A[1])
-    record = {}
+def slopes(value, error, change, terms, clip):
+    """Least-squares coefficients of change / value on ``terms``, with changes beyond ``clip`` sigma of the fit pulled in to that."""
+    size = np.hypot(error, 0.05 * value)
+    X, Y = terms * (value / size)[:, None], change / size
+    fit, y = np.zeros(X.shape[1]), Y
+    for _ in range(5):
+        rest = Y - X @ fit
+        width = clip * nmad(rest)
+        y = X @ fit + np.clip(rest, -width, width)
+        fit = np.linalg.lstsq(X, y, rcond=None)[0]
+    return fit
 
-    def line(name, v, e):
-        print(f"  {name:28s}" + "  ".join(f"{x:+6.2f} +- {y:4.2f}" for x, y in zip(v, e)), flush=True)
-        record[name] = [v.tolist(), e.tolist()]
 
-    print(f"\n{label}, bias of the four bins x1000 (positive: the shear comes out high)")
-    line("sum", full.sum(1), error(left.sum(2), used))
-    groups = {"r flux": lambda s: s[-1] == "r" and "ERR" not in s, "other fluxes": lambda s: s[-1] != "r" and "ERR" not in s, "errors": lambda s: "ERR" in s}
-    for name, belongs in groups.items():
-        js = [j for j, s in enumerate(names) if belongs(s)]
-        line(name, full[:, js].sum(1), error(left[..., js].sum(2), used))
-    if direct:
-        line("directly", *direct[:2])
-        line("sum minus that, paired", full.sum(1) - direct[0], error(left.sum(2) - direct[2], used))
-    return record
+def measure(s, clip):
+    """a, b and s, and how the measured shape follows the true one."""
+    q = quadratic(s)
+    follows = np.linalg.lstsq(q * s[["true"]].to_numpy(), s["shape"], rcond=None)[0]
+    noise = s["shape"].to_numpy() - s["true"].to_numpy() * (q @ follows)
+    terms = np.hstack([q * s[["true"]].to_numpy(), q * noise[:, None]])
+    ab = {}
+    for c in FLUXES:
+        error = s[c] if "ERR" in c else s[c.replace("FLUX_", "FLUXERR_")]
+        ab[c] = slopes(s[c].to_numpy(), error.to_numpy(), s[f"change_{c}"].to_numpy(), terms, clip).reshape(2, 6)
+    relative = (s["FLUXERR_SW_r"] / np.fmax(s["FLUX_SW_r"], s["FLUXERR_SW_r"])).to_numpy()
+    by_size, w = q[:, [0, 2]], s["w"].to_numpy()[:, None]
+    y = (s["excess"] * s["r_noise"] * relative).to_numpy()
+    response = np.linalg.solve((w * by_size * relative[:, None] ** 2).T @ by_size, (w * by_size).T @ y)
+    return dict(follows=follows, ab=ab, response=response)
+
+
+def bias(m, d, like, bundle, edges, R, workers):
+    """The three parts in each bin, x1000, for galaxies ``d`` with the true shapes and shape noise of the simulated galaxies ``like``."""
+    q, w = quadratic(d), d["w"].to_numpy()[:, None]
+    true = like["true"].to_numpy() * (quadratic(like) @ m["follows"])
+    noise = like["shape"].to_numpy() - true
+
+    def bins(relative):
+        e = d.copy()
+        for c, change in relative.items():
+            for column in [c] + [f"{c}2"] * (f"{c}2" in e):  # both z bands move together
+                e[column] *= 1 + change
+        e["Z_PHOT"] = photoz(bundle, e, "FLUX_SW", workers)
+        return membership(with_photoz(e, "Z_PHOT"), edges, NEAR_EDGE)
+
+    r_noise = np.random.default_rng(0).standard_normal(len(d)) * (d["FLUXERR_SW_r"] / np.fmax(d["FLUX_SW_r"], d["FLUXERR_SW_r"])).to_numpy()
+    moves = [(true / (2 * G), {c: like["true"].to_numpy() * (q @ v[0]) for c, v in m["ab"].items()}), (noise / (2 * G), {c: noise * (q @ v[1]) for c, v in m["ab"].items()}),
+             (q[:, [0, 2]] @ m["response"] * r_noise / 2, {"FLUX_SW_r": r_noise, "FLUX_GAAP_r": r_noise})]
+    out = []
+    for shape, relative in moves:
+        up, down = bins(relative), bins({c: -v for c, v in relative.items()})
+        out.append(1e3 * (w * shape[:, None] * (up - down)).sum(0) / (R * (w * (up + down) / 2).sum(0)))
+    return np.array([*out, np.sum(out, 0)])
 
 
 if __name__ == "__main__":
@@ -167,36 +130,36 @@ if __name__ == "__main__":
     p.add_argument("objects", type=Path), p.add_argument("bins", type=Path, help="what bin_bias.py wrote for them")
     p.add_argument("frostz"), p.add_argument("bundle"), p.add_argument("out", type=Path)
     p.add_argument("--real", type=Path, nargs=2, metavar=("SAMPLE", "RUNDIR"))
-    p.add_argument("--clip", type=float, nargs="+", default=[5, 20])
-    p.add_argument("--most", type=int, default=250_000, help="move the inputs of at most so many objects, evenly drawn")
+    p.add_argument("--clip", type=float, nargs="+", default=[5, 20], help="pull changes of a flux beyond so many sigma in to that")
+    p.add_argument("--most", type=int, default=100_000, help="use at most so many simulated and so many real galaxies, evenly drawn")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
     bundle, found = frostz(a.frostz, a.bundle), json.loads(a.bins.read_text())
-    prefix, edges, R = "FLUX_GAAP" if found["z"] == "Z_GAAP" else "FLUX_SW", np.array(found["edges"]), np.array(found["responses"])
-    names = inputs(prefix)
-    d = load(a.objects, found["tiles"], found["z"], also=dict.fromkeys([*names, "FLUXERR_GAAP_r", "FLUX_GAAP_i", "M1", "M2"]))
-    n = len(found["tiles"]) * CELLS**2
-    q = {k: np.quantile(d[k][d["W"] > 0], (0.25, 0.5, 0.75)) for k in ("snr", "size")} | {"z": (edges[1:] + edges[:-1]) / 2}
-    s = d[(d["shear"] == PAIRS[0][0]) & (d["W"] > 0)]
-    L = {"simulated": follow(s, names, prefix, bundle, edges, R, q, a.j, a.most)}
-    r = real(*a.real)
-    z = photoz(bundle, r, prefix, a.j)
-    edges = quantile_edges(with_photoz(r.assign(**{found["z"]: z}), found["z"]), r["W"].to_numpy())
-    print(f"{len(r)} real objects, edges {edges.round(3)}")
-    q_real = q | {"z": (edges[1:] + edges[:-1]) / 2}
-    L["real"] = follow(r, names, prefix, bundle, edges, R, q_real, a.j, a.most)
-    record, direct = {}, crossing(d, np.array(found["edges"]), R, n, a.clip)
-    used = np.bincount(d["cell"], minlength=n) > 0
-    response, y = noise_response(d, names, q, n)
-    for which in L:
-        label = f"{which} galaxies, response inside the bins"
-        record[label] = report(label, names, L[which], response, used, held(d, y, np.array(found["edges"]), R, n) if which == "simulated" else None)
+    edges, R = np.array(found["edges"]), np.array(found["responses"])
+    s = simulated(a.objects, found["tiles"])
+    group = s["cell"].to_numpy() * GROUPS // (len(found["tiles"]) * CELLS**2)
+    drawn = lambda d, most=a.most: d.iloc[:: -(-len(d) // most)].reset_index(drop=True)
+    r = drawn(real(*a.real))
+    r["Z_PHOT"] = photoz(bundle, r, "FLUX_SW", a.j)
+    r["z"] = with_photoz(r, "Z_PHOT")
+    real_edges = quantile_edges(r["z"].to_numpy(), r["w"].to_numpy())
+    r = r[np.isfinite(r["z"])].reset_index(drop=True)
+    print(f"{len(s)} simulated galaxies, {len(r)} real ones with edges {real_edges.round(3)}")
+    at = lambda d: np.log(d[["snr", "size"]].to_numpy())
+    tree, record = cKDTree(at(s)), {}
     for clip in a.clip:
-        A = coupling(d, names, q, n, clip)
-        for which in L:
-            label = f"{which} galaxies, changes pulled in to {clip:g} sigma"
-            record[label] = report(label, names, L[which], A, used, direct[f"all | pulled in to {clip:g} sigma | sum"] if which == "simulated" else None)
-            label += ", and response inside the bins"
-            record[label] = report(label, names, L[which], tuple(x + y for x, y in zip(A, response)), used)
-        np.savez(a.out.with_name(f"{a.out.stem}-{clip:g}.npz"), A=A[0], A_left=A[1], response=response[0], response_left=response[1], used=used, **L)
+        full, left = measure(s, clip), [measure(s[group != g], clip) for g in range(GROUPS)]
+        spread = lambda v: np.sqrt((GROUPS - 1) / GROUPS * ((v - v.mean(0)) ** 2).sum(0))
+        ends = np.array([[1, -1], [1, 1]]) @ np.array([full["response"], *(m["response"] for m in left)]).T
+        print(f"\nchanges of fluxes pulled in to {clip:g} sigma; the response follows the r noise by "
+              + ", ".join(f"{v[0]:+.2f} +- {spread(v[1:]):.2f} at size {z:g}" for v, z in zip(ends, np.exp(LEVELS[1]))))
+        for which, d, e in (("simulated", drawn(s), edges), ("real", r, real_edges)):
+            like = s.iloc[tree.query(at(d), k=20, workers=-1)[1][np.arange(len(d)), np.random.default_rng(1).integers(20, size=len(d))]].reset_index(drop=True)
+            v = bias(full, d, like, bundle, e, R, a.j)
+            few = np.arange(0, len(d), 4)
+            err = spread(np.array([bias(m, d.iloc[few].reset_index(drop=True), like.iloc[few].reset_index(drop=True), bundle, e, R, a.j) for m in left]))
+            print(f"{which} galaxies, bias of the four bins x1000 (positive: the shear comes out high)")
+            for part, x, y in zip(("shape", "noise", "response", "sum"), v, err):
+                record[f"{which} | {clip:g} | {part}"] = [x.tolist(), y.tolist()]
+                print(f"  {part:10s}" + "  ".join(f"{i:+6.2f} +- {j:4.2f}" for i, j in zip(x, y)), flush=True)
     a.out.write_text(json.dumps(record, indent=1))
