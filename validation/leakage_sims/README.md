@@ -30,7 +30,7 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 6 | `collect.py` | One file: catalogs, held-out stars, and the true and fitted PSF of each, per exposure |
 | 7 | `pairing_scatter.py` | Shape scatter left after averaging the four draws |
 | 8 | `direct_leakage.py` | α, β, and η from each galaxy's own PSF, with no star involved |
-| 9 | `star_estimators.py` | How far each of four ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
+| 9 | `star_estimators.py` | How far each of five ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
 | 11 | `mock_closure.py` | The same on a catalog-level mock of each block |
 | 12 | `verdict_figure.py` | The shifts of α and β for each template, on the images and on the mocks |
@@ -79,3 +79,4 @@ The simulations leave out chromatic and brighter-fatter effects.
 - The errors of two held-out stars of one exposure are independent once the true PSF is measured at each star's own fraction of a pixel. On centered stamps, they correlate at 25 × 10⁻⁸ in a half-block with two sharp, elongated exposures, where the fraction moves the ellipticity by 0.002.
 - The squared PSF error at a held-out star equals that of the nearest galaxy in the same exposure to 0.2% in six half-blocks, so stars and galaxies differ only in where they are.
 - Of a block's held-out stars, 56 to 62% lie outside its galaxies, where two stars share an exposure more often than a galaxy and a star do. With only the stars within 0.5' of a galaxy, the two rates agree within 3% at separations of 1 to 4'; with all of them they differ by 12%.
+- Held-out star pairs see 0.92 ± 0.02 of the PSF error that galaxies see at 1 to 4' on one real patch when they are weighted to the galaxies' sky, and 1.00 ± 0.02 once each star is divided by the number of exposures there and same-chip pairs count k / (k - 1) times (`overlaps_chips`). `mock_closure.py`'s mocks of eight simulated fields go from 0.89 ± 0.03 to 0.99 ± 0.02.
