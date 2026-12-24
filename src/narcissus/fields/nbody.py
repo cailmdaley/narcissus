@@ -50,6 +50,7 @@ __all__ = [
     "supereasy_factor",
     "cb_to_total_matter_mesh",
     "linear_field",
+    "constrained_linear_field",
     "lpt",
     "pm_particles",
     "shell_windows",
@@ -359,6 +360,118 @@ def linear_field(latents: jax.Array, box_size: float, k: jax.Array, pk: jax.Arra
     log_pk = jnp.interp(jnp.log(jnp.where(kk > 0, kk, 1.0)), jnp.log(jnp.asarray(k)), jnp.log(jnp.asarray(pk)))
     amplitude = jnp.where(kk > 0, jnp.exp(0.5 * log_pk) / math.sqrt((box_size / n) ** 3), 0.0)
     return jnp.fft.irfftn(jnp.fft.rfftn(latents) * amplitude.astype(dtype), s=latents.shape)
+
+
+def constrained_linear_field(
+    delta_obs: ArrayLike,
+    box_size: float,
+    *,
+    mask: ArrayLike | None = None,
+    latents: ArrayLike | None = None,
+    k: ArrayLike | None = None,
+    pk: ArrayLike | None = None,
+    k_r: ArrayLike | None = None,
+    r_k: ArrayLike | None = None,
+    k_min: float | None = None,
+    k_max: float | None = None,
+) -> jax.Array:
+    """Prepare a supplied 3D initial density field for lightcone evolution.
+
+    Accepts an externally reconstructed linear overdensity `delta_obs` at `z = 0`
+    (for example a 3D Wiener filter or neural reconstruction of a galaxy survey
+    defined inside a 3D survey volume `mask`, possibly missing large scales
+    `k < k_min` or attenuated at small scales with correlation `r(k)`).
+
+    - With `latents=None` (deterministic posterior-mean evolution), band-limits
+      `delta_obs` to `[k_min, k_max]`, multiplies by `mask` if given, and removes
+      the box mean.
+    - With `latents`, `k`, and `pk` supplied (constrained realization), draws an
+      unconstrained Gaussian field `delta_sim` from `linear_field` and fills
+      unobserved volume (`1 - mask`), masked scales outside `[k_min, k_max]`, and
+      unresolved variance `1 - r(k)^2` inside `mask`:
+
+          delta = mask * (delta_obs_band + delta_res) + (1 - mask) * delta_sim
+
+      where `delta_res` carries `sqrt(1 - r_eff(k)^2)` times `delta_sim_k` and
+      `r_eff(k)` equals `r(k)` inside `[k_min, k_max]` (1 if `r_k` is omitted)
+      and 0 outside. On masked large scales (`k < k_min`), `delta_res` equals
+      `delta_sim`, keeping large-scale modes continuous across the survey boundary
+      while restoring full prior power `P(k)` everywhere.
+
+    Differentiable with respect to `delta_obs`, `mask`, `latents`, `pk`, and `r_k`.
+
+    Parameters
+    ----------
+    delta_obs
+        `(n, n, n)` externally supplied linear density contrast at `z = 0`
+        (posterior mean / Wiener estimate).
+    box_size
+        Comoving box side `L` in Mpc.
+    mask
+        Optional `(n, n, n)` 3D survey volume mask in `[0, 1]`.
+    latents
+        Optional `(n, n, n)` standard-normal white noise to fill missing modes and
+        unobserved volume; requires `k` and `pk`.
+    k, pk
+        Linear matter power spectrum at `z = 0` (`Mpc^-1`, `Mpc^3`) when `latents`
+        is given.
+    k_r, r_k
+        Optional 1D reconstruction correlation coefficient `r(k)` in `[0, 1]`
+        tabulated at `k_r` (`Mpc^-1`; defaults to `k` if `k_r` is omitted).
+    k_min, k_max
+        Optional minimum and maximum comoving wavenumbers (`Mpc^-1`) retained from
+        `delta_obs`; modes outside `[k_min, k_max]` are treated as unobserved.
+
+    Returns
+    -------
+    delta
+        `(n, n, n)` mean-zero linear density contrast ready for `lpt_shells`,
+        `pm_shells`, or `emulator_shells`.
+    """
+    obs = jnp.asarray(delta_obs)
+    n = obs.shape[0]
+    dtype = obs.dtype
+    kx, ky, kz = _wavevectors(n, box_size, dtype)
+    kk = jnp.sqrt(kx**2 + ky**2 + kz**2)
+
+    band = kk > 0
+    if k_min is not None:
+        band = band & (kk >= jnp.asarray(k_min, dtype=dtype))
+    if k_max is not None:
+        band = band & (kk <= jnp.asarray(k_max, dtype=dtype))
+
+    obs_f = jnp.fft.irfftn(jnp.fft.rfftn(obs) * band.astype(dtype), s=obs.shape)
+    m = None if mask is None else jnp.asarray(mask, dtype=dtype)
+
+    if latents is None:
+        out = obs_f if m is None else m * obs_f
+        return out - jnp.mean(out)
+
+    if k is None or pk is None:
+        raise ValueError("`k` and `pk` are required when `latents` is provided.")
+
+    if r_k is None:
+        r_eff = band.astype(dtype)
+    else:
+        kr_arr = jnp.asarray(k if k_r is None else k_r, dtype=dtype)
+        rk_arr = jnp.clip(jnp.asarray(r_k, dtype=dtype), 0.0, 1.0)
+        r_interp = jnp.interp(kk, kr_arr, rk_arr)
+        r_eff = jnp.where(band, r_interp, 0.0)
+
+    lat = jnp.asarray(latents, dtype=dtype)
+    log_pk = jnp.interp(jnp.log(jnp.where(kk > 0, kk, 1.0)), jnp.log(jnp.asarray(k)), jnp.log(jnp.asarray(pk)))
+    amp = jnp.where(kk > 0, jnp.exp(0.5 * log_pk) / math.sqrt((box_size / n) ** 3), 0.0).astype(dtype)
+    sim_k = jnp.fft.rfftn(lat) * amp
+    var_res = jnp.maximum(1.0 - r_eff * r_eff, 0.0)
+    amp_res = jnp.where(var_res > 0.0, jnp.sqrt(jnp.where(var_res > 0.0, var_res, 1.0)), 0.0)
+    delta_res = jnp.fft.irfftn(sim_k * amp_res, s=obs.shape)
+
+    if m is None:
+        out = obs_f + delta_res
+    else:
+        delta_sim = jnp.fft.irfftn(sim_k, s=obs.shape)
+        out = m * (obs_f + delta_res) + (1.0 - m) * delta_sim
+    return out - jnp.mean(out)
 
 
 def lpt(delta: jax.Array, box_size: float) -> tuple[jax.Array, jax.Array]:
@@ -694,6 +807,8 @@ def lpt_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    observer: Sequence[float] = (0.0, 0.0, 0.0),
+    periodic: bool = True,
     n_blocks: int = 8,
     margin: float = 64.0,
     chunk_particles: int = 2**23,
@@ -720,6 +835,13 @@ def lpt_shells(
         `(S + 1,)` increasing comoving shell edges in Mpc (static).
     nside
         HEALPix resolution of the output shells.
+    observer
+        `(x, y, z)` comoving coordinates of the observer in the box in Mpc (default
+        `(0, 0, 0)`); pass `(box_size / 2,) * 3` for an observer-centred survey box.
+    periodic
+        Whether to tile periodic replicas of the box across the lightcone (default
+        `True`). Set `False` to paint only the primary `[0, box_size)^3` box around
+        `observer` without periodic replication.
     n_blocks
         Lattice blocks per axis, used to skip particles far from each shell (static).
     margin
@@ -773,7 +895,10 @@ def lpt_shells(
     if operators is not None:
         fields = fields + (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
         channels = _operator_channels(operators, lambda params: params)
-    tiling = _tiling(edges[0], edges[-1], box_size, n_blocks, margin, chunk)
+    tiling = _tiling(
+        edges[0], edges[-1], box_size, n_blocks, margin, chunk,
+        observer=_parse_observer(observer), periodic=periodic,
+    )
     counts = _painter(crossing, tiling, edges, nside, channels)(fields, bg)
     if operators is None:
         return _counts_to_delta(counts, edges, n**3, box_size)
@@ -789,6 +914,8 @@ def pm_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    observer: Sequence[float] = (0.0, 0.0, 0.0),
+    periodic: bool = True,
     a_init: float = 0.1,
     n_steps_init: int = 4,
     shells_per_step: int = 1,
@@ -846,6 +973,9 @@ def pm_shells(
         Optional per-species mass fractions overriding `num_massive_neutrinos`.
     n_blocks, margin, chunk_particles, operators
         As in `lpt_shells`.
+    observer, periodic
+        As in `lpt_shells`. Gravity still uses periodic forces on the box; `periodic=False`
+        paints only the primary `[0, box_size)^3` box around `observer`.
     pgd
         Potential-gradient-descent parameters (`Pgd`), or `None` for none.
 
@@ -895,8 +1025,15 @@ def pm_shells(
     if operators is not None:
         extra = (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
         channels = _operator_channels(operators, lambda params: params[2])
+    obs = _parse_observer(observer)
     painters = (None,) * n_steps_init + tuple(
-        _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, channels)
+        _painter(
+            crossing,
+            _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk, observer=obs, periodic=periodic),
+            edges[lo : hi + 1],
+            nside,
+            channels,
+        )
         for lo, hi in groups
     )
     displace = None
@@ -1037,6 +1174,8 @@ def emulator_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    observer: Sequence[float] = (0.0, 0.0, 0.0),
+    periodic: bool = True,
     shells_per_node: int = 1,
     tile: int = 64,
     n_blocks: int = 8,
@@ -1074,6 +1213,8 @@ def emulator_shells(
     tile
         As in `emulator_displacement`.
     n_blocks, margin, chunk_particles, operators
+        As in `lpt_shells`.
+    observer, periodic
         As in `lpt_shells`.
 
     Returns
@@ -1116,6 +1257,7 @@ def emulator_shells(
         extra = (_to_blocks(lagrangian_fields(delta, box_size, operators), n_blocks),)
         channels = _operator_channels(operators, lambda params: params[2])
 
+    obs = _parse_observer(observer)
     counts = []
     a_hi = a_of_edge(edges[-1])
     x_hi = node(a_hi)
@@ -1123,7 +1265,13 @@ def emulator_shells(
         lo = max(0, hi - shells_per_node)
         a_lo = a_of_edge(edges[lo])
         x_lo = node(a_lo)
-        paint = _painter(crossing, _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk), edges[lo : hi + 1], nside, channels)
+        paint = _painter(
+            crossing,
+            _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk, observer=obs, periodic=periodic),
+            edges[lo : hi + 1],
+            nside,
+            channels,
+        )
         c = paint((x_hi, x_lo) + extra, (a_hi, a_lo, bg))
         x_lo, c = jax.lax.optimization_barrier((x_lo, c))
         counts.append(c)
@@ -1665,32 +1813,62 @@ def _chunk(n: int, n_blocks: int, chunk_particles: int, n_channels: int = 0) -> 
     return max(1, chunk_particles * 6 // ((6 + n_channels) * (n // n_blocks) ** 3))
 
 
-def _tiling(chi_lo: float, chi_hi: float, box_size: float, n_blocks: int, margin: float, chunk: int) -> _Tiling:
-    """Block-replica pairs whose particles can lie between `chi_lo` and `chi_hi` of the origin.
+def _parse_observer(observer: Sequence[float] | None) -> tuple[float, float, float]:
+    """Validate and convert `observer` coordinates to a concrete 3-tuple of floats."""
+    if observer is None:
+        return (0.0, 0.0, 0.0)
+    obs = tuple(float(c) for c in observer)
+    if len(obs) != 3:
+        raise ValueError(f"observer must have 3 coordinates, got {len(obs)}")
+    return obs
+
+
+def _tiling(
+    chi_lo: float,
+    chi_hi: float,
+    box_size: float,
+    n_blocks: int,
+    margin: float,
+    chunk: int,
+    *,
+    observer: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    periodic: bool = True,
+) -> _Tiling:
+    """Block-replica pairs whose particles can lie between `chi_lo` and `chi_hi` of `observer`.
 
     Block `b` holds the particles whose lattice sites fill one of `n_blocks^3` sub-cubes;
     their positions stay within `margin` Mpc of it. Pairs are padded to a multiple of
     the chunk, `chunk` or the number of pairs if smaller, with a replica far beyond the
-    lightcone.
+    lightcone. With `periodic=False`, only replica `(0, 0, 0)` (the primary box) is used.
     """
     side = box_size / n_blocks
-    reach = int(math.ceil((chi_hi + margin) / box_size)) + 1
-    rep = np.arange(-reach, reach + 1)
     b = np.arange(n_blocks)
-    lo1 = (rep[:, None] * box_size + b[None, :] * side - margin).ravel()
-    hi1 = lo1 + side + 2.0 * margin
-    near1 = np.maximum(np.maximum(lo1, -hi1), 0.0)
-    far1 = np.maximum(np.abs(lo1), np.abs(hi1))
-    near = np.sqrt(near1[:, None, None] ** 2 + near1[None, :, None] ** 2 + near1[None, None, :] ** 2)
-    far = np.sqrt(far1[:, None, None] ** 2 + far1[None, :, None] ** 2 + far1[None, None, :] ** 2)
+    reps, near1, far1 = [], [], []
+    for obs_a in observer:
+        if periodic:
+            r_lo = int(math.floor((obs_a - chi_hi - margin) / box_size)) - 1
+            r_hi = int(math.ceil((obs_a + chi_hi + margin) / box_size)) + 1
+            rep = np.arange(r_lo, r_hi + 1)
+        else:
+            rep = np.array([0], dtype=np.int64)
+        lo1 = (rep[:, None] * box_size + b[None, :] * side - obs_a - margin).ravel()
+        hi1 = lo1 + side + 2.0 * margin
+        reps.append(rep)
+        near1.append(np.maximum(np.maximum(lo1, -hi1), 0.0))
+        far1.append(np.maximum(np.abs(lo1), np.abs(hi1)))
+    near = np.sqrt(near1[0][:, None, None] ** 2 + near1[1][None, :, None] ** 2 + near1[2][None, None, :] ** 2)
+    far = np.sqrt(far1[0][:, None, None] ** 2 + far1[1][None, :, None] ** 2 + far1[2][None, None, :] ** 2)
     keep = np.argwhere((near <= chi_hi) & (far >= chi_lo))
     rep_idx, blk_idx = np.divmod(keep, n_blocks)
     block = (blk_idx[:, 0] * n_blocks + blk_idx[:, 1]) * n_blocks + blk_idx[:, 2]
-    offset = rep[rep_idx] * box_size
+    offset = np.stack(
+        [reps[a][rep_idx[:, a]] * box_size - observer[a] for a in range(3)],
+        axis=-1,
+    ) if len(block) else np.zeros((0, 3), dtype=np.float64)
     chunk = max(1, min(chunk, len(block)))
     pad = (-len(block)) % chunk
-    block = np.concatenate([block, np.zeros(pad, dtype=block.dtype)]).astype(np.int32)
-    offset = np.concatenate([offset, np.full((pad, 3), 1e3 * (chi_hi + box_size))])
+    block = np.concatenate([block, np.zeros(pad, dtype=np.int32)]).astype(np.int32)
+    offset = np.concatenate([offset, np.full((pad, 3), 1e3 * (chi_hi + box_size))], axis=0)
     return _Tiling(block=block, offset=offset, chunk=chunk)
 
 

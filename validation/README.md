@@ -36,6 +36,7 @@ Subdirectories:
 | `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
 | `run_desy6_som.py` | DES Y6 deep-field and wide-field self-organising maps, and the cells of the Balrog detections, read by `validate_selection_optimise.py` | [Selection optimization](../docs/studies/selection-optimisation.md) |
 | `validate_nbody.py` | 2LPT and particle-mesh shells against the Takahashi et al. (2017) N-body lightcones; lognormal shells with fitted and perturbation-theory shifts | [`nbody`](../docs/tools/nbody.md) |
+| `validate_constrained_nbody.py` | Constrained lightcones from an externally supplied, 3D-masked, large-scale-cut initial density field (`constrained_linear_field`, `observer`, `periodic=False`) comparing linear growth, 2LPT, PM posterior mean, and constrained draws | [`nbody`](../docs/tools/nbody.md) |
 | `bench_nbody.py` | Box and lightcone wall time, memory and accuracy against JaxPM, `pmwd`, DISCO-DJ, `jax-fli` and FastPM | [particle lightcones](../docs/tools/nbody.md) |
 | `plot_nbody.py` | Figures for the `nbody` and particle-lightcone pages | [`nbody`](../docs/tools/nbody.md), [particle lightcones](../docs/tools/nbody.md) |
 | `bench_sht.py`, `bench_sht.sh` | Spherical harmonic transform libraries (`ducc0`, `healpy`, `jax-healpy`, SHTns, `s2fft`, `torch-harmonics`) on CPUs and an A100 | [benchmarks](../docs/benchmarks.md) |

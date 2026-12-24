@@ -462,3 +462,146 @@ def test_emulator_gradients():
         params, jnp.pad((psi64 + t * dir64) * h, ((48, 48),) * 3 + ((0, 0),), mode="wrap"), 0.3 + 0.1 * t, 0.8 + 0.1 * t) / h))
     eps = 1e-5
     np.testing.assert_allclose(ad, (loss64(eps) - loss64(-eps)) / (2 * eps), rtol=1e-3)
+
+
+@pytest.mark.parametrize("steps", [None, 2])
+def test_observer_shift_matches_rolled_box(steps):
+    """Shifting `observer` by an integer-cell vector matches rolling `delta` on a periodic box."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(30), (n, n, n))
+    delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
+    shift_cells = (3, 5, 7)
+    cell = box / n
+    obs = tuple(s * cell for s in shift_cells)
+    delta_rolled = jnp.roll(delta, tuple(-s for s in shift_cells), axis=(0, 1, 2))
+    edges = np.array([100.0, 260.0, 420.0])
+    kw = dict(box_size=box, chi_edges=edges, nside=nside, n_blocks=2, margin=40.0)
+    if steps is None:
+        a = nbody.lpt_shells(COSMO, delta, observer=obs, periodic=True, **kw)
+        b = nbody.lpt_shells(COSMO, delta_rolled, observer=(0.0, 0.0, 0.0), periodic=True, **kw)
+    else:
+        a = nbody.pm_shells(COSMO, delta, observer=obs, periodic=True, n_steps_init=steps, mesh_factor=1, **kw)
+        b = nbody.pm_shells(COSMO, delta_rolled, observer=(0.0, 0.0, 0.0), periodic=True, n_steps_init=steps, mesh_factor=1, **kw)
+    np.testing.assert_allclose(np.asarray(a), np.asarray(b), atol=1e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize("steps", [None, 2])
+def test_nonperiodic_observer_centered_shells_and_gradients(steps):
+    """A single non-periodic observer-centered box matches periodic tiling inside the box and differentiates cleanly."""
+    n, box, nside = 16, 600.0, 8
+    k, pk = _toy_pk()
+    latents = jax.random.normal(jax.random.key(31), (n, n, n))
+    delta = nbody.linear_field(latents, box, jnp.asarray(k), jnp.asarray(pk))
+    obs = (0.5 * box, 0.5 * box, 0.5 * box)
+    # Inside box: chi_hi + margin = 240 < box/2 = 300, so periodic and non-periodic agree exactly.
+    edges_in = np.array([80.0, 200.0])
+    kw = dict(box_size=box, chi_edges=edges_in, nside=nside, observer=obs, n_blocks=2, margin=40.0)
+    if steps is None:
+        s_per = nbody.lpt_shells(COSMO, delta, periodic=True, **kw)
+        s_non = nbody.lpt_shells(COSMO, delta, periodic=False, **kw)
+    else:
+        s_per = nbody.pm_shells(COSMO, delta, periodic=True, n_steps_init=steps, mesh_factor=1, **kw)
+        s_non = nbody.pm_shells(COSMO, delta, periodic=False, n_steps_init=steps, mesh_factor=1, **kw)
+    np.testing.assert_allclose(np.asarray(s_non), np.asarray(s_per), atol=1e-12)
+
+    # Strictly beyond the box corners (sqrt(3) * 300 ~ 520): non-periodic paints zero particles (delta = -1).
+    edges_out = np.array([700.0, 800.0])
+    kw_out = dict(box_size=box, chi_edges=edges_out, nside=nside, observer=obs, periodic=False, n_blocks=2, margin=40.0)
+    empty = nbody.lpt_shells(COSMO, delta, **kw_out) if steps is None else nbody.pm_shells(COSMO, delta, n_steps_init=steps, mesh_factor=1, **kw_out)
+    np.testing.assert_allclose(np.asarray(empty), -1.0, atol=1e-12)
+
+    # Gradient with respect to supplied external delta matches finite differences.
+    weights = jax.random.normal(jax.random.key(32), s_non.shape)
+
+    def loss(d):
+        if steps is None:
+            return jnp.sum(weights * nbody.lpt_shells(COSMO, d, periodic=False, **kw))
+        return jnp.sum(weights * nbody.pm_shells(COSMO, d, periodic=False, n_steps_init=steps, mesh_factor=1, **kw))
+
+    g = jax.grad(loss)(delta)
+    direction = jax.random.normal(jax.random.key(33), delta.shape)
+    eps = 1e-6
+    fd = (loss(delta + eps * direction) - loss(delta - eps * direction)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g, direction), fd, rtol=2e-3)
+
+
+def test_constrained_linear_field_modes_and_gradients():
+    """`constrained_linear_field` handles masked large scales, 3D masks, Wiener completion, and gradients."""
+    n, box = 32, 640.0
+    k, pk = _toy_pk()
+    k_j, pk_j = jnp.asarray(k), jnp.asarray(pk)
+    delta_true = nbody.linear_field(jax.random.normal(jax.random.key(40), (n, n, n)), box, k_j, pk_j)
+    delta_noise = nbody.linear_field(jax.random.normal(jax.random.key(41), (n, n, n)), box, k_j, pk_j)
+
+    # Build a synthetic Wiener posterior mean with correlation r(k) and missing large scales k < k_min.
+    k_min = 0.03
+    kx, ky, kz = nbody._wavevectors(n, box, delta_true.dtype)
+    kk = jnp.sqrt(kx**2 + ky**2 + kz**2)
+    r_grid = jnp.where(kk >= k_min, jnp.exp(-0.5 * (kk / 0.08) ** 2), 0.0)
+    dk_true = jnp.fft.rfftn(delta_true)
+    dk_noise = jnp.fft.rfftn(delta_noise)
+    # Posterior mean: d_W = r^2 d_true + r sqrt(1 - r^2) d_noise -> P_W = r^2 P, P_{W,true} = r^2 P.
+    dk_w = r_grid**2 * dk_true + r_grid * jnp.sqrt(jnp.maximum(1.0 - r_grid**2, 0.0)) * dk_noise
+    delta_obs = jnp.fft.irfftn(dk_w, s=(n, n, n))
+
+    # 1. Deterministic mode removes k < k_min, applies 3D mask, and zeros the mean.
+    g = np.arange(n) * (box / n) - 0.5 * box
+    rr = np.sqrt(g[:, None, None] ** 2 + g[None, :, None] ** 2 + g[None, None, :] ** 2)
+    mask = jnp.asarray((rr < 200.0).astype(np.float64))
+    det = nbody.constrained_linear_field(delta_obs, box, mask=mask, k_min=k_min)
+    assert abs(float(jnp.mean(det))) < 1e-12
+    # Outside mask, det is constant (-mean of masked obs).
+    outside = np.asarray(det)[rr >= 200.0]
+    assert np.std(outside) < 1e-12
+
+    # 2. Full-box constrained completion restores prior power P(k) across all k and preserves cross-power r^2 P.
+    k_r = jnp.linspace(0.0, 0.5, 256)
+    r_k = jnp.exp(-0.5 * (k_r / 0.08) ** 2)
+    lat_fill = jax.random.normal(jax.random.key(42), (n, n, n))
+    comp = nbody.constrained_linear_field(
+        delta_obs, box, latents=lat_fill, k=k_j, pk=pk_j, k_r=k_r, r_k=r_k, k_min=k_min
+    )
+    dk_comp = np.asarray(jnp.fft.rfftn(comp))
+    dk_t = np.asarray(dk_true)
+    kk_np = np.asarray(kk)
+    # Low-k band (masked in delta_obs): filled with unconstrained power, uncorrelated with truth.
+    lo = (kk_np > 0) & (kk_np < k_min)
+    ratio_lo = np.mean(np.abs(dk_comp[lo]) ** 2) / np.mean(np.abs(dk_t[lo]) ** 2)
+    assert 0.4 < ratio_lo < 2.2
+    # Mid-k band (high r(k)): strong correlation and near-unit power ratio.
+    mid = (kk_np >= k_min) & (kk_np < 0.08)
+    r_mid = np.real(np.sum(dk_comp[mid] * np.conj(dk_t[mid]))) / np.sqrt(
+        np.sum(np.abs(dk_comp[mid]) ** 2) * np.sum(np.abs(dk_t[mid]) ** 2)
+    )
+    assert r_mid > 0.55
+
+    # 3. Masked 3D completion matches unconstrained linear_field outside mask (up to box mean).
+    comp_m = nbody.constrained_linear_field(
+        delta_obs, box, mask=mask, latents=lat_fill, k=k_j, pk=pk_j, k_r=k_r, r_k=r_k, k_min=k_min
+    )
+    sim_full = nbody.linear_field(lat_fill, box, k_j, pk_j)
+    diff_out = np.asarray(comp_m - sim_full)[rr >= 200.0]
+    assert np.std(diff_out) < 1e-12
+
+    # 4. Gradients are finite (even where r_k == 1.0) and match central finite differences.
+    r_k_unit = jnp.clip(r_k + 0.3, 0.0, 1.0)  # hits 1.0 at low k
+    w = jax.random.normal(jax.random.key(43), (n, n, n))
+
+    def loss(d_o, lat, rk):
+        c = nbody.constrained_linear_field(
+            d_o, box, mask=mask, latents=lat, k=k_j, pk=pk_j, k_r=k_r, r_k=rk, k_min=k_min
+        )
+        return jnp.sum(w * c)
+
+    g_do, g_lat, g_rk = jax.grad(loss, argnums=(0, 1, 2))(delta_obs, lat_fill, r_k_unit)
+    assert np.all(np.isfinite(np.asarray(g_do)))
+    assert np.all(np.isfinite(np.asarray(g_lat)))
+    assert np.all(np.isfinite(np.asarray(g_rk)))
+    eps = 1e-6
+    dir_o = jax.random.normal(jax.random.key(44), delta_obs.shape)
+    dir_l = jax.random.normal(jax.random.key(45), lat_fill.shape)
+    fd_o = (loss(delta_obs + eps * dir_o, lat_fill, r_k_unit) - loss(delta_obs - eps * dir_o, lat_fill, r_k_unit)) / (2 * eps)
+    fd_l = (loss(delta_obs, lat_fill + eps * dir_l, r_k_unit) - loss(delta_obs, lat_fill - eps * dir_l, r_k_unit)) / (2 * eps)
+    np.testing.assert_allclose(jnp.vdot(g_do, dir_o), fd_o, rtol=1e-6)
+    np.testing.assert_allclose(jnp.vdot(g_lat, dir_l), fd_l, rtol=1e-6)
