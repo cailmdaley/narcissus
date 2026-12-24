@@ -48,12 +48,12 @@ SKY_I = 19.4  # sky brightness of Pan-STARRS i, AB mag per square arcsec; an ass
 
 
 class StackedPsf:
-    """PSF of a coadd without a PSF model: ShapePipe's star stacks in 5 x 5 cells, each pixel a quadratic in position."""
+    """PSF of a coadd without a PSF model: ShapePipe's stacks of the stars nearest each of 10 x 10 cells, each pixel a quadratic in position."""
 
     def __init__(self, image, ivar, x, y):
-        stacks, n, fwhm = survey.build_empirical_psf(image, ivar, x, y, ncell=5)
-        at = (np.arange(25) % 5 + 0.5) / 5, (np.arange(25) // 5 + 0.5) / 5
-        self.basis = np.linalg.lstsq(self.terms(*at), stacks.reshape(25, -1), rcond=None)[0].reshape(6, *stacks.shape[1:])
+        stacks, n = survey.nearest_star_psfs(image, ivar, x, y)[0], survey.PSF_CELLS
+        at = (np.arange(n * n) % n + 0.5) / n, (np.arange(n * n) // n + 0.5) / n
+        self.basis = np.linalg.lstsq(self.terms(*at), stacks.reshape(n * n, -1), rcond=None)[0].reshape(6, *stacks.shape[1:])
 
     @staticmethod
     def terms(u, v):
@@ -117,7 +117,7 @@ def read_donor(real, tile, band, catalogue):
     path, gain = survey.find_band_files(tile, band, [real])[0], own.get("GAIN")
     bad = weight <= 0
     x, y = survey.pixel_xy(header, cat["XWIN_WORLD"], cat["YWIN_WORLD"])
-    stars = survey.select_stars(cat["MAG_AUTO"], cat["FLUX_RADIUS"], cat["FLAGS"])[0]
+    stars = survey.select_stars(cat["MAG_AUTO"], cat["FLUX_RADIUS"], cat["FLAGS"], x, y)[0]
     image, ivar, _ = survey.calibrate_band(image, weight.copy(), good)
     psf = HscPsf(path) if band in HSC else StackedPsf(image, ivar, x[stars], y[stars])
 

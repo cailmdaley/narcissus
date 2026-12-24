@@ -1,0 +1,84 @@
+"""Run ShapePipe on pairs of calibration tiles, every pair and shear at once on the cores of one whole node.
+
+    measure.py SET RUN --config CONFIG.yaml --shapepipe CHECKOUT --cores 16 --pairs 000 001 ...     (inside a Slurm job)
+
+Each pair and shear is one `sp run` of two tiles on CORES cores, in the layout `default_shear_bias/score.py` reads:
+SET/runs/RUN/out/<pair>_<first tile>_<shear>. A pair already finished is skipped; another call with other
+pairs adds them. The first call copies CHECKOUT to SET/runs/RUN/shapepipe and CONFIG to SET/runs/RUN/config.yaml,
+and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A pair without Subaru z
+(SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir, and not at all where CONFIG fits r and z together."""
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import yaml
+
+SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
+MB_PER_CORE = 3500  # what Snakemake may plan for; the node has 755 GB, with the memory disk in it
+
+
+def config_for(run, pair, shear, with_z):
+    text = (run / "config.yaml").read_text().replace("{pair}", pair).replace("{shear}", shear)
+    config = yaml.safe_load(text)
+    if not with_z:
+        config["tractor"]["bands"] = ",".join(b for b in config["tractor"]["bands"].split(",") if b != "z")
+        config.pop("hsc_z_dir", None)
+    return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}} | config
+
+
+def one(run, pair, tiles, shear, with_z, cores):
+    from narcissus.measure.shapepipe import run_shapepipe
+
+    images = run.parents[1] / "images" / pair / f"{shear}-rays" / "images"
+    out = run / "out" / f"{pair}_{tiles[0]}_{shear}"
+    os.environ["SLURM_TMPDIR"] = f"/dev/shm/{os.environ['USER']}-sp"
+    os.environ["SLURM_MEM_PER_NODE"] = str(cores * MB_PER_CORE)
+    run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, config_for(run, pair, shear, with_z), out, shapepipe=run / "shapepipe")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("set", type=Path), p.add_argument("run")
+    p.add_argument("--config", type=Path), p.add_argument("--shapepipe", type=Path)
+    p.add_argument("--cores", type=int, default=16)
+    p.add_argument("--pairs", nargs="+", default=[])
+    p.add_argument("--one", nargs=4, help=argparse.SUPPRESS)  # pair, shear, with_z, cores: a single job, in its own process
+    a = p.parse_args()
+    run = a.set.resolve() / "runs" / a.run
+    pairs = {r["pair"]: r for r in csv.DictReader(open(a.set / "pairs.csv"))}
+    if a.one:
+        pair, shear, with_z, cores = a.one
+        one(run, pair, pairs[pair]["tiles"].split(), shear, with_z == "1", int(cores))
+        sys.exit()
+    if not (run / "run.json").exists():
+        (run / "logs").mkdir(parents=True)
+        (run / "config.yaml").write_text(a.config.read_text())
+        subprocess.run(["rsync", "-a", "--exclude=.git", f"{a.shapepipe.resolve()}/", f"{run}/shapepipe/"], check=True)
+        git = lambda *c: subprocess.run(["git", "-C", a.shapepipe, *c], text=True, capture_output=True, check=True).stdout.strip()
+        facts = dict(shapepipe=str(a.shapepipe.resolve()), commit=git("rev-parse", "HEAD"), edited=bool(git("status", "--porcelain", "-uno")), tiles=None)
+        (run / "run.json").write_text(json.dumps(facts, indent=1))
+    fits_z = yaml.safe_load((run / "config.yaml").read_text()).get("hsc_z_fit", True)
+    todo = [(pair, shear) for pair in a.pairs for shear in SHEARS
+            if (pairs[pair]["subaru_z"] == "1" or not fits_z)
+            and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
+    cores = sorted(os.sched_getaffinity(0))
+    free = [cores[i : i + a.cores] for i in range(0, len(cores) - a.cores + 1, a.cores)]
+
+    def job(task):
+        pair, shear = task
+        mine = free.pop()
+        with open(run / "logs" / f"{pair}_{shear}-{os.environ['SLURM_JOB_ID']}.out", "w") as log:
+            done = subprocess.run([sys.executable, __file__, a.set, a.run, "--one", pair, shear, pairs[pair]["subaru_z"], str(a.cores)],
+                                  stdout=log, stderr=log, env=os.environ | {"SLURM_CPUS_PER_TASK": str(a.cores)},
+                                  preexec_fn=lambda: os.sched_setaffinity(0, mine))
+        free.append(mine)
+        print(f"{pair} {shear}: {'done' if done.returncode == 0 else 'FAILED'}", flush=True)
+
+    print(f"{len(todo)} jobs, {len(free)} at a time on {a.cores} cores each", flush=True)
+    with ThreadPoolExecutor(len(free)) as pool:
+        list(pool.map(job, todo))

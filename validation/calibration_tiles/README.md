@@ -1,0 +1,24 @@
+# The 200 tiles that calibrate the survey's shear bias
+
+These scripts draw 100 pairs of neighboring UNIONS tiles in four shears (±0.025 in each component, with the same galaxies and noise) and in five bands, and run ShapePipe on them twice: with Subaru z in the shape fit (`r-and-z`) and with r alone (`r-alone`), on the same images.
+The set uses the layout of [`default_shear_bias`](../default_shear_bias/README.md), so `score.py`, `by_pair.py` and `matched.py` there score it.
+They run on Trillium, whose jobs take whole 192-core nodes with a memory disk at `/dev/shm`.
+
+```bash
+K=/scratch/cdaley/unions/narcissus S=$K/calibration-tiles H=$K/narcissus/validation/calibration_tiles
+python pairs.py $S                                                      # in the ShapePipe image, with K set
+CLUSTER=trillium sbatch --output=$S/logs/draw-%j.out $H/run_draw.sh $S 4 000 001 002 003
+python measure.py $S r-and-z --config $S/configs/r-and-z.yaml --shapepipe CHECKOUT    # once, on the login node
+CLUSTER=trillium sbatch --output=$S/logs/measure-%j.out $H/run_measure.sh $S r-and-z 24 000 001 ...
+python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*/*/final_cat-*.hdf5" --real "REAL/**/final_cat-*.hdf5"
+```
+
+| Script | Does |
+|---|---|
+| `pairs.py SET` | Picks five neighbor pairs from each of the 20 blocks of `leakage_sims` (half 1 is pairs 000 to 049, half 2 the rest), gives each its own seed and patch of SKiLLS, and leaves 15 pairs of each half without Subaru z, as 30% of the survey is (`SET/pairs.csv`) |
+| `draw_pair.sh SET PAIR CORES` | Truth with COSMOS2020 colors and bulge-plus-disk galaxies, r exposures as CFHT delivers them with cosmic rays, u, g, i and z coadds with the noise and PSF of tile 254.289, its HSC PSF model in each z coadd, and the stars as Gaia files. It draws on `/dev/shm` and keeps the exposures with cosmic rays only |
+| `run_draw.sh SET AT_ONCE PAIR ...` | `draw_pair.sh` on one node, AT_ONCE pairs at a time |
+| `measure.py`, `run_measure.sh SET RUN CORES PAIR ...` | One `sp run` of two tiles for each pair and shear, as many at once as the node has cores for |
+| `against_real.py` | Galaxies and stars per square degree by r magnitude, r − z, the S/N that z adds at r-band S/N 10 to 15, and the sky noise, against real tiles |
+
+A pair takes 12 minutes to draw on a whole node and 85 GB of disk.

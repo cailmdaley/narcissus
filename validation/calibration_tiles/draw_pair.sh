@@ -1,0 +1,35 @@
+#!/bin/bash
+# Draw one pair of calibration tiles in four shears and five bands, on a node's memory disk, then keep what ShapePipe reads.
+#   draw_pair.sh SET PAIR CORES          (inside a Slurm job; K, SIF and SWARP from the environment, see run_draw.sh)
+# SET/blocks/PAIR.json and SET/pairs.csv come from pairs.py. Writes SET/truth/PAIR.npz, SET/gaia/PAIR/*.npz and
+# SET/images/PAIR/<shear>-rays/images/{SP_tiles,SP_exp} (exposures with cosmic rays, which ShapePipe's weightmask masks),
+# SET/images/PAIR/<shear>/bands (u, g, i and, if the pair has Subaru z, z with the donor's PSF model) and
+# SET/images/PAIR/truepsf. The exposures without cosmic rays are not kept.
+set -eo pipefail
+S=${1:?set}; P=${2:?pair}; J=${3:?cores}
+N=$(cd "$(dirname "$0")/../.." && pwd); L=$N/validation/leakage_sims; D=$N/validation/default_shear_bias
+W=/dev/shm/$USER-draw-$P
+export APPTAINERENV_PYTHONPATH=$N/src:$L:$D APPTAINERENV_K=$K APPTAINERENV_JAX_PLATFORMS=cpu APPTAINERENV_MPLCONFIGDIR=/dev/shm/mpl-$USER
+export APPTAINERENV_SWARP=$SWARP APPTAINERENV_SKILLS="$K/kit/skills/skills_v07Ds_input_part*.feather"
+for v in OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS; do export APPTAINERENV_$v=1; done
+run() { /usr/bin/time -f "%e s, %M kB peak of one process: $*" apptainer exec --cleanenv --bind /scratch/cdaley/unions/narcissus,/dev/shm "$SIF" python -W ignore "$@"; }
+bands=(u g i); grep -q "^$P,[0-9],[^,]*,[0-9]*,1," "$S/pairs.csv" && bands+=(z)
+
+mkdir -p "$S/truth" "$S/gaia/$P" "$W"
+run "$L/truth.py" "$S/blocks/$P.json" "$S/truth/$P.npz" --shears --bulge-disk
+run "$L/draw.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$K/results/residual_prior.npz" "$W" --delivered "$K/kit/cosmic_rays.npz" -j "$J"
+run "$L/draw_coadd.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$W" --bands "${bands[@]}" --donor 254.289 --real "$K/donor" \
+    --catalogue "$K/donor/final_cat-254.289.hdf5" -j "$J"
+if [[ " ${bands[*]} " == *" z "* ]]; then
+  for f in "$W"/*/bands/WISHES.*.z.fits; do
+    run "$D/hsc_psf.py" "$f" "$K/donor/WISHES.254.289.z.fits" "$f.psf" && mv "$f.psf" "$f"
+  done
+fi
+run "$N/validation/calibration_tiles/gaia_pair.py" "$S/truth/$P.npz" "$S/gaia/$P"
+
+mkdir -p "$S/images/$P"
+rsync -aH "$W"/*-rays "$S/images/$P/"  # one call, so the weights and flags all arms share stay one file
+for arm in 1p2z 1m2z 1z2p 1z2m; do rsync -a "$W/$arm/bands" "$S/images/$P/$arm/"; done
+rsync -a "$W/truepsf" "$W/arms.txt" "$S/images/$P/"
+rm -rf "/dev/shm/$USER-draw-${P:?}"
+echo "$P $(git -C "$N" rev-parse HEAD) ${bands[*]}" >> "$S/commits.txt"
