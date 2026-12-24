@@ -37,4 +37,4 @@ m in units of 10⁻³, new minus old, with the survey's cuts and weights.
 | Change | Tiles | Difference |
 |---|---|---|
 | Galaxies found once on the tile, instead of on every metacalibrated image | 4 | −14.6 ± 3.5 (220 other tiles: −16.2 ± 0.7) |
-| Pixel PSF and new detection (ShapePipe `895dcdd22`), instead of `707b786aa` | 18 | +3.1 ± 2.1; the PSFs alone, on noiseless galaxies, +2.3 ± 0.2 |
+| Pixel PSF and new detection (ShapePipe `895dcdd22`), instead of `707b786aa` | 20 | +3.0 ± 2.0; the PSFs alone, on noiseless galaxies, +2.3 ± 0.2 |
