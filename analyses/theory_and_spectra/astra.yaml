@@ -178,8 +178,8 @@ decisions:
   tomographic_spectra_projection:
     label: Tomographic 3x2pt/6x2pt FKEM non-Limber projection and CB/total split
     rationale: >-
-      `cosmology.spectra.angular_cls` uses FKEM non-Limber projection up to
-      `ell_limber = 800` (`Z_CMB = 1089.9`), splitting CDM+baryon power
+      `cosmology.spectra.angular_cls` uses FKEM non-Limber projection, with
+      nonlinear power at each kernel's mean redshift, up to `ell_limber = 800` (`Z_CMB = 1089.9`), splitting CDM+baryon power
       (`pk_cb_fn`) for galaxy clustering and RSD from total matter power
       (`pk_fn`) for weak lensing and IA, with CCL/DES TATT normalization
       (`z_pivot = 0.62`). Values: Z_CMB = 1089.9;
@@ -221,7 +221,7 @@ findings:
   n5k_challenge_closure:
     claim: >-
       At committed ell_limber = 800, tomographic 3x2pt spectra pass the LSST
-      DESC N5K non-Limber challenge (Delta chi2 = 0.54 < 1, max relative auto
+      DESC N5K non-Limber challenge (Delta chi2 = 0.50 < 1, max relative auto
       difference 0.50% at ell >= 10) in 43 ms per data vector on one CPU core,
       and match FAST-PT TATT templates to 1.1e-8.
     evidence:

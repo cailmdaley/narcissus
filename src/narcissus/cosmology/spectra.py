@@ -21,9 +21,11 @@ Poisson equation), and `F(ell)` is `1`, `ell (ell + 1)` (convergence) or
 
 with unequal-time power taken as `sqrt(P(k, z_1) P(k, z_2))`. The Limber approximation
 evaluates it for all multipoles with the full nonlinear `P(k, z)`; below `ell_limber` the
-difference between the exact projection and Limber is added for the linear power spectrum,
-whose time dependence is separable, `P_lin(k, z) = D(z)^2 P_lin(k, 0)`, so the exact
-projection is a single FFTLog per term (the FKEM scheme of Fang et al. 2020, used by CCL).
+difference between the exact projection and Limber is added for a power spectrum whose time
+dependence is separable, `P(k, z) = D(z)^2 P(k, z_a) / D(z_a)^2` with `z_a` the mean redshift
+of each kernel, so the exact projection is a single FFTLog per term. Fang et al. (2020, the
+FKEM scheme used by CCL) do this for the linear spectrum, which leaves errors of about 1% on
+shells 0.025 wide in redshift.
 
 The quadratic fields (galaxy bias `b2 delta^2 / 2 + bs s^2 / 2`; the alignment terms
 `C1delta delta s_ij` and `C2 (s_ik s_kj - s^2 delta_ij / 3)`) correlate with the matter
@@ -75,6 +77,8 @@ Z_CMB = 1089.9
 
 # Bessel-derivative type and multipole factor of each kernel family
 _DER = {"density": 0, "rsd": 2, "convergence": -1, "shear": -1}
+# Kernel families that trace cold dark matter and baryons rather than all matter
+_CB = ("density", "rsd")
 # Higher-order fields, each with the kernel family whose multipole factor it carries: the
 # galaxy bias terms delta^2 / 2, s^2 / 2, the third-order tidal field and k^2 delta, and the
 # alignment terms delta s_ij and the tidal torque s_ik s_kj - s^2 delta_ij / 3
@@ -477,10 +481,10 @@ def angular_cls(
 
     nodes, interp = _nodes(ell)
     k = (nodes[:, None] + 0.5) / _safe_chi(bg.chi)[None, :]
-    sp = _sqrt_pk(cosmo, pk_fn, k, bg)
-    sp_cb = sp if pk_cb_fn is pk_fn else _sqrt_pk(cosmo, pk_cb_fn, k, bg)
+    sp = _sqrt_pk(cosmo, pk_fn, k.T, jnp.asarray(bg.z), bg.growth).T
+    sp_cb = sp if pk_cb_fn is pk_fn else _sqrt_pk(cosmo, pk_cb_fn, k.T, jnp.asarray(bg.z), bg.growth).T
     w = jnp.where(bg.chi > 0.0, bg.weights / _safe_chi(bg.chi) ** 2, 0.0)
-    cl_nodes = _limber(tables, bg.chi, w, nodes, sp_cb, sp, bg.growth)
+    cl_nodes = _limber(tables, bg.chi, w, nodes, {name: sp_cb if name in _CB else sp for name in tables}, bg.growth)
     if higher_order:
         if pk_lin_fn is None:
             raise ValueError("higher-order bias and alignment terms need pk_lin_fn")
@@ -492,8 +496,7 @@ def angular_cls(
     ell_nl = ell[ell <= ell_limber]
     if pk_lin_fn is not None and ell_nl.size:
         nodes_nl, interp_nl = _nodes(ell_nl)
-        p_lin0 = lambda kk: jnp.reshape(pk_lin_fn(cosmo, jnp.ravel(kk), 0.0), jnp.shape(kk))
-        dcl = _apply(interp_nl, _nonlimber_correction(tables, bg, nodes_nl, p_lin0))
+        dcl = _apply(interp_nl, _nonlimber_correction(cosmo, tables, bg, nodes_nl, pk_fn, pk_cb_fn))
         cls = cls.at[..., : ell_nl.size].add(dcl) if np.all(np.diff(ell) >= 0) else cls + _scatter(
             dcl, ell <= ell_limber
         )
@@ -530,14 +533,14 @@ def _safe_chi(chi: jax.Array) -> jax.Array:
     return jnp.where(chi > 0.0, chi, chi[1])
 
 
-def _sqrt_pk(cosmo: Cosmology, pk_fn: PkFn, k: jax.Array, bg: _Background) -> jax.Array:
-    """`sqrt(P(k, z))` at `k` of shape `(n_ell, n)` on the grid, growth-extrapolated past `pk_fn.z_max`."""
+def _sqrt_pk(cosmo: Cosmology, pk_fn: PkFn, k: jax.Array, z: jax.Array, growth: jax.Array) -> jax.Array:
+    """`sqrt(P(k, z))` at `k` of shape `(n_z, n_k)` and `z` of shape `(n_z,)`, scaled by the growth past `pk_fn.z_max`."""
     z_max_pk = getattr(pk_fn, "z_max", None)
-    z_eval = bg.z if z_max_pk is None else np.minimum(bg.z, z_max_pk)
-    pk = pk_fn(cosmo, k.T, jnp.asarray(z_eval)).T
-    if z_max_pk is not None and np.any(bg.z > z_max_pk):
-        pk = pk * (bg.growth / linear_growth(cosmo, jnp.asarray(z_eval))) ** 2
-    return jnp.sqrt(jnp.maximum(pk, 0.0))
+    z_eval = jnp.asarray(z) if z_max_pk is None else jnp.minimum(z, z_max_pk)
+    sqrt_pk = jnp.sqrt(jnp.maximum(pk_fn(cosmo, k, z_eval), 0.0))
+    if z_max_pk is not None:
+        sqrt_pk = sqrt_pk * jnp.where(z > z_max_pk, growth / linear_growth(cosmo, z_eval), 1.0)[:, None]
+    return sqrt_pk
 
 
 def _ell_factor(name: str, ell: np.ndarray) -> np.ndarray:
@@ -559,15 +562,14 @@ def _limber(
     chi: jax.Array,
     weights: jax.Array,
     ell: np.ndarray,
-    sqrt_pk_cb: jax.Array,
-    sqrt_pk: jax.Array,
+    sqrt_pk: dict[str, jax.Array],
     growth: jax.Array | float = 1.0,
 ) -> jax.Array:
     """Limber spectra `int dchi / chi^2 K_a K_b P((ell + 1/2) / chi, z)`, shape `(N, N, n_ell)`.
 
     `tables` hold the kernels on `chi`, `weights` the quadrature weights including `1 / chi^2`,
-    and `sqrt_pk_cb`, `sqrt_pk` the root power spectra `(n_ell, n_chi)` at `k = (ell + 1/2) / chi`
-    and the redshift of `chi`. `growth` (the linear growth on `chi`) carries the
+    and `sqrt_pk` each family's root power spectrum at `k = (ell + 1/2) / chi` and the
+    redshift of `chi`, `(n_ell, n_chi)` or one per field, `(N, n_ell, n_chi)`. `growth` (the linear growth on `chi`) carries the
     redshift-space-distortion terms, which the Limber form evaluates at rescaled
     distances, to the time of those distances.
     """
@@ -578,8 +580,7 @@ def _limber(
             kernel = _rsd_limber_kernel(table * growth, chi, ell) / growth
         else:
             kernel = table[:, None, :]
-        sqrt_pk_name = sqrt_pk_cb if name in ("density", "rsd") else sqrt_pk
-        integrand = integrand + factor[None, :, None] * kernel * sqrt_pk_name[None]
+        integrand = integrand + factor[None, :, None] * kernel * sqrt_pk[name]
     return jnp.einsum("alz,blz,z->abl", integrand, integrand, weights)
 
 
@@ -647,7 +648,7 @@ def _one_loop_limber(
 
 
 # ---------------------------------------------------------------------------
-# Non-Limber correction (FFTLog, separable linear power)
+# Non-Limber correction (FFTLog, power separable around each field's mean redshift)
 # ---------------------------------------------------------------------------
 
 
@@ -712,31 +713,41 @@ def _mellin_kernel(ell: tuple[int, ...], der: int) -> np.ndarray:
 
 
 def _nonlimber_correction(
+    cosmo: Cosmology,
     tables: dict[str, jax.Array],
     bg: _Background,
     ell: np.ndarray,
-    p_lin0: Callable[[jax.Array], jax.Array],
+    pk_fn: PkFn,
+    pk_cb_fn: PkFn,
 ) -> jax.Array:
-    """Exact minus Limber projection of the separable linear spectrum, shape `(N, N, n_ell)`.
+    """Exact minus Limber projection of a separable nonlinear spectrum, shape `(N, N, n_ell)`.
 
-    With `P_lin(k, z) = D(z)^2 P_lin(k, 0)`, each term's transfer function
-    `Delta_ell(k) = int dchi K(chi) D(chi) J_ell(k chi)` is one FFTLog: the kernel times
-    `chi^nu` is expanded in powers `chi^(i eta)`, each of which projects analytically.
+    Each field takes the spectrum at the mean redshift `z_a` of its kernel, carried to other
+    redshifts by the linear growth: `sqrt(P(k, z)) = D(z) S_a(k)`, `S_a = sqrt(P(k, z_a)) / D(z_a)`.
+    This is exact in the linear regime, where broad kernels depart from Limber, and close to
+    `P(k, z)` over a kernel narrow enough to depart from it on nonlinear scales. The transfer
+    function `Delta_ell(k) = S_a(k) int dchi K(chi) D(chi) J_ell(k chi)` is then one FFTLog: the
+    kernel times `chi^nu` is expanded in powers `chi^(i eta)`, each of which projects analytically.
     """
     grid = _fftlog_grid()
-    on_grid = {
-        name: jax.vmap(lambda row: _interp_cubic(grid.chi, bg.chi, row))(table * bg.growth)
-        * grid.taper
-        for name, table in tables.items()
-    }
+    on_grid, sqrt_pk, sqrt_pk_limber = {}, {}, {}
+    ln_k = np.log((ell[:, None] + 0.5) / grid.chi[None, :] / grid.k[0]) / grid.dlnx
+    for name, table in tables.items():
+        kernel = table * bg.growth
+        on_grid[name] = jax.vmap(lambda row: _interp_cubic(grid.chi, bg.chi, row))(kernel) * grid.taper
+        weight = jnp.abs(kernel) * bg.weights
+        z_mean = (weight @ bg.z) / jnp.maximum(jnp.sum(weight, axis=1), 1e-300)
+        growth = linear_growth(cosmo, z_mean)
+        k = jnp.broadcast_to(grid.k, (z_mean.size, grid.k.size))
+        sqrt_pk[name] = _sqrt_pk(cosmo, pk_cb_fn if name in _CB else pk_fn, k, z_mean, growth) / growth[:, None]
+        sqrt_pk_limber[name] = _shift_cubic(sqrt_pk[name], ln_k)
 
     # Limber projection of the same kernels on the same grid, so the difference is the
     # projection alone (rectangle rule in ln chi), over the distances the Limber spectra
     # of `angular_cls` integrate (the redshift-space-distortion kernel is evaluated at
     # rescaled distances, which can fall beyond them)
-    sp_lim = jnp.sqrt(p_lin0((ell[:, None] + 0.5) / grid.chi[None, :]))
     w_lim = jnp.where(grid.chi <= bg.chi[-1], grid.dlnx / grid.chi, 0.0)
-    cl_limber = _limber(on_grid, jnp.asarray(grid.chi), w_lim, ell, sp_lim, sp_lim)
+    cl_limber = _limber(on_grid, jnp.asarray(grid.chi), w_lim, ell, sqrt_pk_limber)
 
     ell_t = tuple(int(e) for e in ell)
     transfer = 0.0
@@ -746,11 +757,23 @@ def _nonlimber_correction(
         mellin = jnp.asarray(_mellin_kernel(ell_t, der))
         delta = jnp.fft.irfft(jnp.conj(coeff[:, None, :] * mellin[None]), n=grid.chi.size, axis=-1)
         factor = _ell_factor(name, ell)[None, :, None] * grid.k ** (_NU[der] - 1.0)
-        transfer = transfer + factor * delta
-    transfer = transfer * jnp.sqrt(p_lin0(jnp.asarray(grid.k)))
+        transfer = transfer + factor * delta * sqrt_pk[name][:, None, :]
     w = (2.0 / np.pi) * grid.dlnx * grid.k**3
     cl_exact = jnp.einsum("alk,blk,k->abl", transfer, transfer, w)
     return cl_exact - cl_limber
+
+
+def _shift_cubic(f: jax.Array, x: np.ndarray) -> jax.Array:
+    """`f`, sampled at integers along its last axis, at the static positions `x` by four-point interpolation.
+
+    `f` has shape `(N, n)` and `x` `(n_ell, n_chi)`; returns `(N, n_ell, n_chi)`, zero outside the samples.
+    """
+    n = f.shape[-1]
+    i = np.clip(np.floor(x).astype(np.int64), 1, n - 3)
+    t = x - i
+    weights = (-t * (t - 1) * (t - 2) / 6, (t + 1) * (t - 1) * (t - 2) / 2, -(t + 1) * t * (t - 2) / 2, (t + 1) * t * (t - 1) / 6)
+    inside = (x >= 0) & (x <= n - 1)
+    return sum(f[:, i + m - 1] * (w * inside) for m, w in enumerate(weights))
 
 
 # ---------------------------------------------------------------------------
