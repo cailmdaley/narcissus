@@ -4,8 +4,8 @@ Catalogue schema
 ----------------
 - ``c``: length-``n`` arrays ``mag``, ``hlr`` (arcsec), optional ``kappa``,
   ``ra``, ``dec``, ``e_int`` ``(n, 2)`` (required with a shapes layer),
-  ``gamma`` ``(n, 2)`` (required with a shear-response layer), and any extra
-  input columns used by the model (e.g. ``blend_flux``, ``blend_dmag``,
+  ``gamma`` ``(n, 2)`` (required with a shear-response or shear-coupling layer,
+  which act on it as given, so pass reduced shear), and any extra input columns used by the model (e.g. ``blend_flux``, ``blend_dmag``,
   ``blend_dist``).
 - ``cond``: ``transfer`` (`TransferModel`), optional ``selection`` mapping
   column names to ``(lo, hi)`` or ``(lo, hi, width)``, ``e_psf`` ``(2,)`` or
@@ -60,7 +60,7 @@ def _build_inputs(
         return {k: jnp.asarray(v) for k, v in cond["features"](c_lensed, cond).items()}
     names = dict.fromkeys(
         name
-        for layer in (model.detection, model.measurement, model.shapes, model.response)
+        for layer in (model.detection, model.measurement, model.shapes, model.response, model.coupling)
         if layer is not None
         for name in layer.input_names
         if name not in transfer._measured_inputs(layer, model.measurement)
@@ -69,7 +69,9 @@ def _build_inputs(
     if ("e_sq" in names and "e_sq" not in c_lensed and "e_sq" not in cond) or (
         "e_dot_psf" in names and "e_dot_psf" not in c_lensed and "e_dot_psf" not in cond
     ):
-        if "e" in c_lensed:
+        if model.coupling is not None:  # that layer holds the whole effect of shear
+            e_l = c_lensed["e_int"]
+        elif "e" in c_lensed:
             e_l = c_lensed["e"]
         else:
             e_int = c_lensed["e_int"]
@@ -152,7 +154,8 @@ def _run(
     dtype = next(iter(inputs.values())).dtype
     e_int = jnp.asarray(c_lensed["e_int"], dtype=dtype) if model.shapes is not None else None
     e_psf = jnp.broadcast_to(jnp.asarray(cond["e_psf"], dtype=dtype), (n, 2)) if model.shapes is not None else None
-    gamma = jnp.asarray(c_lensed["gamma"], dtype=dtype) if (model.shapes is not None and model.response is not None) else None
+    needs_gamma = model.shapes is not None and (model.response is not None or model.coupling is not None)
+    gamma = jnp.asarray(c_lensed["gamma"], dtype=dtype) if needs_gamma else None
 
     raw = transfer.apply(
         model, inputs, latents, selection="sample" if sampled else "expected",

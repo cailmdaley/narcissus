@@ -30,10 +30,7 @@ import glass
 import healpy as hp
 import jax
 import jax.numpy as jnp
-import matplotlib
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 from narcissus.fields import lognormal
@@ -45,7 +42,6 @@ sys.path.insert(0, str(ROOT / "validation"))
 from bench_speed import _flask_config, _write_flask_inputs  # noqa: E402
 from validate_glass import setup_cosmology_and_cls  # noqa: E402
 
-plt.style.use(str(ROOT / "docs" / "assets" / "narcissus.mplstyle"))
 
 NSIDE = 256
 LMAX = 2 * NSIDE
@@ -170,36 +166,6 @@ def run_flask(setup: dict, flask_bin: str) -> Ensemble:
     return ens
 
 
-def plot(results: dict, setup: dict) -> None:
-    centres = np.sqrt(EDGES[:-1] * (EDGES[1:] - 1).clip(EDGES[:-1]))
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0), constrained_layout=True)
-    for code, res in results.items():
-        for ax, i, ls in ((axes[0], 0, "-"), (axes[0], N_SHELLS - 1, "--")):
-            m = np.array(res["auto_ratio_mean"])[i]
-            e = np.array(res["auto_ratio_sem"])[i]
-            ax.errorbar(centres, m, e, ls=ls, label=f"{code}" if i == 0 else None, color=f"C{list(results).index(code)}")
-        z = setup["z_eff"]
-        sk = np.array(res["skewness_mean"]) / np.array(res["skewness_lognormal"])
-        ske = np.array(res["skewness_sem"]) / np.array(res["skewness_lognormal"])
-        axes[1].errorbar(z, sk, ske, marker="o", label=code)
-        ku = np.array(res["kurtosis_mean"]) / np.array(res["kurtosis_lognormal"])
-        kue = np.array(res["kurtosis_sem"]) / np.array(res["kurtosis_lognormal"])
-        axes[2].errorbar(z, ku, kue, marker="o", label=code)
-    axes[0].axhline(1.0, color="0.5", lw=0.8)
-    axes[0].set_xscale("log")
-    axes[0].set_xlabel(r"multipole $\ell$")
-    axes[0].set_ylabel(r"$\langle \hat C_\ell \rangle / C_\ell^{\rm target}$")
-    axes[0].set_title(f"auto-spectra, shell 1 (solid) and {N_SHELLS} (dashed)")
-    axes[0].legend()
-    for ax, name in ((axes[1], "skewness"), (axes[2], "excess kurtosis")):
-        ax.axhline(1.0, color="0.5", lw=0.8)
-        ax.set_xlabel("shell effective redshift")
-        ax.set_ylabel(f"{name} / shifted-lognormal value")
-    axes[1].set_title("one-point skewness")
-    axes[2].set_title("one-point excess kurtosis")
-    fig.savefig(ROOT / "docs" / "figures" / "lognormal_accuracy.png")
-
-
 def main() -> None:
     setup = setup_cosmology_and_cls(LMAX, N_SHELLS, NCORR)
     cls_mat = setup["cls_mat"]
@@ -223,7 +189,6 @@ def main() -> None:
         "codes": results,
     }
     (ROOT / "validation" / "results" / "lognormal_accuracy.json").write_text(json.dumps(out, indent=1))
-    plot(results, setup)
     for code, res in results.items():
         print(code, "skew/LN", np.round(np.array(res["skewness_mean"]) / np.array(res["skewness_lognormal"]), 3),
               "auto shell1 last bands", np.round(np.array(res["auto_ratio_mean"])[0, -3:], 4))

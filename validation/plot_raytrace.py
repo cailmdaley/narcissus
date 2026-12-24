@@ -1,7 +1,6 @@
 """Figures for the ray-tracing validation and landscape pages, from the JSON in validation/results/.
 
-Reads validation/results/raytrace_takahashi.json, raytrace_trueframe.json, raytrace_tomography.json,
-raytrace_cmb.json, raytrace_theory.json and validation/results/landscape/raytrace.json; writes
+Reads validation/results/raytrace_trueframe.json, raytrace_theory.json and validation/results/landscape/raytrace.json; writes
 docs/figures/raytrace_*.png.
 """
 
@@ -37,35 +36,6 @@ def _stage4_sigma(cl, ell_edges, fsky, n_eff, sigma_e):
 def _theory():
     path = ROOT / "validation" / "results" / "raytrace_theory.json"
     return json.loads(path.read_text()) if path.exists() else None
-
-
-def plot_takahashi() -> None:
-    """Published maps against the Born sum and against undeflected propagation through the image-frame shells."""
-    rep = json.loads((ROOT / "validation" / "results" / "raytrace_takahashi.json").read_text())
-    theory = _theory()
-    ell = _centres(rep["ell_edges"])
-    show = [s for s in rep["sources"] if s["zs_file"] in (4, 9, 16, 25)]
-    fig, axes = plt.subplots(2, len(show), figsize=(3.3 * len(show), 6.0), sharex=True, sharey="row")
-    for j, src in enumerate(show):
-        tak = np.asarray(src["cl"]["takahashi"])
-        ax = axes[0, j]
-        ax.loglog(ell, np.asarray(src["diff_cl"]["born_point"]) / tak, color="C0", label="Born sum of the shells")
-        ax.loglog(ell, np.asarray(src["diff_cl"]["narcissus_lenslens"]) / tak, color="C2",
-                  label="raytrace, deflect_rays=False")
-        ax.set_title(f"$z_s = {src['z_source']:.2f}$")
-        ax = axes[1, j]
-        ax.loglog(ell, np.asarray(src["takahashi_omega"]), color="C1", lw=3, alpha=0.5, label="published")
-        ax.loglog(ell, np.asarray(src["narcissus_lenslens_omega"]), color="C2", label="raytrace, deflect_rays=False")
-        if theory is not None:
-            th = theory["sources"][f"zs{src['zs_file']}"]
-            ax.loglog(theory["ell"], th["cl_omega"], color="0.4", ls=":", label="Pratten & Lewis (2016)")
-        ax.set_xlabel(r"multipole $\ell$")
-    axes[0, 0].set_ylabel("$C_\\ell^{\\Delta\\kappa} / C_\\ell^{\\kappa}$\nagainst the published map")
-    axes[1, 0].set_ylabel(r"rotation $C_\ell^{\omega\omega}$")
-    axes[0, -1].legend(fontsize="x-small")
-    axes[1, -1].legend(fontsize="x-small")
-    fig.savefig(FIG / "raytrace_takahashi.png", dpi=150)
-    plt.close(fig)
 
 
 def plot_trueframe() -> None:
@@ -108,29 +78,6 @@ def plot_trueframe() -> None:
     for ax in axes:
         ax.legend(fontsize="xx-small")
     fig.savefig(FIG / "raytrace_trueframe.png", dpi=150)
-    plt.close(fig)
-
-
-def plot_cmb() -> None:
-    rep = json.loads((ROOT / "validation" / "results" / "raytrace_cmb.json").read_text())
-    ell = _centres(rep["ell_edges"])
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    for k, lab in (("full", "ray traced"), ("lenslens", "lens-lens only")):
-        axes[0].plot(ell, np.asarray(rep[k]["kappa_over_born"]) - 1.0, label=lab)
-        axes[1].loglog(ell, np.asarray(rep[k]["omega_cl"]), label=f"rotation, {lab}")
-    axes[1].loglog(ell, np.asarray(rep["takahashi_omega_cl"]), ls=":", label="rotation, published (planes to $z = 1100$)")
-    axes[1].loglog(ell, np.asarray(rep["kappa_born_cl"]), color="0.5", label=r"Born $\kappa$")
-    axes[0].axhline(0, color="0.5", lw=0.5)
-    axes[0].set_xscale("log")
-    for ax in axes:
-        ax.set_xlim(10, 3000)  # the ray-traced planes are band-limited at l = 4096
-    axes[0].set_xlabel(r"multipole $\ell$")
-    axes[1].set_xlabel(r"multipole $\ell$")
-    axes[0].set_ylabel(r"$C_\ell^{\kappa\kappa} / C_\ell^{\kappa\kappa,\rm Born} - 1$")
-    axes[1].set_ylabel(r"$C_\ell$")
-    axes[0].legend(fontsize="small")
-    axes[1].legend(fontsize="x-small")
-    fig.savefig(FIG / "raytrace_cmb.png", dpi=150)
     plt.close(fig)
 
 
@@ -189,31 +136,8 @@ def plot_landscape() -> None:
     plt.close(fig)
 
 
-def plot_tomography() -> None:
-    rep = json.loads((ROOT / "validation" / "results" / "raytrace_tomography.json").read_text())
-    sv = rep["surveys"]["euclid_like"]
-    n_bins = sv["n_bins"]
-    pairs = [(a, b) for a in range(n_bins) for b in range(a, n_bins)]
-    ell = _centres(sv["band_edges"])
-    fig, axes = plt.subplots(1, 1, figsize=(6, 4.2), squeeze=False)
-    axes = axes[0]
-    for ax, key, title in ((axes[0], "born_point_vs_narcissus_rt", "Born (plane centres) / ray traced"),):
-        for b in range(n_bins):
-            p = pairs.index((b, b))
-            ax.plot(ell, np.asarray(sv["band_ratio"][key][p]) - 1.0, color=plt.cm.viridis(b / (n_bins - 1)),
-                    label=f"bin {b + 1}" if ax is axes[0] else None)
-        ax.axhline(0, color="0.5", lw=0.5)
-        ax.set_xscale("log")
-        ax.set_title(title, fontsize="medium")
-        ax.set_xlabel(r"multipole $\ell$")
-    axes[0].set_ylabel(r"$C_\ell^{ii}$ ratio $- 1$")
-    axes[0].legend(fontsize="x-small", ncol=2)
-    fig.savefig(FIG / "raytrace_tomography.png", dpi=150)
-    plt.close(fig)
-
-
 def main() -> None:
-    for f in (plot_takahashi, plot_trueframe, plot_cmb, plot_tomography, plot_landscape):
+    for f in (plot_trueframe, plot_landscape):
         try:
             f()
         except FileNotFoundError as err:

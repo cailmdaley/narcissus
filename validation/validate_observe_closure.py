@@ -79,7 +79,7 @@ def _make_tile_survey(
     stamp /= stamp.sum()
     psf_model = PsfExModel(
         basis=stamp[None, :, :], poldeg1=0, polzero1=0.0, polscal1=1.0,
-        polzero2=0.0, polscal2=1.0, psf_samp=1.0, accepted=50, chi2=1.0,
+        polzero2=0.0, polscal2=1.0, psf_samp=1.0,
     )
     exposures = ExposureTable.from_columns(
         {

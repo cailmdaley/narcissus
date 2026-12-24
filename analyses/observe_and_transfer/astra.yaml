@@ -121,6 +121,7 @@ outputs:
       Balrog oracle (`validation/results/selection_optimisation.json`).
     inputs:
       - root.desy6_balrog
+      - root.desy6_sompz_data
       - transfer_validation
     decisions:
       - observation_layer
@@ -224,9 +225,11 @@ findings:
       - artifact: transfer_sp_trends_fig#committed
   selection_optimisation_gain:
     claim: >-
-      Gradient-based optimization of 9 smooth per-object weights through the
-      DES Y6 transfer emulator lowers sigma(S_8) from 0.00904 to 0.00786
-      (validated at 0.00770 +/- 0.00008 on the held-out Balrog oracle, -15%).
+      A 9-parameter per-object weight optimized by gradient descent through the
+      DES Y6 transfer emulator lowers sigma(S_8) on held-out Balrog injections
+      from 0.00789 to 0.00716 +/- 0.00010: 9.2 +/- 1.0% below DES Y6's cuts with
+      uniform weights and 2.9 +/- 0.4% below DES Y6's inverse-variance weights.
+      The emulator predicts 0.00723.
     evidence:
       - artifact: selection_optimisation#committed
       - artifact: selection_optimise_closure_fig#committed

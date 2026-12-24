@@ -64,7 +64,6 @@ __all__ = [
     "fit_measurement",
     "measurement_log_prob",
     "measurement_marginal_cdf",
-    "measurement_box_prob",
     "measurement_expectation",
     "sample_measurement",
     "fit_shapes",
@@ -75,7 +74,6 @@ __all__ = [
     "sample_shapes",
     "draw_latents",
     "apply",
-    "observer",
     "neighbour_features",
     "save",
     "load",
@@ -215,8 +213,8 @@ class ShearCoupling:
 
     A catalogue often stores a quantity ``q`` that it requires to exceed a limit as
     ``y = log10(q - limit)``, which runs to minus infinity at the limit. For such an output
-    ``kappa`` is the shift of ``ln q``, which is smooth across the limit, and the network sees
-    ``ln q`` where ``y`` is an input. For any other output ``kappa`` is the shift of ``y`` itself.
+    ``kappa`` is the shift of ``ln q``, which stays finite at the limit. For any other output
+    ``kappa`` is the shift of ``y`` itself.
 
     Attributes
     ----------
@@ -228,11 +226,14 @@ class ShearCoupling:
         Names of the ``D`` input columns and of the measured outputs that shift.
     limits
         For each output, the ``limit`` in ``y = log10(q - limit)``, or None.
+    lowest
+        For each output, the smallest ``y`` fitted on; ``kappa`` keeps its value there below it.
     """
 
     params: Params
     mean: jax.Array
     scale: jax.Array
+    lowest: jax.Array
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
     output_names: tuple[str, ...] = field(metadata=dict(static=True))
     limits: tuple[float | None, ...] = field(metadata=dict(static=True))
@@ -439,7 +440,8 @@ def _norm_cdf(x: Array) -> Array:
 
 def _norm_ppf(p: Array) -> Array:
     """Standard normal inverse CDF clipped away from 0 and 1 for finite gradients."""
-    return math.sqrt(2.0) * jax.scipy.special.erfinv(2.0 * jnp.clip(p, 1e-9, 1.0 - 1e-9) - 1.0)
+    edge = max(1e-9, float(jnp.finfo(p.dtype).eps))
+    return math.sqrt(2.0) * jax.scipy.special.erfinv(2.0 * jnp.clip(p, edge, 1.0 - edge) - 1.0)
 
 
 def _sub_gaussian(
@@ -465,16 +467,18 @@ def _sub_gaussian(
     if d == 1:
         chol = jnp.sqrt(jnp.sum(inv_raw**2, axis=-2) + 1e-12 * (scale_s[0] ** 2))[..., None]
     else:
-        # QR of inv_raw gives R with R^T R = inv_raw^T inv_raw = cov_raw without squaring the condition number.
-        r = jnp.linalg.qr(inv_raw, mode="r")
-        chol = jnp.swapaxes(r, -1, -2)
-        diag = jnp.diagonal(chol, axis1=-2, axis2=-1)
-        sign = jnp.where(diag < 0.0, -1.0, 1.0)
-        chol = chol * sign[..., None, :]
+        chol = _lower_factor(inv_raw)
         min_diag = 1e-6 * scale_s
         eye_d = jnp.eye(d, dtype=chol.dtype)
         chol = jnp.where(eye_d.astype(bool), jnp.maximum(chol, min_diag), chol)
     return jax.nn.softmax(logits, axis=-1), mu_raw, chol
+
+
+def _lower_factor(a: Array) -> Array:
+    """Lower-triangular ``L`` with ``L L^T = a^T a``, by QR so that the condition number is not squared."""
+    chol = jnp.swapaxes(jnp.linalg.qr(a, mode="r"), -1, -2)
+    diag = jnp.diagonal(chol, axis1=-2, axis2=-1)
+    return chol * jnp.where(diag < 0.0, -1.0, 1.0)[..., None, :]
 
 
 def _bound_prob(
@@ -520,78 +524,6 @@ def measurement_marginal_cdf(
     cdf = _norm_cdf((ys[:, None, :] - mu) / sd)
     pit = jnp.sum(jax.nn.softmax(logits, axis=-1)[..., None] * cdf, axis=1)
     return {name: pit[:, i] for i, name in enumerate(model.output_names)}
-
-
-def _box_prob_from_gaussian(
-    weights: Array,
-    mu: Array,
-    chol: Array,
-    outputs: tuple[str, ...],
-    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
-    *,
-    n_quad: int = 6,
-) -> Array:
-    """Evaluate Genz-Cholesky box probability from precomputed Gaussian-mixture moments."""
-    d = len(outputs)
-    n = weights.shape[0]
-    dtype = weights.dtype
-    lo_list = [bounds[name][0] for name in outputs]
-    hi_list = [bounds[name][1] for name in outputs]
-
-    pe0 = _bound_prob(lo_list[0], mu[..., 0], chol[..., 0, 0], is_upper=False, n=n, dtype=dtype)
-    pd0 = _bound_prob(hi_list[0], mu[..., 0], chol[..., 0, 0], is_upper=True, n=n, dtype=dtype)
-    p0 = jnp.maximum(pd0 - pe0, 0.0)
-    if d == 1:
-        return jnp.sum(weights * p0, axis=-1)
-
-    gl_x, gl_w = np.polynomial.legendre.leggauss(n_quad)
-    u = jnp.asarray(0.5 * (gl_x + 1.0), dtype=dtype)
-    w_gl = jnp.asarray(0.5 * gl_w, dtype=dtype)
-
-    z0 = _norm_ppf(pe0[..., None] + p0[..., None] * u[None, None, :])
-    m1 = mu[..., 1:2] + chol[..., 1, 0:1] * z0
-    s1 = chol[..., 1, 1:2]
-    pe1 = _bound_prob(lo_list[1], m1, s1, is_upper=False, n=n, dtype=dtype)
-    pd1 = _bound_prob(hi_list[1], m1, s1, is_upper=True, n=n, dtype=dtype)
-    p1 = jnp.maximum(pd1 - pe1, 0.0)
-    if d == 2:
-        prob_c = p0 * jnp.einsum("...q,q->...", p1, w_gl)
-        return jnp.sum(weights * prob_c, axis=-1)
-
-    z1 = _norm_ppf(pe1[..., None] + p1[..., None] * u[None, None, None, :])
-    m2 = mu[..., 2:3, None] + chol[..., 2, 0:1, None] * z0[..., None] + chol[..., 2, 1:2, None] * z1
-    s2 = chol[..., 2, 2:3, None]
-    pe2 = _bound_prob(lo_list[2], m2, s2, is_upper=False, n=n, dtype=dtype)
-    pd2 = _bound_prob(hi_list[2], m2, s2, is_upper=True, n=n, dtype=dtype)
-    p2 = jnp.maximum(pd2 - pe2, 0.0)
-    prob_c = p0 * jnp.einsum("...ij,i,j->...", p1[..., None] * p2, w_gl, w_gl)
-    return jnp.sum(weights * prob_c, axis=-1)
-
-
-def measurement_box_prob(
-    model: Measurement,
-    inputs: Mapping[str, Float[ArrayLike, " n"]],
-    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
-    *,
-    n_quad: int = 6,
-) -> Float[Array, " n"]:
-    """Exact smooth probability ``P(lo <= y <= hi | inputs)`` under the measurement MDN.
-
-    Supports cuts on 1, 2, or 3 measured outputs using Genz's Cholesky transform
-    with Gauss-Legendre quadrature (closed-form normal CDF in 1D, 1D quadrature
-    in 2D, 2D quadrature in 3D). Differentiable with respect to ``inputs`` and
-    every finite bound in ``bounds``.
-    """
-    outputs = tuple(bounds)
-    d = len(outputs)
-    if d == 0:
-        n = jnp.asarray(next(iter(inputs.values()))).shape[0]
-        return jnp.ones(n, dtype=model.out_mean.dtype)
-    if d > 3:
-        raise ValueError(f"measurement_box_prob supports up to 3 bounded outputs; got {d}")
-
-    weights, mu, chol = _sub_gaussian(model, inputs, outputs)
-    return _box_prob_from_gaussian(weights, mu, chol, outputs, bounds, n_quad=n_quad)
 
 
 def _expectation_from_gaussian(
@@ -645,6 +577,33 @@ def _expectation_from_gaussian(
         lambda v: jnp.sum(comp_w.reshape(comp_w.shape + (1,) * (v.ndim - 3)) * v, axis=(1, 2)),
         fn(dict(zip(out_names, y))),
     )
+
+
+def _flux_from_gaussian(
+    weights: Array,
+    mu: Array,
+    chol: Array,
+    fn: Callable[[dict[str, Array]], Array],
+    out_names: tuple[str, ...],
+    name: str,
+    at: ArrayLike,
+    bounds: Mapping[str, tuple[ArrayLike | None, ArrayLike | None]],
+    *,
+    n_quad: int,
+) -> Array:
+    """Integral of ``p(y) fn(y)`` over the face ``y[name] = at`` of the box ``bounds``, per object."""
+    k = out_names.index(name)
+    others = [i for i in range(len(out_names)) if i != k]
+    factor = _lower_factor(jnp.swapaxes(chol[..., [k, *others], :], -1, -2))  # the same Gaussian with ``name`` first
+    sd = factor[..., 0, 0]
+    at = jnp.broadcast_to(jnp.asarray(at, dtype=weights.dtype), weights.shape[:1])[:, None]
+    z = (at - mu[..., k]) / sd
+    on_face = weights * jnp.exp(-0.5 * z**2) / (math.sqrt(2.0 * math.pi) * sd)
+    if not others:
+        return jnp.sum(on_face * fn({name: jnp.broadcast_to(at, z.shape)[..., None]})[..., 0], axis=1)
+    return _expectation_from_gaussian(
+        on_face, mu[..., jnp.asarray(others)] + factor[..., 1:, 0] * z[..., None], factor[..., 1:, 1:],
+        lambda y: fn({**y, name: at[..., None]}), tuple(out_names[i] for i in others), bounds=bounds, n_quad=n_quad)
 
 
 def measurement_expectation(
@@ -703,7 +662,8 @@ def sample_measurement(
     mu_c = jnp.take_along_axis(mu, comp[:, None, None], axis=1)[:, 0]
     prec_c = _precision(jnp.take_along_axis(tri, comp[:, None, None], axis=1)[:, 0], n_out)
     z = jnp.asarray(z_measurement, dtype=mu_c.dtype)
-    y = (mu_c + _solve_upper(prec_c, z)) * model.out_scale + model.out_mean
+    noise = jax.lax.linalg.triangular_solve(prec_c, z[..., None], left_side=True, lower=True, transpose_a=True)[..., 0]
+    y = (mu_c + noise) * model.out_scale + model.out_mean
     y = jnp.clip(y, model.out_min, model.out_max)
     return {name: y[:, i] for i, name in enumerate(model.output_names)}
 
@@ -763,8 +723,9 @@ def fit_shapes(
     k_init, k_fit = jax.random.split(key)
     whiten = _whitening(xs)
     theta = (_init_mlp(k_init, (x.shape[1], *hidden, 3)), jnp.zeros(2))
+    # A few objects far from the rest can throw an unclipped fit into a much worse minimum, depending on the key.
     params, c = _adam(_shape_loss, theta, (xs @ whiten, e_int, e_psf, e_obs, w), key=k_fit, steps=steps,
-                      batch_size=batch_size, learning_rate=learning_rate)
+                      batch_size=batch_size, learning_rate=learning_rate, max_gradient=1.0)
     return Shapes(params=_unwhiten(params, whiten), mean=mean, scale=scale, additive=c, input_names=names)
 
 
@@ -992,28 +953,20 @@ def fit_shear_selection(
     )
 
 
-def _lensing_inputs(
-    inputs: Mapping[str, jax.Array],
-    kappa: jax.Array,
-    shear_u: jax.Array,
-    e_abs: jax.Array,
-) -> dict[str, jax.Array]:
-    """Apply convergence ``kappa`` and radial shear tangent ``shear_u`` to emulator inputs."""
+def _lensing_inputs(inputs: Mapping[str, jax.Array], kappa: jax.Array) -> dict[str, jax.Array]:
+    """Apply convergence ``kappa`` to emulator inputs."""
     mu = (1.0 - kappa) ** (-2.0)
     dm = -2.5 * jnp.log10(mu)
-    shear_t = 1.0 + shear_u * (4.0 * e_abs / (1.0 + e_abs**2))
     out: dict[str, jax.Array] = {}
     for k, v in inputs.items():
         if k == "mag" or k.startswith("mag_"):
             out[k] = v + dm
         elif k.startswith("margin_"):
             out[k] = v - dm
-        elif k == "e_abs":
-            out[k] = v + shear_u * (1.0 - v**2)
         elif k == "size":
-            out[k] = jnp.arcsinh(jnp.sinh(v) * mu * shear_t)
+            out[k] = jnp.arcsinh(jnp.sinh(v) * mu)
         elif k == "hlr":
-            out[k] = v * jnp.sqrt(mu * shear_t)
+            out[k] = v * jnp.sqrt(mu)
         elif k == "blend_flux":
             out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)
         elif k == "blend_dmag":
@@ -1021,19 +974,6 @@ def _lensing_inputs(
         else:
             out[k] = v
     return out
-
-
-def _mean_shape_slope(
-    measurement: Measurement | None, shapes: Shapes, inputs: Mapping[str, Float[ArrayLike, " n"]]
-) -> Float[Array, " n"]:
-    """Intrinsic-shape coefficient ``A`` averaged over the measured quantities, ``E[A | x]``."""
-    measured = _measured_inputs(shapes, measurement)
-    if not measured:
-        return _evaluate(shapes, inputs)[:, 0]
-    cols = {k: jnp.asarray(v)[:, None, None] for k, v in inputs.items()}
-    return measurement_expectation(
-        measurement, inputs, lambda y: _evaluate(shapes, {**cols, **_measured_columns(shapes, measurement, y)})[..., 0], outputs=measured
-    )
 
 
 def fit_shear_coupling(
@@ -1088,7 +1028,7 @@ def fit_shear_coupling(
         ``{name: limit}`` for the outputs stored as ``log10(q - limit)`` because the
         catalogue requires ``q > limit``. Give zero weight to rows within a few shifts of a
         limit: there both sheared arms exist only when the shift is small, so the pairs
-        understate it.
+        understate it. The layer keeps the shift of the lowest row that has weight.
     """
     names, out_names = tuple(inputs), tuple(y_plus)
     ep, em = np.asarray(e_plus, dtype=np.float64), np.asarray(e_minus, dtype=np.float64)
@@ -1105,7 +1045,7 @@ def fit_shear_coupling(
     root_v = np.sqrt(np.sum(e_mid**2, axis=1) / count + 1e-12)
 
     cols = {k: jnp.asarray(inputs[k], dtype=jnp.float32)[rows] for k in names}
-    x = _stack(_shift_inputs(cols, out_names, limit), names)
+    x = _stack(cols, names)
     mean, scale = _moments(x)
     w = (np.ones(len(rows)) if weight is None else np.asarray(weight, dtype=np.float64)[rows]) * 0.5 * count
     target = xi / root_v[:, None]
@@ -1122,8 +1062,9 @@ def fit_shear_coupling(
         key=k_fit, steps=steps, batch_size=batch_size, learning_rate=learning_rate,
     )
     last = tuple(p * jnp.asarray(spread, jnp.float32) for p in params[-1])
-    return ShearCoupling(params=_unwhiten([*params[:-1], last], whiten), mean=mean, scale=scale, input_names=names,
-                         output_names=out_names, limits=limit)
+    lowest = jnp.asarray([jnp.min(cols[k][w > 0]) if k in cols else -jnp.inf for k in out_names], jnp.float32)
+    return ShearCoupling(params=_unwhiten([*params[:-1], last], whiten), mean=mean, scale=scale, lowest=lowest,
+                         input_names=names, output_names=out_names, limits=limit)
 
 
 def sample_shapes(
@@ -1261,9 +1202,7 @@ def apply(
     if model.measurement is not None:
         extra.update(u_meas=lat["u_meas"], z_meas=lat["z_meas"])
     if model.shapes is not None:
-        extra.update(e_int=e_int, e_psf=e_psf, z_shape=lat["z_shape"])
-        if model.response is not None:
-            extra["gamma"] = gamma
+        extra.update(e_int=e_int, e_psf=e_psf, gamma=gamma, z_shape=lat["z_shape"])
     columns = jax.tree_util.tree_map(jnp.asarray, (dict(inputs), extra))
 
     n = next(iter(columns[0].values())).shape[0]
@@ -1287,7 +1226,7 @@ def apply(
                 for name in _measured_inputs(layer, model.measurement)
             }
             out["e"] = sample_shapes(model.shapes, {**cols, **measured}, ext["e_int"], ext["e_psf"], ext["z_shape"],
-                                     response=model.response, gamma=ext.get("gamma"))
+                                     response=model.response, gamma=ext["gamma"])
         p_det = detection_probability(model.detection, cols, e=out.get("e"))
         out["p_det"] = p_det
         out["weight"] = (ext["u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
@@ -1307,42 +1246,6 @@ def apply(
         return one_chunk(columns)
     out = jax.lax.map(one_chunk, jax.tree_util.tree_map(chunked, columns))
     return {k: v.reshape(n_chunks * size, *v.shape[2:])[:n] for k, v in out.items()}
-
-
-def observer(
-    model: TransferModel,
-    features: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, ArrayLike]],
-) -> Callable[[Mapping[str, Any], Mapping[str, Any], Mapping[str, ArrayLike] | None], dict[str, Array]]:
-    """Wrap a fitted model as an observer ``observe(c, cond, latents)`` for `narcissus.observe.selection`.
-
-    Parameters
-    ----------
-    model
-        Fitted `TransferModel`; its shape layers, if any, are not used.
-    features
-        ``features(c, cond) -> inputs``: builds the model's named input columns,
-        each of shape ``(N,)``, from a population's truth catalogue ``c``
-        (arrays with leading dimension ``N``) and one pixel's conditions
-        ``cond`` (scalars or per-band vectors). Derived inputs such as depth
-        margins, and blending features from per-pixel neighbour summaries, are
-        built here, in JAX.
-
-    Returns
-    -------
-    callable
-        ``observe(c, cond, latents)`` returning the model inputs together
-        with `apply`'s outputs for ``selection="expected"``: ``p_det``,
-        ``weight = p_det`` and every measured output, each of shape ``(N,)``,
-        so a cut can combine measured and true quantities. Pure JAX, safe
-        under ``jit``, ``vmap`` and ``lax.map``, and differentiable as `apply`.
-    """
-    photometry = TransferModel(model.detection, model.measurement)
-
-    def observe(c, cond, latents=None):
-        inputs = features(c, cond)
-        return {**inputs, **apply(photometry, inputs, latents, selection="expected")}
-
-    return observe
 
 
 # ---------------------------------------------------------------------------
@@ -1478,14 +1381,10 @@ def _shift_slope(y: jax.Array, limit: float | None) -> jax.Array:
     return jnp.ones_like(y) if limit is None else (1.0 + limit * 10.0 ** (-y)) / math.log(10.0)
 
 
-def _shift_inputs(columns: Mapping[str, jax.Array], names: Sequence[str], limits: Sequence[float | None]) -> dict[str, jax.Array]:
-    """Input columns of a shear-coupling layer, with ``ln q`` for the outputs that have a limit."""
-    return {**columns, **{n: _shift_coordinate(columns[n], lim) for n, lim in zip(names, limits) if n in columns}}
-
-
 def _shift_per_shear(layer: ShearCoupling, columns: Mapping[str, jax.Array]) -> jax.Array:
     """``kappa (..., K)`` at named columns: the shift of each output's `_shift_coordinate` per ``e . gamma``."""
-    return _evaluate(layer, _shift_inputs(columns, layer.output_names, layer.limits))
+    fitted = {n: jnp.maximum(columns[n], layer.lowest[k]) for k, n in enumerate(layer.output_names) if n in columns}
+    return _evaluate(layer, {**columns, **fitted})
 
 
 def _noise_variance(log_sigma: jax.Array) -> jax.Array:
@@ -1602,18 +1501,6 @@ def _mixture_log_prob(params: Params, xs: jax.Array, ys: jax.Array, n_components
     return jax.nn.logsumexp(jax.nn.log_softmax(logits, axis=-1) + comp, axis=-1)
 
 
-def _solve_upper(prec: jax.Array, z: jax.Array) -> jax.Array:
-    """Solve ``L^T x = z`` by back substitution, for ``L`` lower triangular ``(N, K, K)``."""
-    n_out = z.shape[-1]
-    x = [None] * n_out
-    for i in reversed(range(n_out)):
-        acc = z[..., i]
-        for j in range(i + 1, n_out):
-            acc = acc - prec[..., j, i] * x[j]
-        x[i] = acc / prec[..., i, i]
-    return jnp.stack(x, axis=-1)
-
-
 def _detection_loss(params, xb, yb, wb):
     return jnp.sum(wb * _bce(_mlp(params, xb)[:, 0], yb)) / jnp.sum(wb)
 
@@ -1628,7 +1515,7 @@ def _shape_loss(theta, xb, ei, ep, eo, wb):
     params, c = theta
     a, alpha, log_sigma = _mlp(params, xb).T
     r = eo - a[:, None] * ei - alpha[:, None] * ep - c
-    variance = _noise_variance(log_sigma)
+    variance = _noise_variance(log_sigma) + 1e-6  # keeps the likelihood finite while the network is still untrained
     nll = 0.5 * jnp.sum(r**2, axis=1) / variance + jnp.log(variance)
     return jnp.sum(wb * nll) / jnp.sum(wb)
 
@@ -1673,8 +1560,10 @@ def _alias_table(weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return prob, alias
 
 
-def _adam(loss, params, data, *, key, steps, batch_size, learning_rate, chunk=500):
+def _adam(loss, params, data, *, key, steps, batch_size, learning_rate, max_gradient=math.inf, chunk=500):
     """Minibatch Adam with a cosine-decayed learning rate; returns the final parameters.
+
+    Each minibatch gradient is scaled down to norm ``max_gradient`` when it is larger.
 
     When the trailing sample-weight array spans more than a factor of 2, draws
     minibatches with probability proportional to weight via an O(1) Walker-Vose
@@ -1684,69 +1573,42 @@ def _adam(loss, params, data, *, key, steps, batch_size, learning_rate, chunk=50
     batch_size = min(batch_size, data[0].shape[0])
     zeros = jax.tree_util.tree_map(jnp.zeros_like, params)
     state = (params, zeros, zeros)
-    w_np = np.asarray(data[-1], dtype=np.float64)
-    pos = w_np > 0
-    use_alias = bool(np.any(pos) and (float(w_np[pos].max()) > 2.0 * float(w_np[pos].min()) or not np.all(pos)))
-    if use_alias:
-        prob, alias = _alias_table(w_np)
-        prob_j = jnp.asarray(prob, dtype=jnp.float32)
-        alias_j = jnp.asarray(alias, dtype=jnp.int32)
-        data_feat = tuple(jnp.asarray(d) for d in data[:-1])
-        w_dtype = jnp.asarray(data[-1]).dtype
-        for start in range(0, steps, chunk):
-            size = min(chunk, steps - start)
-            keys = jax.random.split(jax.random.fold_in(key, start), size)
-            state = _adam_chunk_alias(
-                state, data_feat, prob_j, alias_j, keys, start,
-                loss=loss, steps=steps, batch_size=batch_size, learning_rate=learning_rate, w_dtype=w_dtype,
-            )
-        return state[0]
-
+    w = np.asarray(data[-1], dtype=np.float64)
+    table = None
+    if w.min() <= 0 or w.max() > 2.0 * w.min():
+        table = tuple(jnp.asarray(a) for a in _alias_table(w))
+        data = (*data[:-1], np.ones_like(data[-1]))
     data = tuple(jnp.asarray(d) for d in data)
     for start in range(0, steps, chunk):
-        size = min(chunk, steps - start)
-        keys = jax.random.split(jax.random.fold_in(key, start), size)
-        state = _adam_chunk(state, data, keys, start, loss=loss, steps=steps, batch_size=batch_size,
-                            learning_rate=learning_rate)
+        keys = jax.random.split(jax.random.fold_in(key, start), min(chunk, steps - start))
+        state = _adam_chunk(state, data, table, keys, start, loss=loss, steps=steps, batch_size=batch_size,
+                            learning_rate=learning_rate, max_gradient=max_gradient)
     return state[0]
 
 
-@partial(jax.jit, static_argnames=("loss", "steps", "batch_size", "learning_rate"))
-def _adam_chunk(state, data, keys, t0, *, loss, steps, batch_size, learning_rate):
+def _clip_gradient(g, limit: float):
+    norm = jnp.sqrt(sum(jnp.sum(x**2) for x in jax.tree_util.tree_leaves(g)))
+    return jax.tree_util.tree_map(lambda x: x * jnp.minimum(1.0, limit / (norm + 1e-30)), g)
+
+
+@partial(jax.jit, static_argnames=("loss", "steps", "batch_size", "learning_rate", "max_gradient"))
+def _adam_chunk(state, data, table, keys, t0, *, loss, steps, batch_size, learning_rate, max_gradient):
     n = data[0].shape[0]
     grad = jax.grad(loss)
 
-    def body(state, inp):
-        k, t = inp
-        p, m, v = state
-        idx = jax.random.randint(k, (batch_size,), 0, n)
-        g = grad(p, *(d[idx] for d in data))
-        lr = learning_rate * 0.5 * (1 + jnp.cos(jnp.pi * t / steps))
-        m = jax.tree_util.tree_map(lambda a, b: (0.9 * a + 0.1 * b).astype(a.dtype), m, g)
-        v = jax.tree_util.tree_map(lambda a, b: (0.999 * a + 0.001 * b * b).astype(a.dtype), v, g)
-        c1, c2 = 1 - 0.9 ** (t + 1), 1 - 0.999 ** (t + 1)
-        p = jax.tree_util.tree_map(
-            lambda a, b, c: (a - lr * (b / c1) / (jnp.sqrt(c / c2) + 1e-8)).astype(a.dtype), p, m, v
-        )
-        return (p, m, v), None
-
-    return jax.lax.scan(body, state, (keys, t0 + jnp.arange(keys.shape[0])))[0]
-
-
-@partial(jax.jit, static_argnames=("loss", "steps", "batch_size", "learning_rate", "w_dtype"))
-def _adam_chunk_alias(state, data_feat, prob, alias, keys, t0, *, loss, steps, batch_size, learning_rate, w_dtype):
-    n = data_feat[0].shape[0]
-    ones_w = jnp.ones((batch_size,), dtype=w_dtype)
-    grad = jax.grad(loss)
+    def rows(k):
+        if table is None:
+            return jax.random.randint(k, (batch_size,), 0, n)
+        prob, alias = table
+        k_row, k_alias = jax.random.split(k)
+        i = jax.random.randint(k_row, (batch_size,), 0, n)
+        return jnp.where(jax.random.uniform(k_alias, (batch_size,), dtype=jnp.float32) < prob[i], i, alias[i])
 
     def body(state, inp):
         k, t = inp
         p, m, v = state
-        ki, ku = jax.random.split(k)
-        i = jax.random.randint(ki, (batch_size,), 0, n)
-        u = jax.random.uniform(ku, (batch_size,), dtype=jnp.float32)
-        idx = jnp.where(u < prob[i], i, alias[i])
-        g = grad(p, *(d[idx] for d in data_feat), ones_w)
+        idx = rows(k)
+        g = _clip_gradient(grad(p, *(d[idx] for d in data)), max_gradient)
         lr = learning_rate * 0.5 * (1 + jnp.cos(jnp.pi * t / steps))
         m = jax.tree_util.tree_map(lambda a, b: (0.9 * a + 0.1 * b).astype(a.dtype), m, g)
         v = jax.tree_util.tree_map(lambda a, b: (0.999 * a + 0.001 * b * b).astype(a.dtype), v, g)
@@ -1799,6 +1661,6 @@ def _layer_skeleton(name: str, meta: dict):
         return Shapes(params=params, mean=d, scale=d, additive=jnp.zeros(2), input_names=names)
     if name == "coupling":
         out_names = tuple(meta["output_names"])
-        return ShearCoupling(params=params, mean=d, scale=d, input_names=names, output_names=out_names,
-                             limits=tuple(meta.get("limits", [None] * len(out_names))))
+        return ShearCoupling(params=params, mean=d, scale=d, lowest=jnp.zeros(len(out_names)), input_names=names,
+                             output_names=out_names, limits=tuple(meta["limits"]))
     return ShearResponse(params=params, mean=d, scale=d, selection=jnp.zeros(()), input_names=names)

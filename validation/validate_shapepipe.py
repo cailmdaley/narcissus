@@ -1,18 +1,20 @@
 """Run ShapePipe on tiles Narcissus draws with a known shear, through `narcissus.observe.pixels`.
 
     validate_shapepipe.py draw OUT IMAGES --shear 0.025 --shapepipe REPO --cores 24   # and with -0.025
-    validate_shapepipe.py shear OUT_PLUS OUT_MINUS
+    PYTHONPATH=sp_validation/src validate_shapepipe.py shear OUT_PLUS OUT_MINUS
 
 `draw` simulates UNIONS tile 183.277 on Candide: the real headers, sky noise and PSFEx models of its
 five exposures, SKiLLS galaxies brighter than r = 25.5 on the tile, and stars on all forty chips. It
-calls `observe` with `cond["measure"] = "shapepipe"`, keeps the images in IMAGES and writes the
-measured catalogue to OUT/measured.npz. The two signs of the shear share galaxies, stars and noise.
+calls `observe` with `cond["measure"] = "shapepipe"` and keeps the images in IMAGES. ShapePipe's
+products, its `final_cat` among them, are in OUT. The two signs of the shear share galaxies, stars and noise.
 
 Galaxies within 2.5 arcsec of one another are sheared as one group, positions included, about the
 group's centre: blends feel the whole shear, and no galaxy moves to other noise.
 
-`shear` compares the calibrated shear of the pair with the input. Its errors are jackknifed over sky
-patches that the two simulations share."""
+`shear` compares the calibrated shear of the pair with the input. The galaxies are those the survey uses:
+the cuts and weights of sp_validation's `mask_per_image_detection_im_sim.yaml`, through `sp_validation.response`.
+It runs in sp_validation's environment, without Narcissus. Its errors are jackknifed over sky patches that the
+two simulations share."""
 
 from __future__ import annotations
 
@@ -66,8 +68,8 @@ def survey():
     table = ExposureTable.from_columns(
         {k: [r[k] for r in rows] for k in rows[0]}, metadata=ExposureMetadata(spin2=Spin2Convention.IAU, survey="unions_cfis"),
     )
-    # A chip whose model fails ShapePipe's cuts takes the nearest passing chip's.
-    psf = uc.PsfExField(exposures=table, models=models, nearest_passing=True)
+    # A chip whose model is unusable takes the nearest usable chip's.
+    psf = uc.PsfExField(exposures=table, models=models, nearest_usable=True)
     header = fits.Header.fromstring((KIT / f"kit/dark/inputs/tiles/CFIS.{TILE}.r.fits").read_bytes().decode("latin1"))
     return uc.UnionsTileConditions(
         tile_id=TILE, instrument=None, exposures=table, psf_true=psf, psf_model=psf,
@@ -122,37 +124,39 @@ def draw(out: Path, images: Path, shear: float, shapepipe: Path, swarp: str, cor
         survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp_bin=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
         shapepipe=dict(repo=shapepipe, config=CONFIG, outdir=out),
     ), seed=1)
-    measured = seen.pop("measured")
-    np.savez(out / "measured.npz", **{k: measured[k].astype(str) if k == "mdet_step" else measured[k] for k in measured.column_names})
+    del seen["measured"]
     np.savez(out / "observed.npz", **seen, **{f"truth_{k}": v for k, v in c.items()})
     print(f"done in {(time.time() - start) / 60:.0f} minutes", flush=True)
 
 
-def calibrated(path: Path, patches: int):
-    """Mean shear of one simulation, cut on each image's own S/N and size."""
-    from narcissus.measure.response import mean_response
-
-    m = np.load(path / "measured.npz")
-    snr, size = m[f"flux_{BAND}"] / m[f"flux_err_{BAND}"], m["T"] / m["ngmix_t_psf_reconv"]
-    keep = (m["flags"] == 0) & (snr > 10) & (snr < 500) & (size > 0.707)
-    ra, dec = m["ra"], m["dec"]
-    # Equal squares fixed on the sky, so that both simulations have the same patches.
-    centre = (138.0881853, 48.5)
-    i, j = (np.clip(((v / 0.5 + 0.5) * patches).astype(int), 0, patches - 1)
-            for v in ((ra - centre[0]) * np.cos(np.radians(centre[1])), dec - centre[1]))
-    return mean_response(np.stack([m["e1"], m["e2"]]), m["weight"] * keep, m["mdet_step"], patch=i * patches + j), {
-        s: int(keep[m["mdet_step"] == s].sum()) for s in np.unique(m["mdet_step"])}
-
-
 def shear(plus: Path, minus: Path, g: float, patches: int = 7):
-    (p, np_), (m, nm) = calibrated(plus, patches), calibrated(minus, patches)
-    print("selected on each image:", np_, nm)
-    print("response +:", p.response.round(4).tolist(), " -:", m.response.round(4).tolist())
-    for name, r, sign in (("plus", p, 1), ("minus", m, -1)):
-        print(f"{name:5s} g1 = {r.shear[0]:+.5f} +- {r.cov[0, 0] ** 0.5:.5f} (input {sign * g:+.3f}), g2 = {r.shear[1]:+.5f} +- {r.cov[1, 1] ** 0.5:.5f}")
-    half, samples = (p.shear - m.shear) / 2, (p.samples - m.samples) / 2
-    err = np.sqrt((len(samples) - 1) / len(samples) * ((samples - samples.mean(0)) ** 2).sum(0))
-    print(f"pair  g1 = {half[0]:.5f} +- {err[0]:.5f} (input {g}), m = {half[0] / g - 1:+.4f} +- {err[0] / g:.4f}; g2 = {half[1]:+.5f} +- {err[1]:.5f}")
+    import h5py
+    from sp_validation import response
+    from sp_validation.sample import pipeline
+    import yaml
+
+    selection = yaml.safe_load((response.ROOT / "config/calibration/mask_per_image_detection_im_sim.yaml").read_text())
+    weighting = response.Weighting.from_config(selection["metacal"])
+
+    def sums(run: Path):
+        """One simulation's sums per patch, each image with its own rows, cuts and weights."""
+        with h5py.File(run / f"products/tiles/{TILE[:2]}/{TILE}/final_cat-{TILE}.hdf5") as f:
+            rows = {k: f[k][:] for k in {*pipeline.source_columns(selection, f), "XWIN_WORLD", "YWIN_WORLD"}}
+        # Equal squares fixed on the sky, so that both simulations have the same patches.
+        centre = (138.0881853, 48.5)
+        i, j = (np.clip(((v / 0.5 + 0.5) * patches).astype(int), 0, patches - 1)
+                for v in ((rows["XWIN_WORLD"] - centre[0]) * np.cos(np.radians(centre[1])), rows["YWIN_WORLD"] - centre[1]))
+        _, kept = pipeline.preselect(rows, selection, [TILE])
+        return weighting.accumulate(rows, preselection=kept[-1], groups=i * patches + j, labels=np.arange(patches**2))
+
+    pair, table = (sums(plus), sums(minus)), weighting.fixed
+    for name, s, sign in zip(("plus", "minus"), pair, (1, -1)):
+        r, (_, deleted, _) = response.estimate(s, table), response.jackknife(s, table)
+        err = np.sqrt((patches**2 - 1) * deleted["c_g"].var(0))
+        print(f"{name:5s} selected on each image: {r['counts']}, response {r['R'].round(4).tolist()}")
+        print(f"      g1 = {r['c_g'][0]:+.5f} +- {err[0]:.5f} (input {sign * g:+.3f}), g2 = {r['c_g'][1]:+.5f} +- {err[1]:.5f}")
+    bias, (_, _, cov) = response.shear_bias({0: pair}, g, table), response.shear_bias_jackknife({0: pair}, g, table)
+    print(f"pair  m = {bias['m1']:+.4f} +- {cov[0, 0] ** 0.5:.4f}, c = {bias['c1']:+.5f} +- {cov[1, 1] ** 0.5:.5f}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,72 @@
+spec_version: "0.1.0"
+label: Photometric redshifts of simulated galaxies and self-organising maps
+description: >-
+  Differentiable `frostz` template photo-z, soft tomographic weights with their
+  shared shot noise, and self-organising maps that group objects by their
+  features.
+
+analyses:
+  root:
+    path: ../..
+
+outputs:
+  tomographic_weights_fig:
+    label: Soft tomographic weights and cross-bin shot-noise validation figure
+    type: figure
+    format: png
+    description: >-
+      Validates `frostz` soft tomographic weights and correlated cross-bin
+      shot-noise covariance across 48 full-sky 2M-galaxy mocks
+      (`docs/figures/tomographic_weights.png`).
+    decisions:
+      - photo_z
+    recipe:
+      command: >-
+        narcissus-validate validate_tomographic_weights.py --artifact docs/figures/tomographic_weights.png --out {output}
+
+  som_validation:
+    label: Self-organising maps against sp_validation and DES's NoiseSOM
+    type: metric
+    format: json
+    description: >-
+      Compares training, assignment and grouping with the Euclidean distance
+      against `sp_validation.nz.calibration`, and assignment with the asinh
+      distance against DES's `sompz_y6` (`validation/results/som_validation.json`).
+    decisions:
+      - som_distance
+    recipe:
+      command: >-
+        narcissus-validate validate_som.py --artifact validation/results/som_validation.json --out {output}
+
+decisions:
+  photo_z:
+    label: Photometric redshifts of simulated galaxies
+    rationale: >-
+      `redshift.frostz` fits redshifted templates to fluxes on the `make_zgrid`
+      grid and gives p(z) with derivatives with respect to fluxes, zero points
+      and priors; `tomographic_weights` then shares each galaxy between bins.
+      Its learnt prior is a single trained prior. ShapePipe's `FrostzBundle.fit`
+      evaluates the same likelihood with an equal mixture of two trained priors
+      and returns point estimates without derivatives, so its values differ.
+      Values: make_zgrid::zmax = 3.5; make_zgrid::step = 0.008.
+    options:
+      frostz_single_prior:
+        label: Differentiable `redshift.frostz` with one trained prior
+      shapepipe_frostz_bundle:
+        label: ShapePipe's `FrostzBundle.fit` with a mixture of two trained priors
+
+  som_distance:
+    label: Distance between an object and a cell of a self-organising map
+    rationale: >-
+      `train_som` standardises features and takes the Euclidean distance, which
+      suits features without individual errors, such as the observing conditions
+      of a pixel in `observe.selection.organised_visibility`. For noisy fluxes,
+      `metric="asinh"` weighs each band by its error and is linear in flux at low
+      signal-to-noise and logarithmic at high; the selection optimization uses it
+      to place emulated galaxies in DES Y6's own bins.
+      Values: train_som::metric = "euclidean".
+    options:
+      euclidean_standardised:
+        label: Euclidean distance between standardised features
+      asinh_noise_aware:
+        label: DES's asinh flux distance, minimised over a flux scale

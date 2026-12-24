@@ -26,7 +26,7 @@ def test_every_star_gets_the_psf_of_its_own_position_and_distortion():
     for xi, yi, f, (g1, g2, t) in zip(x, y, flux, distortion):
         at = wcs.local(galsim.PositionD(xi, yi))
         own = basis[0] + (xi - frame[0]) / frame[1] * basis[1] + (yi - frame[2]) / frame[3] * basis[2]
-        psf = galsim.InterpolatedImage(galsim.Image(own, wcs=at), flux=f, x_interpolant=galsim.Lanczos(4)).shear(g1=g1, g2=g2).dilate(np.sqrt(1 + t))
+        psf = galsim.InterpolatedImage(galsim.Image(own, wcs=at), flux=f, x_interpolant=galsim.Lanczos(3)).shear(g1=g1, g2=g2).dilate(np.sqrt(1 + t))
         stamp = psf.drawImage(nx=65, ny=65, wcs=at, center=galsim.PositionD(xi, yi), method="no_pixel", dtype=float)
         if (on := stamp.bounds & want.bounds).isDefined():
             want[on] += stamp[on]

@@ -40,7 +40,7 @@ SOFT_TRUE = 1.0      # luptitude softening for true fluxes (counts at zero point
 SOFT_MEAS = 10.0     # luptitude softening for measured fluxes (mag 27.5)
 STEP = 0.01          # metadetect applied shear per arm
 LIMITS = {"log_s2n": 10.0, "log_T_ratio": 0.5}  # the DES catalogue keeps s2n and T_ratio above these
-LIMIT_MARGIN = 0.06  # the shift under shear is fitted this far above the limits, where pairs of arms are complete
+LIMIT_MARGIN = 0.3  # the shift under shear is fitted this far above the limits, where 98% of galaxies are in both arms of a pair
 MASK_FILE = "maglim_joint_lss-shear_mask_nside16384_NEST_v4.1.hsp"
 
 SP_NAMES = {
@@ -398,21 +398,22 @@ def _inv_ninj_weights(ra: np.ndarray, dec: np.ndarray, cache_path: Path | None =
 
 
 def _match_arm_observables(ra: np.ndarray, dec: np.ndarray) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """Match ``log_s2n`` and ``log_T_ratio`` from the four metadetect sheared arms."""
+    """The `SHAPE_MEASURED` quantities in the plus and minus sheared arms, matched to unsheared rows.
+
+    ``dmag_i`` comes without the true magnitude subtracted: it is the same in both arms.
+    """
     kt = _key(ra, dec)
     n = len(kt)
-    s2n_arms = np.full((n, 4), np.nan, dtype=np.float32)
-    tr_arms = np.full((n, 4), np.nan, dtype=np.float32)
+    y = {k: np.full((n, 4), np.nan, dtype=np.float32) for k in SHAPE_MEASURED}
     for c, arm in enumerate(("1p", "1m", "2p", "2m")):
         ad = _mm(f"fiducial_arm_{arm}")
         j = _join(kt, _index(_key(np.asarray(ad["ra"]), np.asarray(ad["dec"]))))
         ok = j >= 0
         idx = j[ok]
-        s2n_arms[ok, c] = np.log10(np.maximum(_gather(ad["s2n"], idx).astype(np.float64) - 10.0, 1e-3)).astype(np.float32)
-        tr_arms[ok, c] = np.log10(np.maximum(_gather(ad["T_ratio"], idx).astype(np.float64) - 0.5, 1e-4)).astype(np.float32)
-    y_plus = {"log_s2n": s2n_arms[:, [0, 2]], "log_T_ratio": tr_arms[:, [0, 2]]}
-    y_minus = {"log_s2n": s2n_arms[:, [1, 3]], "log_T_ratio": tr_arms[:, [1, 3]]}
-    return y_plus, y_minus
+        y["dmag_i"][ok, c] = luptitude(_gather(ad["flux_i"], idx).astype(np.float64), SOFT_MEAS)
+        y["log_s2n"][ok, c] = np.log10(np.maximum(_gather(ad["s2n"], idx).astype(np.float64) - 10.0, 1e-3))
+        y["log_T_ratio"][ok, c] = np.log10(np.maximum(_gather(ad["T_ratio"], idx).astype(np.float64) - 0.5, 1e-4))
+    return {k: v[:, [0, 2]] for k, v in y.items()}, {k: v[:, [1, 3]] for k, v in y.items()}
 
 
 def _fit_response_and_coupling(
@@ -424,7 +425,7 @@ def _fit_response_and_coupling(
     key_resp,
     key_coup,
     steps: int,
-    n_coupling: int = 2_000_000,
+    n_coupling: int = 10_000_000,
 ):
     """Fit ``1 / N_inj``-weighted `ShearResponse` (given ``y_det`` too) and `ShearCoupling` on training-sky detections."""
     from narcissus.observe import transfer
@@ -445,7 +446,7 @@ def _fit_response_and_coupling(
         steps=steps,
     )
 
-    # Fit how far log_s2n and log_T_ratio move under shear along the measured ellipticity.
+    # Fit how far the measured quantities move under shear along the measured ellipticity.
     rng = np.random.default_rng(17)
     pair_idx = np.flatnonzero(has_pair)
     if len(pair_idx) > n_coupling:
@@ -456,7 +457,8 @@ def _fit_response_and_coupling(
     y_plus, y_minus = _match_arm_observables(d["ra"][det_rows], d["dec"][det_rows])
     clear = np.all([lim + 10.0 ** y_det[k][sub] > (1 + LIMIT_MARGIN) * lim for k, lim in LIMITS.items()], axis=0)
     coupling = transfer.fit_shear_coupling(
-        {k: v[sub] for k, v in {**inp_det, **y_det}.items()},
+        # The shift is smooth, and its noise per galaxy is large: conditions, colors and blending as inputs only add scatter between seeds.
+        {k: v[sub] for k, v in {"mag_i": inp_det["mag_i"], "size": inp_det["size"], **y_det}.items()},
         e_plus=arms[sub][:, [0, 2]],
         e_minus=arms[sub][:, [1, 3]],
         y_plus=y_plus,
@@ -465,6 +467,7 @@ def _fit_response_and_coupling(
         weight=np.where(clear, w_det[sub], 0.0),
         hidden=(32, 32),
         steps=min(steps, 25_000),
+        batch_size=65_536,  # the shift of one galaxy is far below its noise
         limits=LIMITS,
         key=key_coup,
     )
@@ -490,7 +493,7 @@ def fit(steps: int, blend: bool) -> None:
     outputs = {k: d[f"out_{k}"] for k in OUTPUTS}
     t = time.time()
     # A larger mixture than the default: 16 components and 256-wide layers, trained 4x longer, halve the
-    # faint-end (i > 23.5) median offsets of the default model (validation/results/transfer_mdn_capacity.json).
+    # faint-end (i > 23.5) median offsets of the default model.
     measurement = transfer.fit_measurement(inp_det, outputs, key=keys[1], n_components=16, hidden=(256, 256, 256),
                                            steps=4 * steps)
     jax.block_until_ready(measurement.params)
@@ -1150,7 +1153,7 @@ def selection_prepare(n_random: int) -> None:
 
 
 def _features(r_b):
-    """`features(truth, conditions)` for `transfer.observer`, in JAX, for one pixel's conditions."""
+    """`features(truth, conditions)`: the model's inputs, in JAX, for one pixel's conditions."""
     import jax.numpy as jnp
 
     def features(truth, cond):
@@ -1212,6 +1215,11 @@ def selection_run() -> None:
         t = time.time()
         rows = perm[:N_SOURCE_POPULATION] if name == "sources" else perm[:N_LENS_POPULATION]
         phot_model = transfer.TransferModel(model.detection, model.measurement)
+
+        def observe(truth, conditions, latents, phot_model=phot_model):
+            inputs = features(truth, conditions)
+            return {**inputs, **transfer.apply(phot_model, inputs, latents, selection="expected")}
+
         if phot_model.measurement is not None:
             keys_d = jax.random.split(jax.random.key(5), n_draws)
             lat_d = jax.vmap(lambda k: transfer.draw_latents(k, phot_model, len(rows)))(keys_d)
@@ -1220,7 +1228,7 @@ def selection_run() -> None:
         frac, nz = selection.selection_function(cut, {k: v[rows] for k, v in truth.items()}, z[rows], lat_d,
                                                 z_edges=jnp.asarray(Z_EDGES_SEL),
                                                 conditions=mean_stars if name.endswith("mean_stars") else cond,
-                                                observe=transfer.observer(model, features),
+                                                observe=observe,
                                                 batch_size=batch)
         out[f"fraction_{name}"], out[f"nz_{name}"] = np.asarray(frac), np.asarray(nz)
         timing[name] = time.time() - t

@@ -1,10 +1,10 @@
-"""Stage public DES Y6 SOMPZ inputs as compact column subsets under $SCRATCH/desy6/.
+"""Stage public DES Y6 deep-field, wide-field and Balrog data as compact column subsets under $SCRATCH/desy6/.
 
 Subcommands (run sequentially on the login node, one download/stream at a time):
   deep       Extract clean Y3 deep-field ugrizJHKs photometry from OSN Parquet files.
   wide       Extract DES Y6 metadetect noshear columns and 20x20 R/w grids from OSN HDF5.
   balrog     Extract Balrog injection counts and matched-measured detections from OSN HDF5.
-  cosmos2020 Download and cross-match COSMOS2020 FARMER+CLASSIC redshifts and full p(z).
+  cosmos2020 Download and cross-match COSMOS2020 FARMER+CLASSIC redshifts.
   specz      Download and cross-match public spectroscopic catalogs (C3R2, zCOSMOS, VVDS, VIPERS).
   manifest   Summarize staged files, sizes, and SHA-256 checksums.
 """
@@ -185,11 +185,7 @@ def stage_wide():
             # Pre-allocate memory-mapped .npy files so peak RAM stays tiny
             mm_flux = np.lib.format.open_memmap(out_dir / "flux.npy", mode="w+", dtype=np.float32, shape=(n_tot, 4))
             mm_ferr = np.lib.format.open_memmap(out_dir / "flux_err.npy", mode="w+", dtype=np.float32, shape=(n_tot, 4))
-            mm_w = np.lib.format.open_memmap(out_dir / "w.npy", mode="w+", dtype=np.float32, shape=(n_tot,))
-            mm_s2n = np.lib.format.open_memmap(out_dir / "s2n.npy", mode="w+", dtype=np.float32, shape=(n_tot,))
-            mm_tr = np.lib.format.open_memmap(out_dir / "t_ratio.npy", mode="w+", dtype=np.float32, shape=(n_tot,))
             mm_cw = np.lib.format.open_memmap(out_dir / "cell_wide.npy", mode="w+", dtype=np.int16, shape=(n_tot,))
-            mm_bin = np.lib.format.open_memmap(out_dir / "tomo_bin.npy", mode="w+", dtype=np.int8, shape=(n_tot,))
 
             w_sum_20 = np.zeros((n_grid, n_grid), dtype=np.float64)
             w_cnt_20 = np.zeros((n_grid, n_grid), dtype=np.float64)
@@ -218,11 +214,7 @@ def stage_wide():
 
                     mm_flux[offset:offset + m] = fl
                     mm_ferr[offset:offset + m] = fe
-                    mm_w[offset:offset + m] = w
-                    mm_s2n[offset:offset + m] = s2n
-                    mm_tr[offset:offset + m] = tr
                     mm_cw[offset:offset + m] = cw
-                    mm_bin[offset:offset + m] = b
 
                     ix20, iy20 = assign_loggrid(s2n, tr, xsteps=n_grid, ysteps=n_grid)
                     r_val = r_w[ix20, iy20]
@@ -244,7 +236,7 @@ def stage_wide():
                     offset += m
                 print(f"  tomo_bin_{b}: {n:,} rows ({time.time()-tb:.1f}s)", flush=True)
 
-            del mm_flux, mm_ferr, mm_w, mm_s2n, mm_tr, mm_cw, mm_bin
+            del mm_flux, mm_ferr, mm_cw
 
             w_grid_20 = np.divide(w_sum_20, w_cnt_20, out=np.zeros_like(w_sum_20), where=w_cnt_20 > 0)
             w_grid_50 = np.divide(w_sum_50, w_cnt_50, out=np.zeros_like(w_sum_50), where=w_cnt_50 > 0)
@@ -352,8 +344,6 @@ def stage_balrog():
     kept_deep_idx = []
     kept_flux = []
     kept_ferr = []
-    kept_s2n = []
-    kept_tr = []
 
     with fs.open(meas_url, "rb") as f:
         with h5py.File(f, "r") as h5:
@@ -388,14 +378,10 @@ def stage_balrog():
 
                 keep = in_deep & (~bad_zp) & in_mask & eq1
                 idx_k = pos[keep].astype(np.int32)
-                s2n = h5["meas_gauss_s2n"][s:e].astype(np.float32)[keep]
-                tr = h5["meas_gauss_T_ratio"][s:e].astype(np.float32)[keep]
 
                 kept_deep_idx.append(idx_k)
                 kept_flux.append(fl[keep])
                 kept_ferr.append(fe[keep])
-                kept_s2n.append(s2n)
-                kept_tr.append(tr)
 
                 # Update per-deep-object metadata from passing detections
                 if len(idx_k) > 0:
@@ -424,8 +410,6 @@ def stage_balrog():
     d_idx = np.concatenate(kept_deep_idx)
     fl_all = np.concatenate(kept_flux)
     fe_all = np.concatenate(kept_ferr)
-    s2n_all = np.concatenate(kept_s2n)
-    tr_all = np.concatenate(kept_tr)
 
     n_det = np.bincount(d_idx, minlength=n_deep).astype(np.int32)
     n_det_deep = int(np.sum(n_det > 0))
@@ -435,8 +419,6 @@ def stage_balrog():
     np.save(out_dir / "deep_idx.npy", d_idx)
     np.save(out_dir / "flux.npy", fl_all)
     np.save(out_dir / "flux_err.npy", fe_all)
-    np.save(out_dir / "s2n.npy", s2n_all)
-    np.save(out_dir / "t_ratio.npy", tr_all)
     np.savez(
         out_dir / "deep_meta.npz",
         n_inj_all=n_inj_all,
@@ -464,7 +446,7 @@ def _download_file(url: str, dest: Path):
     print(f"  Downloading {url} -> {dest}", flush=True)
     t0 = time.time()
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "narcissus-desy6-validation"})
+    req = urllib.request.Request(url, headers={"User-Agent": "narcissus-desy6-staging"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
         while True:
             buf = resp.read(1 << 22)
@@ -487,8 +469,6 @@ def stage_cosmos2020():
     files = [
         ("COSMOS2020_FARMER_R1_v2.2_p3.fits.gz", f"{base}/COSMOS2020_FARMER_R1_v2.2_p3.fits.gz"),
         ("COSMOS2020_CLASSIC_R1_v2.2_p3.fits.gz", f"{base}/COSMOS2020_CLASSIC_R1_v2.2_p3.fits.gz"),
-        ("COSMOS2020_FARMER_R1_v2.1_LEPHARE_PZ_p3.fits.gz", f"{base}/PZ/COSMOS2020_FARMER_R1_v2.1_LEPHARE_PZ_p3.fits.gz"),
-        ("COSMOS2020_CLASSIC_R1_v2.1_LEPHARE_PZ_p3.fits.gz", f"{base}/PZ/COSMOS2020_CLASSIC_R1_v2.1_LEPHARE_PZ_p3.fits.gz"),
     ]
     for name, url in files:
         _download_file(url, RAW_DIR / name)
@@ -536,10 +516,9 @@ def stage_cosmos2020():
     print(f"  FARMER <=0.75\": {hit_f.sum():,} (overlap w/ DES flag: {(hit_f & des_c20).sum():,})", flush=True)
     print(f"  CLASSIC <=1.00\": {hit_c.sum():,} (overlap w/ DES flag: {(hit_c & des_c20).sum():,})", flush=True)
 
-    # Load full LePhare P(z) for matched objects (FARMER preferred, CLASSIC fallback)
+    # LePhare redshifts of matched objects (FARMER preferred, CLASSIC fallback)
     use_f = hit_f & (f_zpdf[np.minimum(idx_f, len(f_id) - 1)] > 0)
     use_c = (~use_f) & hit_c & (c_zpdf[np.minimum(idx_c, len(c_id) - 1)] > 0)
-    # Note: if lp_zPDF is valid, prefer FARMER when hit_f, else CLASSIC when hit_c
     z_point = np.full(len(cos_idx), np.nan, dtype=np.float32)
     z_best = np.full(len(cos_idx), np.nan, dtype=np.float32)
     source = np.zeros(len(cos_idx), dtype=np.int8)  # 0=none, 1=FARMER, 2=CLASSIC
@@ -554,48 +533,6 @@ def stage_cosmos2020():
     z_best[use_c] = c_zbest[c_match_rows]
     source[use_c] = 2
 
-    # Inspect and extract full p(z)
-    with fits.open(RAW_DIR / "COSMOS2020_FARMER_R1_v2.1_LEPHARE_PZ_p3.fits.gz", memmap=False) as hdul:
-        # Usually HDU 1 has Z grid or PDFs; inspect columns
-        print("  FARMER PZ HDUs:", [(i, h.name, getattr(h.data, "shape", None)) for i, h in enumerate(hdul)], flush=True)
-        # In Weaver+22 COSMOS2020 PZ files, Primary or HDU1 is a 2D image [N_obj+1, 601] where row 0 is z grid!
-        arr_f = np.asarray(hdul[0].data if hdul[0].data is not None else hdul[1].data)
-        print("  FARMER PZ array shape:", arr_f.shape, arr_f.dtype, flush=True)
-        if arr_f.ndim == 2 and arr_f.shape[0] == len(f_id) + 1:
-            z_grid_pz = arr_f[0].astype(np.float32)
-            pz_f_all = arr_f[1:]
-        else:
-            # Fallback if table with ID / PZ
-            z_grid_pz = np.arange(0.0, 6.005, 0.01, dtype=np.float32)
-            pz_f_all = arr_f
-
-        n_z_pz = pz_f_all.shape[1]
-        full_pz = np.zeros((len(cos_idx), n_z_pz), dtype=np.float32)
-        if pz_f_all.shape[0] == len(f_id):
-            full_pz[use_f] = pz_f_all[f_match_rows].astype(np.float32)
-        else:
-            # Match by ID if v2.1 vs v2.2 lengths differ
-            print(f"  NOTE: FARMER PZ rows ({pz_f_all.shape[0]}) != v2.2 rows ({len(f_id)}); matching via ID-1", flush=True)
-            fid_m = f_id[f_match_rows] - 1
-            ok = (fid_m >= 0) & (fid_m < pz_f_all.shape[0])
-            idx_uf = np.flatnonzero(use_f)
-            full_pz[idx_uf[ok]] = pz_f_all[fid_m[ok]].astype(np.float32)
-
-    with fits.open(RAW_DIR / "COSMOS2020_CLASSIC_R1_v2.1_LEPHARE_PZ_p3.fits.gz", memmap=False) as hdul:
-        arr_c = np.asarray(hdul[0].data if hdul[0].data is not None else hdul[1].data)
-        print("  CLASSIC PZ array shape:", arr_c.shape, arr_c.dtype, flush=True)
-        if arr_c.ndim == 2 and arr_c.shape[0] == len(c_id) + 1:
-            pz_c_all = arr_c[1:]
-        else:
-            pz_c_all = arr_c
-        if pz_c_all.shape[0] == len(c_id):
-            full_pz[use_c] = pz_c_all[c_match_rows].astype(np.float32)
-        else:
-            cid_m = c_id[c_match_rows] - 1
-            ok = (cid_m >= 0) & (cid_m < pz_c_all.shape[0])
-            idx_uc = np.flatnonzero(use_c)
-            full_pz[idx_uc[ok]] = pz_c_all[cid_m[ok]].astype(np.float32)
-
     # Keep only matched objects
     has_match = source > 0
     out = STAGED_DIR / "cosmos2020_matched.npz"
@@ -605,13 +542,10 @@ def stage_cosmos2020():
         z_point=z_point[has_match],
         z_best=z_best[has_match],
         source=source[has_match],
-        z_grid_pz=z_grid_pz,
-        full_pz=full_pz[has_match],
         des_flag=des_c20[has_match],
     )
     print(f"Saved {out} ({out.stat().st_size/1e6:.1f} MB): {int(has_match.sum()):,} matched "
-          f"(FARMER={int(use_f.sum()):,}, CLASSIC={int(use_c.sum()):,}, "
-          f"nonzero_pz={int((full_pz[has_match].sum(axis=1) > 0).sum()):,})", flush=True)
+          f"(FARMER={int(use_f.sum()):,}, CLASSIC={int(use_c.sum()):,})", flush=True)
 
 
 def stage_specz():
@@ -652,7 +586,7 @@ def stage_specz():
             })
             url = f"{base_url}?{params}"
             print(f"  Fetching VizieR: {name} ({table})...", flush=True)
-            req = urllib.request.Request(url, headers={"User-Agent": "narcissus-desy6-validation"})
+            req = urllib.request.Request(url, headers={"User-Agent": "narcissus-desy6-staging"})
             with urllib.request.urlopen(req, timeout=180) as resp:
                 data = resp.read()
             dest.write_bytes(data)

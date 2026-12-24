@@ -114,26 +114,21 @@ nav:
           - skymaps: tools/skymaps.md
           - surveys: tools/surveys.md
       - Images:
-          - sampling: tools/sampling.md
           - psf: tools/psf.md
-          - rendering, injection & coaddition: tools/images.md
+          - drawing, injection & coaddition: tools/images.md
           - bright stars: tools/bright_stars.md
-          - fast_jax Sérsic rendering: tools/fast_jax.md
-          - 6-band UNIONS colors and PSFs: tools/multiband.md
+          - fast_jax stamp engine: tools/fast_jax.md
           - a simulated tile in u, g, i and z: tools/bands.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
-          - response: tools/response.md
-          - blending: tools/blending.md
       - Observe:
           - observe: tools/observe.md
           - transfer: tools/transfer.md
           - selection: tools/selection.md
       - Redshift:
-          - calibration: tools/calibration.md
-          - redshift_clustering: tools/redshift_clustering.md
           - frostz: tools/frostz.md
+          - som: tools/som.md
       - Full shape:
           - Overview: fullshape.md
           - eft: tools/fullshape_eft.md
@@ -159,15 +154,13 @@ nav:
       - 3x2pt closure to cosmology: studies/closure.md
       - Selection optimization: studies/selection-optimisation.md
       - Shape noise of a weighted sample: studies/shape-noise-of-weights.md
-      - DES Y6 source redshifts: studies/des-y6.md
-      - UNIONS photometry & spec-z: studies/unions-photometry.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
       - Born against ray tracing: studies/born-vs-raytrace.md
       - Intrinsic alignments beyond two points: studies/ia-higher-order.md
       - Lagrangian operators: studies/lagrangian-operators.md
       - Hybrid bias closure (HOD): studies/bias-closure.md
       - Massive neutrinos: studies/neutrinos.md
-      - PSF oracle & closure benchmark: studies/psf-closure.md
+      - PSF simulators against the sky: studies/psf-simulators.md
       - Gradients: studies/gradients.md
       - Millimeter foregrounds in CMB lensing: studies/mm-foreground-bias.md
   - Development: development.md

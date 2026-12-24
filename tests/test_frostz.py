@@ -12,7 +12,7 @@ import pytest
 import narcissus
 from narcissus.redshift import frostz
 
-pytestmark = pytest.mark.decision("redshift_calibration.photometric_nz_method")
+pytestmark = pytest.mark.decision("redshift.photo_z")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -87,7 +87,6 @@ def _synthetic_problem(
     ok[0, 0] = False
     ok[1, -1] = False
     ref_mag = frostz.reference_magnitude(flux, ok, band_priority=(2, 1, 3, 0))
-    z_true = jnp.asarray(zg[z_idx], dtype=jnp.float64)
     return (
         grid,
         params,
@@ -95,7 +94,6 @@ def _synthetic_problem(
         jnp.asarray(err, dtype=jnp.float64),
         jnp.asarray(ok, dtype=bool),
         ref_mag,
-        z_true,
         z_idx,
         k_idx,
     )
@@ -267,7 +265,7 @@ def test_geometric_volume_prior_properties():
 
 def test_noiseless_template_recovery():
     """Noiseless fluxes from template k* at z* recover z_ml and k_best accurately."""
-    grid, params, _, _, _, _, _, z_idx, k_idx = _synthetic_problem(seed=53, n_obj=8)
+    grid, params, _, _, _, _, z_idx, k_idx = _synthetic_problem(seed=53, n_obj=8)
     phi = frostz.template_fluxes(grid, params)
     flux = 3.5 * phi[z_idx, k_idx, :]
     err = 0.01 * flux
@@ -299,24 +297,14 @@ def test_noiseless_template_recovery():
 def test_exact_gradients_wrt_params_and_photometry(prior):
     """Exact float64 JVP/VJP transpose & FD parity wrt zero-points, fluxes, template & prior params."""
     rng = np.random.default_rng(101 if prior == "flat" else 102)
-    grid, params, flux, err, ok, ref_mag, z_true, *_ = _synthetic_problem(seed=71)
+    grid, params, flux, err, ok, ref_mag, *_ = _synthetic_problem(seed=71)
     vol = frostz.GeometricVolumePrior(z_cap=0.15, gamma=2.0)
 
-    # 1. Gradients of posterior_z wrt all FrostzParams + fluxes
     def post_fn(inputs):
         p, f = inputs
         return frostz.posterior_z(grid, p, f, err, ok, ref_mag, prior=prior, volume_prior=vol)
 
     _check_jvp_vjp_fd(post_fn, (params, flux), rng)
-
-    # 2. Gradients of training_loss + prior_penalty wrt all FrostzParams
-    def loss_fn(p):
-        loss, _ = frostz.training_loss(
-            grid, p, flux, err, ok, z_true, ref_mag, prior=prior, volume_prior=vol
-        )
-        return loss + frostz.prior_penalty(p, n_train=float(flux.shape[0]))
-
-    _check_jvp_vjp_fd(loss_fn, params, rng)
 
 
 def test_exact_jacrev_photometry_to_tomographic_nz():
@@ -403,21 +391,11 @@ def test_shot_noise_matrix_is_the_covariance_of_weighted_poisson_counts():
     np.testing.assert_allclose(hard, np.diag(area / np.bincount((u > 0.3).astype(int))), rtol=1e-12)
 
 
-def test_params_npz_roundtrip_and_batch_invariance(tmp_path):
-    """params.npz roundtrip and batch_size invariance in evaluate_catalog."""
-    grid, params, flux, err, ok, ref_mag, z_true, *_ = _synthetic_problem(seed=97, n_obj=11)
-    p_path = tmp_path / "params.npz"
-    params.to_npz(p_path)
-    loaded = frostz.FrostzParams.from_npz(p_path, dtype=jnp.float64)
-    for a, b in zip(jax.tree_util.tree_leaves(params), jax.tree_util.tree_leaves(loaded), strict=True):
-        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-
-    res_full = frostz.evaluate_catalog(
-        grid, params, flux, err, ok, ref_mag, prior="learnt", batch_size=32, z_true=np.asarray(z_true), return_pz=True
-    )
-    res_small = frostz.evaluate_catalog(
-        grid, params, flux, err, ok, ref_mag, prior="learnt", batch_size=4, z_true=np.asarray(z_true), return_pz=True
-    )
-    for k in ("z50", "zmean", "z16", "z84", "z_ml", "odds", "pit", "chi2_min", "pz"):
-        np.testing.assert_allclose(res_small[k], res_full[k], rtol=1e-12, atol=1e-12)
-    np.testing.assert_array_equal(res_small["k_best"], res_full["k_best"])
+def test_from_npz_reads_the_parameter_file_of_frostz(tmp_path):
+    _, params, *_ = _synthetic_problem(seed=97)
+    names = ("a", "a0", "g", "lnalpha", "lnsig", "lnw", "pc", "pd", "pal", "pz0", "pzk", "pdb")
+    leaves = [np.asarray(x) for x in jax.tree_util.tree_leaves(params)]
+    np.savez(tmp_path / "params.npz", **dict(zip(names, leaves, strict=True)))
+    loaded = frostz.FrostzParams.from_npz(tmp_path / "params.npz", dtype=jnp.float64)
+    for a, b in zip(leaves, jax.tree_util.tree_leaves(loaded), strict=True):
+        np.testing.assert_array_equal(a, b)

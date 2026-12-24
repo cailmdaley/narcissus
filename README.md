@@ -37,10 +37,10 @@ Each stage subpackage loads on first use:
 - [`fields`](https://cailmdaley.github.io/narcissus/tools/lognormal/): spherical harmonic transforms (`sht`), lognormal, point-transformed (`gptg`), and particle-mesh (`nbody`) matter shells, high-redshift extensions (`extend`), constrained realizations (`condition`), Born lensing and ray tracing (`lensing`, `raytrace`), intrinsic alignments (`alignments`), baryons and baryonification (`baryons`, `baryonify`), CMB lensing (`cmb`), and millimeter-wave foregrounds: CIB, radio sources, and tSZ (`extragalactic`).
 - [`galaxies`](https://cailmdaley.github.io/narcissus/tools/clustering/): clustered galaxy positions and hybrid Lagrangian bias (`clustering`), multi-band populations (`population`), source-sample shear effects (`sources`), halo intrinsic alignments (`halo_alignments`), and off-grid shear painting and weighted maps (`catalog`).
 - [`survey`](https://cailmdaley.github.io/narcissus/tools/skymaps/): survey-property maps and randoms (`skymaps`) and survey-specific loaders (`surveys`) that build `cond`.
-- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): physical PSF oracle, PSF models, and 7-level closure benchmark (`psf`), paired truth sampling (`sampling`), rendering (`rendering`), single-exposure injection (`injection`), and coaddition (`coaddition`).
-- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): shape-measurement adapters (`sextractor`, `sep`, `shapepipe`, `metadetect`, `tractor`, `genshear`), truth matching (`match`), neighbor masks (`neighbours`), shear response (`response`), and blending calibration (`blending`).
+- [`images`](https://cailmdaley.github.io/narcissus/tools/images/): true PSFs, from physics or from real PSF models with drawn errors (`psf`), paired truth sampling (`sampling`), batched chip drawing (`chip`), single-exposure injection (`injection`), and coaddition (`coaddition`).
+- [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): the UNIONS shape pipeline run on simulated tiles (`shapepipe`), a stand-in for quick tests (`sep`), truth matching (`match`), and the companions that a detection catalog didn't deblend (`neighbours`).
 - [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
-- [`redshift`](https://cailmdaley.github.io/narcissus/tools/calibration/): SOM calibration (`calibration`), clustering redshifts (`redshift_clustering`), and differentiable template photo-$z$ (`frostz`).
+- [`redshift`](https://cailmdaley.github.io/narcissus/tools/frostz/): differentiable template photo-$z$ and shares in tomographic bins (`frostz`), and self-organizing maps (`som`).
 - [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and joint 3D×2D forecasts (`joint`).
 - [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) (optional extra): smooth box transforms (`transforms`), one `sample` adapter over NUTS, MCLMC, and Nautilus, and conditional normalizing flows for neural posterior estimation and coverage checks (`posterior`).
 
@@ -48,14 +48,13 @@ Each tool has one page in the [documentation](https://cailmdaley.github.io/narci
 
 ## Oracle and emulator
 
-Every slow, faithful code in `narcissus` (particle-mesh N-body, the pixel path through GalSim and SExtractor-style measurement, a physical PSF simulation, or an ensemble of full simulations) serves as an oracle.
+Every slow, faithful code in `narcissus` (particle-mesh N-body, the pixel path through GalSim and ShapePipe, a physical PSF simulation, or an ensemble of full simulations) serves as an oracle.
 A learned or approximate function with the same signature serves as its emulator, and a closure test between them licenses the emulator for production use.
 
 | Step | Oracle | Emulator | Closure test |
 |---|---|---|---|
 | Matter | Particle-mesh N-body (`fields.nbody.pm_shells`) | Lognormal or point-transformed shells (`fields.lognormal`, `fields.gptg`) | Spectra, one-point distribution, peaks and minima |
 | Matter to galaxies | Halo occupation (`galaxies.clustering.sample_halo_galaxies`) | Hybrid Lagrangian bias (`fields.nbody` operators, `galaxies.clustering.hybrid_bias`) | Auto- and cross-spectra with matter |
-| PSF | Physical optics and atmosphere (`images.psf.PhysicalPsfField`) | Focal-plane and GP models (`images.psf.fit_predict_fp6_gp8`, `fit_predict_poly_ccd`) | 7-level CRN benchmark against the pooled Wiener floor (`images.psf.benchmark`) |
 | True catalog to measured catalog | Pixel path (`observe.pixels` via `images` and `measure`) | Neural transfer emulator (`observe.emulated`, `observe.transfer`) | Completeness, measured-minus-true residuals, shear and selection response, clustering (`observe.closure`) |
 | Parameters to data vector | `simulate` then summarize over an ensemble (`recipes`) | Theory prediction (`cosmology.spectra.angular_cls`, `observe.selection.expected_cls`) | $\chi^2$ of the ensemble mean, posterior coverage (`inference.coverage`) |
 
@@ -113,13 +112,11 @@ You need Python 3.12 or later.
 ```bash
 pip install -e .                 # core: JAX, ducc0, jaxbind, jaxtyping, numpyro, pyarrow, scipy
 pip install -e ".[theory]"       # power spectra via cloelib and cosmopower-jax
-pip install -e ".[pixel]"        # rendering, injection, and coaddition with GalSim
-pip install -e ".[jax-galsim]"   # optional differentiable JAX renderer
-pip install -e ".[measure,psf]"  # measurement adapters and PSF modeling (Piff, treegp)
+pip install -e ".[pixel]"        # drawing, injection, and coaddition with GalSim
+pip install -e ".[measure]"      # measurement adapters
 pip install -e ".[emulators]"    # Equinox, Optax, and FlowJAX for transfer and population emulators
 pip install -e ".[inference]"    # BlackJAX, Nautilus, FlowJAX, and Optax for sampling and NPE
-pip install -e ".[clustering]"   # TreeCorr correlation functions and PSF rho statistics
-pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy), beartype, and pytest
+pip install -e ".[dev]"          # reference codes (GLASS, CAMB, healpy, TreeCorr), beartype, and pytest
 ```
 
 To install on an offline HPC cluster or run the tests through Slurm, see [development](https://cailmdaley.github.io/narcissus/development/).

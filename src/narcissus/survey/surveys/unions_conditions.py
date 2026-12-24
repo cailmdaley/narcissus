@@ -117,8 +117,8 @@ GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAIN, GAINA, a
 READ_NOISE = 4.0  # electrons
 DEFAULT_GAIN = GAIN  # the name `sp_validation` imports
 PSFEX_PATTERN = "star_split_ratio_80"
-PSFEX_STAR_THRESH = 22
-PSFEX_CHI2_THRESH = 2.0
+# @sc [decision:images_and_psf.usable_psf_models]
+LIGHT_SHARE_TOLERANCE = 0.15  # departure of a usable PSF model's `light_share` from its exposure's median
 
 DEFAULT_FIELD = "g2-253-246"
 DEFAULT_SEED_MANIFEST: dict[str, int] = {
@@ -259,45 +259,17 @@ def _bboxes_overlap(
     return any(not (s1 < t0 or t1 < s0) for s0, s1 in a_segs for t0, t1 in b_segs)
 
 
-def _lanczos_kernel(x: np.ndarray, order: int = 3) -> np.ndarray:
-    ax = np.abs(x)
-    out = np.zeros_like(ax, dtype=np.float64)
-    in_support = ax < order
-    xs = ax[in_support]
-    out[in_support] = np.sinc(xs) * np.sinc(xs / order)
-    return out
-
-
-def _resample_psfex_to_native(
-    stamps: np.ndarray,
-    sampling: float,
-    offsets: np.ndarray | None = None,
-) -> np.ndarray:
-    """Resample sub-sampled PSFEx model stamps onto the native pixel grid with Lanczos-3."""
-    if np.isclose(sampling, 1.0) and offsets is None:
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
+def _resample_psfex_to_native(stamps: np.ndarray, sampling: float, order: int = 3) -> np.ndarray:
+    """PSFEx model stamps sampled every ``sampling`` pixels, read at the pixels with PSFEx's Lanczos-3 kernel."""
+    if np.isclose(sampling, 1.0):
         return stamps
     n_model = stamps.shape[-1]
     n_native = int(n_model * sampling) | 1
-    if offsets is None:
-        offsets = np.zeros((stamps.shape[0], 2), dtype=np.float64)
-
-    native_idx = np.arange(n_native, dtype=np.float64) - (n_native // 2)
-    model_idx = np.arange(n_model, dtype=np.float64) - (n_model // 2)
-
-    out = np.empty((stamps.shape[0], n_native, n_native), dtype=np.float64)
-    for k in range(stamps.shape[0]):
-        dx, dy = float(offsets[k, 0]), float(offsets[k, 1])
-        # Map native coordinates back to model grid coordinates.
-        mx = (native_idx - dx) / sampling
-        my = (native_idx - dy) / sampling
-        kx = _lanczos_kernel(mx[:, None] - model_idx[None, :], order=3)
-        ky = _lanczos_kernel(my[:, None] - model_idx[None, :], order=3)
-        kx_sum = kx.sum(axis=1, keepdims=True)
-        ky_sum = ky.sum(axis=1, keepdims=True)
-        kx = np.where(kx_sum != 0.0, kx / np.where(kx_sum != 0.0, kx_sum, 1.0), 0.0)
-        ky = np.where(ky_sum != 0.0, ky / np.where(ky_sum != 0.0, ky_sum, 1.0), 0.0)
-        out[k] = ky @ stamps[k] @ kx.T
-    return out
+    t = (np.arange(n_native) - n_native // 2)[:, None] / sampling - (np.arange(n_model) - n_model // 2)
+    kernel = np.sinc(t) * np.sinc(t / order) * (abs(t) < order)
+    kernel /= kernel.sum(1, keepdims=True)
+    return kernel @ stamps @ kernel.T
 
 
 def psfex_terms(frame: Sequence[float], x: np.ndarray, y: np.ndarray, n_basis: int) -> np.ndarray:
@@ -320,8 +292,6 @@ class PsfExModel:
     polzero2: float
     polscal2: float
     psf_samp: float = 1.0
-    accepted: int = 0
-    chi2: float = 0.0
     raw_polzero1: float = 0.0
     trim_offset_x: float = -float(OVERSCAN_X)
     trim_offset_y: float = 0.0
@@ -354,8 +324,6 @@ class PsfExModel:
             polzero2=raw_pz2 + float(trim_offset_y),
             polscal2=float(hdr.get("POLSCAL2", 1.0)),
             psf_samp=float(hdr.get("PSF_SAMP", 1.0)),
-            accepted=int(hdr.get("ACCEPTED", 0)),
-            chi2=float(hdr.get("CHI2", 0.0)),
             raw_polzero1=raw_pz1,
             trim_offset_x=float(trim_offset_x),
             trim_offset_y=float(trim_offset_y),
@@ -366,10 +334,13 @@ class PsfExModel:
         """Zero point and scale of the polynomial in x, then in y, on trimmed pixels: see `psfex_terms`."""
         return self.polzero1, self.polscal1, self.polzero2, self.polscal2
 
-    @property
-    def passes_shapepipe_gate(self) -> bool:
-        """Whether this CCD model passes ShapePipe's v2 star-count and chi2 gate."""
-        return self.accepted >= PSFEX_STAR_THRESH and self.chi2 <= PSFEX_CHI2_THRESH
+    def light_share(self) -> np.ndarray:
+        """Share of the PSF's light within 12 pixels that falls within 4, at 12 places from edge to edge of the chip."""
+        y, x = np.meshgrid([200.0, 1600.0, 3000.0, 4400.0], [150.0, 1024.0, 1900.0])
+        psf = self.evaluate(x.ravel(), y.ravel())
+        n = psf.shape[-1] // 2
+        r = np.hypot(*np.mgrid[-n : n + 1, -n : n + 1])
+        return psf[:, r < 4].sum(1) / psf[:, r < 12].sum(1)
 
     def evaluate(
         self,
@@ -401,16 +372,28 @@ class PsfExModel:
         return stamps / np.where(sums != 0.0, sums, 1.0)
 
 
+# @sc [decision:images_and_psf.usable_psf_models]
+def usable_chips(models: Mapping[int, PsfExModel]) -> list[int]:
+    """Chips of one exposure whose PSFEx model is as concentrated as the exposure's others, everywhere on the chip.
+
+    ``models`` holds the exposure's models by chip. The others are fits to compact galaxies, far too wide, or
+    polynomials that run away toward an edge: draw such a chip with the model of the nearest usable one."""
+    share = {c: m.light_share() for c, m in models.items()}
+    typical = np.median(list(share.values()))
+    return [c for c, s in share.items() if np.abs(s - typical).max() <= LIGHT_SHARE_TOLERANCE]
+
+
+# @sc [decision:images_and_psf.drawn_psf_between_pixels]
 class PsfExField:
     """PSFEx `PsfField` backed by Run-1 exposure `.tar` archives or explicit CCD models.
 
     Conforms to `narcissus.contracts.PsfField` with `includes_pixel=True`,
-    `stamp_origin=StampOrigin.TRUE_CENTER`, and `interpolant="lanczos15"`.
+    `stamp_origin=StampOrigin.TRUE_CENTER`, and PSFEx's own kernel between pixels, `interpolant="lanczos3"`.
     """
 
     includes_pixel: bool = True
     stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
-    interpolant: str = "lanczos15"
+    interpolant: str = "lanczos3"
     color_bounds: Mapping[str, tuple[float, float]] | None = None
     apodize_params: tuple[float, float] | None = None
     calib_flux_radius: float | None = None
@@ -425,20 +408,18 @@ class PsfExField:
         trim_offset_x: float = -float(OVERSCAN_X),
         trim_offset_y: float = 0.0,
         vary: bool = True,
-        nearest_passing: bool | None = None,
+        nearest_usable: bool | None = None,
     ) -> None:
         self.exp_psf_dir = Path(exp_psf_dir) if exp_psf_dir is not None else None
         self.pattern = pattern
         self.trim_offset_x = float(trim_offset_x)
         self.trim_offset_y = float(trim_offset_y)
         self.vary = bool(vary)
-        # Default to ShapePipe PSFEx gating whenever reading real exposure archives,
-        # while honoring explicit in-memory model dicts unless nearest_passing=True.
-        self.nearest_passing = (
-            self.exp_psf_dir is not None if nearest_passing is None else bool(nearest_passing)
-        )
+        # Real archives hold broken models; explicit in-memory ones are taken as they are unless asked.
+        self.nearest_usable = self.exp_psf_dir is not None if nearest_usable is None else bool(nearest_usable)
         self._models: dict[tuple[int, int], PsfExModel] = dict(models) if models else {}
-        self._source_ccd: dict[tuple[int, int], int] = {k: k[1] for k in self._models}
+        self._usable: dict[int, list[int]] = {}
+        self._source: dict[tuple[int, int], int] = {}
         self._wcs_cache: dict[tuple[int, int], WCS] = {}
         self._center_cache: dict[tuple[int, int], tuple[float, float]] = {}
         self._scale_cache: dict[tuple[int, int], float] = {}
@@ -468,7 +449,14 @@ class PsfExField:
                     self._trim_cache[key] = (float(txs[i]), float(tys[i]))
                     self._shape_cache[key] = (nx_i, ny_i)
 
-    def _load_raw_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
+    def _own_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
+        """The model fitted on this very chip."""
+        key = (int(exp_id), int(ccd_id))
+        if key not in self._models:
+            self._models[key] = self._load_model(*key)
+        return self._models[key]
+
+    def _load_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
         key = (int(exp_id), int(ccd_id))
         if self.exp_psf_dir is None:
             raise KeyError(f"No PSFEx model registered for (exp_id={exp_id}, ccd_id={ccd_id}).")
@@ -495,7 +483,7 @@ class PsfExField:
             hdul = fits.HDUList.fromstring(extracted.read())
             return PsfExModel.from_hdul(hdul, trim_offset_x=tx, trim_offset_y=ty)
 
-    def _candidate_ccds_sorted(self, exp_id: int, ccd_id: int) -> list[int]:
+    def _ccds_by_distance(self, exp_id: int, ccd_id: int) -> list[int]:
         eid = int(exp_id)
         cid = int(ccd_id)
         cands: set[int] = {c for e, c in self._wcs_cache if e == eid}
@@ -524,62 +512,33 @@ class PsfExField:
             return sorted(cand_list, key=_dist)
         return sorted(cand_list, key=lambda c: abs(c - cid))
 
-    def get_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
-        """Load and cache the `PsfExModel` for `(exp_id, ccd_id)`.
+    def source_ccd(self, exp_id: int, ccd_id: int) -> int:
+        """The chip whose PSFEx model serves `(exp_id, ccd_id)`: itself, or the nearest usable one on the sky.
 
-        When ``nearest_passing`` is enabled (default), any CCD whose PSFEx model is
-        missing or fails ShapePipe's quality gate (``ACCEPTED >= 22`` and ``CHI2 <= 2``)
-        is substituted with the sky-nearest passing CCD in the same exposure.
-        """
-        key = (int(exp_id), int(ccd_id))
-        if key in self._models:
-            cached = self._models[key]
-            if not self.nearest_passing or cached.passes_shapepipe_gate:
-                return cached
-
-        if not self.nearest_passing:
-            model = self._load_raw_model(exp_id, ccd_id)
-            self._models[key] = model
-            self._source_ccd[key] = int(ccd_id)
-            return model
-
-        # Check the requested CCD first
-        if key not in self._models:
-            try:
-                model = self._load_raw_model(exp_id, ccd_id)
-            except FileNotFoundError:
-                model = None
-            if model is not None and model.passes_shapepipe_gate:
-                self._models[key] = model
-                self._source_ccd[key] = int(ccd_id)
-                return model
-
-        # Fall back to the sky-nearest CCD in the same exposure passing the gate
-        for cand_ccd in self._candidate_ccds_sorted(exp_id, ccd_id):
-            if cand_ccd == int(ccd_id):
-                continue
-            cand_key = (int(exp_id), cand_ccd)
-            if cand_key in self._models:
-                cand_model = self._models[cand_key]
-            else:
+        With ``nearest_usable`` (the default for archives), a chip whose model is missing or not among the
+        exposure's `usable_chips` borrows."""
+        eid, cid = int(exp_id), int(ccd_id)
+        if not self.nearest_usable:
+            return cid
+        if (eid, cid) in self._source:
+            return self._source[eid, cid]
+        nearest = self._ccds_by_distance(eid, cid)
+        if eid not in self._usable:
+            models = {}
+            for c in nearest:
                 try:
-                    cand_model = self._load_raw_model(exp_id, cand_ccd)
+                    models[c] = self._own_model(eid, c)
                 except (FileNotFoundError, KeyError):
                     continue
-            if cand_model.passes_shapepipe_gate:
-                self._models[key] = cand_model
-                self._source_ccd[key] = cand_ccd
-                return cand_model
+            self._usable[eid] = usable_chips(models) if models else []
+        if not self._usable[eid]:
+            raise ValueError(f"Exposure {eid}: no CCD has a usable PSFEx model.")
+        self._source[eid, cid] = next(c for c in nearest if c in self._usable[eid])
+        return self._source[eid, cid]
 
-        raise ValueError(
-            f"Exposure {exp_id}: no CCD has a PSFEx model passing the ShapePipe gate "
-            f"(ACCEPTED >= {PSFEX_STAR_THRESH}, CHI2 <= {PSFEX_CHI2_THRESH})."
-        )
-
-    def source_ccd(self, exp_id: int, ccd_id: int) -> int:
-        """Return the CCD index whose PSFEx model serves `(exp_id, ccd_id)` after gating."""
-        self.get_model(exp_id, ccd_id)
-        return self._source_ccd[(int(exp_id), int(ccd_id))]
+    def get_model(self, exp_id: int, ccd_id: int) -> PsfExModel:
+        """The `PsfExModel` that serves `(exp_id, ccd_id)`: that of its `source_ccd`."""
+        return self._own_model(exp_id, self.source_ccd(exp_id, ccd_id))
 
     def center_stamp(self, exp_id: int, ccd_id: int) -> np.ndarray:
         """Evaluate the unit-sum native-pixel PSF stamp at the centre of `(exp_id, ccd_id)`."""

@@ -7,7 +7,7 @@ login node, one subcommand at a time:
 
   injections   every Balrog injection (truth, extinction, tier, detection label)
   measured     metadetect ``noshear`` measurements of the detected injections
-  arms         metadetect ``1p/1m/2p/2m`` shapes of the detected injections
+  arms         metadetect ``1p/1m/2p/2m`` shapes and i-band fluxes of the detected injections
   maglim       Balrog injections selected into the MagLim++ lens sample
   magnified    paired +2% magnification run (injections, detection label, MagLim++ selection)
   maps         survey-property maps (depth, seeing, sky noise, airmass, extinction, stars)
@@ -119,7 +119,7 @@ def stage_measured(prefix: str = "fiducial") -> None:
 def stage_arms(prefix: str = "fiducial") -> None:
     spec = {
         "ra": (np.float64, ()), "dec": (np.float64, ()), "g": (np.float32, (2,)),
-        "s2n": (np.float32, ()), "T_ratio": (np.float32, ()),
+        "s2n": (np.float32, ()), "T_ratio": (np.float32, ()), "flux_i": (np.float32, ()),
     }
 
     def read(g, s, e):
@@ -127,6 +127,7 @@ def stage_arms(prefix: str = "fiducial") -> None:
             "ra": g["ra"][s:e], "dec": g["dec"][s:e],
             "g": np.stack([g["meas_gauss_g_1"][s:e], g["meas_gauss_g_2"][s:e]], -1),
             "s2n": g["meas_gauss_s2n"][s:e], "T_ratio": g["meas_gauss_T_ratio"][s:e],
+            "flux_i": g["meas_pgauss_band_flux_i"][s:e],
         }
 
     for arm in ("1p", "1m", "2p", "2m"):

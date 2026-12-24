@@ -12,7 +12,7 @@ OUT/every_star/catalog.h5 with three groups per arm:
 `objects` and `stars` carry (g1, g2, T) in the sky frame of the PSF the images were drawn with
 (`true`), of ShapePipe's fit to every star (`fit`), and of its fit without the held-out stars
 (`fit_heldout`); the attribute `galaxies` names the one galaxies got. All three are adaptive moments
-of noiseless 51-pixel stamps. An exposure whose PSF model fails ShapePipe's gates is left out, as it is
+of noiseless 51-pixel stamps, at the object's own fraction of a pixel. An exposure whose PSF model fails ShapePipe's gates is left out, as it is
 for the galaxies."""
 import argparse
 import glob
@@ -42,7 +42,7 @@ SIDE, BATCH = 51, 128
 TYPES = ("NOSHEAR", "1P", "1M", "2P", "2M")
 COLUMNS = ["XWIN_WORLD", "YWIN_WORLD", "TILE_ID", "NUMBER", "FLAGS", "MAG_AUTO", "NGMIX_MCAL_FLAGS", "NGMIX_N_EPOCH", "NGMIX_NEIGHBOUR_FLAG",
            "NGMIX_G1_ERR_NOSHEAR", "NGMIX_G2_ERR_NOSHEAR", *(f"NGMIX_{q}_PSF_ORIG_NOSHEAR" for q in ("G1", "G2", "T")),
-           *(f"NGMIX_{q}_{t}" for q in ("G1", "G2", "T", "T_PSF_RECONV", "SNR", "FLUX", "FLAGS") for t in TYPES)]
+           *(f"NGMIX_{q}_{t}" for q in ("G1", "G2", "T", "T_PSF_RECONV", "SNR", "FLUX", "FLUX_ERR", "FLAGS") for t in TYPES)]
 
 
 def catalog(out, arm):
@@ -57,12 +57,14 @@ def catalog(out, arm):
 
 
 def true_stamps(psf, ccd, header, x, y):
-    """Noiseless stamps of the PSF the images were drawn with, centered, at 1-based pixels."""
+    """Noiseless stars at 1-based pixels, off the stamp's center by the same fraction of a pixel as the PSF model's stamps.
+
+    In sharp seeing the moments of a stamp depend on that fraction, so the two only compare at the same one."""
     drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
     coef = drawer.psf_coefficients(x, y, interp_grid(psf["grids"][ccd], x, y))
-    one, zero = np.ones(BATCH, np.float32), np.zeros(BATCH, np.float32)
-    out = [np.asarray(render_batch_psf_basis(one, zero, zero, coef[np.resize(np.arange(k, min(k + BATCH, len(x))), BATCH)], drawer.basis_k[128],
-                                             None, None, nx=SIDE, ny=SIDE, fft_size=128)) for k in range(0, len(x), BATCH)]
+    one, dx, dy = np.ones(BATCH, np.float32), *((v - np.round(v)).astype(np.float32) for v in (x, y))
+    batches = [np.resize(np.arange(k, min(k + BATCH, len(x))), BATCH) for k in range(0, len(x), BATCH)]
+    out = [np.asarray(render_batch_psf_basis(one, dx[b], dy[b], coef[b], drawer.basis_k[128], None, None, nx=SIDE, ny=SIDE, fft_size=128)) for b in batches]
     return np.concatenate(out)[: len(x)] if len(x) else np.zeros((0, SIDE, SIDE))
 
 

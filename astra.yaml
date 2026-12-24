@@ -61,8 +61,8 @@ analyses:
     path: analyses/images_and_psf
   observe_and_transfer:
     path: analyses/observe_and_transfer
-  redshift_calibration:
-    path: analyses/redshift_calibration
+  redshift:
+    path: analyses/redshift
   fullshape_clustering:
     path: analyses/fullshape_clustering
   end_to_end_studies:
@@ -159,13 +159,13 @@ outputs:
           python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
         done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
   desy6_sompz_data:
-    label: DES Y6 public SOMPZ deep/wide/Balrog/COSMOS2020/WZ catalogues
+    label: DES Y6 public deep-field, wide-field, Balrog and COSMOS2020 catalogues
     type: data
     format: dir
     description: >-
-      21.47 GB DES Y6 public redshift calibration datasets staged via
+      About 14 GB of DES Y6 public catalogues staged via
       `validation/staging/desy6/stage_data.py` steps (deep fields, wide
-      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues, BOSS/eBOSS WZ).
+      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues).
     recipe:
       command: >-
         for s in deep wide balrog cosmos2020 specz manifest; do
@@ -282,19 +282,19 @@ universes:
       galaxies_and_survey.galactic_extinction_law: schlafly_finkbeiner_f99
       galaxies_and_survey.galaxy_population_morphology: bounded_sersic_ellipticity
       images_and_psf.injection_domain_and_noise: single_exposure_poisson_then_real_bg
-      images_and_psf.balrog_sampling_scheme: five_tier_mis_hex
-      images_and_psf.psf_model: fp6_gp8_interpolator
+      images_and_psf.psf_model: psfex_with_drawn_errors
       images_and_psf.drawn_psf_wings: fitted_model
-      images_and_psf.drawn_psf_between_pixels: lanczos_4
+      images_and_psf.usable_psf_models: as_concentrated_as_the_exposure
+      images_and_psf.drawn_psf_between_pixels: lanczos_3
       images_and_psf.drawn_pixel_noise: one_gain_white_noise
       images_and_psf.bright_star_light: two_numbers_per_exposure
       images_and_psf.coadd_resampling: lanczos3
-      images_and_psf.measurement_matching_and_response: hungarian_3arm_response
+      images_and_psf.measurement_matching_and_response: hungarian_metacal_response
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
       observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl
-      redshift_calibration.photometric_nz_method: som_direct_3sdir
-      redshift_calibration.clustering_redshift_likelihood: marginalised_powerlaw_hartlap
+      redshift.photo_z: frostz_single_prior
+      redshift.som_distance: euclidean_standardised
       fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir
       fullshape_clustering.fullshape_window_and_cov: wilson_gaunt_fftlog_ssc
       end_to_end_studies.inference_sampler: exact_mcmc

@@ -1,7 +1,7 @@
 # Gradients
 
 Every differentiable function in `narcissus` has derivatives that agree with finite differences to better than $10^{-9}$ in `float64`, and forward and reverse mode agree to better than $10^{-12}$.
-One parametrized test, `tests/test_gradients.py`, checks 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer`, and `images.rendering(backend="jax")`.
+One parametrized test, `tests/test_gradients.py`, checks 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer`, and `images.fast_jax`.
 
 ## Setup
 
@@ -25,10 +25,10 @@ The test takes about six minutes on 8 cores.
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |
 | `theory` (analytic, `PowerSpectrumCorrection`, `cloelib`) | 7 | 4.6e-15 | 7.5e-11 | 1.8e-10 |
 | `transfer` (`apply`, expected-weight mode, all four layers) | 1 | 8.7e-16 | 7.4e-11 | 4.3e-10 |
-| `images.rendering` (`backend="jax"`, Gaussian & interpolated PSFs) | 3 | 2.2e-15 | 2.8e-11 | 5.8e-11 |
+| `images.fast_jax` (Sérsic galaxies, their PSFs and Jacobians, point sources) | 3 | 8.8e-13 | 2.9e-11 | 1.4e-10 |
 
 Each number is the maximum relative error in that module.
-The medians over all cases are 4.5e-16, 3.1e-12, and 2.2e-11.
+The medians over all cases but `cloelib` are 4.8e-16, 5.4e-12, and 3.4e-11.
 
 The test caught one real bug: `condition.min_norm_cross_cov` returned NaN derivatives when the matrix it pseudo-inverts had zero or repeated eigenvalues, as it does at $\ell = 0, 1$.
 `min_norm_cross_cov` defines its own derivative rule for the pseudo-inverse (the constant-rank Moore–Penrose formula).
@@ -44,8 +44,6 @@ If you write your own finite-difference check, watch for three things that make 
   Use a well-conditioned contraction, or compare outputs one at a time.
 - **Differentiate $P/P_{\rm ref}$, not $\log P$.** The constant offset of the logarithm costs a digit.
 
-## Not covered
+## Sign convention
 
-- `images.rendering` with `Moffat` PSFs: `jax_galsim`'s `Moffat` supports reverse mode only (not `jax.jvp`) and has a known upstream bug in its `beta` gradient.
-- The sign convention differs from `jax-fli`.
-  `narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do, and `jax-fli` uses the opposite sign.
+`narcissus` uses $E_{\ell m} = -\sqrt{(\ell+2)(\ell-1)/(\ell(\ell+1))}\,\kappa_{\ell m}$, as GLASS and HEALPix do, and `jax-fli` uses the opposite sign.

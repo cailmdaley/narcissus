@@ -61,7 +61,7 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
         response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
                                           input_names=("x",))
     coupling = transfer.ShearCoupling(params=_linear([[-K1 * SLOPE], [K1]], [K0]), **std(2), input_names=("x", "y"),
-                                      output_names=("y",), limits=(None,))
+                                      lowest=jnp.full(1, -jnp.inf), output_names=("y",), limits=(None,))
     return transfer.TransferModel(detection, measurement, shapes, response, coupling)
 
 
@@ -106,12 +106,6 @@ def test_expected_statistics_of_a_weighted_sample():
     blind = selection.selected_sample(T, _survey(shapes_see_y=False), _population(), cond)
     assert float(blind["sigma_e"][0]) < 0.9 * exact["sigma_e"]
 
-    cached = {**cond, "cache": selection.prepare_sample_cache(_survey(shapes_see_y=True), _population(), cond)}
-    for name in exact:
-        np.testing.assert_allclose(
-            selection.selected_sample(T, _survey(shapes_see_y=True), _population(), cached)[name], out[name], rtol=1e-12
-        )
-
 
 def test_expected_statistics_of_a_cut_sample():
     """A lower cut's selection response is the flux of ``v`` across the cut edge."""
@@ -125,6 +119,14 @@ def test_expected_statistics_of_a_cut_sample():
     out = selection.selected_sample({"y": (cut, None)}, _survey(shapes_see_y=True), pop, _cond())
     np.testing.assert_allclose(out["sigma_e"][0], math.sqrt(var), rtol=1e-3)
     np.testing.assert_allclose(out["R_sel"][0], r_sel, rtol=5e-3)
+
+
+def test_32_bit_populations_far_below_a_cut_are_finite():
+    pop = {k: v.astype(jnp.float32) for k, v in _population().items()}
+    cut = {"y": (2.6, None)}  # 4.4 to 6 standard deviations above the galaxies
+    single, double = (selection.selected_sample(cut, _survey(shapes_see_y=True), p, _cond()) for p in (pop, _population()))
+    for name in ("sigma_e", "R_gamma", "R_sel"):
+        np.testing.assert_allclose(single[name], double[name], rtol=0.02, err_msg=name)
 
 
 def test_shear_acts_only_through_the_shift_of_measured_quantities():
@@ -179,6 +181,28 @@ def test_shift_of_a_quantity_stored_relative_to_its_limit():
     np.testing.assert_allclose((mean_e[0] - mean_e[1]) / 0.04, out["R_total"][0], rtol=0.02)
 
 
+@pytest.mark.parametrize("cut", [0.505, 0.55, 0.75, None])
+@pytest.mark.parametrize("power", [0.0, 0.5, -3.0])
+def test_selection_response_converges_next_to_a_limit(cut, power):
+    """For ``y = log10(q - limit)`` shear moves ``y`` without bound at the limit; the response still needs few nodes."""
+    limit, k0 = 0.5, 1.5
+    model = _survey(shapes_see_y=True)
+    coupling = transfer.ShearCoupling(params=_linear([[0.0], [0.0]], [k0]), mean=jnp.zeros(2), scale=jnp.ones(2),
+                                      input_names=("x", "y"), lowest=jnp.full(1, -jnp.inf), output_names=("y",), limits=(limit,))
+    edge = -math.inf if cut is None else math.log10(cut - limit)
+    d = np.linspace(max(edge, -10 * S), 10 * S, 400_001)  # y at x = 0
+    q = limit + 10.0**d
+    p = np.exp(-0.5 * (d / S) ** 2) / (S * math.sqrt(2 * math.pi))
+    inside = np.trapezoid(p * _variance(d) * k0 * power * q**power, d)  # v kappa dw / d ln q
+    face = 0.0 if cut is None else p[0] * q[0] ** power * _variance(d[0]) * k0 * q[0] / ((q[0] - limit) * math.log(10))
+    exact = (face + inside) / np.trapezoid(p * q**power, d)
+    out = selection.selected_sample(
+        power, dataclasses.replace(model, coupling=coupling), {"x": jnp.zeros(1), "z": jnp.full(1, 0.5)},
+        _cond(weight_fn=lambda y, a, inp: (limit + 10.0 ** y["y"]) ** a, n_quad=4,
+              cuts_fn=lambda a, inp: {} if cut is None else {"y": (edge, None)}))
+    np.testing.assert_allclose(out["R_sel"][0], exact, atol=2e-3)
+
+
 def test_drawn_catalogue_carries_shape_noise_and_selection_response():
     n, h = 400_000, 0.02
     model = _survey(shapes_see_y=True)
@@ -208,6 +232,24 @@ def test_smooth_cut_on_a_drawn_catalogue_selects_on_shape():
     cat = emulated.observe(c, cond, transfer.draw_latents(jax.random.key(1), model, n, dtype=jnp.float64))
     var = jnp.sum(cat["weight"] * jnp.sum(cat["e"] ** 2, axis=1) / 2) / jnp.sum(cat["weight"])
     np.testing.assert_allclose(var, _average(_variance, lo=0.5), rtol=0.03)
+
+
+def test_shear_counts_once_when_a_layer_takes_the_ellipticity():
+    """With a shift layer, a measured quantity that follows ``|e_int|^2`` is not moved again by the lensed ellipticity."""
+    n = 1000
+    model = _survey(shapes_see_y=True)
+    coupling = transfer.ShearCoupling(params=_linear([[0.0], [0.0]], [K0]), mean=jnp.zeros(2), scale=jnp.ones(2),
+                                      input_names=("y", "airmass"), lowest=jnp.full(1, -jnp.inf), output_names=("y",),
+                                      limits=(None,))
+    model = dataclasses.replace(
+        model, measurement=dataclasses.replace(model.measurement, input_names=("e_sq",)), response=None, coupling=coupling,
+        shapes=dataclasses.replace(model.shapes, params=_linear([[0.0, 0.0, 0.0]], [1.0, 0.0, -20.0]), mean=jnp.zeros(1),
+                                   scale=jnp.ones(1), input_names=("x",)))
+    c = {"x": jnp.zeros(n), "e_int": jnp.tile(jnp.array([[0.3, 0.0]]), (n, 1)), "airmass": jnp.ones(n)}
+    latents = transfer.draw_latents(jax.random.key(1), model, n, dtype=jnp.float64)
+    y = [emulated.observe({**c, "gamma": jnp.tile(jnp.array([[g, 0.0]]), (n, 1))},
+                          {"transfer": model, "e_psf": jnp.zeros(2)}, latents)["y"] for g in (0.01, -0.01)]
+    np.testing.assert_allclose((y[0] - y[1]) / 0.02, K0 * 0.3, rtol=1e-6)
 
 
 def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):

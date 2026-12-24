@@ -7,17 +7,14 @@ import pytest
 
 from narcissus.images.psf.pixel_sim import (
     PixelPsfSimConfig,
-    WingAndFourthMomentConfig,
     is_megacam_top_ccd,
-    measure_higher_moments,
+    measure_higher_moments_batch,
     megacam_40_layout,
-    noll_zernikes_extended,
     pupil_optical_otf,
-    simulate_galaxy_stamps,
+    score_pixel_model_on_exposure,
     simulate_pixel_exposure,
-    simulate_pixel_survey,
 )
-from narcissus.images.psf.physical import OpticsConfig, SiteConfig, unweighted_moments
+from narcissus.images.psf.physical import SiteConfig
 
 
 def test_megacam_40_layout_geometry():
@@ -74,13 +71,13 @@ def test_pupil_optical_otf_matches_galsim_optical_psf():
     st_gs = gs_tot.drawImage(nx=33, ny=33, scale=scale).array.astype(np.float64)
     st_gs /= st_gs.sum()
 
-    hm_ours = measure_higher_moments(st_ours, scale)
-    hm_gs = measure_higher_moments(st_gs, scale)
-    assert hm_ours.status == 0 and hm_gs.status == 0
-    np.testing.assert_allclose(hm_ours.g1, hm_gs.g1, atol=7e-4)
-    np.testing.assert_allclose(hm_ours.g2, hm_gs.g2, atol=7e-4)
-    np.testing.assert_allclose(hm_ours.T, hm_gs.T, rtol=1e-2)
-    np.testing.assert_allclose(hm_ours.M4_0, hm_gs.M4_0, atol=1e-2)
+    hm_ours = measure_higher_moments_batch(st_ours[None], scale)
+    hm_gs = measure_higher_moments_batch(st_gs[None], scale)
+    assert hm_ours["status"][0] == 0 and hm_gs["status"][0] == 0
+    np.testing.assert_allclose(hm_ours["g1"][0], hm_gs["g1"][0], atol=7e-4)
+    np.testing.assert_allclose(hm_ours["g2"][0], hm_gs["g2"][0], atol=7e-4)
+    np.testing.assert_allclose(hm_ours["T"][0], hm_gs["T"][0], rtol=1e-2)
+    np.testing.assert_allclose(hm_ours["M4_0"][0], hm_gs["M4_0"][0], atol=1e-2)
     # Pixel-level L2 agreement < 2e-2 (dominated by subtle strut discretization).
     l2_rel = np.linalg.norm(st_ours - st_gs) / np.linalg.norm(st_gs)
     assert l2_rel < 2e-2
@@ -89,26 +86,26 @@ def test_pupil_optical_otf_matches_galsim_optical_psf():
 def test_higher_moments_gaussian_zero_kurtosis_and_moffat_positive():
     galsim = pytest.importorskip("galsim")
     scale = 0.187
-    # Elliptical Gaussian has rho4 == 2 (M4_0 == 0) and M4_21 == M4_22 == 0 identically.
+    # Elliptical Gaussian has M4_0 == 0 and M4_21 == M4_22 == 0 identically.
     im_g = galsim.Gaussian(sigma=0.35).shear(g1=0.05, g2=-0.04).drawImage(
         nx=41, ny=41, scale=scale, method="no_pixel"
     ).array
-    hm_g = measure_higher_moments(im_g, scale)
-    assert hm_g.status == 0
-    np.testing.assert_allclose(hm_g.g1, 0.05, atol=3e-4)
-    np.testing.assert_allclose(hm_g.g2, -0.04, atol=3e-4)
-    np.testing.assert_allclose(hm_g.M4_0, 0.0, atol=2e-3)
-    np.testing.assert_allclose([hm_g.M4_21, hm_g.M4_22], [0.0, 0.0], atol=2e-3)
+    hm_g = measure_higher_moments_batch(im_g[None], scale)
+    assert hm_g["status"][0] == 0
+    np.testing.assert_allclose(hm_g["g1"][0], 0.05, atol=3e-4)
+    np.testing.assert_allclose(hm_g["g2"][0], -0.04, atol=3e-4)
+    np.testing.assert_allclose(hm_g["M4_0"][0], 0.0, atol=2e-3)
+    np.testing.assert_allclose([hm_g["M4_21"][0], hm_g["M4_22"][0]], [0.0, 0.0], atol=2e-3)
 
     # Moffat beta=3.2 has substantial positive radial kurtosis M4_0 > 0.08.
     im_m = galsim.Moffat(beta=3.2, fwhm=0.70).shear(g1=0.04, g2=0.02).drawImage(
         nx=41, ny=41, scale=scale, method="no_pixel"
     ).array
-    hm_m = measure_higher_moments(im_m, scale)
-    assert hm_m.status == 0
-    assert hm_m.M4_0 > 0.08
+    hm_m = measure_higher_moments_batch(im_m[None], scale)
+    assert hm_m["status"][0] == 0
+    assert hm_m["M4_0"][0] > 0.08
     # Uniformly sheared single-component Moffat still has ~zero standardized spin-2 4th moment.
-    assert abs(hm_m.M4_21) < 5e-3 and abs(hm_m.M4_22) < 5e-3
+    assert abs(hm_m["M4_21"][0]) < 5e-3 and abs(hm_m["M4_22"][0]) < 5e-3
 
 
 def test_simulate_pixel_exposure_physics_switches():
@@ -176,21 +173,27 @@ def test_simulate_pixel_exposure_physics_switches():
         assert dt_bin > dt_bright
 
 
-def test_simulate_pixel_survey_and_galaxy_stamps():
-    cfg = PixelPsfSimConfig(
-        full_megacam_40=False,
-        nx_ccd=2,
-        ny_ccd=1,
-        train_per_ccd_range=(12, 14),
-        stamp_size=33,
-        pad_size=48,
-        n_pupil=64,
-    )
-    survey = simulate_pixel_survey(7, n_exp=3, config=cfg, measure_hsm=False)
-    assert len(survey) == 3
-    gals = simulate_galaxy_stamps(survey, n_galaxies=10, shear=(0.03, -0.02), seed=11)
-    assert gals["stamps_noisy"].shape == (10, 3, 33, 33)
-    assert gals["true_psf_stamps"].shape == (10, 3, 33, 33)
-    # Shape-noise-cancelled pairs have opposite intrinsic ellipticities.
-    np.testing.assert_allclose(gals["e1_intrinsic"][0::2], -gals["e1_intrinsic"][1::2])
-    np.testing.assert_allclose(gals["e2_intrinsic"][0::2], -gals["e2_intrinsic"][1::2])
+def test_score_is_zero_for_the_truth_and_finds_a_known_shear():
+    """The truth itself scores zero, and a truth sheared by 0.01 has that ellipticity error."""
+    galsim = pytest.importorskip("galsim")
+    cfg = PixelPsfSimConfig(full_megacam_40=False, nx_ccd=2, ny_ccd=1, train_per_ccd_range=(28, 32), n_pupil=64)
+    exp = simulate_pixel_exposure(7, config=cfg, measure_hsm=False)
+    n = 12
+    truth = exp.eval_true_psf_at(np.arange(n) % 2, np.linspace(200, 1800, n), np.linspace(400, 4200, n), gi_color=0.5)
+
+    score = score_pixel_model_on_exposure(exp, truth["stamps"], truth=truth, post_var=np.full((n, 3), 1e-4))
+    assert score["n_scored"] == n
+    for key in ("true_var_e_per_comp", "true_rms_dT_over_T", "true_rms_dM4_0", "true_rms_dM4_2", "pixel_rel_l2", "posterior_chi2_e"):
+        assert abs(score[key]) < 1e-12
+    held_out = np.flatnonzero(exp.is_reserve)
+    score = score_pixel_model_on_exposure(exp, exp.stamps_true_psf[held_out])
+    assert score["true_var_e_per_comp"] < 1e-20 and score["obs_var_e_per_comp"] > 1e-6
+
+    sheared = np.stack([
+        galsim.InterpolatedImage(galsim.Image(im.copy(), scale=1.0)).shear(g1=0.01)
+        .drawImage(nx=33, ny=33, scale=1.0, method="no_pixel").array
+        for im in truth["stamps"]
+    ])
+    score = score_pixel_model_on_exposure(exp, sheared, truth=truth)
+    assert abs(score["true_var_e_per_comp"] / (0.5 * 0.01**2) - 1) < 0.05
+    assert abs(score["true_rho1_same_0p5_5"] / 0.01**2 - 1) < 0.05

@@ -178,25 +178,6 @@ def test_neighbour_features():
     np.testing.assert_allclose(f["blend_flux"], [np.log10(1 + expect / 10 ** (-0.4 * 22)), 0.0], rtol=1e-6)
 
 
-def test_observer_is_jit_and_vmap_safe(fitted):
-    model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"])
-    truth = {"a": fitted["inp"]["a"][:200], "b": fitted["inp"]["b"][:200]}
-
-    def features(truth, conditions):
-        return {"a": truth["a"] + conditions["shift"], "b": truth["b"],
-                "c": jnp.broadcast_to(conditions["c"], truth["a"].shape)}
-
-    observe = transfer.observer(model, features)
-    keys = jax.random.split(jax.random.key(0), 4)
-    latents = jax.vmap(lambda k: transfer.draw_latents(k, model, 200))(keys)
-    conds = {"shift": jnp.array([0.0, 0.5, 1.0]), "c": jnp.array([0.1, 0.2, 0.3])}
-    per_pixel = jax.jit(lambda c: jax.vmap(lambda lat: observe(truth, c, lat)["weight"].mean())(latents).mean())
-    frac = jax.lax.map(per_pixel, conds)
-    direct = transfer.detection_probability(model.detection, features(truth, {"shift": 0.5, "c": 0.2})).mean()
-    np.testing.assert_allclose(frac[1], direct, rtol=1e-6)
-    assert frac[2] > frac[0]   # P_det rises with input "a"
-
-
 def test_apply_chunking(fitted):
     model = transfer.TransferModel(detection=fitted["det"], measurement=fitted["meas"])
     inp = {k: v[:1001] for k, v in fitted["inp"].items()}

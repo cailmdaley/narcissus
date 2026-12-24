@@ -240,43 +240,6 @@ def section_clustering():
         xtracer=xtracer.mean(0),
         pixwin=pw,
     )
-    plot_clustering()
-
-
-def plot_clustering():
-    d = np.load(RESULTS / "galaxies_clustering.npz")
-    ell = np.arange(d["field"].shape[-1])
-    edges = np.unique(np.round(np.geomspace(8, ell[-1] + 1, 22)).astype(int))
-    centres = 0.5 * (edges[1:] + edges[:-1])
-    s = 3
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    ax = axes[0]
-    labels = {"uniform": "narcissus, uniform in pixel", "exact": "narcissus, exact positions", "glass": "GLASS"}
-    for i, m in enumerate(("exact", "uniform", "glass")):
-        t = binned(d[f"cross_{m}"][s] / (d["b_s"][s] * d["field"][s]), edges)
-        ax.plot(centres, t, "o-" if m != "glass" else "s--", ms=4, label=labels[m], color=f"C{i}")
-    ax.plot(ell[8:], d["pixwin"][8:], color="0.5", lw=1, label="HEALPix pixel window")
-    ax.axhline(1.0, color="k", lw=0.6)
-    ax.set_xscale("log")
-    ax.set_xlabel(r"multipole $\ell$")
-    ax.set_ylabel(r"$C_\ell^{g\delta} / (b\,C_\ell^{\delta\delta})$")
-    ax.set_xlim(7, 560)
-    ax.set_title("transfer of the matter field to galaxy positions")
-    ax.legend(fontsize=8)
-    ax = axes[1]
-    for i, m in enumerate(("exact", "uniform", "glass")):
-        t = binned(d[f"auto_{m}"][s] / (d["b_s"][s] ** 2 * d["field"][s]), edges)
-        ax.plot(centres, t, "o-" if m != "glass" else "s--", ms=4, label=labels[m], color=f"C{i}")
-    ax.plot(ell[8:], d["pixwin"][8:] ** 2, color="0.5", lw=1, label="pixel window squared")
-    ax.axhline(1.0, color="k", lw=0.6)
-    ax.set_xscale("log")
-    ax.set_xlabel(r"multipole $\ell$")
-    ax.set_ylabel(r"$(C_\ell^{gg} - 1/\bar n) / (b^2 C_\ell^{\delta\delta})$")
-    ax.set_xlim(7, 560)
-    ax.set_title("galaxy auto-spectrum")
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(FIGURES / "galaxies_clustering.png", dpi=150)
 
 
 # ---------------------------------------------------------------------------
@@ -413,42 +376,7 @@ def section_bias():
              cl_lin_ll=b_ll**2 * quad.cl(xi), linear=linear,
              **{f"theory_{k}": v for k, v in theory_q.items()}, **{f"field_{k}": v.mean(0) for k, v in field.items()},
              **{f"field_se_{k}": v.std(0, ddof=1) / np.sqrt(n_field) for k, v in field.items()})
-    plot_bias()
 
-
-def plot_bias():
-    d = np.load(RESULTS / "galaxies_bias.npz")
-    lm = np.arange(d["linear"].size)
-    edges = np.unique(np.round(np.geomspace(4, lm[-1] + 1, 24)).astype(int))
-    c = 0.5 * (edges[1:] + edges[:-1])
-    w = np.sqrt(np.diff(edges))
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    ax = axes[0]
-    pref = lm * (lm + 1) / (2 * math.pi)
-    ax.plot(lm, pref * d["linear"], color="0.5", ls="--", lw=1, label=r"linear term $b_1^2 C_\ell$")
-    for i, (k, lab) in enumerate((("b2", r"$b_2 = 1$"), ("bs2", r"$b_{s^2} = -1.5$"), ("b2+bs2", "both"))):
-        ax.plot(lm, pref * d[f"theory_{k}"], color=f"C{i}", lw=1.2, label=f"exact prediction, {lab}")
-        ax.errorbar(c, binned(pref * d[f"field_{k}"], edges), yerr=binned(pref * d[f"field_se_{k}"], edges) / w, fmt="o", ms=3, color=f"C{i}")
-    g = c < 300  # above, the quadratic galaxy spectrum is below 1% of the shot noise
-    ax.errorbar(c[g] * 1.04, binned(pref * d["gal_q"], edges)[g], yerr=(binned(pref * d["gal_q_se"], edges) / w)[g], fmt="s", ms=4, mfc="none", color="C2", label="galaxies, both (shot noise subtracted)")
-    ax.set_xscale("log"); ax.set_yscale("log")
-    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$\ell(\ell+1)C_\ell/2\pi$")
-    ax.set_title(r"second-order bias on a Gaussian shell ($b_1 = 1.4$)")
-    ax.legend(fontsize=7)
-    ax = axes[1]
-    for i, k in enumerate(("b2", "bs2", "b2+bs2")):
-        ax.errorbar(c * (1 + 0.02 * i), binned(d[f"field_{k}"] / d[f"theory_{k}"], edges), yerr=binned(d[f"field_se_{k}"] / d[f"theory_{k}"], edges) / w, fmt="o-", ms=3, color=f"C{i}", label=f"biased field, {k}")
-    g = c < 300
-    ax.errorbar(c[g] * 1.06, binned(d["gal_q"] / d["theory_b2+bs2"], edges)[g], yerr=(binned(d["gal_q_se"] / d["theory_b2+bs2"], edges) / w)[g], fmt="s-", ms=4, mfc="none", color="C2", label="galaxies, both")
-    ax.errorbar(c * 1.08, binned(d["gal_ll"] / d["cl_ll"], edges), yerr=binned(d["gal_ll_se"] / d["cl_ll"], edges) / w, fmt="D-", ms=4, color="C3", label=r"galaxies, log-linear $b = 1.8$ on lognormal")
-    ax.plot(c, binned(d["cl_lin_ll"] / d["cl_ll"], edges), ls="--", color="C3", lw=0.8, label=r"log-linear if it were $b^2 C_\ell$")
-    ax.axhline(1, color="k", lw=0.6)
-    ax.set_xscale("log")
-    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel("measured / exact prediction")
-    ax.set_title("against the exact correlation-function predictions")
-    ax.legend(fontsize=7)
-    fig.tight_layout()
-    fig.savefig(FIGURES / "galaxies_bias.png", dpi=150)
 
 # ---------------------------------------------------------------------------
 # hod
@@ -566,25 +494,6 @@ def section_hod():
     }
     write("hod", res)
     np.savez(RESULTS / "galaxies_hod.npz", meas=meas.mean(0), meas_se=meas.std(0, ddof=1) / np.sqrt(n_real), one_halo=one_halo, shot=4 * math.pi / np.mean(n_meas))
-    plot_hod()
-
-
-def plot_hod():
-    d = np.load(RESULTS / "galaxies_hod.npz")
-    ell = np.arange(d["one_halo"].size)
-    edges = np.unique(np.round(np.geomspace(20, ell[-1] + 1, 26)).astype(int))
-    c = 0.5 * (edges[1:] + edges[:-1])
-    fig, ax = plt.subplots(figsize=(5.5, 4))
-    ax.plot(ell, d["one_halo"], color="k", lw=1.2, label="angular halo model, one-halo term")
-    ax.errorbar(c, binned(d["meas"], edges), yerr=binned(d["meas_se"], edges) / np.sqrt(np.diff(edges)), fmt="o", ms=4, label="halo-occupation draw (shot noise subtracted)")
-    ax.axhline(float(d["shot"]), color="0.5", ls="--", lw=0.8, label=r"shot noise $1/\bar n$")
-    ax.set_xscale("log"); ax.set_yscale("log")
-    ax.set_xlabel(r"multipole $\ell$"); ax.set_ylabel(r"$C_\ell$")
-    ax.set_xlim(15, 3500)
-    ax.set_title("satellites around unclustered haloes")
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(FIGURES / "galaxies_hod.png", dpi=150)
 
 
 # ---------------------------------------------------------------------------
@@ -695,31 +604,7 @@ def section_rsd():
         saved[f"pred_rsd_{int(dx)}"] = np.array(pred_rsd)
         write("rsd", res)
     np.savez(RESULTS / "galaxies_rsd.npz", **saved)
-    plot_rsd()
 
-
-def plot_rsd():
-    d = np.load(RESULTS / "galaxies_rsd.npz")
-    ell = np.arange(d["camb_rsd"].shape[-1])
-    edges = np.unique(np.round(np.geomspace(2, ell[-1] + 1, 18)).astype(int))
-    c = 0.5 * (edges[1:] + edges[:-1])
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    for k, (dx, ax) in enumerate(zip((40, 20), axes)):
-        for j, (lo, hi) in enumerate(d["bins"]):
-            num = binned(d[f"c_obs_{dx}"][j], edges)
-            den = binned(d[f"c_true_{dx}"][j], edges)
-            err = binned(d[f"ratio_se_{dx}"][j], edges) / np.sqrt(np.diff(edges))
-            ax.errorbar(c * (1 + 0.03 * j), num / den, yerr=err, fmt="o", ms=4, color=f"C{j}", label=f"mock, ${lo:.2f} < z < {hi:.2f}$")
-            ax.plot(ell[1:], (d["camb_rsd"][j] / d["camb_den"][j])[1:], color=f"C{j}", lw=1.2, label="CAMB, linear Kaiser" if j == 0 else None)
-            ax.plot(ell[1:], (d[f"pred_rsd_{dx}"][j] / d[f"proj_{dx}"][j])[1:], color=f"C{j}", lw=0.8, ls="--", label="linear prediction from the shells" if j == 0 else None)
-        ax.axhline(1, color="k", lw=0.6)
-        ax.set_xscale("log")
-        ax.set_xlabel(r"multipole $\ell$")
-        ax.set_ylabel(r"$C_\ell(z_{\rm obs}) / C_\ell(z_{\rm true})$")
-        ax.set_title(f"shells {dx} Mpc thick")
-        ax.legend(fontsize=7)
-    fig.tight_layout()
-    fig.savefig(FIGURES / "galaxies_rsd.png", dpi=150)
 
 # ---------------------------------------------------------------------------
 # magnification
@@ -866,12 +751,9 @@ SECTIONS = {"clustering": section_clustering, "bias": section_bias, "hod": secti
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--plot-only", action="store_true", help="with --section wtheta: draw the figure from its tracked numbers")
     parser.add_argument("--section", choices=sorted(SECTIONS) + ["all"], default="all")
-    parser.add_argument("--plot-only", action="store_true")
     args = parser.parse_args()
     names = sorted(SECTIONS) if args.section == "all" else [args.section]
     for name in names:
-        if args.plot_only:
-            globals()[f"plot_{name}"]()
-        else:
-            SECTIONS[name]()
+        plot_wtheta() if args.plot_only else SECTIONS[name]()

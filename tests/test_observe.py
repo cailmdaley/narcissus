@@ -131,8 +131,6 @@ def _synthetic_tile_survey(
         polzero2=0.0,
         polscal2=1.0,
         psf_samp=1.0,
-        accepted=50,
-        chi2=1.0,
     )
     exposures = ExposureTable.from_columns(
         {

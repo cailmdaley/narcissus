@@ -61,28 +61,28 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 **Images** (`narcissus.images`): truth catalog to survey pixels.
 
-- [`sampling`](tools/sampling.md): paired truth catalogs for a UNIONS tile.
-- [`psf`](tools/psf.md): physical PSF oracle (`PhysicalPsfField`), 40-CCD pixel-level MegaCam simulator (`pixel_sim`), candidate PSF models and star-split metacalibration harness (`pixel_models`), exact pixel-level Cramér–Rao and multi-epoch $C_\ell^{BB}$ floor (`cramer_rao`), focal-plane `fp6`, atmospheric `gp8`, Piff/PSFEx wrappers, and the 7-level CRN closure benchmark.
-- [`images`](tools/images.md): image rendering, single-exposure injection, and coaddition.
+- [`psf`](tools/psf.md): true PSFs, from atmosphere, optics, and detector (`PhysicalPsfField`, `pixel_sim`) or from the survey's PSF models with drawn errors (`residual_draw`).
+- [`images`](tools/images.md): batched chip drawing, single-exposure injection, and coaddition.
+- [`bright_stars`](tools/bright_stars.md): halos, spikes, reflections, and bled charge of stars brighter than r = 17.5.
+- [`fast_jax`](tools/fast_jax.md): the batched, differentiable stamps that `chip` draws with.
+- [A simulated tile in u, g, i, and z](tools/bands.md): the other bands of a drawn tile, for five-band photometry and photometric redshifts.
 
-**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth, and the calibration derived from it.
+**Measure** (`narcissus.measure`): pixels to a measured catalog matched to the truth.
 
-- [`measure`](tools/measure.md): SExtractor, SEP, ShapePipe, metadetect, Tractor, and genshear, matched back to the truth.
-- [`neighbours`](tools/neighbours.md): neighbor masks, and the companions that a detection catalog didn't deblend.
-- [`response`](tools/response.md): shear response split into its shear and selection parts.
-- [`blending`](tools/blending.md): joint shear-bias and effective-$n(z)$ calibration from redshift-sliced runs.
+- [`measure`](tools/measure.md): ShapePipe on simulated tiles, SEP for quick tests, and the match back to the truth.
+- [`neighbours`](tools/neighbours.md): the true companions that a detection catalog didn't deblend.
 
 **Observe** (`narcissus.observe`): true catalog to measured catalog through pixels, an emulator, or an analytic model under one signature.
 
 - [`observe`](tools/observe.md): pixel oracle (`pixels`), differentiable transfer emulator (`emulated`), analytic model (`analytic`), and closure checks (`closure`).
 - [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
+- `psf_leakage`: galaxy shapes that follow the PSF model of their exposures and its error, used by the [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims).
 - [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
 
-**Redshift** (`narcissus.redshift`): redshift distributions from photometry and from clustering.
+**Redshift** (`narcissus.redshift`): photometric redshifts of simulated galaxies, and groups of similar objects. To calibrate a measured $n(z)$, call `sp_validation.nz`.
 
-- [`calibration`](tools/calibration.md): SOMs, direct and two-SOM calibration, 3sDir, and weak-lensing modes.
-- [`redshift_clustering`](tools/redshift_clustering.md): clustering-redshift estimator and marginalized $n(z)$ likelihood.
 - [`frostz`](tools/frostz.md): differentiable template-fitting SED/photo-$z$ forward model with geometric volume prior and smooth tomographic $n(z)$, plus tomographic weights from any code's $p(z)$ and their correlated shot noise.
+- [`som`](tools/som.md): self-organizing maps with a plain or a noise-aware flux distance.
 
 **Full shape** (`narcissus.fullshape`): three-dimensional clustering in redshift space.
 
@@ -101,16 +101,13 @@ Each study is a worked analysis that uses several tools together.
 - [3×2pt closure to cosmology](studies/closure.md): 64 UNIONS-scale mock catalogs, measured and fitted end to end.
 - [Selection optimization through an emulated detector](studies/selection-optimisation.md): gradient-based cosmic-shear cut and weight optimization through the DES Y6 transfer emulator, with held-out Balrog oracle closure.
 - [The shape noise of a weighted sample](studies/shape-noise-of-weights.md): the transfer emulator's shape noise and optimized weights against ShapePipe on simulated UNIONS tiles.
-- [DES Y6 source redshifts](studies/des-y6.md): redshift calibration on public DES Y6 data.
-- [UNIONS photometry and spectroscopic redshifts](studies/unions-photometry.md): redshift calibration on 199 deg² of UNIONS DR6.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): the statistics for which the Born approximation is accurate, and those for which it isn't.
 - [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
 - [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments, and diffuse electrons painted from particle lightcones.
 - [Hybrid bias closure against an HOD oracle](studies/bias-closure.md): 16 full-sky particle-mesh lightcones comparing `hybrid_bias` against `sample_halo_galaxies`.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
-- [PSF oracle and closure benchmark](studies/psf-closure.md): MegaCam PSF realism components, 20 s–200 s exposure-time scaling, and the 7-level benchmark ladder.
-- [Pixel-level MegaCam PSF closed-loop study](studies/pixel-psf-loop.md): 40-CCD noisy pixel simulator calibrated within 17% of UNIONS `v2.1.0-rc.2`, exact pixel-level Cramér–Rao and multi-epoch $C_\ell^{BB}$ floors, 10-arm candidate truth benchmark, and star-split metacalibration proof.
+- [PSF simulators against the sky](studies/psf-simulators.md): how the simulated MegaCam PSF is tuned to real stars, how it changes with exposure time, and how ShapePipe's PSF fit does where the truth is known.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
 - [Millimeter foregrounds in CMB lensing](studies/mm-foreground-bias.md): the bias that CIB, radio sources, and tSZ at 150 GHz put in CMB lensing × galaxies, plain and point-source hardened.
 
