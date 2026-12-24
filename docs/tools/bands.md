@@ -46,19 +46,30 @@ Magnitudes come from SKiLLS for galaxies and from TRILEGAL for stars.
 - **Colors of blends.** A galaxy with a neighbor closer than 1.5″ and at most 1 mag fainter is pulled toward the neighbor's color, by 0.2 to 0.4 mag in $g-i$ when their colors differ by more than 0.5 mag. Beyond 1.5″ there is no shift, to 0.03 mag.
 - **Total fluxes.** ShapePipe's are low by similar shares in every band: 2% to 3% for small disks, and more for faint, extended, and concentrated galaxies. Use its shape-weighted fluxes for colors.
 
-### Galaxies that change photometric bin with the shear
+### Shear bias of photometric bins
 
-Between the two shears, 4.1 ± 0.2% of the galaxies change photometric bin.
-Assigning each detection its true magnitudes plus noise, the same in both shears, moves only 0.46 ± 0.07%.
+Redshift bins cut on photometry that is measured once per tile bias the shear of the galaxies in them.
+On twenty simulated tiles, each drawn under four shears with the same galaxies and noise, the nearest bin comes out low by 1.3% to 1.5%.
 
-Most of the difference is noise. A sheared galaxy weights the same noise in the pixels a little differently, so each flux moves by about a tenth of its error, and galaxies near a bin's edge cross it.
+![Shear bias of the four redshift bins, for the cuts of the new catalog and of v2.0.1, for simulated and real galaxies](../figures/photometric_bins.png)
 
-These changes bias the shear of a bin, because the shapes hold the same `r` noise.
-A noise peak beside a galaxy makes it look stretched that way.
-Sheared the same way, the galaxy reaches further onto the peak, and its `r` flux rises.
-So the galaxies that cross an edge are not a random sample.
-On this tile the bias is −1, +7, −4, and −2 × 10⁻³ in the four bins, with errors of 3 to 4 × 10⁻³ when changes beyond 5σ are pulled in, and 9 to 12 × 10⁻³ when all changes count.
-One tile neither shows nor excludes a bias of 5 × 10⁻³.
+The bias has two parts, and only their sum counts:
+
+- **Galaxies change bin with the shear.** Between shears of ±0.025, 4% of them do. They aren't a random sample. A galaxy stretched along the shear loses light from its aperture, and the `r` noise that raises its flux is also in its shape.
+- **Shapes respond differently inside a bin.** Metacalibration shears the noise along with the galaxy and cancels that on average over all noise. A bin cut on `r` knows the noise, so inside the bin the cancellation fails, even if no galaxy changes bin.
+
+The second part is confirmed by binning the same galaxies with another draw of the `r` noise: −14 ± 2, −10 ± 3, +3 ± 3, and +9 ± 3 × 10⁻³ in the four bins.
+
+Simulated galaxies are bluer than real ones, so real bins hold other galaxies.
+How fluxes, errors, and shapes follow the shear and the noise depends mostly on size and signal-to-noise ratio.
+`real_sky.py` measures that on the simulated tiles and applies it to the fluxes of real galaxies (filled circles).
+There the farthest bin comes out high, by 0.8% with the cuts of v2.0.1 and 1.7% with those of the new catalog.
+For the part from galaxies that change bin, this method is off by 5 and 9 × 10⁻³ in bins 2 and 3 of the simulated tiles, more than the error bars in the figure.
+
+Bins made again on each metacalibrated image show no bias (squares).
+Fluxes in a fixed aperture don't help, because they hold the same noise.
+
+The scripts and their usage are in [`validation/photometric_bins`](https://github.com/cailmdaley/narcissus/blob/main/validation/photometric_bins/README.md).
 
 ## Limitations
 
