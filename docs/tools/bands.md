@@ -1,28 +1,32 @@
 # `draw_coadd.py`: a simulated tile in u, g, i, and z
 
-`validation/leakage_sims/draw_coadd.py` draws the tiles of a block again in another band, so that a simulated tile can go through ShapePipe's five-band photometry and photometric redshifts.
-[`draw.py`](https://github.com/cailmdaley/narcissus/blob/main/validation/leakage_sims/README.md) draws the `r` exposures from the same truth file; every galaxy and star keeps its place, shape, and shear, and takes its own magnitude in each band.
+`validation/leakage_sims/draw_coadd.py` draws the tiles of a block again in another band, so that a simulated tile can go through ShapePipe's five-band photometry, photometric redshifts, and joint $r + z$ shape fits.
+[`draw.py`](https://github.com/cailmdaley/narcissus/blob/main/validation/leakage_sims/README.md) draws the `r` exposures from the same truth file; every galaxy and star keeps its place and shear, carries realistic five-band magnitudes and chromatic point-spread function (PSF) moments, and can split galaxies into a redder, rounder bulge and a bluer, flatter disk.
 
 ## Usage
 
-Run both scripts in a Slurm allocation, in ShapePipe's container. `--donor` names the real tile that lends its noise and point-spread function (PSF).
+Build the COSMOS2020 + CANDELS counts and five-band color table once (`deep_counts.py --farmer ... --frostz-bundle ...`), then run `truth.py`, `draw.py`, and `draw_coadd.py` in a Slurm allocation inside ShapePipe's container. `--donor` names the real tile that lends its noise and PSF.
 
 ```bash
 cd validation/leakage_sims
-python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms allp allm
-python draw_coadd.py block.json truth.npz OUT --arms allp allm --bands u g i z \
+python deep_counts.py 'skills/skills*.feather' COSMOS2020_CLASSIC_R1_v2.2.fits 'candels/*.tsv' table.npz \
+    --farmer COSMOS2020_FARMER_R1_v2.2.fits --frostz-bundle frostz_bundle.npz -j 8
+python truth.py block.json truth.npz --shears --counts table.npz --bulge-disk
+python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z
+python draw_coadd.py block.json truth.npz OUT --arms 1p2z 1m2z --bands u g i z \
     --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 -j 16
 ```
 
-`OUT/<arm>/bands` holds the files under the survey's names. Name that directory in ShapePipe's run config, and leave extinction out, because the images have no dust:
+`OUT/<arm>/bands` holds the files under the survey's names, and `validation/default_shear_bias/gaia.py` writes `gaia_stars.npz` with Gaia-like `bp_rp` colors so ShapePipe keeps its chromatic pixel PSF active. Name `OUT/<arm>/bands` in ShapePipe's run config, and leave extinction out, because the images have no dust:
 
 ```python
-config["tractor"] = {"band_dirs": ["OUT/allp/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "dust_scale": 0.0}
+config["gaia_colour_cat"] = "SET/gaia_stars.npz"
+config["tractor"] = {"band_dirs": ["OUT/1p2z/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "dust_scale": 0.0}
 config["frostz"] = {"bundle": BUNDLE}
-run_shapepipe("OUT/allp/images/SP_tiles", "OUT/allp/images/SP_exp", ["182.277"], config, "RUNS/allp", shapepipe=SHAPEPIPE)
+run_shapepipe("OUT/1p2z/images/SP_tiles", "OUT/1p2z/images/SP_exp", ["182.277"], config, "RUNS/1p2z", shapepipe=SHAPEPIPE)
 ```
 
-One tile in four bands under two shears takes about 25 core-minutes. ShapePipe then takes 17 to 20 minutes on 12 cores for each shear.
+One tile in four bands under two shears takes about 25 core-minutes (about 35 core-minutes with two-component bulge-plus-disk rendering). ShapePipe then takes 17 to 25 minutes on 16 cores for each shear.
 
 ## Method
 
@@ -32,7 +36,11 @@ The donor gives each band what the sky gave it, pixel for pixel:
 - **Noise.** The donor's depth across the tile, its unusable pixels, and the correlation between neighboring pixels. All arms share the same noise. The photon noise of objects comes from the variance planes in `g` and `z`, from the gain in `u`, and in `i` from the noise of the sky at an assumed 19.4 mag per square arcsecond.
 - **Weights of bright pixels.** Pan-STARRS `i` weights fall wherever the image is steep, by a factor of up to about 200 in the core of a bright star. The simulated weights follow the same relation with the slope and curvature of the image. In `g` and `z`, the weights include photon noise; in `u`, they don't change.
 
-Magnitudes come from SKiLLS for galaxies and from TRILEGAL for stars.
+Three color-dependent layers sit on top of the SKiLLS sky:
+
+- **Five-band galaxy colors and spectral moments (`truth.py --counts` / `--colors`).** `deep_counts.py --farmer` dereddens COSMOS2020 FARMER galaxies (Weaver et al. 2022 extinction), transforms `HSC_r` (617 nm) to CFIS `r` (640 nm) and `HSC_i` (770 nm) to Pan-STARRS `i` (752 nm) linearly in $\ln \lambda$, and evaluates noiseless MegaCam $r$-band spectral moments $(b_{\ln}, V_{\mathrm{DCR}})$ with `frostz`. In each $(z, r)$ cell, `truth.py` pairs SKiLLS galaxies to COSMOS2020 templates with a Gaussian copula ($\rho = 0.5$) between Sérsic index $n$ and $g - i$, preserving the joint four-color distribution while keeping concentrated galaxies redder.
+- **Band-dependent galaxy morphology (`truth.py --bulge-disk`, `narcissus.images.morphology`).** Each galaxy splits into a smaller, rounder, redder bulge ($R_b / R_d = 0.50$, intrinsic thickness $c / a = 0.65$, $n_b \in [2.5, 4.5]$) and a larger, flatter, bluer disk ($c / a = 0.20$, $n_d \in [0.5, 1.0]$). This two-component model is chosen over an empirical $r \to z$ size scaling because real bright galaxies also become rounder in joint $r + z$ fits (smaller $\langle e^2 \rangle$), which a size-only rescaling misses. Both components share the galaxy's position angle and cosmic shear, preserve the $r$-band area and ellipticity, and shift the bulge-to-total fraction across bands with bulge-minus-disk color offsets $(+1.00, +0.55, 0.00, -0.20, -0.35)$ mag in $(u, g, r, i, z)$ while conserving total flux in every band.
+- **Star `bp_rp` and chromatic drawn PSF (`narcissus.images.psf.chromatic`).** `truth.py` draws stars from the matching 9-band TRILEGAL field ($17.5 \le r < 26.0$), maps their $(g - r, r - i)$ onto the 28-star Pickles MegaCam $r$ locus for $(b_{\ln}, V_{\mathrm{DCR}})$, and inverts the UNIONS Gaia DR3 $BP - RP \to b_{\ln}$ relation to store `star_BP_RP`. `validation/default_shear_bias/gaia.py` and `bright_stars.py` write `bp_rp` into the Gaia star files. `draw.py` computes each exposure's zenith angle and parallactic angle from its FITS header and adds the physical atmospheric, MegaCam wide-field corrector, and Maunakea differential chromatic refraction (DCR) distortion `(dg1, dg2, dT/T)` to every star and galaxy via `ChipDrawer.add(..., distortion=...)`.
 
 ## Validation
 
@@ -45,6 +53,14 @@ Magnitudes come from SKiLLS for galaxies and from TRILEGAL for stars.
 - **Colors of isolated galaxies.** Median errors stay below 0.005 mag in $g-r$, $i-r$, and $z-r$ down to $r = 23$, and below 0.02 mag in $u-r$. They reach about 0.1 mag at $r$ = 24 to 25.
 - **Colors of blends.** A galaxy with a neighbor closer than 1.5″ and at most 1 mag fainter is pulled toward the neighbor's color, by 0.2 to 0.4 mag in $g-i$ when their colors differ by more than 0.5 mag. Beyond 1.5″ there is no shift, to 0.03 mag.
 - **Total fluxes.** ShapePipe's are low by similar shares in every band: 2% to 3% for small disks, and more for faint, extended, and concentrated galaxies. Use its shape-weighted fluxes for colors.
+
+### Real colors, bulge-plus-disk shapes, and chromatic PSF
+
+Tiles `182.277` and `183.277` (6 exposures, 38,730 selected galaxies with $\mathrm{S/N} > 1$ in $g, r, i, z$) were drawn with COSMOS2020 colors, bulge-plus-disk morphology, and chromatic PSFs, then run through ShapePipe `9adf1508a` (with the chromatic pixel PSF active via `gaia_colour_cat`) in both `r`-only and joint `r+z` modes and compared against the 50 real UNIONS tiles:
+
+- **Five-band colors and `frostz` bins.** Across the main shear sample ($r = 22$ to 25), simulated Tractor median colors match the 50 real tiles within 0.01 to 0.05 mag in $u - r$, $g - r$, $r - i$, and $r - z$ (within 0.09 mag in $g - r$ at $r = 24$ to 25), removing the 0.2 to 0.7 mag blue offset of raw SKiLLS. In the four real-sky `Z_PHOT` bins (`[0.10, 0.462, 0.602, 0.856, 1.20]`), simulated bin shares are `[0.148, 0.274, 0.307, 0.271]` versus `[0.140, 0.229, 0.281, 0.350]` on the 50 real tiles, and per-bin median colors agree within 0.01 to 0.08 mag.
+- **Band-dependent shapes ($r$ vs $r + z$).** Above $\mathrm{S/N}_r = 50$ (8,467 matched bright galaxies across two shear arms), joint $r + z$ fits yield median $T_{rz} / T_r = 0.965$ (decreasing from $0.969$ at $|e_r| < 0.15$ to $0.953$ at $|e_r| = 0.45$ to 0.70), $\langle e_{rz}^2 \rangle / \langle e_r^2 \rangle = 0.937$, and an unweighted shear-information gain of $+4.5 \pm 2.1\%$ ($R_r = 0.818$, $R_{rz} = 0.810$; $+7.8 \pm 3.2\%$ at $\mathrm{S/N}_r = 25$ to 50), compared with $+4.7 \pm 1.2\%$ ($+8.4 \pm 1.1\%$ at $\mathrm{S/N}_r = 25$ to 50) on 31 real tiles and $-0.6 \pm 0.3\%$ for single-component simulations. Real bright galaxies show a slightly smaller drop in $T_{rz} / T_r$ ($0.994$) and $\langle e_{rz}^2 \rangle / \langle e_r^2 \rangle$ ($0.966$) paired with small positive gains in $R_{rz} / R_r$ ($+0.6\%$) and selected rows ($+0.9\%$), consistent with real galaxies also being smoother (fewer star-forming knots) in $z$ than in $r$.
+- **Chromatic pixel PSF.** ShapePipe runs with `JPSF_CM = 'phys_prior'` on all 6 exposures (40 CCDs each) and assigns `frostz` galaxy colors to 99.8% of selected galaxies. On 974 held-out simulated Gaia stars ($r < 21$, $BP - RP \in [0.0, 3.9]$), the drawn chromatic size slope relative to the achromatic base PSF is $d(\ln T_{\mathrm{star}}) / db_{\ln} = +1.05 \pm 0.10$ (input $p_{\mathrm{see}} = 0.950$ plus DCR), and the fitted chromatic model cancels it to $+0.08 \pm 0.10$ (mean size residual $+0.07\%$). On 1,663 training stars, leave-one-out ellipticity residual slopes against $b_{\ln}$ are $+0.002 \pm 0.006$ and $-0.007 \pm 0.006$. Across the four `Z_PHOT` bins (40,140 galaxies), `frostz` $B_{\ln}$ minus true drawn $b_{\ln}$ implies PSF size residuals of $-0.75$, $-0.31$, $+0.12$, and $-0.07 \times 10^{-3}$ (overall $-0.14 \times 10^{-3}$).
 
 ### Shear bias of photometric bins
 
@@ -80,8 +96,8 @@ The scripts and their usage are in [`validation/photometric_bins`](https://githu
 
 ## Limitations
 
-- SKiLLS galaxies are bluer than real ones at equal `r`, by 0.4 to 0.7 mag in $u-r$ and 0.2 to 0.3 mag in $g-r$. Photometric redshifts of the simulated tile are too high for that reason, so don't calibrate a redshift distribution on it.
-- The PSF doesn't depend on an object's color within a band.
+- Without `--counts` / `--colors`, SKiLLS galaxies are bluer than real ones at equal `r`, by 0.4 to 0.7 mag in $u-r$ and 0.2 to 0.3 mag in $g-r$.
+- The chromatic PSF model applies to the CFIS `r` exposures (`draw.py`); the `u`, `g`, `i`, and `z` coadds (`draw_coadd.py`) remain achromatic within each band.
 - In `u` and `i` the PSF varies smoothly over the tile. A real one jumps where a visit ends.
-- A galaxy has the same shape and center in every band: no color gradients, and no offsets between the bands' astrometry.
+- Bulge-plus-disk galaxies share one center across bands (no astrometric offsets between bands and no star-forming clumps beyond smooth Sérsic components).
 - The donor's unusable pixels lie at the same place in the simulated tile, so they don't follow its bright stars.

@@ -15,8 +15,9 @@ Refraction comes from ``galsim.dcr``. Not differentiable.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import math
 from typing import Any
 
 import numpy as np
@@ -27,6 +28,16 @@ __all__ = [
     "ChromaticPsfMoments",
     "chromatic_psf_moments",
     "sed_weighted_psf",
+    "MEGACAM_LAM_REF_NM",
+    "MEGACAM_MEAN_STAR_BLN",
+    "MEGACAM_MEAN_STAR_VDCR",
+    "MegacamChromaticParams",
+    "MEGACAM_CHROMATIC_PARAMS",
+    "star_spectral_moments",
+    "star_bp_rp_from_bln",
+    "exposure_observing_geometry",
+    "chip_psf_trace_arcsec2",
+    "megacam_chromatic_distortion",
 ]
 
 
@@ -283,3 +294,308 @@ def sed_weighted_psf(
         )
         parts += [profile.shift(-s * np.sin(q), s * np.cos(q)) for q in angles]
     return galsim.Add(parts)
+
+
+# MegaCam r.MP9602 / Maunakea chromatic PSF model ----------------------------------------------------------------------
+
+MEGACAM_LAM_REF_NM: float = 644.20
+MEGACAM_MEAN_STAR_BLN: float = 0.002638
+MEGACAM_MEAN_STAR_VDCR: float = 47.52e-4
+_MAUNAKEA_LAT_DEG: float = 19.825252
+_MEGACAM_ARCMIN_PER_PIX: float = 0.187 / 60.0
+_CCD_NX: float = 2048.0
+_CCD_NY: float = 4612.0
+
+# 28-star Pickles stellar locus (A0V..M6V) through CFHT MegaCam g, r.MP9602, i on LAM_REF_NM = 644.20 nm.
+_PICKLES_GR = np.array(
+    [
+        -0.2566, -0.2274, -0.1566, -0.1034, -0.0217, 0.1045, 0.1909, 0.2574,
+        0.2904, 0.3642, 0.3875, 0.4580, 0.4904, 0.5783, 0.6284, 0.7791,
+        0.8658, 1.0099, 1.1742, 1.3268, 1.3236, 1.3265, 1.4352, 1.4793,
+        1.4967, 1.5738, 1.6740, 1.8527,
+    ],
+    dtype=np.float64,
+)
+_PICKLES_RI = np.array(
+    [
+        -0.1840, -0.1671, -0.1496, -0.1135, -0.0869, -0.0228, 0.0190, 0.0242,
+        0.0611, 0.0778, 0.1181, 0.1303, 0.1391, 0.1601, 0.1798, 0.2063,
+        0.2712, 0.3282, 0.3674, 0.5034, 0.5993, 0.7561, 0.8238, 1.0016,
+        1.1641, 1.4260, 1.6903, 2.0668,
+    ],
+    dtype=np.float64,
+)
+_PICKLES_BLN = np.array(
+    [
+        0.018164, 0.017739, 0.017248, 0.016605, 0.015808, 0.013989, 0.013009, 0.012771,
+        0.011931, 0.011254, 0.010783, 0.010209, 0.009897, 0.009014, 0.008090, 0.007506,
+        0.006091, 0.004564, 0.004832, 0.001991, 0.000299, -0.000444, -0.002853, -0.005276,
+        -0.008139, -0.014338, -0.014907, -0.020767,
+    ],
+    dtype=np.float64,
+)
+_PICKLES_VDCR = np.array(
+    [
+        0.00501852, 0.00501390, 0.00500876, 0.00502731, 0.00499303, 0.00498399, 0.00495433, 0.00493094,
+        0.00495247, 0.00492539, 0.00493569, 0.00492480, 0.00490500, 0.00490470, 0.00486531, 0.00485141,
+        0.00485443, 0.00483259, 0.00476660, 0.00472875, 0.00474813, 0.00473238, 0.00459690, 0.00453790,
+        0.00456010, 0.00445287, 0.00437934, 0.00414563,
+    ],
+    dtype=np.float64,
+)
+_PICKLES_S = 0.5 * _PICKLES_GR + _PICKLES_RI
+_PICKLES_GI = _PICKLES_GR + _PICKLES_RI
+_PICKLES_GR_ORDER = np.argsort(_PICKLES_GR)
+
+# Calibrated Gaia DR3 BP-RP -> MegaCam r.MP9602 b_ln locus on LAM_REF_NM = 644.20 nm.
+_GAIA_BPRP_KNOTS = np.array(
+    [
+        -0.2, 0.0, 0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4,
+        1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.3, 3.6, 4.0,
+    ],
+    dtype=np.float64,
+)
+_GAIA_BPRP_BLN = np.array(
+    [
+        0.018164, 0.018164, 0.017378, 0.015103, 0.013155, 0.012832, 0.011900, 0.010978,
+        0.009975, 0.007937, 0.006045, 0.004695, 0.003052, 0.000270, -0.000863, -0.003502,
+        -0.005198, -0.007356, -0.010032, -0.013735, -0.014675, -0.016287,
+    ],
+    dtype=np.float64,
+)
+_GAIA_BLN_ORDER = np.argsort(_GAIA_BPRP_BLN)
+
+
+@dataclass(frozen=True)
+class MegacamChromaticParams:
+    """MegaCam r.MP9602 atmospheric, WFC optical chromaticity, and Maunakea DCR parameters."""
+
+    p_see: float = 0.9504
+    dT_opt_arcsec2: float = -0.00125
+    dT_opt_x_arcsec2: float = +0.04149
+    dT_opt_y_arcsec2: float = +0.03618
+    c_dcr_size: float = 1.13
+    c_dcr_ellip: float = 1.13
+    M1_opt_arcsec2: float = -0.00632
+    M1_opt_x_arcsec2: float = +0.01715
+    M1_opt_y_arcsec2: float = +0.00155
+    M2_opt_arcsec2: float = -0.00179
+    M2_opt_x_arcsec2: float = -0.00735
+    M2_opt_y_arcsec2: float = +0.00717
+
+
+MEGACAM_CHROMATIC_PARAMS = MegacamChromaticParams()
+
+
+def star_spectral_moments(
+    r_i: np.ndarray | None = None,
+    g_r: np.ndarray | None = None,
+    g_i: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto Pickles MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
+    ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
+    if ref is None:
+        raise ValueError("Provide at least one of r_i, g_r, or g_i.")
+    n = len(ref)
+    ri = np.full(n, np.nan) if r_i is None else np.asarray(r_i, dtype=np.float64)
+    gr = np.full(n, np.nan) if g_r is None else np.asarray(g_r, dtype=np.float64)
+    gi = np.full(n, np.nan) if g_i is None else np.asarray(g_i, dtype=np.float64)
+
+    ok_ri = np.isfinite(ri) & (ri > -1.0) & (ri < 3.5)
+    ok_gr = np.isfinite(gr) & (gr > -1.0) & (gr < 3.5)
+    ok_gi = np.isfinite(gi) & (gi > -1.0) & (gi < 5.0)
+
+    s_val = np.full(n, np.nan, dtype=np.float64)
+    s_val = np.where(ok_ri & ok_gr, 0.5 * gr + ri, s_val)
+    s_val = np.where(~np.isfinite(s_val) & ok_gi, np.interp(gi, _PICKLES_GI, _PICKLES_S), s_val)
+    s_val = np.where(~np.isfinite(s_val) & ok_ri, np.interp(ri, _PICKLES_RI, _PICKLES_S), s_val)
+    s_val = np.where(
+        ~np.isfinite(s_val) & ok_gr,
+        np.interp(gr, _PICKLES_GR[_PICKLES_GR_ORDER], _PICKLES_S[_PICKLES_GR_ORDER]),
+        s_val,
+    )
+    valid = np.isfinite(s_val)
+    s_clip = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
+    b_ln = np.where(valid, np.interp(s_clip, _PICKLES_S, _PICKLES_BLN), MEGACAM_MEAN_STAR_BLN)
+    v_dcr = np.where(valid, np.interp(s_clip, _PICKLES_S, _PICKLES_VDCR), MEGACAM_MEAN_STAR_VDCR)
+    return b_ln, v_dcr
+
+
+def star_bp_rp_from_bln(b_ln: np.ndarray) -> np.ndarray:
+    """Invert the UNIONS Gaia DR3 ``BP - RP -> b_ln`` locus to assign each star a consistent ``bp_rp``."""
+    b = np.asarray(b_ln, dtype=np.float64)
+    return np.interp(b, _GAIA_BPRP_BLN[_GAIA_BLN_ORDER], _GAIA_BPRP_KNOTS[_GAIA_BLN_ORDER])
+
+
+def _parse_sexagesimal(val: str | float, is_hours: bool = False) -> float:
+    if isinstance(val, (int, float, np.floating)):
+        return float(val) * (15.0 if is_hours else 1.0)
+    s = str(val).strip().strip("'\"")
+    if ":" not in s:
+        return float(s) * (15.0 if is_hours else 1.0)
+    sign = -1.0 if s.startswith("-") else 1.0
+    parts = [float(p) for p in s.lstrip("+-").split(":")]
+    deg = parts[0] + (parts[1] / 60.0 if len(parts) > 1 else 0.0) + (parts[2] / 3600.0 if len(parts) > 2 else 0.0)
+    return sign * deg * (15.0 if is_hours else 1.0)
+
+
+def exposure_observing_geometry(header: Mapping[str, Any], *, lat_deg: float = _MAUNAKEA_LAT_DEG) -> dict[str, float]:
+    """Zenith angle, ``tan^2(z)``, parallactic angle, and focal-plane DCR spin-2 unit vector from a FITS header."""
+    ha_raw = header.get("HA", header.get("OBJCTHA", None))
+    has_ha = ha_raw is not None and (not isinstance(ha_raw, str) or bool(ha_raw.strip()))
+    ha_deg = 0.0
+    if has_ha:
+        try:
+            ha_deg = _parse_sexagesimal(ha_raw, is_hours=isinstance(ha_raw, str) and ":" in ha_raw)
+            if not math.isfinite(ha_deg):
+                has_ha, ha_deg = False, 0.0
+        except (TypeError, ValueError):
+            has_ha, ha_deg = False, 0.0
+
+    dec_raw = header.get("DEC", header.get("DEC_DEG", 45.0))
+    try:
+        dec_deg = _parse_sexagesimal(dec_raw, is_hours=False)
+        if not math.isfinite(dec_deg):
+            dec_deg = 45.0
+    except (TypeError, ValueError):
+        dec_deg = 45.0
+
+    airmass_val: float | None = None
+    am_raw = header.get("AIRMASS", None)
+    if am_raw is not None and (not isinstance(am_raw, str) or bool(am_raw.strip())):
+        try:
+            am_f = float(am_raw)
+            if math.isfinite(am_f) and am_f >= 1.0:
+                airmass_val = am_f
+        except (TypeError, ValueError):
+            pass
+
+    ha, dec, lat = math.radians(ha_deg), math.radians(dec_deg), math.radians(lat_deg)
+    cos_z = max(1e-4, min(1.0, math.sin(lat) * math.sin(dec) + math.cos(lat) * math.cos(dec) * math.cos(ha)))
+    if airmass_val is not None:
+        tan_z = math.sqrt(max(airmass_val * airmass_val - 1.0, 0.0))
+        z_deg = math.degrees(math.atan(tan_z))
+    else:
+        z_rad = math.acos(cos_z)
+        tan_z = math.tan(z_rad)
+        z_deg = math.degrees(z_rad)
+        airmass_val = 1.0 / cos_z
+
+    q_rad = math.atan2(
+        math.sin(ha) * math.cos(lat),
+        math.sin(lat) * math.cos(dec) - math.cos(lat) * math.sin(dec) * math.cos(ha),
+    )
+    dcr_u1 = -math.cos(2.0 * q_rad) if has_ha else 0.0
+    dcr_u2 = -math.sin(2.0 * q_rad) if has_ha else 0.0
+    if not has_ha and am_raw is None:
+        tan_z = 0.0
+    return dict(
+        airmass=float(airmass_val),
+        zenith_deg=float(z_deg),
+        tan_z=float(tan_z),
+        tan2_z=float(tan_z * tan_z),
+        parang_rad=float(q_rad),
+        dcr_u1=float(dcr_u1),
+        dcr_u2=float(dcr_u2),
+    )
+
+
+def _megacam_ccd_center_fp(ccd: int) -> tuple[float, float]:
+    """MegaCam CCD center ``(x_fp, y_fp)`` in focal-plane pixels, matching ShapePipe's ``psfex_reg``."""
+    x_gap, y_gap = 70.0, 425.0
+    if ccd < 9:
+        return (ccd - 4) * (x_gap + _CCD_NX), y_gap + _CCD_NY
+    if ccd < 18:
+        return (ccd - 13) * (x_gap + _CCD_NX), 0.0
+    if ccd < 27:
+        return (ccd - 22) * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
+    if ccd < 36:
+        return (ccd - 31) * (x_gap + _CCD_NX), -2.0 * (y_gap + _CCD_NY)
+    if ccd == 36:
+        return -5.0 * (x_gap + _CCD_NX), 0.0
+    if ccd == 37:
+        return 5.0 * (x_gap + _CCD_NX), 0.0
+    if ccd == 38:
+        return -5.0 * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
+    return 5.0 * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
+
+
+def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
+    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] of a single PSF image."""
+    im = np.asarray(stamp, dtype=np.float64)
+    ny, nx = im.shape
+    yy, xx = np.mgrid[:ny, :nx]
+    x = xx - 0.5 * (nx - 1)
+    y = yy - 0.5 * (ny - 1)
+    w = np.maximum(im, 0.0) * (x * x + y * y < 36.0)
+    s = float(w.sum())
+    if s <= 0.0:
+        return 0.18
+    x0 = float((w * x).sum() / s)
+    y0 = float((w * y).sum() / s)
+    mxx, myy, mxy = 4.0, 4.0, 0.0
+    for _ in range(16):
+        dx, dy = x - x0, y - y0
+        det = max(mxx * myy - mxy * mxy, 1e-6)
+        q = (myy * dx * dx - 2.0 * mxy * dx * dy + mxx * dy * dy) / det
+        g = np.exp(-0.5 * np.clip(q, 0.0, 50.0))
+        wi = im * g
+        sw = float(wi.sum())
+        if sw <= 0.0:
+            break
+        x0 += float((wi * dx).sum() / sw)
+        y0 += float((wi * dy).sum() / sw)
+        dx, dy = x - x0, y - y0
+        # Adaptive-moment covariance is 2x the weighted second moment of a Gaussian.
+        mxx = max(2.0 * float((wi * dx * dx).sum() / sw), 0.25)
+        myy = max(2.0 * float((wi * dy * dy).sum() / sw), 0.25)
+        mxy = 2.0 * float((wi * dx * dy).sum() / sw)
+    return max((mxx + myy) * pixel_scale * pixel_scale, 0.03)
+
+
+def megacam_chromatic_distortion(
+    b_ln: np.ndarray,
+    v_dcr_45: np.ndarray,
+    ccd: int,
+    x1: np.ndarray,
+    y1: np.ndarray,
+    obs_geom: Mapping[str, float],
+    t_psf_arcsec2: float,
+    *,
+    params: MegacamChromaticParams = MEGACAM_CHROMATIC_PARAMS,
+    b_ln_ref: float = MEGACAM_MEAN_STAR_BLN,
+    v_dcr_ref: float = MEGACAM_MEAN_STAR_VDCR,
+) -> np.ndarray:
+    """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
+
+    Matches ShapePipe's physical atmospheric + MegaCam WFC optical + Maunakea DCR model
+    in spectral-moment space ``(b_ln, v_dcr_45)``. Both ShapePipe's sky-aligned focal-plane
+    frame and GalSim's sky frame use ``(+west, +north)``, so ``(dg1_sky, dg2_sky) = (dg1_fp, dg2_fp)``
+    and ``dT/T = exp(dlnT) - 1``.
+    """
+    b = np.asarray(b_ln, dtype=np.float64)
+    v = np.asarray(v_dcr_45, dtype=np.float64)
+    if b.size == 0:
+        return np.zeros((0, 3), dtype=np.float64)
+    db = np.where(np.isfinite(b), b - float(b_ln_ref), 0.0)
+    dv = np.where(np.isfinite(v), v - float(v_dcr_ref), 0.0)
+    t_safe = max(float(t_psf_arcsec2), 0.03)
+
+    sign = -1.0 if ((ccd < 18) or (ccd in (36, 37))) else 1.0
+    cx, cy = _megacam_ccd_center_fp(int(ccd))
+    x_deg = (cx + sign * (np.asarray(x1, dtype=np.float64) - 0.5 * _CCD_NX)) * (_MEGACAM_ARCMIN_PER_PIX / 60.0)
+    y_deg = (cy + sign * (np.asarray(y1, dtype=np.float64) - 0.5 * _CCD_NY)) * (_MEGACAM_ARCMIN_PER_PIX / 60.0)
+
+    tan2_z = float(obs_geom.get("tan2_z", 0.0))
+    dcr_u1 = float(obs_geom.get("dcr_u1", 0.0))
+    dcr_u2 = float(obs_geom.get("dcr_u2", 0.0))
+
+    dt_opt = params.dT_opt_arcsec2 + params.dT_opt_x_arcsec2 * x_deg + params.dT_opt_y_arcsec2 * y_deg
+    dln_t = (params.p_see + dt_opt / t_safe) * db + params.c_dcr_size * (dv * tan2_z / t_safe)
+
+    dcr_e = params.c_dcr_ellip * (dv * tan2_z / (2.0 * t_safe))
+    m1_opt = params.M1_opt_arcsec2 + params.M1_opt_x_arcsec2 * x_deg + params.M1_opt_y_arcsec2 * y_deg
+    m2_opt = params.M2_opt_arcsec2 + params.M2_opt_x_arcsec2 * x_deg + params.M2_opt_y_arcsec2 * y_deg
+    dg1_fp = dcr_e * dcr_u1 + (m1_opt / t_safe) * db
+    dg2_fp = dcr_e * dcr_u2 + (m2_opt / t_safe) * db
+    return np.column_stack([dg1_fp, dg2_fp, np.expm1(dln_t)])

@@ -34,7 +34,10 @@ tile, plane = cfg["tiles"][0], tangent_plane(*t["centre"])
 layers, arms = arms_of(t, ARMS)
 c = plane.all_world2pix([cfg["tile_centres"][0]], 0)[0] * 3600
 near = np.flatnonzero((abs(t["gal_X0"] - c[0]) < 960) & (abs(t["gal_Y0"] - c[1]) < 960))
-mags = galaxy_magnitudes(t["gal_SKILLS_INDEX"][near], "ugiz") | {"r": t["gal_MAG"][near]}
+mags = {b: t[f"gal_MAG_{b}"][near] for b in "ugiz" if f"gal_MAG_{b}" in t} | {"r": t["gal_MAG"][near]}
+missing = [b for b in "ugiz" if b not in mags]
+if missing:
+    mags |= galaxy_magnitudes(t["gal_SKILLS_INDEX"][near], missing)
 flux = np.stack([10 ** (0.4 * (23.9 - mags[b])) for b in B], 1).astype(float)  # uJy
 nmad = lambda v: 1.4826 * np.nanmedian(abs(v - np.nanmedian(v)))
 SW, ERR = [f"FLUX_SW_{b}" for b in B], [f"FLUXERR_SW_{b}" for b in B]

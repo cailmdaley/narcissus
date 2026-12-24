@@ -22,6 +22,11 @@ COSMOS_LIMIT = 24.5
 Z = np.array([0, 0.38, 0.55, 0.75, 1.2, 2.5, 99])
 FAR_PARENTS = (1.5, 2.5)
 R_EXTINCTION = 2.285  # HSC r, A / E(B-V)
+# Weaver+2022 Table 3 Milky Way A / E(B-V) for COSMOS2020 bands.
+COSMOS_EXTINCTION = {"CFHT_u": 4.660, "HSC_g": 3.186, "HSC_r": 2.140, "HSC_i": 1.569, "HSC_z": 1.196}
+# Log-lambda linear passband shift from HSC (r=617 nm, i=770 nm) to UNIONS (CFIS r=640 nm, PS1 i=752 nm).
+_CR_HSC_TO_CFIS = np.log(640.0 / 617.0) / np.log(770.0 / 617.0)
+_CI_HSC_TO_PS1 = np.log(770.0 / 752.0) / np.log(770.0 / 617.0)
 
 
 def area(ra, dec, good, reach=20, n=2_000_000):
@@ -65,9 +70,66 @@ def read_candels(path):
     return v - 0.131 * (v - i), t["zpk"][gal], area(t["RAJ2000"], t["DEJ2000"], use, reach=8)
 
 
+def read_cosmos_colors(farmer_path, frostz_bundle=None, n_workers=4):
+    """Five-band UNIONS colors and MegaCam r spectral moments from COSMOS2020 FARMER.
+
+    Transforms dust-corrected COSMOS2020 ``(CFHT_u, HSC_g, HSC_r, HSC_i, HSC_z)`` onto UNIONS
+    ``(CFIS_u, HSC_g, CFIS_r, PS1_i, HSC_z)`` and evaluates each galaxy's noiseless MegaCam r-band
+    ``(b_ln, v_dcr_45)`` with ``frostz`` when a bundle is given (or power-law color moments otherwise).
+    """
+    d = fits.open(farmer_path, memmap=True)[1].data
+    flag, lpt, ebv, z = (np.array(d[k]) for k in ("FLAG_COMBINED", "lp_type", "EBV_MW", "lp_zBEST"))
+    m = {b: np.array(d[f"{b}_MAG"], dtype=np.float64) - a * ebv for b, a in COSMOS_EXTINCTION.items()}
+    ok = (flag == 0) & (lpt != 1) & np.isfinite(z) & (z > 0.005) & (z < 6.0)
+    for b in COSMOS_EXTINCTION:
+        ok &= np.isfinite(m[b]) & (m[b] > 10.0) & (m[b] < 35.0)
+    ri_hsc = np.clip(m["HSC_r"][ok] - m["HSC_i"][ok], -0.5, 2.5)
+    u = m["CFHT_u"][ok]
+    g = m["HSC_g"][ok]
+    r = m["HSC_r"][ok] - _CR_HSC_TO_CFIS * ri_hsc
+    i = m["HSC_i"][ok] + _CI_HSC_TO_PS1 * ri_hsc
+    zb = m["HSC_z"][ok]
+    zz = z[ok]
+    ur, gr, ri, rz = u - r, g - r, r - i, r - zb
+    keep = (
+        (r > 16.0) & (r < 26.5)
+        & (ur > -1.0) & (ur < 5.5)
+        & (gr > -0.5) & (gr < 3.5)
+        & (ri > -0.5) & (ri < 2.5)
+        & (rz > -0.5) & (rz < 3.5)
+    )
+    r, zz, ur, gr, ri, rz = (arr[keep] for arr in (r, zz, ur, gr, ri, rz))
+    if frostz_bundle:
+        from shapepipe.modules.frostz_package.frostz import load_bundle
+
+        fz = load_bundle(frostz_bundle)
+        mags = np.column_stack([r + ur, r + gr, r, r - ri, r - rz])
+        flux = 10.0 ** (0.4 * (23.9 - mags))
+        f6 = np.column_stack([flux, np.zeros(len(r))])
+        fe6 = np.column_stack([flux * 0.02, np.zeros(len(r))])
+        ok6 = np.column_stack([np.ones((len(r), 5), bool), np.zeros(len(r), bool)])
+        res = fz.fit(f6, fe6, ok6, r, n_workers=n_workers, backend="numba")
+        b_ln = np.asarray(res["B_LN"], dtype=np.float32)
+        v_dcr = np.asarray(res["V_DCR"], dtype=np.float32)
+    else:
+        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_colours
+
+        sm = spectral_moments_from_colours(r_i=ri, g_r=gr)
+        b_ln = np.asarray(sm["b_ln"], dtype=np.float32)
+        v_dcr = np.asarray(sm["v_dcr_45"], dtype=np.float32)
+    return dict(
+        col_r=r.astype("f4"), col_z=zz.astype("f4"),
+        col_ur=ur.astype("f4"), col_gr=gr.astype("f4"), col_ri=ri.astype("f4"), col_rz=rz.astype("f4"),
+        col_bln=b_ln, col_vdcr=v_dcr,
+    )
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("skills"), p.add_argument("cosmos"), p.add_argument("candels"), p.add_argument("out")
+    p.add_argument("--farmer", help="COSMOS2020 FARMER FITS catalogue, to add five-band UNIONS colors")
+    p.add_argument("--frostz-bundle", help="frostz bundle .npz, to compute noiseless galaxy (b_ln, V_DCR)")
+    p.add_argument("-j", type=int, default=4, help="worker threads for frostz")
     a = p.parse_args()
     names = ["ra", "dec", "r_SDSS_apparent_corr", "zobs"]
     t = [feather.read_table(f, columns=names) for f in sorted(glob.glob(a.skills))]
@@ -82,7 +144,11 @@ if __name__ == "__main__":
     k = (r_deep < COSMOS_LIMIT) == (a_deep == a_cosmos)
     shift, far = shifts(r, z, ours, r_deep[k], z_deep[k], a_deep[k])
     q = (z_cosmos > Z[-2]) & (r_cosmos > 23.5) & (r_cosmos < 25.5)
-    np.savez(a.out, mag=MAG, z=Z[:-1], shift=shift, far=far, far_z=np.sort(np.random.default_rng(0).choice(z_cosmos[q], 2000, replace=False)))
+    extra = read_cosmos_colors(a.farmer, a.frostz_bundle, n_workers=a.j) if a.farmer else {}
+    np.savez(a.out, mag=MAG, z=Z[:-1], shift=shift, far=far,
+             far_z=np.sort(np.random.default_rng(0).choice(z_cosmos[q], 2000, replace=False)), **extra)
     np.set_printoptions(precision=2, suppress=True, linewidth=150)
     print("square degrees: SKiLLS %.2f, COSMOS2020 %.3f, CANDELS %.3f" % (ours, a_cosmos, a_candels))
+    if extra:
+        print(f"added {len(extra['col_r'])} COSMOS2020 FARMER color templates")
     print("magnitude, shift per redshift slice, share beyond z = 2.5\n", np.c_[MAG, shift, far])

@@ -45,6 +45,11 @@ from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import CEILING, as_delivered, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
+from narcissus.images.psf.chromatic import (
+    chip_psf_trace_arcsec2,
+    exposure_observing_geometry,
+    megacam_chromatic_distortion,
+)
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
 from narcissus.images.psf.wings import smooth_wings
@@ -114,16 +119,31 @@ def arms_of(truth, wanted=None):
 def draw_chip(task):
     exp, ccd, cfg, out = task
     psf = dict(np.load(out / f"truepsf/{exp}.npz"))
-    header = chip_header(np.load(f"{K}/kit/exp/{exp}.npz")["heads"][ccd + 1])
+    heads = np.load(f"{K}/kit/exp/{exp}.npz")["heads"]
+    header = chip_header(heads[ccd + 1])
     wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
     drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
+    use_chromatic = not cfg.get("achromatic", False)
+    obs_geom = exposure_observing_geometry(header) if use_chromatic else None
+    t_psf = chip_psf_trace_arcsec2(psf["basis"][ccd, 0]) if use_chromatic else 0.18
+
+    def chrom_shift(x, y, b_ln, v_dcr):
+        if not use_chromatic or b_ln is None or v_dcr is None:
+            return 0.0
+        return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf)
+
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
     mag = TRUTH["star_MAG"][i]
+    star_dist = error(sx, sy) + chrom_shift(
+        sx, sy,
+        TRUTH["star_B_LN"][i] if "star_B_LN" in TRUTH else None,
+        TRUTH["star_V_DCR"][i] if "star_V_DCR" in TRUTH else None,
+    )
     stars = np.zeros((NY, NX), np.float32)
-    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=error(sx, sy))
+    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=star_dist)
     if cfg["bright_stars"]:
         b = np.load(cfg["bright_stars"])
         bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
@@ -134,6 +154,7 @@ def draw_chip(task):
     unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
+    use_bd = ("gal_BULGE_FRAC" in TRUTH) and not cfg.get("single_component", False)
     drawn, n_gal = {}, 0
     for name, (columns, part) in LAYERS.items():
         x, y, g1, g2 = (TRUTH[f"gal_{c}"] for c in columns)
@@ -141,9 +162,25 @@ def draw_chip(task):
         if part is not None:
             mine = TRUTH["gal_SLICE"][i] == part
             i, px, py = i[mine], px[mine], py[mine]
-        mag, hlr, n = (TRUTH[f"gal_{k}"][i] for k in ("MAG", "HLR", "N"))
+        mag = TRUTH["gal_MAG"][i]
+        gal_dist = error(px, py) + chrom_shift(
+            px, py,
+            TRUTH["gal_B_LN"][i] if "gal_B_LN" in TRUTH else None,
+            TRUTH["gal_V_DCR"][i] if "gal_V_DCR" in TRUTH else None,
+        )
         drawn[name] = np.zeros((NY, NX), np.float32)
-        drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), error(px, py))
+        if use_bd:
+            bf = TRUTH["gal_BULGE_FRAC"][i]
+            d_hlr, b_hlr = TRUTH["gal_DISK_HLR"][i], TRUTH["gal_BULGE_HLR"][i]
+            d_n, b_n = TRUTH["gal_DISK_N"][i], TRUTH["gal_BULGE_N"][i]
+            bg1, bg2 = TRUTH[f"gal_B{columns[2]}"][i], TRUTH[f"gal_B{columns[3]}"][i]
+            f_tot = flux(mag)
+            size_idx = stamp_index(mag, np.maximum(d_hlr, b_hlr))
+            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, g1[i], g2[i]), gal_dist)
+            drawer.add(drawn[name], px, py, f_tot * bf, size_idx, (b_hlr, b_n, bg1, bg2), gal_dist)
+        else:
+            hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
+            drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), gal_dist)
         n_gal += len(i)
     rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
     if cfg["rays"]:
@@ -239,10 +276,13 @@ if __name__ == "__main__":
     p.add_argument("--exposures", nargs="+", help="draw only these, and coadd nothing")
     p.add_argument("--smooth-wings", action="store_true", help="draw with the PSFEx models' cores and noiseless wings")
     p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add the stars of bright_stars.py")
+    p.add_argument("--achromatic", action="store_true", help="disable chromatic PSF distortion even if truth carries B_LN/V_DCR")
+    p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
     a = p.parse_args()
     if a.bright_stars and not a.smooth_wings:
         p.error("--bright-stars needs --smooth-wings")
-    cfg = json.load(open(a.block)) | dict(rays=a.delivered, bright_stars=a.bright_stars)
+    cfg = json.load(open(a.block)) | dict(rays=a.delivered, bright_stars=a.bright_stars,
+                                          achromatic=a.achromatic, single_component=a.single_component)
     cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
     exps = a.exposures or list(cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):

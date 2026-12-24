@@ -56,6 +56,6 @@ if __name__ == "__main__":
         halo = float(rng.choice(HALOS))
         light.append(measured.get(e) or (wing_of(psf_wing(e), halo), halo))
         print(e, "wing %.0f halo %.1f" % tuple(light[-1]), "measured" if e in measured else "drawn")
-    np.savez(a.out, star_ra=g["ra"][keep], star_dec=g["dec"][keep], phot_g_mean_mag=g["phot_g_mean_mag"][keep], star_r=r[keep],
-             exposure=np.array(list(cfg["rms"])), light=np.array(light))
+    np.savez(a.out, star_ra=g["ra"][keep], star_dec=g["dec"][keep], phot_g_mean_mag=g["phot_g_mean_mag"][keep],
+             bp_rp=g["bp_rp"][keep], star_r=r[keep], exposure=np.array(list(cfg["rms"])), light=np.array(light))
     print(f"{keep.sum()} stars of r = {r[keep].min():.1f} to {FAINTEST}")

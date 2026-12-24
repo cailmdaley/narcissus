@@ -63,7 +63,7 @@ The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's
 The same file is ShapePipe's `gaia_star_cat`, which marks the objects inside the survey's star masks.
 `around_stars.py` counts false rows and completeness against the distance from those stars.
 
-The simulations leave out chromatic and brighter-fatter effects.
+The simulations include MegaCam chromatic PSF size and DCR shifts when the truth catalog carries `(B_LN, V_DCR)` (from `truth.py --counts` / `--colors` and TRILEGAL star colors), and leave out brighter-fatter effects.
 
 ## Checks
 

@@ -32,6 +32,7 @@ from scipy.ndimage import binary_dilation, gaussian_filter, gaussian_gradient_ma
 from block import K, tile_header
 from draw import arms_of
 from narcissus.images.chip import MARGIN as REACH, STAMPS, pin_worker, stamp_index
+from narcissus.images.morphology import band_bulge_fraction
 from shapepipe.modules.tractor_package import tile as survey
 from shapepipe.modules.tractor_package.constants import BAND_ZP
 from truth import tangent_plane
@@ -191,13 +192,14 @@ def star_magnitudes(r, bands, cfg):
     return {b: r + column(b) - column("r") for b in bands}
 
 
-def galaxies_of(truth, layers, parts):
+def galaxies_of(truth, layers, parts, bulge=False):
     """Position and shape of every galaxy in one arm: a layer moves its own slice of redshift, or all galaxies."""
     out = np.zeros((4, len(truth["gal_MAG"])))
     for part in parts:
         columns, only = layers[part]
         mine = slice(None) if only is None else truth["gal_SLICE"] == only
-        for v, c in zip(out, columns):
+        cols = [columns[0], columns[1], f"B{columns[2]}", f"B{columns[3]}"] if bulge else columns
+        for v, c in zip(out, cols):
             v[mine] = truth[f"gal_{c}"][mine]
     return out
 
@@ -261,11 +263,16 @@ def patch(task):
         p, seen = psfs_of(x, y, gal["bright"])
         for arm in arms:
             x, y, g1, g2 = gal[arm]
-            draw(out[arm], x, y, seen * gal["flux"], p, gal["size"], (gal["hlr"], gal["n"], g1, g2))
+            if "bf" in gal:
+                bg1, bg2 = gal[f"b_{arm}"]
+                draw(out[arm], x, y, seen * gal["flux"] * (1.0 - gal["bf"]), p, gal["size"], (gal["d_hlr"], gal["d_n"], g1, g2))
+                draw(out[arm], x, y, seen * gal["flux"] * gal["bf"], p, gal["size"], (gal["b_hlr"], gal["b_n"], bg1, bg2))
+            else:
+                draw(out[arm], x, y, seen * gal["flux"], p, gal["size"], (gal["hlr"], gal["n"], g1, g2))
     return x0, y0, out
 
 
-def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band):
+def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band, single_component=False):
     """Noiseless image of tile ``k`` in every arm."""
     header = tile_header(cfg["tiles"][k])[0]
     wcs, plane = WCS(header), tangent_plane(*truth["centre"])
@@ -275,11 +282,24 @@ def draw_light(pool, cfg, k, truth, arms, layers, gal_mag, star_mag, band):
     flux = lambda m: 10 ** (-0.4 * (m - BAND_ZP[band]))
     i = near(truth["gal_X0"], truth["gal_Y0"])
     r, hlr = truth["gal_MAG"][i], truth["gal_HLR"][i]
-    gal = dict(flux=flux(gal_mag[i]), bright=(r < 25) | (gal_mag[i] < 24.5), hlr=hlr, n=truth["gal_N"][i],
-               size=stamp_index(r, hlr))
+    use_bd = ("gal_BULGE_FRAC" in truth) and not single_component
+    if use_bd:
+        d_hlr, b_hlr = truth["gal_DISK_HLR"][i], truth["gal_BULGE_HLR"][i]
+        gal = dict(
+            flux=flux(gal_mag[i]), bright=(r < 25) | (gal_mag[i] < 24.5),
+            bf=band_bulge_fraction(truth["gal_BULGE_FRAC"][i], band).astype("f4"),
+            d_hlr=d_hlr, b_hlr=b_hlr, d_n=truth["gal_DISK_N"][i], b_n=truth["gal_BULGE_N"][i],
+            size=stamp_index(np.minimum(r, gal_mag[i]), np.maximum(d_hlr, b_hlr)),
+        )
+    else:
+        gal = dict(flux=flux(gal_mag[i]), bright=(r < 25) | (gal_mag[i] < 24.5), hlr=hlr, n=truth["gal_N"][i],
+                   size=stamp_index(r, hlr))
     for arm, (parts, _) in arms.items():
         x, y, g1, g2 = galaxies_of(truth, layers, parts)[:, i]
         gal[arm] = np.stack([*pixel(x, y), g1, g2])
+        if use_bd:
+            _, _, bg1, bg2 = galaxies_of(truth, layers, parts, bulge=True)[:, i]
+            gal[f"b_{arm}"] = np.stack([bg1, bg2])
     i = near(truth["star_X"], truth["star_Y"])
     stars = np.stack([*pixel(truth["star_X"][i], truth["star_Y"][i]), flux(star_mag[i])])
 
@@ -321,11 +341,19 @@ if __name__ == "__main__":
     p.add_argument("--donor", required=True, help="real tile that gives PSF and noise")
     p.add_argument("--real", required=True, help="directory of the real tiles' coadds")
     p.add_argument("--catalogue", required=True, help="the donor's final_cat from ShapePipe, for its stars")
+    p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
     cfg, truth = json.load(open(a.block)), dict(np.load(a.truth))
     layers, arms = arms_of(truth, a.arms)
-    gal_mag, star_mag = galaxy_magnitudes(truth["gal_SKILLS_INDEX"], a.bands), star_magnitudes(truth["star_MAG"], a.bands, cfg)
+    missing_gal = [b for b in a.bands if f"gal_MAG_{b}" not in truth]
+    gal_mag = {b: truth[f"gal_MAG_{b}"] for b in a.bands if f"gal_MAG_{b}" in truth}
+    if missing_gal:
+        gal_mag |= galaxy_magnitudes(truth["gal_SKILLS_INDEX"], missing_gal)
+    missing_star = [b for b in a.bands if f"star_MAG_{b}" not in truth]
+    star_mag = {b: truth[f"star_MAG_{b}"] for b in a.bands if f"star_MAG_{b}" in truth}
+    if missing_star:
+        star_mag |= star_magnitudes(truth["star_MAG"], missing_star, cfg)
     for band in a.bands:
         donor = read_donor(a.real, a.donor, band, a.catalogue)
         print(f"{band}: {Path(donor['path']).name}, sky rms {np.median(donor['depth']) ** 0.5:.3f} in the weights, {donor['scale'] ** 0.5:.3f} times that in the pixels, "
@@ -333,7 +361,8 @@ if __name__ == "__main__":
               f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor['in_weight'][0], 1)}: {np.round(donor['in_weight'][1], 3)}, unusable {donor['bad'].mean():.4f}", flush=True)
         with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start, initargs=(donor["psf"],)) as pool:
             for k, tile in enumerate(cfg["tiles"]):
-                header, light, n = draw_light(pool, cfg, k, truth, arms, layers, gal_mag[band], star_mag[band], band)
+                header, light, n = draw_light(pool, cfg, k, truth, arms, layers, gal_mag[band], star_mag[band], band,
+                                              single_component=a.single_component)
                 rng = np.random.default_rng([cfg["seed"], k, ord(band)])
                 sky = correlated_noise(rng, donor["correlation"]) * np.sqrt(donor["depth"] * donor["scale"])
                 photons = correlated_noise(rng, donor["correlation"])

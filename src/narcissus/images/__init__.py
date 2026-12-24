@@ -9,6 +9,7 @@
 - `injection`: sources added to single exposures, with GalSim or `chip`.
 - `coaddition`: injected exposures coadded with SWarp.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
+- `morphology`: two-component bulge-plus-disk galaxy decomposition with band-dependent bulge fractions.
 
 The functions of `chip`, `injection` and `coaddition` are also available from the package itself.
 """
@@ -17,11 +18,12 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered"],
+    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered", "morphology"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
         "bright_stars": ["add_stars", "bleed", "star_light"],
+        "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters", "shear_ellipticity"],
         "injection": [
             "DEFAULT_FOLDING_THRESHOLD",
             "DEFAULT_MAX_FFT_SIZE",
