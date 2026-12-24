@@ -1,19 +1,29 @@
 """The catalog-level mock against the image simulations: do the leakage estimators return the same numbers?
 
-    mock_closure.py CONFIG COEFFICIENTS.json SEED OUT.npz [NN ...]
+    mock_closure.py CONFIG COEFFICIENTS.json SEED OUT.npz [--fitted-truth] [NN ...]
 
 Each block is remade without images from its galaxies, held-out stars, chips and true PSFs
-(`narcissus.observe.psf_leakage`): every chip's PSF is fitted again to stars with new noise, each
-exposure of a galaxy leaks that model and its error into the shape with the coefficients of
-`response_fit.py`, and the scatter of the simulated shapes is added, shuffled. `star_estimators.run`
-then gives what it gives on the images, one file per SEED. The stars that train the PSF are not in `catalog.h5`: their positions are drawn uniformly, nine
-to each held-out star, with the held-out stars' S/N."""
+(`narcissus.observe.psf_leakage`): every exposure's PSF is fitted again to stars with new noise, by
+ShapePipe's own interpolation (`star_field`, which with `joint_stars` sets the moments of the model
+everywhere), each exposure of a galaxy leaks that model and its error into the shape with the
+coefficients of `response_fit.py`, and the scatter of the simulated shapes is added, shuffled.
+`star_estimators.run` then gives what it gives on the images, one file per SEED. The stars that train
+the PSF are not in `catalog.h5`: they are drawn uniformly over each chip, nine to each held-out star,
+with the held-out stars' S/N and the true PSF of their place.
+
+The PSFs the images are drawn with vary across a chip more than the sky's: they are PSFEx models of single chips, whose
+fit noise is part of the drawing. With --fitted-truth the mock's true PSF is what ShapePipe fitted to the images without the
+held-out stars, whose variation across a chip is that of real stars."""
 import json
 import sys
 
 import h5py
 import jax
 import numpy as np
+from scipy.spatial import cKDTree
+from shapepipe.modules.psfex_interp_package.psfex_interp import on_ccd_grid
+from shapepipe.modules.psfex_reg_package import star_field
+from shapepipe.modules.psfex_reg_package.psfex_reg import ccd_coordinates
 
 from block import NX, NY
 from direct_leakage import predictors
@@ -21,7 +31,6 @@ from narcissus.observe.psf_leakage import average_exposures, fit_chips, leakage,
 from star_estimators import run, star_and_model
 
 jax.config.update("jax_enable_x64", True)
-FLOOR = 0.006  # ellipticity noise below which PSFEx gives a star no more weight; matches how its errors correlate between galaxies 1.6 to 4 arcmin apart
 TRAINING = 9  # stars that train the PSF for each one held out
 
 
@@ -38,16 +47,40 @@ def star_noise(stars):
     return lambda s: np.exp(np.stack([np.interp(np.log(s), centre, v) for v in (g, g, t)], 1))
 
 
-def remade(coefficients, seed):
-    """A function for `read_block` that replaces fitted PSFs, star shapes and galaxy shapes by mock ones."""
+def shapepipe_fit(chip, xy, psf, snr, at_chip, at):
+    """ShapePipe's PSF model (g1, g2, T) at pixels ``at`` of ``at_chip``, from stars with measured ``psf`` and ``snr``.
+
+    A chip is 100 times its exposure plus its CCD. A chip without stars takes its model from the exposure's others."""
+    out = np.full((len(at), 3), np.nan)
+    for exposure in np.unique(at_chip // 100):
+        stars, wanted = chip // 100 == exposure, at_chip // 100 == exposure
+        geometry = [star_field.points(c, *ccd_coordinates(xy[stars & (chip == exposure * 100 + c)])) for c in range(40)]
+        order = np.concatenate([np.flatnonzero(stars & (chip == exposure * 100 + c)) for c in range(40)])
+        geometry = {k: np.concatenate([g[k] for g in geometry]) for k in geometry[0]}
+        mean = psf[order].mean(0)
+        values = star_field.relative(psf[order], mean[None])
+        ccds = np.unique(at_chip[wanted] % 100)
+        nodes = [star_field.points(c, *star_field.grid_nodes()) for c in ccds]
+        both = [star_field.interpolate(geometry, values[:, c], snr[order], nodes, star_field.SCALES[k]) for k, c in (("shape", slice(0, 2)), ("size", slice(2, 3)))]
+        for ccd, shape, size in zip(ccds, *both):
+            on = at_chip == exposure * 100 + ccd
+            grid = np.concatenate([shape, size], 1).T.reshape(3, star_field.GRID_NY, star_field.GRID_NX)
+            out[on] = mean + on_ccd_grid(grid, at[on]) * [1, 1, mean[2]]
+    return out
+
+
+def remade(coefficients, seed, truth="true"):
+    """A function for `read_block` that replaces fitted PSFs, star shapes and galaxy shapes by mock ones; ``truth`` names the column of `catalog.h5` taken as the true PSF."""
 
     def remake(g, s, outs):
         rng = np.random.default_rng([seed, int(s["exposure"][0])])
+        scatter, s = star_noise(s), dict(s, true=s[truth])
         objects = []
         for half, out in enumerate(outs):
             with h5py.File(f"{out}/catalog.h5") as h:
                 config = h.attrs["galaxies"]
-                o = {k: h[f"r0p/objects/{k}"][:] for k in ("exposure", "ccd", "x", "y", "row", "weight", "true")}
+                o = {k: h[f"r0p/objects/{k}"][:] for k in ("exposure", "ccd", "x", "y", "row", "weight", truth)}
+            o["true"] = o.pop(truth)
             index = np.full(max(o["row"].max(), g["row"].max()) + 1, -1)
             mine = np.flatnonzero(g["half"] == half)
             index[g["row"][mine]] = mine
@@ -55,44 +88,53 @@ def remade(coefficients, seed):
             ok = np.isfinite(o["true"]).all(1)
             objects.append({k: v[ok] for k, v in o.items()})
         o = {k: np.concatenate([p[k] for p in objects]) for k in objects[0]}
-        key = lambda d: d["exposure"].astype(int) * 100 + d["ccd"]
-        xy = lambda d: np.stack([d["x"] / (NX / 2) - 1, d["y"] / (NY / 2) - 1], 1)
-        chips = np.unique(key(o))
-        n, on = len(chips), np.isin(key(s), chips) & np.isfinite(s["true"]).all(1)
-        chip_o, chip_s = np.searchsorted(chips, key(o)), np.searchsorted(chips, key(s)).clip(0, n - 1)
+        chip = lambda d: d["exposure"].astype(int) * 100 + d["ccd"].astype(int)
+        pixel = lambda d: np.stack([d["x"], d["y"]], 1).astype(float)
+        chip_o, chip_s, xy_o, xy_s = chip(o), chip(s), pixel(o), pixel(s)
+        finite = np.isfinite(s["true"]).all(1)
 
-        # What a chip polynomial can follow of the truth, then the noise of a fit to stars. Every galaxy and held-out
-        # star counts alike: more weight on the few held-out stars would bend the polynomial to them, and the PSF
-        # error there would come out smaller than at the galaxies.
-        known = [np.concatenate([a, b[on]]) for a, b in ((xy(o), xy(s)), (chip_o, chip_s), (o["true"], s["true"]), (np.ones(len(chip_o)), np.ones(len(chip_s))))]
-        smooth = lambda at, chip: np.asarray(fit_chips(*known, at, chip, n))
-        noise, size = star_noise({k: v[on] for k, v in s.items()}), np.median(o["true"][:, 2])
-        n_train = np.maximum(TRAINING * np.bincount(chip_s[on], minlength=n), 22)
-        chip_t = np.repeat(np.arange(n), n_train)
-        xy_all, chip_all = np.concatenate([rng.uniform(-1, 1, (len(chip_t), 2)), xy(s)]), np.concatenate([chip_t, chip_s])
-        sigma = noise(np.concatenate([rng.choice(s["SNR"][on], len(chip_t)), s["SNR"]]))
-        z = rng.standard_normal(sigma.shape) * sigma * [1, 1, size]
-        weight = 1 / (sigma[:, 0] ** 2 + FLOOR**2) * np.concatenate([np.ones(len(chip_t), bool), on])
-        training = weight * (np.arange(len(weight)) < len(chip_t))
-        fitted = lambda w, at, chip: smooth(at, chip) + np.asarray(fit_chips(xy_all, chip_all, z, w, at, chip, n))
+        # The true PSF anywhere on a chip: a polynomial through the known places, plus what it misses at the nearest one.
+        known_chip, known_xy, known = (np.concatenate([a, b[finite]]) for a, b in ((chip_o, chip_s), (xy_o, xy_s), (o["true"], s["true"])))
+        chips, index, count = np.unique(known_chip, return_inverse=True, return_counts=True)
+        unit = lambda xy: xy / [NX / 2, NY / 2] - 1
+        smooth = lambda at, c: np.asarray(fit_chips(unit(known_xy), index, known, np.ones(len(known)), unit(at), c, len(chips)))
+        rough, apart = known - smooth(known_xy, index), 10.0 * NY
+        place = np.searchsorted(chips, chip_s).clip(0, len(chips) - 1)
+        on = finite & (chips[place] == chip_s) & (count[place] >= 10)
+        n_train = TRAINING * np.bincount(place[on], minlength=len(chips))
+        c = np.repeat(np.arange(len(chips)), np.where(n_train, np.maximum(n_train, 22), 0))
+        xy_t = rng.uniform([1, 1], [NX, NY], (len(c), 2))
+        near = cKDTree(np.c_[known_xy, apart * index]).query(np.c_[xy_t, apart * c])[1]
+        true_t = smooth(xy_t, c) + rough[near]
+
+        size = np.median(o["true"][:, 2])
+        snr = np.concatenate([rng.choice(s["SNR"][on], len(c)), s["SNR"]]).astype(float)
+        z = rng.standard_normal((len(snr), 3)) * scatter(snr) * [1, 1, size]
+        star_chip, star_xy, star = np.concatenate([chips[c], chip_s]), np.concatenate([xy_t, xy_s]), np.concatenate([true_t, s["true"]]) + z
+        training = np.arange(len(snr)) < len(c)
+        at = np.concatenate([chip_o, chip_s]), np.concatenate([xy_o, xy_s])
+        fitted = lambda use: np.split(shapepipe_fit(star_chip[use], star_xy[use], star[use], snr[use], *at), [len(chip_o)])
+        psf, model = fitted(training)  # at the galaxies and at the held-out stars
+        if config == "fit":
+            psf = fitted(training | np.concatenate([np.zeros(len(c), bool), on]))[0]
 
         used, count = o["galaxy"] >= 0, len(g["e"])
-        psf, galaxy, w, c = fitted(weight if config == "fit" else training, xy(o), chip_o)[used], o["galaxy"][used], o["weight"][used], coefficients
+        psf, galaxy, w, c = psf[used], o["galaxy"][used], o["weight"][used], coefficients
         alpha = c["alpha"][0] + c["alpha"][1] * np.log(g["size"]) + c["alpha"][2] * 10 / g["snr"]
         per_galaxy = np.stack([alpha, np.full(count, c["beta"]), np.full(count, c["eta"])], 1)
         leaked = np.asarray(leakage(leakage_terms(psf, o["true"][used], w, galaxy, g["size"], g["snr"]), per_galaxy, g["response"][:, None]))
         x = predictors(*(np.asarray(average_exposures(v, w, galaxy, count)) for v in (o["true"][used], psf)))
         rest = g["e"] - np.einsum("nkj,j->nk", g["x"], c["mean"])
-        star, model = s["true"] + z[len(chip_t):], fitted(training, xy(s), chip_s)
-        star, model = (np.where(on[:, None], a, b) for a, b in zip((star, model), star_and_model(s)))
-        return dict(g, x=x, e=leaked + rng.permutation(rest)), star, model
+        star, model = (np.where(on[:, None], a, b) for a, b in zip((star[~training], model), star_and_model(s)))
+        return dict(g, x=x, e=leaked + rng.permutation(rest)), star, model, s["true"]
 
     return remake
 
 
 if __name__ == "__main__":
-    config, path, seed, out = sys.argv[1:5]
+    args = [a for a in sys.argv[1:] if a != "--fitted-truth"]
+    config, path, seed, out = args[:4]
     fit = json.load(open(path))
     value = fit[f"matched_{config}"]["value"]
     coefficients = dict(alpha=value[:3], beta=value[3] * fit["beta"], eta=value[4], mean=fit[f"direct_{config}"])
-    run(config, out, sys.argv[5:], remade(coefficients, int(seed)))
+    run(config, out, args[4:], remade(coefficients, int(seed), "true" if len(args) == len(sys.argv) - 1 else "fit_heldout"))

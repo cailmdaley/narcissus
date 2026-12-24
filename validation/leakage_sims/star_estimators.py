@@ -6,7 +6,7 @@ CONFIG is `every_star` or `training_stars`; NN are blocks (default: all with bot
 $K/results/blocks). For each block, tau correlates the galaxies' shapes with three quantities at
 the held-out stars of the same draw, summed over the four draws: p (model ellipticity), d (star minus model), and
 q = g_star (T_star - T_model) / T_star; the fit solves tau = rho theta, theta = (alpha, beta, eta),
-with one of five templates rho:
+with one of six templates rho:
 
 - `plain`: star pairs, every star alike.
 - `weighted`: one star of each pair weighted by the survey's `star_sky_weights` (shear_psf_leakage#63).
@@ -16,6 +16,9 @@ with one of five templates rho:
 - `overlaps chips`: the same, with each pair of stars on one chip of one exposure counted k / (k - 1) times, k being
   the stars held out there. ShapePipe holds out a fixed share of each chip's stars, so two held-out stars are on one
   chip more rarely than a galaxy and a star are, and most of the PSF model's error is private to a chip.
+- `per chip`: one star of each pair weighted by 1 / (exposures there x k), and the same count of same-chip pairs. Each
+  chip then counts by its galaxies. Under the weights above, a chip with many held-out stars counts by the square of
+  their number, and its PSF, fitted to many stars, has a small error.
 - `at galaxies`: the alpha column from the PSF model at the galaxies, the others from plain star pairs.
 
 The fit and the covariance it weighs tau with are the survey's (`sp_validation.leakage_fit.fit`, `CovTauTh`), and
@@ -28,7 +31,7 @@ outside it, and there pairs share an exposure more often than galaxies and stars
 
 `direct` is `direct_leakage.regress` on the same galaxies. Blocks are added pair by pair, as one survey
 would be, and jackknifed. `estimate` gives what each template does to theta whatever the shapes are (`M_plain`,
-`M_weighted`, `M_overlaps`, `M_overlaps_chips`, `M_at_galaxies`), what the stars' own noise does (`M_noise`), and theta on the measured shapes.
+`M_weighted`, `M_overlaps`, `M_overlaps_chips`, `M_per_chip`, `M_at_galaxies`), what the stars' own noise does (`M_noise`), and theta on the measured shapes.
 
 Twenty blocks are a small survey: noise in rho pulls beta toward zero, which it does not do over thousands of
 square degrees. Two exact symmetries remove most of that noise and leave every expectation as it is:
@@ -130,14 +133,15 @@ def read_block(n, config, remake=None):
     for i, draw in enumerate(ARMS):
         s = held_out_stars(outs, draw)
         star, model = star_and_model(s)
+        true = s["true"]
         d = dict(world=g["world"], cell=g["cell"], e=g["e_draws"][:, i], x=g["x_draws"][:, i])
         if remake:
-            mock, star, model = remake(g, s, outs)
+            mock, star, model, true = remake(g, s, outs)
             d |= {k: mock[k] for k in ("e", "x")}
         where = np.stack([s["RA"], s["DEC"]], 1)
         chip = np.unique(s["exposure"].astype(int) * 100 + s["ccd"].astype(int), return_inverse=True)[1].ravel()
-        keep = among(where, g["world"]) & np.isfinite(s["true"]).all(1)
-        star, model, true = star[keep], model[keep], s["true"][keep]
+        keep = among(where, g["world"]) & np.isfinite(true).all(1)
+        star, model, true = star[keep], model[keep], true[keep]
         draws.append(dict(d, world=g["world"] + turn, exposures=exposures_at(where[keep], g, outs), star_world=where[keep] + turn, star=star, model=model, true=true, chip=chip[keep], per_chip=np.bincount(chip)[chip][keep],
                           pdq=noisy_quantities(true, star, model), quiet=star_quantities(true, model)))
         if remake:
@@ -171,9 +175,9 @@ def pair_sums(world1, g1, w1, world2, g2, w2):
     return np.stack([gg.xip * gg.weight, gg.weight])
 
 
-def chip_pairs(b):
-    """What `overlaps` lacks because two held-out stars are too rarely on one chip: the sums of `template_sums` over the
-    pairs that are, times 1 / (k - 1)."""
+def chip_pairs(b, weight):
+    """What star pairs with ``weight`` on one star lack because two held-out stars are too rarely on one chip: the sums of
+    `template_sums` over the pairs that are, times 1 / (k - 1)."""
     edges = np.geomspace(THETA["min_sep"], THETA["max_sep"], THETA["nbins"] + 1) / 60
     out, order = np.zeros((3, 3, 2, THETA["nbins"])), np.argsort(b["chip"])
     flat = b["star_world"] * [np.cos(np.radians(b["star_world"][:, 1].mean())), 1]
@@ -183,10 +187,10 @@ def chip_pairs(b):
         theta = np.digitize(np.hypot(*(flat[i] - flat[j]).T), edges) - 1
         ok = (theta >= 0) & (theta < THETA["nbins"])
         i, j, theta = i[ok], j[ok], theta[ok]
-        weight = b["overlap_weight"][j] / (b["per_chip"][j] - 1)
+        w = weight[j] / (b["per_chip"][j] - 1)
         for q, p in np.ndindex(3, 3):
             xi = (b["quiet"][i, :, q] * b["quiet"][j, :, p]).sum(1)
-            out[q, p] += [np.bincount(theta, weight * xi, THETA["nbins"]), np.bincount(theta, weight, THETA["nbins"])]
+            out[q, p] += [np.bincount(theta, w * xi, THETA["nbins"]), np.bincount(theta, w, THETA["nbins"])]
     return out
 
 
@@ -196,8 +200,9 @@ def template_sums(b):
     one_s, one_g = np.ones(len(sw)), np.ones(len(b["e"]))
     rho = lambda weight: np.stack([[pair_sums(sw, quiet[:, :, j], weight, sw, quiet[:, :, i], one_s) for j in range(3)] for i in range(3)])
     at_gal = lambda stars: np.stack([[pair_sums(b["world"], b["x"][:, :, j], one_g, sw, stars[:, :, i], one_s) for j in range(3)] for i in range(3)])
-    overlaps = rho(b["overlap_weight"])
-    return dict(plain=rho(one_s), weighted=rho(w), overlaps=overlaps, overlaps_chips=overlaps + chip_pairs(b), galaxies=at_gal(pdq), galaxies_quiet=at_gal(quiet))
+    overlaps, per_chip = b["overlap_weight"], 1 / (b["exposures"] * b["per_chip"])
+    counted = rho(overlaps)
+    return dict(plain=rho(one_s), weighted=rho(w), overlaps=counted, overlaps_chips=counted + chip_pairs(b, overlaps), per_chip=rho(per_chip) + chip_pairs(b, per_chip), galaxies=at_gal(pdq), galaxies_quiet=at_gal(quiet))
 
 
 def draw_sums(b):
@@ -223,7 +228,7 @@ def covariances(draws):
     v0, plain = terms("star", False)[0], terms("true", False)[1]
     galaxies, weighted = plain.copy(), terms("true", True)[1]
     galaxies[0], galaxies[:, 0] = 0, 0  # the alpha column does not come from star pairs
-    return v0, dict(plain=plain, weighted=weighted, overlaps=weighted, overlaps_chips=weighted, at_galaxies=galaxies)
+    return v0, dict(plain=plain, weighted=weighted, overlaps=weighted, overlaps_chips=weighted, per_chip=weighted, at_galaxies=galaxies)
 
 
 def survey_fits(draws, theta):
@@ -298,12 +303,12 @@ def jackknife_error(samples):
 def report(z, names=("alpha", "beta", "eta")):
     err = lambda k: jackknife_error(z[f"{k}_samples"]) if f"{k}_samples" in z else np.full(np.shape(z[k]), np.nan)
     line = lambda v, e: "  ".join(f"{q} {a:+.4f} +- {b:.4f}" for q, a, b in zip(names, v, e))
-    for k in ("direct", "plain", "weighted", "overlaps", "overlaps_chips", "at_galaxies"):
+    for k in ("direct", "plain", "weighted", "overlaps", "overlaps_chips", "per_chip", "at_galaxies"):
         print(f"{k:16s} measured shapes    {line(z[k], err(k))}")
     for k in ("survey_plain", "survey_weighted"):
         for i, shapes in enumerate(("measured", "noiseless")):
             print(f"{k:16s} {shapes:9s} shapes   {line(z[k][i], z[f'{k}_sigma'][i])}")
-    for k in ("plain", "weighted", "overlaps", "overlaps_chips", "at_galaxies", "noise"):
+    for k in ("plain", "weighted", "overlaps", "overlaps_chips", "per_chip", "at_galaxies", "noise"):
         for i in (0, 1):
             print(f"{k:16s} shift of {names[i]:5s} per unit {line(z[f'M_{k}'][i], err(f'M_{k}')[i])}")
 
