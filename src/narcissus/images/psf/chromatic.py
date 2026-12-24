@@ -301,13 +301,34 @@ def sed_weighted_psf(
 # @sc [decision:images_and_psf.megacam_chromatic_psf]
 MEGACAM_LAM_REF_NM: float = 644.20
 # @sc [decision:images_and_psf.megacam_chromatic_psf]
-MEGACAM_MEAN_STAR_BLN: float = 0.002638
+MEGACAM_MEAN_STAR_BLN: float = 0.001000
 # @sc [decision:images_and_psf.megacam_chromatic_psf]
 MEGACAM_MEAN_STAR_VDCR: float = 47.52e-4
 _MAUNAKEA_LAT_DEG: float = 19.825252
 _MEGACAM_ARCMIN_PER_PIX: float = 0.187 / 60.0
 _CCD_NX: float = 2048.0
 _CCD_NY: float = 4612.0
+
+# DESI-spectra-calibrated stellar locus mapping s = 0.5*(g-r) + (r-i) -> b_ln on LAM_REF_NM = 644.20 nm
+# (matched to ShapePipe's DESI Gaia DR3 star color table and p_see = 0.84).
+_OWN_STAR_S_KNOTS = np.array(
+    [
+        -0.310000, -0.240170, 0.067650, 0.142354, 0.247369, 0.345735,
+        0.450877, 0.547018, 0.660226, 0.778157, 0.919024, 1.069049,
+        1.214676, 1.359746, 1.519032, 1.671407, 1.812158, 1.997596,
+        2.400000, 2.990000,
+    ],
+    dtype=np.float64,
+)
+_OWN_STAR_BLN = np.array(
+    [
+        0.016815, 0.016044, 0.011874, 0.011370, 0.010329, 0.009152,
+        0.008151, 0.007222, 0.005833, 0.004836, 0.003399, 0.001694,
+        -0.000138, -0.002381, -0.004350, -0.006842, -0.009659, -0.012360,
+        -0.017141, -0.023191,
+    ],
+    dtype=np.float64,
+)
 
 # 28-star Pickles stellar locus (A0V..M6V) through CFHT MegaCam g, r.MP9602, i on LAM_REF_NM = 644.20 nm.
 _PICKLES_GR = np.array(
@@ -328,15 +349,6 @@ _PICKLES_RI = np.array(
     ],
     dtype=np.float64,
 )
-_PICKLES_BLN = np.array(
-    [
-        0.018164, 0.017739, 0.017248, 0.016605, 0.015808, 0.013989, 0.013009, 0.012771,
-        0.011931, 0.011254, 0.010783, 0.010209, 0.009897, 0.009014, 0.008090, 0.007506,
-        0.006091, 0.004564, 0.004832, 0.001991, 0.000299, -0.000444, -0.002853, -0.005276,
-        -0.008139, -0.014338, -0.014907, -0.020767,
-    ],
-    dtype=np.float64,
-)
 _PICKLES_VDCR = np.array(
     [
         0.00501852, 0.00501390, 0.00500876, 0.00502731, 0.00499303, 0.00498399, 0.00495433, 0.00493094,
@@ -350,22 +362,35 @@ _PICKLES_S = 0.5 * _PICKLES_GR + _PICKLES_RI
 _PICKLES_GI = _PICKLES_GR + _PICKLES_RI
 _PICKLES_GR_ORDER = np.argsort(_PICKLES_GR)
 
-# Calibrated Gaia DR3 BP-RP -> MegaCam r.MP9602 b_ln locus on LAM_REF_NM = 644.20 nm.
+# DESI-spectra-calibrated 2D Gaia DR3 (BP-RP, r) -> MegaCam r.MP9602 b_ln lookup table on LAM_REF_NM = 644.20 nm.
 _GAIA_BPRP_KNOTS = np.array(
+    [0.0, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.45, 2.8, 4.0],
+    dtype=np.float64,
+)
+_GAIA_MAG_KNOTS = np.array(
+    [18.2622, 18.7579, 19.2612, 19.7577, 20.2560, 20.7566, 21.1118, 21.3657, 21.6628, 22.1553],
+    dtype=np.float64,
+)
+_GAIA_BPRP_MAG_BLN = np.array(
     [
-        -0.2, 0.0, 0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4,
-        1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.3, 3.6, 4.0,
+        [0.015791, 0.015506, 0.014718, 0.014229, 0.013020, 0.010962, 0.009423, 0.005701, -0.003997, -0.012357],
+        [0.012363, 0.012251, 0.012179, 0.011949, 0.011442, 0.010360, 0.008294, 0.000984, -0.006794, -0.014347],
+        [0.010634, 0.010647, 0.010665, 0.010697, 0.010391, 0.009239, 0.006762, -0.001451, -0.008047, -0.015010],
+        [0.008950, 0.009026, 0.009032, 0.008946, 0.008563, 0.007469, 0.004342, -0.004828, -0.010235, -0.015673],
+        [0.007050, 0.007122, 0.007013, 0.006839, 0.005970, 0.004625, 0.001249, -0.006188, -0.010473, -0.016336],
+        [0.005222, 0.005162, 0.005132, 0.004692, 0.003590, 0.001592, -0.001474, -0.007657, -0.011259, -0.017000],
+        [0.003342, 0.003309, 0.003209, 0.002880, 0.001304, -0.001652, -0.004404, -0.008345, -0.012490, -0.017663],
+        [0.001578, 0.001511, 0.001270, 0.000723, -0.001404, -0.004296, -0.006587, -0.009430, -0.012881, -0.018326],
+        [-0.000909, -0.000985, -0.001163, -0.002042, -0.004068, -0.006714, -0.008036, -0.010721, -0.014067, -0.018989],
+        [-0.003612, -0.003683, -0.003955, -0.004744, -0.006496, -0.008755, -0.009525, -0.011479, -0.013648, -0.019652],
+        [-0.006241, -0.006441, -0.006681, -0.007404, -0.009068, -0.011020, -0.010383, -0.011185, -0.014167, -0.020481],
+        [-0.009736, -0.010031, -0.010369, -0.011085, -0.012365, -0.013403, -0.010338, -0.010890, -0.013834, -0.021642],
+        [-0.012529, -0.013800, -0.013788, -0.014562, -0.015765, -0.016127, -0.006215, -0.007731, -0.013788, -0.023963],
     ],
     dtype=np.float64,
 )
-_GAIA_BPRP_BLN = np.array(
-    [
-        0.018164, 0.018164, 0.017378, 0.015103, 0.013155, 0.012832, 0.011900, 0.010978,
-        0.009975, 0.007937, 0.006045, 0.004695, 0.003052, 0.000270, -0.000863, -0.003502,
-        -0.005198, -0.007356, -0.010032, -0.013735, -0.014675, -0.016287,
-    ],
-    dtype=np.float64,
-)
+# Bright reference 1D slice (r = 19.26) where Gaia BP-RP is unbiased.
+_GAIA_BPRP_BLN = _GAIA_BPRP_MAG_BLN[:, 2]
 _GAIA_BLN_ORDER = np.argsort(_GAIA_BPRP_BLN)
 
 
@@ -374,7 +399,7 @@ _GAIA_BLN_ORDER = np.argsort(_GAIA_BPRP_BLN)
 class MegacamChromaticParams:
     """MegaCam r.MP9602 atmospheric, WFC optical chromaticity, and Maunakea DCR parameters."""
 
-    p_see: float = 0.9504
+    p_see: float = 0.84
     dT_opt_arcsec2: float = -0.00125
     dT_opt_x_arcsec2: float = +0.04149
     dT_opt_y_arcsec2: float = +0.03618
@@ -396,7 +421,7 @@ def star_spectral_moments(
     g_r: np.ndarray | None = None,
     g_i: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto Pickles MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
+    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
     ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
     if ref is None:
         raise ValueError("Provide at least one of r_i, g_r, or g_i.")
@@ -419,16 +444,40 @@ def star_spectral_moments(
         s_val,
     )
     valid = np.isfinite(s_val)
-    s_clip = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
-    b_ln = np.where(valid, np.interp(s_clip, _PICKLES_S, _PICKLES_BLN), MEGACAM_MEAN_STAR_BLN)
-    v_dcr = np.where(valid, np.interp(s_clip, _PICKLES_S, _PICKLES_VDCR), MEGACAM_MEAN_STAR_VDCR)
+    s_clip_b = np.clip(np.where(valid, s_val, 1.0), _OWN_STAR_S_KNOTS[0], _OWN_STAR_S_KNOTS[-1])
+    s_clip_v = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
+    b_ln = np.where(valid, np.interp(s_clip_b, _OWN_STAR_S_KNOTS, _OWN_STAR_BLN), MEGACAM_MEAN_STAR_BLN)
+    v_dcr = np.where(valid, np.interp(s_clip_v, _PICKLES_S, _PICKLES_VDCR), MEGACAM_MEAN_STAR_VDCR)
     return b_ln, v_dcr
 
 
-def star_bp_rp_from_bln(b_ln: np.ndarray) -> np.ndarray:
-    """Invert the UNIONS Gaia DR3 ``BP - RP -> b_ln`` locus to assign each star a consistent ``bp_rp``."""
+def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np.ndarray:
+    """Invert the DESI-calibrated Gaia DR3 ``(BP - RP, r) -> b_ln`` table to assign each star a consistent ``bp_rp``.
+
+    When ``mag_r`` is omitted, inverts the bright reference slice (``r = 19.26``). When ``mag_r`` is
+    provided, interpolates the 2D table at each star's ``r`` magnitude and inverts its monotonic
+    physical branch so ShapePipe's 2D lookup recovers ``b_ln``.
+    """
     b = np.asarray(b_ln, dtype=np.float64)
-    return np.interp(b, _GAIA_BPRP_BLN[_GAIA_BLN_ORDER], _GAIA_BPRP_KNOTS[_GAIA_BLN_ORDER])
+    if mag_r is None:
+        return np.interp(b, _GAIA_BPRP_BLN[_GAIA_BLN_ORDER], _GAIA_BPRP_KNOTS[_GAIA_BLN_ORDER])
+    scalar = b.ndim == 0 and np.ndim(mag_r) == 0
+    b_1d, mr_1d = np.broadcast_arrays(np.atleast_1d(b), np.atleast_1d(np.asarray(mag_r, dtype=np.float64)))
+    mr = np.where(np.isfinite(mr_1d), mr_1d, 19.0)
+    n_r = len(_GAIA_MAG_KNOTS)
+    r_idx = np.clip(np.interp(mr, _GAIA_MAG_KNOTS, np.arange(n_r, dtype=np.float64)), 0.0, n_r - 1.0)
+    lo = np.minimum(r_idx.astype(np.int64), n_r - 2)
+    frac = r_idx - lo
+    curves = (1.0 - frac[:, None]) * _GAIA_BPRP_MAG_BLN[:, lo].T + frac[:, None] * _GAIA_BPRP_MAG_BLN[:, lo + 1].T
+    curves = np.minimum.accumulate(curves, axis=1)
+    b_c = np.clip(b_1d, curves[:, -1], curves[:, 0])
+    c_lo = np.sum(curves[:, 1:-1] > b_c[:, None], axis=1)
+    rows = np.arange(len(b_1d))
+    b0 = curves[rows, c_lo]
+    b1 = curves[rows, c_lo + 1]
+    t = np.where(b0 > b1, (b0 - b_c) / np.maximum(b0 - b1, 1e-15), 0.0)
+    bp_rp = _GAIA_BPRP_KNOTS[c_lo] + t * (_GAIA_BPRP_KNOTS[c_lo + 1] - _GAIA_BPRP_KNOTS[c_lo])
+    return float(bp_rp[0]) if scalar else bp_rp.reshape(b.shape)
 
 
 def _parse_sexagesimal(val: str | float, is_hours: bool = False) -> float:

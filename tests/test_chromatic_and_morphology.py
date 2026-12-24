@@ -107,6 +107,37 @@ def test_star_spectral_moments_and_bp_rp_monotonic():
     assert np.all((v_dcr > 40e-4) & (v_dcr < 52e-4))
 
 
+def test_star_bp_rp_from_bln_roundtrips_2d_desi_table():
+    """Inverting the 2D DESI (BP - RP, r) -> b_ln table recovers exact b_ln under bilinear forward lookup."""
+    from narcissus.images.psf.chromatic import _GAIA_BPRP_KNOTS, _GAIA_BPRP_MAG_BLN, _GAIA_MAG_KNOTS
+
+    assert MEGACAM_CHROMATIC_PARAMS.p_see == 0.84
+    assert MEGACAM_MEAN_STAR_BLN == 0.001000
+
+    rng = np.random.default_rng(11)
+    mag_r = rng.uniform(18.3, 20.75, 200)
+    b_in = rng.uniform(-0.011, 0.010, 200)
+    bp_rp = star_bp_rp_from_bln(b_in, mag_r=mag_r)
+    assert np.all((bp_rp >= 0.0) & (bp_rp <= 4.0))
+
+    # Exact ShapePipe bilinear forward lookup in (_GAIA_BPRP_KNOTS, _GAIA_MAG_KNOTS).
+    r_idx = np.clip(np.interp(mag_r, _GAIA_MAG_KNOTS, np.arange(len(_GAIA_MAG_KNOTS))), 0.0, len(_GAIA_MAG_KNOTS) - 1.0)
+    r_lo = np.minimum(r_idx.astype(np.int64), len(_GAIA_MAG_KNOTS) - 2)
+    r_f = r_idx - r_lo
+    c_idx = np.clip(np.interp(bp_rp, _GAIA_BPRP_KNOTS, np.arange(len(_GAIA_BPRP_KNOTS))), 0.0, len(_GAIA_BPRP_KNOTS) - 1.0)
+    c_lo = np.minimum(c_idx.astype(np.int64), len(_GAIA_BPRP_KNOTS) - 2)
+    c_f = c_idx - c_lo
+    b_lo = (1.0 - c_f) * _GAIA_BPRP_MAG_BLN[c_lo, r_lo] + c_f * _GAIA_BPRP_MAG_BLN[c_lo + 1, r_lo]
+    b_hi = (1.0 - c_f) * _GAIA_BPRP_MAG_BLN[c_lo, r_lo + 1] + c_f * _GAIA_BPRP_MAG_BLN[c_lo + 1, r_lo + 1]
+    b_rec = (1.0 - r_f) * b_lo + r_f * b_hi
+    np.testing.assert_allclose(b_rec, b_in, atol=1e-12)
+
+    # On the faint Eddington-biased tail (r = 21.1), inversion stays on the monotonic physical branch (BP - RP <= 2.45).
+    bp_faint = star_bp_rp_from_bln(np.array([0.008, 0.0, -0.010, -0.015]), mag_r=np.full(4, 21.1118))
+    assert np.all(np.diff(bp_faint) >= 0.0)
+    assert bp_faint[-1] <= 2.45 + 1e-12
+
+
 def test_bulge_disk_conserves_flux_size_and_shear():
     rng = np.random.default_rng(7)
     n_obj = 200

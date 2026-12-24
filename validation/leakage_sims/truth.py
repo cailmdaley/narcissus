@@ -152,7 +152,7 @@ def sample_stars(cfg, count, rng, *, with_colors=False):
             idx = rng.integers(0, int(keep.sum()), count)
             u, g, r, i, z = (t[c].to_numpy()[keep][idx].astype("f4") for c in ("u", "g", "r", "i", "Z"))
             b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
-            bp_rp = star_bp_rp_from_bln(b_ln)
+            bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)
             return pop, dict(
                 MAG=r, MAG_u=u, MAG_g=g, MAG_i=i, MAG_z=z,
                 BP_RP=bp_rp.astype("f4"), B_LN=b_ln.astype("f4"), V_DCR=v_dcr.astype("f4"),
