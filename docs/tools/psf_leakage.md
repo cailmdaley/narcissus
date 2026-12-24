@@ -19,7 +19,7 @@ from narcissus.observe.psf_leakage import average_exposures, leakage, leakage_te
 
 # fitted, true: rows (g1, g2, T [arcsec^2]) of the PSF, one per galaxy and exposure; galaxy: which galaxy each row is
 terms = leakage_terms(fitted, true, sky_weight, galaxy, size, snr)          # (n, 2, 3); size = T_gal / T_psf
-e = e_sheared + leakage(terms, [0.0, 1.17, 0.58], shear_response=0.75)      # alpha, beta, eta before calibration
+e = e_sheared + leakage(terms, [0.0, 1.16, 0.52], shear_response=0.75)      # alpha, beta, eta before calibration
 p_catalog = average_exposures(fitted, sky_weight, galaxy, n)                # the PSF a catalog lists
 ```
 
@@ -28,18 +28,19 @@ Use ShapePipe's for v2.1.0 and later: a polynomial without a prior follows varia
 
 ![Response of shapes to a PSF error against galaxy size, for three ranges of signal-to-noise](../figures/psf_leakage_response.png)
 
-Points are 13.1 million simulated shapes, after calibration; lines are the formula.
+Points are 17.1 million simulated shapes, after calibration; lines are the formula.
 To reproduce the numbers and the figure from the simulated catalogs, run `response_fit.py COEFFICIENTS.json` and `response_figure.py COEFFICIENTS.json OUT.png` in [`validation/leakage_sims`](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims).
 
 ## Validation
 
-- **Size and signal-to-noise:** one coefficient, $\beta = 1.17 \pm 0.01$, describes 48 cells with a typical miss of 0.05 where the points are precise ($\chi^2 = 157$ for 47). The formula is worst for the smallest galaxies at $\mathrm{SN} < 13$, which respond by 0.82 ± 0.05 where it says 0.67.
+- **Size and signal-to-noise:** one coefficient, $\beta = 1.16 \pm 0.01$, describes 48 cells with a typical miss of 0.05 where the points are precise ($\chi^2 = 106$ for 47). The formula is worst for the smallest galaxies at $\mathrm{SN} < 13$, which respond by 0.80 ± 0.05 where it says 0.66.
 - **Another set of simulations:** a direct regression on 150 separate tiles gives $\beta = 1.15 \pm 0.10$ for calibrated shapes and no $\alpha$ in the lensing sample (−0.002 ± 0.006).
-- **The estimators:** `mock_closure.py` moves $\beta$ from star-based estimators as the images do, field by field, with nothing tuned.
+- **The estimators:** on 17 fields, `mock_closure.py` moves $\beta$ from four star-based estimators as the images do, within 0.01 ± 0.02 for each, with nothing tuned.
 - **The real sky:** on 2.8 million UNIONS galaxies measured with two PSF models, the formula removes most of the trend with uneven seeing. Real shapes respond 8 ± 1% less than it says, and only 2% of that is explained by their lower shear response.
 
 ## Limitations
 
-- $\alpha$ depends on selection. Galaxies found in all four draws of the simulations have $\alpha = -0.048 \pm 0.004$, all of it from faint ones, while a sample that each image selects for itself has −0.005 ± 0.003. Pass the $\alpha$ of the sample you mock.
+- $\alpha$ depends on selection. Galaxies found in all four draws of the simulations have $\alpha = -0.045 \pm 0.004$, all of it from faint ones, while a sample that each image selects for itself has −0.004 ± 0.003. Pass the $\alpha$ of the sample you mock.
+- The response is linear in the PSF error. In the one half-field with very large errors, the largest few percent moved shapes by a third less than the small ones.
 - The coefficients come from ShapePipe's ngmix shapes in the $r$ band. Other shape codes need their own.
 - The model has no chromatic or brighter-fatter effect.
