@@ -4,6 +4,7 @@
 
 On every sky and metacalibrated image, rows that pass the cuts are matched between the runs (mutually nearest, within 0.4 arcsec).
 'same objects' compares the two runs on matched rows only; the rest of the change is made by unmatched rows.
+'RUN, same objects' is that run's own m on them, not a difference. An error that choosing the objects makes in both runs shows there.
 The same objects are then split by the true r magnitude and the true half-light radius of the brightest drawn galaxy within
 1 arcsec, which no shear changes."""
 import json
@@ -111,6 +112,7 @@ if __name__ == "__main__":
         d = [less(V[0, k], V[1, k]) for k in range(X.shape[3])]
         line("everything", d[0]), line("same objects", d[1]), line("unmatched rows' part", less(d[0], d[1]))
         for run, lab in enumerate((NEW, OLD)):
+            line(f"{lab}, same objects", V[run, 1])
             line(f"{lab}, all minus same objects", less(V[run, 0], V[run, 1]))
         for k, (what, lo, hi) in enumerate(BINS, 2):
-            line(f"same objects, {what} {lo:g}-{hi:g}", d[k], f"rows {N[wi, 0, k]:.0f}")
+            line(f"same objects, {what} {lo:g}-{hi:g}", d[k], f"rows {N[wi, 0, k]:.0f}; own mean m {V[0, k][0][2]:+.1f} and {V[1, k][0][2]:+.1f}")
