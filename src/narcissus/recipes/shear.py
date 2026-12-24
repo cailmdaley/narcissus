@@ -23,7 +23,8 @@ import numpyro.distributions as dist
 
 from ..cosmology import spectra, theory
 from ..fields import alignments, lensing, lognormal, sht
-from ..galaxies import catalog
+from ..galaxies import catalog, sources
+from ..observe import selection
 
 __all__ = ["draw_latents", "simulate", "log_density"]
 
@@ -45,7 +46,7 @@ def _source_fields(
     theta: Mapping[str, Float[ArrayLike, "..."]],
     cond: Mapping[str, Any],
 ) -> tuple[dict[str, Array], Array, Array, Array]:
-    lmax = int(cond["lmax"])
+    nside, lmax = int(cond["nside"]), int(cond["lmax"])
     rdtype = delta.dtype
     z_nz = jnp.asarray(cond["z_nz"], dtype=rdtype)
     nz = spectra.shift_stretch_nz(z_nz, jnp.asarray(cond["nz"], dtype=rdtype), shift=theta["dz"])
@@ -53,11 +54,52 @@ def _source_fields(
 
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
     p_bs = alignments.shell_nz_weights(shells, np.asarray(cond["z_nz"]), nz)
-    kappa_ia = alignments.intrinsic_convergence(delta, alignments.nla_amplitude(cosmo, z_eff, a_ia=theta["a_ia"]), weights=p_bs)
+    f_nla = alignments.nla_amplitude(cosmo, z_eff, a_ia=theta["a_ia"])
+    kappa_ia = alignments.intrinsic_convergence(delta, f_nla, weights=p_bs)
 
     kappa_alm = jnp.stack([lensing.kappa_to_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa], axis=0)
     shear_alm = jnp.stack([lensing.kappa_alm_to_shear_alm(a, lmax=lmax) for a in kappa_alm], axis=0)
     ia_alm = jnp.stack([lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa_ia], axis=0)
+
+    source_bias = theta.get("source_bias", cond.get("source_bias"))
+    source_mag_alpha = theta.get("source_mag_alpha", cond.get("source_mag_alpha"))
+    if source_bias is not None or source_mag_alpha is not None:
+        w_lens = jnp.asarray([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells], dtype=rdtype)
+        d_h = theory.C_KMS / (100.0 * cosmo.h)
+        chi = theory.comoving_distance(cosmo, z_eff) / d_h
+        e_z = theory.hubble_e(cosmo, z_eff)
+        kappa_s = lensing.born_convergence(delta, z_eff, w_lens, chi, e_z, cosmo.omega_m)
+        gamma_s = jnp.stack(
+            [
+                sht.alm2map(lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform"), nside, lmax=lmax, spin=2)
+                for k in kappa_s
+            ],
+            axis=0,
+        )
+        d_alm = jnp.stack([sht.map2alm(d, lmax, spin=0, niter=1) for d in delta], axis=0)
+        ia_s_alm = alignments.intrinsic_shear_alm(d_alm, f_nla)
+        ia_s = jnp.stack([sht.alm2map(a, nside, lmax=lmax, spin=2) for a in ia_s_alm], axis=0)
+        src = sources.source_shear_maps(
+            kappa_s,
+            gamma_s,
+            p_bs,
+            reduced_shear=True,
+            delta_shells=delta,
+            bias=source_bias,
+            mag_alpha=source_mag_alpha,
+            intrinsic_shells=ia_s,
+        )
+        eff_shear_alm = jnp.stack([sht.map2alm(m, lmax, spin=2, niter=1) for m in src.mean], axis=0)
+        fields = {
+            "delta": delta,
+            "kappa": kappa,
+            "kappa_ia": kappa_ia,
+            "shear_alm": eff_shear_alm,
+            "source_mean": src.mean,
+            "source_number": src.number,
+        }
+        return fields, kappa_alm, eff_shear_alm, jnp.zeros_like(ia_alm)
+
     fields = {"delta": delta, "kappa": kappa, "kappa_ia": kappa_ia, "shear_alm": shear_alm + ia_alm}
     return fields, kappa_alm, shear_alm, ia_alm
 
@@ -87,14 +129,20 @@ def _intrinsic_shapes(
 def _paint_and_observe(
     theta: Mapping[str, Float[ArrayLike, "..."]], alms: tuple[Array, Array, Array], e_mod: Array,
     rotation_angle: Array, obs_latents: Mapping[str, ArrayLike], cond: Mapping[str, Any],
+    *, source_number: Array | None = None,
 ) -> tuple[dict[str, Array], dict[str, Array], Float[Array, "n_bins 2 npix"], Float[Array, "n_bins"]]:
     kappa_alm, shear_alm, ia_alm = alms
     tomo_bin = np.asarray(cond["tomo_bin"], dtype=np.int64)
-    gamma_ia = alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
+    has_src_effects = source_number is not None
+    gamma_ia = None if has_src_effects else alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
+    weight = jnp.asarray(cond["weight"], dtype=e_mod.dtype)
+    if has_src_effects:
+        n_at_gal = selection.pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
+        weight = weight * n_at_gal
     c = catalog.paint_catalog(
-        cond["ra"], cond["dec"], e_mod, weight=cond["weight"], kappa_alm=kappa_alm,
+        cond["ra"], cond["dec"], e_mod, weight=weight, kappa_alm=kappa_alm,
         shear_alm=shear_alm, tomo_bin=tomo_bin, rotation_angle=rotation_angle,
-        intrinsic_shear=gamma_ia, reduced_shear=True, composition="seitz_schneider",
+        intrinsic_shear=gamma_ia, reduced_shear=not has_src_effects, composition="seitz_schneider",
         spin2="IAU", lmax=int(cond["lmax"]),
     )
     c_hat = cond["observe"](c, {**cond, "m": theta["m"]}, obs_latents)
@@ -126,6 +174,8 @@ def _source_log_like(
     data: Float[ArrayLike, "n_bins 2 npix"],
     cond: Mapping[str, Any],
     latents: Mapping[str, Any],
+    *,
+    source_number: Array | None = None,
 ) -> Float[Array, ""]:
     n_gal = int(np.shape(cond["ra"])[0])
     zeros_gal = jnp.zeros(n_gal, dtype=rdtype)
@@ -138,7 +188,9 @@ def _source_log_like(
         zero_obs = jax.tree.map(lambda s: jnp.zeros(s.shape, dtype=s.dtype), obs_shapes)
     else:
         zero_obs = {"z_shape": jnp.zeros((n_gal, 2), dtype=rdtype)}
-    _, c_hat_sig, model_f_hat, norms = _paint_and_observe(theta, alms, zeros_gal, zeros_gal, zero_obs, cond)
+    _, c_hat_sig, model_f_hat, norms = _paint_and_observe(
+        theta, alms, zeros_gal, zeros_gal, zero_obs, cond, source_number=source_number,
+    )
 
     sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
     sigma_meas = catalog.per_galaxy(cond["sigma_meas"], cond["tomo_bin"], n_gal, rdtype)
@@ -163,7 +215,10 @@ def simulate(
     """Run the deterministic tomographic cosmic-shear forward model and return the full trace."""
     fields, *alms = _forward_fields(theta, latents, cond)
     e_mod, rotation_angle = _intrinsic_shapes(latents, cond, fields["delta"].dtype)
-    c, c_hat, f_hat, _ = _paint_and_observe(theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond)
+    c, c_hat, f_hat, _ = _paint_and_observe(
+        theta, tuple(alms), e_mod, rotation_angle, latents["observe"], cond,
+        source_number=fields.get("source_number"),
+    )
     d = sht.pseudo_cl_bandpowers(f_hat, cond["ell_edges"], int(cond["lmax"]), spin=2)
     return {"f": fields, "c": c, "c_hat": c_hat, "f_hat": f_hat, "d": d}
 
@@ -178,5 +233,8 @@ def log_density(
     z_matter = jnp.asarray(latents["matter"])
     log_latents = -0.5 * jnp.sum(z_matter * z_matter)
     fields, *alms = _forward_fields(theta, latents, cond)
-    log_like = _source_log_like(theta, tuple(alms), fields["delta"].dtype, data, cond, latents)
+    log_like = _source_log_like(
+        theta, tuple(alms), fields["delta"].dtype, data, cond, latents,
+        source_number=fields.get("source_number"),
+    )
     return _log_prior(theta, cond["priors"]) + log_latents + log_like
