@@ -194,8 +194,11 @@ def draw_chip(task):
             bg1, bg2 = TRUTH[f"gal_B{columns[2]}"][i], TRUTH[f"gal_B{columns[3]}"][i]
             f_tot = flux(mag)
             size_idx = stamp_index(mag, np.maximum(d_hlr, b_hlr))
-            drawer.add(drawn[name], px, py, f_tot * (1.0 - bf), size_idx, (d_hlr, d_n, dg1, dg2), gal_dist)
-            drawer.add(drawn[name], px, py, f_tot * bf, size_idx, (b_hlr, b_n, bg1, bg2), gal_dist)
+            drawer.add(
+                drawn[name], px, py, f_tot, size_idx,
+                ((1.0 - bf, d_hlr, d_n, dg1, dg2), (bf, b_hlr, b_n, bg1, bg2)),
+                gal_dist,
+            )
         else:
             hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
             drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), gal_dist)
