@@ -12,7 +12,9 @@ Each galaxy brighter than r = 24.5 gathers those within 2.5" into a group that t
 turns by 90 degrees about its flux-weighted centre; the rest turn in place. For the slices the link is
 4" and 0.01 in redshift, and a slice's galaxies are sheared in shape and in position about their group's
 centre while its other members stay put. Positions are arcsec toward West and North on
-the tangent plane at ``centre``, good to 1 mas. Stars are uniform at the block's density, with TRILEGAL magnitudes."""
+the tangent plane at ``centre``, good to 1 mas. A block with ``ebv`` (SFD E(B-V), mag) dims and reddens its galaxies
+by the Milky Way's dust (``milky_way_dust``); every ``gal_`` magnitude and spectral moment is then as observed.
+Stars are uniform at the block's density, with TRILEGAL magnitudes."""
 import argparse
 import glob
 import json
@@ -25,7 +27,8 @@ from scipy.stats import norm
 
 from narcissus.images.morphology import bulge_disk_parameters, shear_ellipticity
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
-from narcissus.images.psf.chromatic import star_bp_rp_from_bln, star_spectral_moments
+from narcissus.images.psf.chromatic import chromatic_psf_moments, load_bandpass, star_bp_rp_from_bln, star_spectral_moments
+from narcissus.survey.skymaps.foregrounds import extinction_coefficient, fitzpatrick99
 
 R_ANCHOR, R_MAX = 24.5, 27.0
 SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges; slice 0 lies below them, slice 5 above
@@ -36,6 +39,9 @@ COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
+
+DUST_BANDS = {"u": "cfht_megacam-u", "g": "hsc2017-g", "r": "cfht_megacam-r", "i": "panstarrs-i", "z": "hsc2017-z"}
+MAUNAKEA_AIR = dict(pressure_kpa=61.5, temp_k=275.0, h2o_pressure_kpa=0.25)
 
 
 def tangent_plane(ra, dec):
@@ -138,6 +144,27 @@ def like_deep_colors(mag_r, z, sersic_n, table, rng):
         B_LN=table["col_bln"][pick].astype("f4"),
         V_DCR=table["col_vdcr"][pick].astype("f4"),
     )
+
+
+# @sc [decision:galaxies_and_survey.galactic_extinction_law]
+def milky_way_dust(ebv):
+    """Extinction in each band (mag), and the shifts of the r-band ``(b_ln, V_DCR)``, behind an SFD reddening ``ebv``.
+
+    For a spectrum flat in ``f_lambda``, whose ``b_ln`` in MegaCam r (0.0048) is that of the mean UNIONS shear galaxy."""
+    extinction, moments = {}, {}
+    for band, curve in DUST_BANDS.items():
+        lam, trans = load_bandpass(curve)
+        extinction[band] = ebv * float(extinction_coefficient(10 * lam, trans, ebv_sfd=ebv))
+        if band == "r":
+            grid = np.linspace(lam[0], lam[-1], 400)
+            photons = grid * np.interp(grid, lam, trans)
+            one_micron = extinction_coefficient(np.array([9999.0, 10001.0]), np.ones(2))
+            dimming = 10 ** (-0.4 * ebv * np.asarray(one_micron * fitzpatrick99(10 * grid) / fitzpatrick99(1e4)))
+            for name, w in (("clear", photons), ("dusty", photons * dimming)):
+                w = w / w.sum()
+                m = chromatic_psf_moments(grid, w, fwhm_ref_arcsec=1.0, lam_ref_nm=644.20, zenith_deg=45.0, **MAUNAKEA_AIR)
+                moments[name] = np.array([-np.sum(w * np.log(grid / 644.20)), m.dcr_var_arcsec2])
+    return extinction, *(moments["dusty"] - moments["clear"])
 
 
 def sample_stars(cfg, count, rng, *, with_colors=False):
@@ -253,6 +280,12 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     color_table = np.load(colors) if colors else (counts_table if (counts_table is not None and "col_r" in counts_table.files) else None)
     if color_table is not None:
         gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]))
+    ebv = cfg.get("ebv", 0.0)
+    if ebv:
+        extinction, d_bln, d_vdcr = milky_way_dust(ebv)
+        shift = {"MAG": extinction["r"], "B_LN": d_bln, "V_DCR": d_vdcr} | {f"MAG_{b}": extinction[b] for b in "ugiz"}
+        gal |= {k: gal[k] + v for k, v in shift.items()}
+        print(f"Milky Way dust E(B-V) = {ebv}: " + ", ".join(f"{k} {v:+.3g}" for k, v in shift.items()))
     gal = {k: v.astype("i4" if v.dtype.kind == "i" else "f4") for k, v in gal.items()}
 
     rng = np.random.default_rng([cfg["seed"], 1])
@@ -260,7 +293,7 @@ def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
     pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None)
-    np.savez(out, **{f"gal_{k}": v for k, v in gal.items()}, arms=json.dumps(dict(layers=layers, arms=arms)), centre=centre,
+    np.savez(out, **{f"gal_{k}": v for k, v in gal.items()}, arms=json.dumps(dict(layers=layers, arms=arms)), centre=centre, ebv=ebv,
              star_X=(sx[on] * 3600).astype("f4"), star_Y=(sy[on] * 3600).astype("f4"),
              **{f"star_{k}": v for k, v in star_cols.items()})
     tags = []

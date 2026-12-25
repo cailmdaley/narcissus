@@ -199,6 +199,25 @@ def test_chromatic_gating_and_legacy_star_sampling(tmp_path):
     np.testing.assert_array_equal(cols["MAG"], expected)
 
 
+def test_milky_way_dust_agrees_with_shapepipe():
+    """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
+    import sys
+    from pathlib import Path
+
+    from shapepipe.modules.tractor_package.constants import EXT_COEFF
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    extinction, d_bln, d_vdcr = truth.milky_way_dust(0.15)
+    for band, a in extinction.items():
+        np.testing.assert_allclose(a / 0.15, EXT_COEFF[band], rtol=0.07)
+    assert abs(d_bln - 0.15 * colour_term.MW_DUST_DBLN_PER_EBV) < 1e-4
+    assert abs(d_vdcr - 0.15 * colour_term.MW_DUST_DVDCR_PER_EBV) < 4e-5
+
+
 def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
     """With bulge+disk columns present, gal_G1/G2 keep exact catalog ellipticity while disk lives in gal_DISK_G*."""
     import sys
