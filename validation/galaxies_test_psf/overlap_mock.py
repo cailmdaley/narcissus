@@ -88,7 +88,7 @@ def xi(ra, dec, fields, w):
     """xi+ of four bins, ten pairs, in the theory's bins of 12 to 83'."""
     edges = np.exp(np.linspace(0, np.log(250), 25))
     use = np.flatnonzero((T["theta"] > 12) & (T["theta"] < 83))
-    c = dict(min_sep=edges[use[0]], max_sep=edges[use[-1] + 1], nbins=len(use), sep_units="arcmin", bin_slop=0.5, num_threads=2)
+    c = dict(min_sep=edges[use[0]], max_sep=edges[use[-1] + 1], nbins=len(use), sep_units="arcmin", bin_slop=0.5, num_threads=1)
     cat = [treecorr.Catalog(ra=ra, dec=dec, ra_units="deg", dec_units="deg", g1=np.real(f), g2=np.imag(f), w=w) for f in fields]
     out = []
     for a in range(4):
