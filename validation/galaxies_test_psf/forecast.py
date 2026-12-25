@@ -12,7 +12,7 @@ import numpy as np
 
 from tomography import NEFF, SIGMA, bins, r_mag, source, weight
 
-AREA, SURVEY = 379.0, 4582.0  # deg2: Euclid DR1 wide inside UNIONS's tomographic footprint; the footprint
+AREA, RC2, SURVEY = 384.0, 308.0, 4582.0  # deg2: Euclid DR1 wide in UNIONS's tomographic footprint, the part v2.1.0-rc.2 has, and the footprint (overlap_area.py)
 # Scatter per component of UNIONS's PSF ellipticity at 12-83 arcmin: v2.0.1's alpha = 0.028 in bin 4 adds 3.38% of xi+, so rho_0 = 5.0e-4
 # (pando unions/psf/leakage/bin-4-leakage-is-alpha).
 E_RMS = 0.0158
@@ -91,15 +91,21 @@ if __name__ == "__main__":
         eu, ev = (np.sqrt(np.average(np.asarray(t[c], float)[i] ** 2, weights=w[i])) for c in ("s1_err", "s1_vis"))
         print(f"{k+1}  {len(i)/tile_area:6.2f}  {np.median(t['z'][i]):.2f}  {np.median(r):.2f}   {s1:.3f} {s2:.3f} ({(c1+c2)/2:.3f})   {eu:.3f} {ev:.3f}   {SIGMA[k]:.3f}  {left[k]/SIGMA[k]:.2f}   {(R[0,0]+R[1,1])/2:.2f} {R[2,2]:.2f}")
         out["bins"].append(dict(density=len(i) / tile_area, left=left[k], sigma_e=SIGMA[k], response=float((R[0, 0] + R[1, 1]) / 2), clipped=float((c1 + c2) / 2)))
-    a, s8, _, _ = shear_shear(T, left, AREA)
-    bmode = shear_shear(T, SIGMA, SURVEY)[0]
-    g, s8g = shear_lens(G, left, AREA)
-    out.update(xi_s8=a, xi_s8_error=s8, bmode_s8=bmode, lens_s8=g, lens_s8_error=s8g)
-    print(f"two-point function of the leftover, 12-83': S8 shift known to {a:.4f} ({a/s8:.2f} of the {s8:.4f} from the survey's xi+); the survey's own B modes give {bmode:.4f} if the error is as strong in E as in B")
-    print(f"leftover around lenses: S8 shift known to {g:.4f}, survey error from gamma_t at fixed bias {s8g:.4f}")
-    n = NEFF * AREA * MIN2
-    out["alpha"] = (left / E_RMS / np.sqrt(2 * n)).tolist()
-    print("alpha per bin, all sources:", np.round(out["alpha"], 4), "; stars and shapes over the whole survey: 0.0044 0.0036 0.0042 0.0038")
+    # The catalog's shapes are noisier than the best fit with a known profile: ngmix with metacalibration gives 2.8 / (S/N) per component on
+    # 1,200 real galaxies (validation/euclid_truth/paired_shapes.py). Euclid's noise is added.
+    cat = np.zeros(4)
+    for k in range(4):
+        i = np.flatnonzero(s & (b == k))
+        cat[k] = np.sqrt(np.average((2.8 / np.asarray(t["snr"], float)[i]) ** 2 + np.asarray(t["s1_vis"], float)[i] ** 2, weights=w[i]))
+    bmode, s8 = shear_shear(T, SIGMA, SURVEY)[:2]
+    out.update(xi_s8_error=s8, bmode_s8=bmode, catalog_noise=cat.tolist(), rows=[])
+    print(f"noise of catalog shapes per bin {cat.round(3)}; survey: S8 error {s8:.4f} from xi+, its B modes see a shift of {bmode:.4f} if the error is as strong in E as in B")
+    for name, noise in (("pixels", left), ("catalog shapes", cat)):
+        for area in (AREA, RC2):
+            x, (g, s8g) = shear_shear(T, noise, area)[0], shear_lens(G, noise, area)
+            alpha = noise / E_RMS / np.sqrt(2 * NEFF * area * MIN2)
+            out["rows"].append(dict(noise=name, area=area, xi=x, lens=g, lens_error=s8g, alpha=alpha.tolist()))
+            print(f"{name:15s} {area:.0f} deg2: S8 shift from xi+ +-{x:.4f}, from shear around lenses +-{g:.4f} (survey error {s8g:.4f}), alpha per bin {alpha.round(4)}")
     m = np.asarray(t["mag"])
     for name, cut in (("r < 23, all sizes", r_mag(t) < 23), ("r < 23, below 0.6 arcsec", (r_mag(t) < 23) & (t["SERSIC_SERSIC_VIS_RADIUS"] < 0.6))):
         i = np.flatnonzero(s & cut)
