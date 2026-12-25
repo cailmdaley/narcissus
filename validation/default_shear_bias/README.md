@@ -5,13 +5,14 @@ Two runs measure the same images, so galaxies and noise that both keep cancel in
 How much that helps depends on the change. On 20 tiles, a change of the PSF model and the detection together is known to about 2 × 10⁻³ in m, little better than either run (2.8 × 10⁻³), because the runs keep slightly different objects near the cuts. Where both find the same objects, two tiles gave 0.6 × 10⁻³.
 
 ```bash
-. /n08data/cdaley/fixed-tiles/code/env.sh        # on Candide
+. /n08data/cdaley/fixed-tiles/code/env-now.sh        # on Candide
 python measure.py SET NEW --shapepipe CHECKOUT --config CONFIG.yaml --against ACCEPTED
 ```
 
 `measure.py` submits one Slurm job per pair of tiles and shear, then the scoring job, which writes `SET/runs/NEW/score.txt`.
 Repeat the command to resubmit failed jobs or to score again.
 `CONFIG.yaml` holds ShapePipe settings only, for example `psf_model: psfex`; without it ShapePipe doesn't fit a PSF to simulated stars.
+`SET/edge_r_alone.yaml` and `SET/edge_five_band.yaml` are the settings of ShapePipe's `edge`, with shapes from r alone and from r and z.
 In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear of each job. `SET/five_band.yaml` uses them for the other bands' images.
 `--sbatch "--cpus-per-task=8 --mem=60G"` changes what each job asks for.
 
@@ -40,3 +41,8 @@ m in units of 10⁻³, new minus old, with the survey's cuts and weights.
 | Galaxies found once on the tile, instead of on every metacalibrated image | 4 | −14.6 ± 3.5 (220 other tiles: −16.2 ± 0.7) |
 | Pixel PSF and new detection (ShapePipe `895dcdd22`), instead of `707b786aa` | 20 | +3.0 ± 2.0; the PSFs alone, on noiseless galaxies, +2.3 ± 0.2 |
 | Five-band configuration (`9adf1508a`: z in the shape fit, detection on the whole sky), instead of `895dcdd22` | 20 | −2.2 ± 3.6 (± 5.1 from the scatter of the ten pairs), of which −3.5 is a fault of that commit, repaired in `73a766c79`. Its own m: −1.2 ± 2.6 (± 3.3). Objects both keep −10.8 ± 2.5, the others +8.6 ± 2.7 |
+| ShapePipe's own detection and star measurements (`9be5ac5f8`, r alone), instead of SExtractor's (`fb82ba09c`) | 20 | −1.7 ± 1.4 (± 1.5 from the pairs). Its own m: +2.8 ± 2.7. Objects both keep +0.3 ± 0.6 |
+| z in the shape fit, instead of r alone (both `9be5ac5f8`) | 20 | −0.9 ± 2.8 (± 3.4 from the pairs). Its own m: +1.9 ± 2.6 (± 3.6). Objects both keep +0.6 ± 2.1. The shear information grows by 17% |
+
+Trust the split into objects that both runs keep most where the two runs add the same noise to cancel the shear of the pixel noise, as in the last two rows.
+In the five-band row above them they don't, and its −10.8 on the same objects did not come back when z was tested at one commit.

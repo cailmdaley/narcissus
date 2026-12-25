@@ -121,7 +121,7 @@ def submit(run, a):
                                                 f"--output={run}/logs/%a-%A.out", *shlex.split(a.sbatch)], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
-    job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
+    job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=2:00:00", f"--output={run}/score.txt"],
                  HERE / "score.py", a.set, run.name, *against)
     print(f"job {job} writes {run}/score.txt")
 
