@@ -5,9 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from shapepipe.modules.psfex_reg_package.psfex_reg import is_top_ccd
+
 from narcissus.images.psf.pixel_sim import (
     PixelPsfSimConfig,
-    is_megacam_top_ccd,
     measure_higher_moments_batch,
     megacam_40_layout,
     pupil_optical_otf,
@@ -26,7 +27,7 @@ def test_megacam_40_layout_geometry():
     assert centers[37][0] > centers[17][0]
     assert centers[38][0] < centers[18][0]
     assert centers[39][0] > centers[26][0]
-    assert is_megacam_top_ccd(0) and is_megacam_top_ccd(36) and not is_megacam_top_ccd(18) and not is_megacam_top_ccd(39)
+    assert is_top_ccd(0) and is_top_ccd(36) and not is_top_ccd(18) and not is_top_ccd(39)
 
 
 def test_pupil_optical_otf_matches_galsim_optical_psf():

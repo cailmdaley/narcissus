@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import math
 from typing import Any
 
 import numpy as np
@@ -28,14 +27,8 @@ __all__ = [
     "ChromaticPsfMoments",
     "chromatic_psf_moments",
     "sed_weighted_psf",
-    "MEGACAM_LAM_REF_NM",
-    "MEGACAM_MEAN_STAR_BLN",
-    "MEGACAM_MEAN_STAR_VDCR",
-    "MegacamChromaticParams",
-    "MEGACAM_CHROMATIC_PARAMS",
     "star_spectral_moments",
     "star_bp_rp_from_bln",
-    "exposure_observing_geometry",
     "chip_psf_trace_arcsec2",
     "megacam_chromatic_distortion",
 ]
@@ -298,17 +291,6 @@ def sed_weighted_psf(
 
 # MegaCam r.MP9602 / Maunakea chromatic PSF model ----------------------------------------------------------------------
 
-# @sc [decision:images_and_psf.megacam_chromatic_psf]
-MEGACAM_LAM_REF_NM: float = 644.20
-# @sc [decision:images_and_psf.megacam_chromatic_psf]
-MEGACAM_MEAN_STAR_BLN: float = 0.001000
-# @sc [decision:images_and_psf.megacam_chromatic_psf]
-MEGACAM_MEAN_STAR_VDCR: float = 47.52e-4
-_MAUNAKEA_LAT_DEG: float = 19.825252
-_MEGACAM_ARCMIN_PER_PIX: float = 0.187 / 60.0
-_CCD_NX: float = 2048.0
-_CCD_NY: float = 4612.0
-
 # DESI-spectra-calibrated stellar locus mapping s = 0.5*(g-r) + (r-i) -> b_ln on LAM_REF_NM = 644.20 nm
 # (matched to ShapePipe's DESI Gaia DR3 star color table and p_see = 0.84).
 _OWN_STAR_S_KNOTS = np.array(
@@ -362,59 +344,6 @@ _PICKLES_S = 0.5 * _PICKLES_GR + _PICKLES_RI
 _PICKLES_GI = _PICKLES_GR + _PICKLES_RI
 _PICKLES_GR_ORDER = np.argsort(_PICKLES_GR)
 
-# DESI-spectra-calibrated 2D Gaia DR3 (BP-RP, r) -> MegaCam r.MP9602 b_ln lookup table on LAM_REF_NM = 644.20 nm.
-_GAIA_BPRP_KNOTS = np.array(
-    [0.0, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.45, 2.8, 4.0],
-    dtype=np.float64,
-)
-_GAIA_MAG_KNOTS = np.array(
-    [18.2622, 18.7579, 19.2612, 19.7577, 20.2560, 20.7566, 21.1118, 21.3657, 21.6628, 22.1553],
-    dtype=np.float64,
-)
-_GAIA_BPRP_MAG_BLN = np.array(
-    [
-        [0.015791, 0.015506, 0.014718, 0.014229, 0.013020, 0.010962, 0.009423, 0.005701, -0.003997, -0.012357],
-        [0.012363, 0.012251, 0.012179, 0.011949, 0.011442, 0.010360, 0.008294, 0.000984, -0.006794, -0.014347],
-        [0.010634, 0.010647, 0.010665, 0.010697, 0.010391, 0.009239, 0.006762, -0.001451, -0.008047, -0.015010],
-        [0.008950, 0.009026, 0.009032, 0.008946, 0.008563, 0.007469, 0.004342, -0.004828, -0.010235, -0.015673],
-        [0.007050, 0.007122, 0.007013, 0.006839, 0.005970, 0.004625, 0.001249, -0.006188, -0.010473, -0.016336],
-        [0.005222, 0.005162, 0.005132, 0.004692, 0.003590, 0.001592, -0.001474, -0.007657, -0.011259, -0.017000],
-        [0.003342, 0.003309, 0.003209, 0.002880, 0.001304, -0.001652, -0.004404, -0.008345, -0.012490, -0.017663],
-        [0.001578, 0.001511, 0.001270, 0.000723, -0.001404, -0.004296, -0.006587, -0.009430, -0.012881, -0.018326],
-        [-0.000909, -0.000985, -0.001163, -0.002042, -0.004068, -0.006714, -0.008036, -0.010721, -0.014067, -0.018989],
-        [-0.003612, -0.003683, -0.003955, -0.004744, -0.006496, -0.008755, -0.009525, -0.011479, -0.013648, -0.019652],
-        [-0.006241, -0.006441, -0.006681, -0.007404, -0.009068, -0.011020, -0.010383, -0.011185, -0.014167, -0.020481],
-        [-0.009736, -0.010031, -0.010369, -0.011085, -0.012365, -0.013403, -0.010338, -0.010890, -0.013834, -0.021642],
-        [-0.012529, -0.013800, -0.013788, -0.014562, -0.015765, -0.016127, -0.006215, -0.007731, -0.013788, -0.023963],
-    ],
-    dtype=np.float64,
-)
-# Bright reference 1D slice (r = 19.26) where Gaia BP-RP is unbiased.
-_GAIA_BPRP_BLN = _GAIA_BPRP_MAG_BLN[:, 2]
-_GAIA_BLN_ORDER = np.argsort(_GAIA_BPRP_BLN)
-
-
-# @sc [decision:images_and_psf.megacam_chromatic_psf]
-@dataclass(frozen=True)
-class MegacamChromaticParams:
-    """MegaCam r.MP9602 atmospheric, WFC optical chromaticity, and Maunakea DCR parameters."""
-
-    p_see: float = 0.84
-    dT_opt_arcsec2: float = -0.00125
-    dT_opt_x_arcsec2: float = +0.04149
-    dT_opt_y_arcsec2: float = +0.03618
-    c_dcr_size: float = 1.13
-    c_dcr_ellip: float = 1.13
-    M1_opt_arcsec2: float = -0.00632
-    M1_opt_x_arcsec2: float = +0.01715
-    M1_opt_y_arcsec2: float = +0.00155
-    M2_opt_arcsec2: float = -0.00179
-    M2_opt_x_arcsec2: float = -0.00735
-    M2_opt_y_arcsec2: float = +0.00717
-
-
-MEGACAM_CHROMATIC_PARAMS = MegacamChromaticParams()
-
 
 def star_spectral_moments(
     r_i: np.ndarray | None = None,
@@ -422,6 +351,8 @@ def star_spectral_moments(
     g_i: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
+    from shapepipe.modules.jax_psf_package import colour_term
+
     ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
     if ref is None:
         raise ValueError("Provide at least one of r_i, g_r, or g_i.")
@@ -446,29 +377,35 @@ def star_spectral_moments(
     valid = np.isfinite(s_val)
     s_clip_b = np.clip(np.where(valid, s_val, 1.0), _OWN_STAR_S_KNOTS[0], _OWN_STAR_S_KNOTS[-1])
     s_clip_v = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
-    b_ln = np.where(valid, np.interp(s_clip_b, _OWN_STAR_S_KNOTS, _OWN_STAR_BLN), MEGACAM_MEAN_STAR_BLN)
-    v_dcr = np.where(valid, np.interp(s_clip_v, _PICKLES_S, _PICKLES_VDCR), MEGACAM_MEAN_STAR_VDCR)
+    b_ln = np.where(valid, np.interp(s_clip_b, _OWN_STAR_S_KNOTS, _OWN_STAR_BLN), colour_term.MEAN_STAR_BLN_644)
+    v_dcr = np.where(valid, np.interp(s_clip_v, _PICKLES_S, _PICKLES_VDCR), colour_term.MEAN_STAR_VDCR)
     return b_ln, v_dcr
 
 
 def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np.ndarray:
-    """Invert the DESI-calibrated Gaia DR3 ``(BP - RP, r) -> b_ln`` table to assign each star a consistent ``bp_rp``.
+    """Invert ShapePipe's DESI-calibrated Gaia DR3 ``(BP - RP, r) -> b_ln`` table for simulated stars.
 
     When ``mag_r`` is omitted, inverts the bright reference slice (``r = 19.26``). When ``mag_r`` is
-    provided, interpolates the 2D table at each star's ``r`` magnitude and inverts its monotonic
-    physical branch so ShapePipe's 2D lookup recovers ``b_ln``.
+    provided, interpolates ShapePipe's 2D table at each star's ``r`` magnitude and inverts its
+    monotonic physical branch so ShapePipe's forward lookup recovers ``b_ln``.
     """
+    from shapepipe.modules.jax_psf_package import colour_term
+
     b = np.asarray(b_ln, dtype=np.float64)
+    knots = colour_term.GAIA_BPRP_KNOTS
     if mag_r is None:
-        return np.interp(b, _GAIA_BPRP_BLN[_GAIA_BLN_ORDER], _GAIA_BPRP_KNOTS[_GAIA_BLN_ORDER])
+        order = np.argsort(colour_term.GAIA_BPRP_BLN)
+        return np.interp(b, colour_term.GAIA_BPRP_BLN[order], knots[order])
     scalar = b.ndim == 0 and np.ndim(mag_r) == 0
     b_1d, mr_1d = np.broadcast_arrays(np.atleast_1d(b), np.atleast_1d(np.asarray(mag_r, dtype=np.float64)))
     mr = np.where(np.isfinite(mr_1d), mr_1d, 19.0)
-    n_r = len(_GAIA_MAG_KNOTS)
-    r_idx = np.clip(np.interp(mr, _GAIA_MAG_KNOTS, np.arange(n_r, dtype=np.float64)), 0.0, n_r - 1.0)
+    mag_knots = colour_term.GAIA_MAG_KNOTS
+    table = colour_term.GAIA_BPRP_MAG_BLN
+    n_r = len(mag_knots)
+    r_idx = np.clip(np.interp(mr, mag_knots, np.arange(n_r, dtype=np.float64)), 0.0, n_r - 1.0)
     lo = np.minimum(r_idx.astype(np.int64), n_r - 2)
     frac = r_idx - lo
-    curves = (1.0 - frac[:, None]) * _GAIA_BPRP_MAG_BLN[:, lo].T + frac[:, None] * _GAIA_BPRP_MAG_BLN[:, lo + 1].T
+    curves = (1.0 - frac[:, None]) * table[:, lo].T + frac[:, None] * table[:, lo + 1].T
     curves = np.minimum.accumulate(curves, axis=1)
     b_c = np.clip(b_1d, curves[:, -1], curves[:, 0])
     c_lo = np.sum(curves[:, 1:-1] > b_c[:, None], axis=1)
@@ -476,134 +413,16 @@ def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np
     b0 = curves[rows, c_lo]
     b1 = curves[rows, c_lo + 1]
     t = np.where(b0 > b1, (b0 - b_c) / np.maximum(b0 - b1, 1e-15), 0.0)
-    bp_rp = _GAIA_BPRP_KNOTS[c_lo] + t * (_GAIA_BPRP_KNOTS[c_lo + 1] - _GAIA_BPRP_KNOTS[c_lo])
+    bp_rp = knots[c_lo] + t * (knots[c_lo + 1] - knots[c_lo])
     return float(bp_rp[0]) if scalar else bp_rp.reshape(b.shape)
 
 
-def _parse_sexagesimal(val: str | float, is_hours: bool = False) -> float:
-    if isinstance(val, (int, float, np.floating)):
-        return float(val) * (15.0 if is_hours else 1.0)
-    s = str(val).strip().strip("'\"")
-    if ":" not in s:
-        return float(s) * (15.0 if is_hours else 1.0)
-    sign = -1.0 if s.startswith("-") else 1.0
-    parts = [float(p) for p in s.lstrip("+-").split(":")]
-    deg = parts[0] + (parts[1] / 60.0 if len(parts) > 1 else 0.0) + (parts[2] / 3600.0 if len(parts) > 2 else 0.0)
-    return sign * deg * (15.0 if is_hours else 1.0)
-
-
-def exposure_observing_geometry(header: Mapping[str, Any], *, lat_deg: float = _MAUNAKEA_LAT_DEG) -> dict[str, float]:
-    """Zenith angle, ``tan^2(z)``, parallactic angle, and focal-plane DCR spin-2 unit vector from a FITS header."""
-    ha_raw = header.get("HA", header.get("OBJCTHA", None))
-    has_ha = ha_raw is not None and (not isinstance(ha_raw, str) or bool(ha_raw.strip()))
-    ha_deg = 0.0
-    if has_ha:
-        try:
-            ha_deg = _parse_sexagesimal(ha_raw, is_hours=isinstance(ha_raw, str) and ":" in ha_raw)
-            if not math.isfinite(ha_deg):
-                has_ha, ha_deg = False, 0.0
-        except (TypeError, ValueError):
-            has_ha, ha_deg = False, 0.0
-
-    dec_raw = header.get("DEC", header.get("DEC_DEG", 45.0))
-    try:
-        dec_deg = _parse_sexagesimal(dec_raw, is_hours=False)
-        if not math.isfinite(dec_deg):
-            dec_deg = 45.0
-    except (TypeError, ValueError):
-        dec_deg = 45.0
-
-    airmass_val: float | None = None
-    am_raw = header.get("AIRMASS", None)
-    if am_raw is not None and (not isinstance(am_raw, str) or bool(am_raw.strip())):
-        try:
-            am_f = float(am_raw)
-            if math.isfinite(am_f) and am_f >= 1.0:
-                airmass_val = am_f
-        except (TypeError, ValueError):
-            pass
-
-    ha, dec, lat = math.radians(ha_deg), math.radians(dec_deg), math.radians(lat_deg)
-    cos_z = max(1e-4, min(1.0, math.sin(lat) * math.sin(dec) + math.cos(lat) * math.cos(dec) * math.cos(ha)))
-    if airmass_val is not None:
-        tan_z = math.sqrt(max(airmass_val * airmass_val - 1.0, 0.0))
-        z_deg = math.degrees(math.atan(tan_z))
-    else:
-        z_rad = math.acos(cos_z)
-        tan_z = math.tan(z_rad)
-        z_deg = math.degrees(z_rad)
-        airmass_val = 1.0 / cos_z
-
-    q_rad = math.atan2(
-        math.sin(ha) * math.cos(lat),
-        math.sin(lat) * math.cos(dec) - math.cos(lat) * math.sin(dec) * math.cos(ha),
-    )
-    dcr_u1 = -math.cos(2.0 * q_rad) if has_ha else 0.0
-    dcr_u2 = -math.sin(2.0 * q_rad) if has_ha else 0.0
-    if not has_ha and am_raw is None:
-        tan_z = 0.0
-    return dict(
-        airmass=float(airmass_val),
-        zenith_deg=float(z_deg),
-        tan_z=float(tan_z),
-        tan2_z=float(tan_z * tan_z),
-        parang_rad=float(q_rad),
-        dcr_u1=float(dcr_u1),
-        dcr_u2=float(dcr_u2),
-    )
-
-
-def _megacam_ccd_center_fp(ccd: int) -> tuple[float, float]:
-    """MegaCam CCD center ``(x_fp, y_fp)`` in focal-plane pixels, matching ShapePipe's ``psfex_reg``."""
-    x_gap, y_gap = 70.0, 425.0
-    if ccd < 9:
-        return (ccd - 4) * (x_gap + _CCD_NX), y_gap + _CCD_NY
-    if ccd < 18:
-        return (ccd - 13) * (x_gap + _CCD_NX), 0.0
-    if ccd < 27:
-        return (ccd - 22) * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
-    if ccd < 36:
-        return (ccd - 31) * (x_gap + _CCD_NX), -2.0 * (y_gap + _CCD_NY)
-    if ccd == 36:
-        return -5.0 * (x_gap + _CCD_NX), 0.0
-    if ccd == 37:
-        return 5.0 * (x_gap + _CCD_NX), 0.0
-    if ccd == 38:
-        return -5.0 * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
-    return 5.0 * (x_gap + _CCD_NX), -(y_gap + _CCD_NY)
-
-
 def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
-    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] of a single PSF image."""
-    im = np.asarray(stamp, dtype=np.float64)
-    ny, nx = im.shape
-    yy, xx = np.mgrid[:ny, :nx]
-    x = xx - 0.5 * (nx - 1)
-    y = yy - 0.5 * (ny - 1)
-    w = np.maximum(im, 0.0) * (x * x + y * y < 36.0)
-    s = float(w.sum())
-    if s <= 0.0:
-        return 0.18
-    x0 = float((w * x).sum() / s)
-    y0 = float((w * y).sum() / s)
-    mxx, myy, mxy = 4.0, 4.0, 0.0
-    for _ in range(16):
-        dx, dy = x - x0, y - y0
-        det = max(mxx * myy - mxy * mxy, 1e-6)
-        q = (myy * dx * dx - 2.0 * mxy * dx * dy + mxx * dy * dy) / det
-        g = np.exp(-0.5 * np.clip(q, 0.0, 50.0))
-        wi = im * g
-        sw = float(wi.sum())
-        if sw <= 0.0:
-            break
-        x0 += float((wi * dx).sum() / sw)
-        y0 += float((wi * dy).sum() / sw)
-        dx, dy = x - x0, y - y0
-        # Adaptive-moment covariance is 2x the weighted second moment of a Gaussian.
-        mxx = max(2.0 * float((wi * dx * dx).sum() / sw), 0.25)
-        myy = max(2.0 * float((wi * dy * dy).sum() / sw), 0.25)
-        mxy = 2.0 * float((wi * dx * dy).sum() / sw)
-    return max((mxx + myy) * pixel_scale * pixel_scale, 0.03)
+    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] via ShapePipe's ``star_field.moments``."""
+    from shapepipe.modules.psfex_reg_package import star_field
+
+    t_pix = float(star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0, 2])
+    return max(t_pix * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
 
 
 # @sc [decision:images_and_psf.megacam_chromatic_psf]
@@ -616,40 +435,37 @@ def megacam_chromatic_distortion(
     obs_geom: Mapping[str, float],
     t_psf_arcsec2: float,
     *,
-    params: MegacamChromaticParams = MEGACAM_CHROMATIC_PARAMS,
-    b_ln_ref: float = MEGACAM_MEAN_STAR_BLN,
-    v_dcr_ref: float = MEGACAM_MEAN_STAR_VDCR,
+    params=None,
+    b_ln_ref: float | None = None,
+    v_dcr_ref: float | None = None,
 ) -> np.ndarray:
     """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
 
-    Matches ShapePipe's physical atmospheric + MegaCam WFC optical + Maunakea DCR model
-    in spectral-moment space ``(b_ln, v_dcr_45)``. Both ShapePipe's sky-aligned focal-plane
-    frame and GalSim's sky frame use ``(+west, +north)``, so ``(dg1_sky, dg2_sky) = (dg1_fp, dg2_fp)``
-    and ``dT/T = exp(dlnT) - 1``.
+    Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates
+    and physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts), converting
+    ``dlnT`` to ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs.
     """
+    from shapepipe.modules.jax_psf_package import colour_term
+
     b = np.asarray(b_ln, dtype=np.float64)
     v = np.asarray(v_dcr_45, dtype=np.float64)
     if b.size == 0:
         return np.zeros((0, 3), dtype=np.float64)
-    db = np.where(np.isfinite(b), b - float(b_ln_ref), 0.0)
-    dv = np.where(np.isfinite(v), v - float(v_dcr_ref), 0.0)
-    t_safe = max(float(t_psf_arcsec2), 0.03)
-
-    sign = -1.0 if ((ccd < 18) or (ccd in (36, 37))) else 1.0
-    cx, cy = _megacam_ccd_center_fp(int(ccd))
-    x_deg = (cx + sign * (np.asarray(x1, dtype=np.float64) - 0.5 * _CCD_NX)) * (_MEGACAM_ARCMIN_PER_PIX / 60.0)
-    y_deg = (cy + sign * (np.asarray(y1, dtype=np.float64) - 0.5 * _CCD_NY)) * (_MEGACAM_ARCMIN_PER_PIX / 60.0)
-
-    tan2_z = float(obs_geom.get("tan2_z", 0.0))
-    dcr_u1 = float(obs_geom.get("dcr_u1", 0.0))
-    dcr_u2 = float(obs_geom.get("dcr_u2", 0.0))
-
-    dt_opt = params.dT_opt_arcsec2 + params.dT_opt_x_arcsec2 * x_deg + params.dT_opt_y_arcsec2 * y_deg
-    dln_t = (params.p_see + dt_opt / t_safe) * db + params.c_dcr_size * (dv * tan2_z / t_safe)
-
-    dcr_e = params.c_dcr_ellip * (dv * tan2_z / (2.0 * t_safe))
-    m1_opt = params.M1_opt_arcsec2 + params.M1_opt_x_arcsec2 * x_deg + params.M1_opt_y_arcsec2 * y_deg
-    m2_opt = params.M2_opt_arcsec2 + params.M2_opt_x_arcsec2 * x_deg + params.M2_opt_y_arcsec2 * y_deg
-    dg1_fp = dcr_e * dcr_u1 + (m1_opt / t_safe) * db
-    dg2_fp = dcr_e * dcr_u2 + (m2_opt / t_safe) * db
-    return np.column_stack([dg1_fp, dg2_fp, np.expm1(dln_t)])
+    b_ref = colour_term.MEAN_STAR_BLN_644 if b_ln_ref is None else float(b_ln_ref)
+    v_ref = colour_term.MEAN_STAR_VDCR if v_dcr_ref is None else float(v_dcr_ref)
+    xa, ya = colour_term.focal_plane_arcmin(int(ccd), np.column_stack([x1, y1]))
+    shift = colour_term.predict_physical_chromatic_moments(
+        np.where(np.isfinite(b), b, b_ref),
+        np.where(np.isfinite(v), v, v_ref),
+        float(obs_geom.get("tan2_z", 0.0)),
+        float(obs_geom.get("dcr_u1", 0.0)),
+        float(obs_geom.get("dcr_u2", 0.0)),
+        float(t_psf_arcsec2),
+        xa_arcmin=xa,
+        ya_arcmin=ya,
+        params=colour_term.MEGACAM_CALIBRATED if params is None else params,
+        b_ln_ref=b_ref,
+        v_dcr_ref=v_ref,
+    )
+    shift[:, 2] = np.expm1(shift[:, 2])
+    return shift

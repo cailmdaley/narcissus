@@ -45,11 +45,8 @@ from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import CEILING, as_delivered, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
-from narcissus.images.psf.chromatic import (
-    chip_psf_trace_arcsec2,
-    exposure_observing_geometry,
-    megacam_chromatic_distortion,
-)
+from narcissus.images.psf.chromatic import chip_psf_trace_arcsec2, megacam_chromatic_distortion
+from shapepipe.modules.jax_psf_package.colour_term import exposure_geometry_from_header
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
 from narcissus.images.psf.wings import smooth_wings
@@ -151,7 +148,7 @@ def draw_chip(task):
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
 
     use_chromatic = should_apply_chromatic(TRUTH, cfg.get("achromatic", False))
-    obs_geom = exposure_observing_geometry(header) if use_chromatic else None
+    obs_geom = exposure_geometry_from_header(header) if use_chromatic else None
     t_psf = chip_psf_trace_arcsec2(psf["basis"][ccd, 0]) if use_chromatic else 0.18
 
     def chrom_shift(x, y, b_ln, v_dcr):

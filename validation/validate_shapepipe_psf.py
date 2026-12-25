@@ -26,9 +26,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from shapepipe.modules.psfex_reg_package.psfex_reg import is_top_ccd
+
 from narcissus.images.psf.pixel_sim import (
     PixelExposure,
-    is_megacam_top_ccd,
     measure_higher_moments_batch,
     score_pixel_model_on_exposure,
     simulate_pixel_exposure,
@@ -49,7 +50,7 @@ def camera_frame(exp: PixelExposure, ccd, x, y, dx, dy, turn_top: bool = True):
     ShapePipe gets the pixels of the camera, whose top half is mounted upside down, counts them from
     1, and turns the top chips back itself. Turning a stamp twice gives the stamp."""
     nx, ny = exp.layout.ccd_shape_px
-    top = np.array([turn_top and is_megacam_top_ccd(c) for c in ccd])
+    top = np.array([turn_top and is_top_ccd(c) for c in ccd])
     sign = np.where(top, -1.0, 1.0)
 
     def turn(stamps):

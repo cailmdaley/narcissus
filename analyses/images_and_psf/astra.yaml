@@ -285,19 +285,15 @@ decisions:
   megacam_chromatic_psf:
     label: MegaCam r-band chromatic PSF distortions for simulated exposures
     rationale: >-
-      `images.psf.chromatic.megacam_chromatic_distortion` applies per-object
-      atmospheric seeing (`p_see = 0.84`), MegaCam wide-field corrector optics,
-      and Maunakea differential chromatic refraction (`c_dcr_size`,
-      `c_dcr_ellip`) in spectral-moment space `(b_ln, v_dcr_45)` referenced to
-      `MEGACAM_LAM_REF_NM = 644.20 nm` and the DESI-calibrated mean MegaCam
-      star `(MEGACAM_MEAN_STAR_BLN, MEGACAM_MEAN_STAR_VDCR)`, matching
-      ShapePipe's physical chromatic pixel-PSF model and 2D DESI Gaia DR3 star
-      color table (`gaia2d_desi`). `draw.py` applies chromatic shifts only when
-      both stars and galaxies carry spectral moments.
-      Values: MEGACAM_LAM_REF_NM = 644.20; MEGACAM_MEAN_STAR_BLN = 0.001000;
-      MEGACAM_MEAN_STAR_VDCR = 0.004752; MegacamChromaticParams.p_see = 0.84;
-      MegacamChromaticParams.c_dcr_size = 1.13;
-      MegacamChromaticParams.c_dcr_ellip = 1.13.
+      `images.psf.chromatic.megacam_chromatic_distortion` delegates per-object
+      atmospheric seeing, MegaCam wide-field corrector optics, and Maunakea
+      differential chromatic refraction in spectral-moment space
+      `(b_ln, v_dcr_45)` directly to ShapePipe's `jax_psf_package.colour_term`
+      (`LAM_REF_NM`, `MEAN_STAR_BLN_644`, `MEAN_STAR_VDCR`,
+      `MEGACAM_CALIBRATED`, `focal_plane_arcmin`,
+      `predict_physical_chromatic_moments`, and the 2D DESI Gaia DR3 star color
+      table `gaia2d_desi`). `draw.py` applies chromatic shifts only when both
+      stars and galaxies carry spectral moments.
     options:
       megacam_spectral_moments:
         label: Per-object MegaCam atmospheric, WFC optics, and Maunakea DCR distortions

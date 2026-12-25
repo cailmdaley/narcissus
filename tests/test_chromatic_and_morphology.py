@@ -4,6 +4,8 @@ import galsim
 import numpy as np
 from astropy.io import fits
 
+from shapepipe.modules.jax_psf_package import colour_term
+
 from narcissus.images.chip import ChipDrawer
 from narcissus.images.morphology import (
     BULGE_DISK_COLOR_OFFSETS,
@@ -12,11 +14,7 @@ from narcissus.images.morphology import (
     shear_ellipticity,
 )
 from narcissus.images.psf.chromatic import (
-    MEGACAM_CHROMATIC_PARAMS,
-    MEGACAM_MEAN_STAR_BLN,
-    MEGACAM_MEAN_STAR_VDCR,
     chip_psf_trace_arcsec2,
-    exposure_observing_geometry,
     megacam_chromatic_distortion,
     star_bp_rp_from_bln,
     star_spectral_moments,
@@ -63,14 +61,14 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
     _, _, t_pix = _hsm_pixel(psf)
     np.testing.assert_allclose(t_psf, t_pix * 0.187**2, rtol=1e-2)
 
-    b_vals = np.array([MEGACAM_MEAN_STAR_BLN, 0.015, -0.010])
-    v_vals = np.array([MEGACAM_MEAN_STAR_VDCR, 50.0e-4, 44.0e-4])
+    b_vals = np.array([colour_term.MEAN_STAR_BLN_644, 0.015, -0.010])
+    v_vals = np.array([colour_term.MEAN_STAR_VDCR, 50.0e-4, 44.0e-4])
     x = np.array([500.0, 1000.0, 1500.0])
     y = np.array([1500.0, 2300.0, 3100.0])
 
     for ccd, top in ((22, False), (4, True)):
         hdr = _megacam_header(top=top)
-        geom = exposure_observing_geometry(hdr)
+        geom = colour_term.exposure_geometry_from_header(hdr)
         assert geom["tan2_z"] > 0.5 and abs(geom["dcr_u1"]) + abs(geom["dcr_u2"]) > 0.5
         dist = megacam_chromatic_distortion(b_vals, v_vals, ccd, x, y, geom, t_psf)
         drawer = ChipDrawer(hdr, basis, frame)
@@ -109,10 +107,8 @@ def test_star_spectral_moments_and_bp_rp_monotonic():
 
 def test_star_bp_rp_from_bln_roundtrips_2d_desi_table():
     """Inverting the 2D DESI (BP - RP, r) -> b_ln table recovers exact b_ln under bilinear forward lookup."""
-    from narcissus.images.psf.chromatic import _GAIA_BPRP_KNOTS, _GAIA_BPRP_MAG_BLN, _GAIA_MAG_KNOTS
-
-    assert MEGACAM_CHROMATIC_PARAMS.p_see == 0.84
-    assert MEGACAM_MEAN_STAR_BLN == 0.001000
+    assert colour_term.MEGACAM_CALIBRATED.p_see == 0.84
+    assert colour_term.MEAN_STAR_BLN_644 == 0.001000
 
     rng = np.random.default_rng(11)
     mag_r = rng.uniform(18.3, 20.75, 200)
@@ -120,15 +116,18 @@ def test_star_bp_rp_from_bln_roundtrips_2d_desi_table():
     bp_rp = star_bp_rp_from_bln(b_in, mag_r=mag_r)
     assert np.all((bp_rp >= 0.0) & (bp_rp <= 4.0))
 
-    # Exact ShapePipe bilinear forward lookup in (_GAIA_BPRP_KNOTS, _GAIA_MAG_KNOTS).
-    r_idx = np.clip(np.interp(mag_r, _GAIA_MAG_KNOTS, np.arange(len(_GAIA_MAG_KNOTS))), 0.0, len(_GAIA_MAG_KNOTS) - 1.0)
-    r_lo = np.minimum(r_idx.astype(np.int64), len(_GAIA_MAG_KNOTS) - 2)
+    # Exact ShapePipe bilinear forward lookup in (GAIA_BPRP_KNOTS, GAIA_MAG_KNOTS).
+    bprp_knots = colour_term.GAIA_BPRP_KNOTS
+    mag_knots = colour_term.GAIA_MAG_KNOTS
+    table = colour_term.GAIA_BPRP_MAG_BLN
+    r_idx = np.clip(np.interp(mag_r, mag_knots, np.arange(len(mag_knots))), 0.0, len(mag_knots) - 1.0)
+    r_lo = np.minimum(r_idx.astype(np.int64), len(mag_knots) - 2)
     r_f = r_idx - r_lo
-    c_idx = np.clip(np.interp(bp_rp, _GAIA_BPRP_KNOTS, np.arange(len(_GAIA_BPRP_KNOTS))), 0.0, len(_GAIA_BPRP_KNOTS) - 1.0)
-    c_lo = np.minimum(c_idx.astype(np.int64), len(_GAIA_BPRP_KNOTS) - 2)
+    c_idx = np.clip(np.interp(bp_rp, bprp_knots, np.arange(len(bprp_knots))), 0.0, len(bprp_knots) - 1.0)
+    c_lo = np.minimum(c_idx.astype(np.int64), len(bprp_knots) - 2)
     c_f = c_idx - c_lo
-    b_lo = (1.0 - c_f) * _GAIA_BPRP_MAG_BLN[c_lo, r_lo] + c_f * _GAIA_BPRP_MAG_BLN[c_lo + 1, r_lo]
-    b_hi = (1.0 - c_f) * _GAIA_BPRP_MAG_BLN[c_lo, r_lo + 1] + c_f * _GAIA_BPRP_MAG_BLN[c_lo + 1, r_lo + 1]
+    b_lo = (1.0 - c_f) * table[c_lo, r_lo] + c_f * table[c_lo + 1, r_lo]
+    b_hi = (1.0 - c_f) * table[c_lo, r_lo + 1] + c_f * table[c_lo + 1, r_lo + 1]
     b_rec = (1.0 - r_f) * b_lo + r_f * b_hi
     np.testing.assert_allclose(b_rec, b_in, atol=1e-12)
 

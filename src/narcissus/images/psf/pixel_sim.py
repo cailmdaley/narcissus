@@ -19,7 +19,7 @@ any fitted PSF model against that truth. The PSF and the stars contain:
    columns, and a residual sky level and gradient under each star.
 
 All chips are drawn aligned with the focal plane: pixel x and y increase with u and v. The camera
-reads out chips 0 to 17, 36, and 37 turned by 180 degrees (:func:`is_megacam_top_ccd`).
+reads out chips 0 to 17, 36, and 37 turned by 180 degrees (``shapepipe.modules.psfex_reg_package.psfex_reg.is_top_ccd``).
 
 Ellipticity is reduced shear ``g = (g1, g2)`` everywhere, as in ``HSM_G1/G2``, and
 ``M_k / T = g / (1 + |g|^2)``.
@@ -62,7 +62,6 @@ __all__ = [
     "PixelExposure",
     "PixelPsfSimConfig",
     "WingAndFourthMomentConfig",
-    "is_megacam_top_ccd",
     "measure_higher_moments_batch",
     "megacam_40_layout",
     "noll_zernikes_extended",
@@ -71,19 +70,10 @@ __all__ = [
     "simulate_pixel_exposure",
 ]
 
-# Real CFHT MegaCam geometry matching ShapePipe psfex_reg.py.
 MEGACAM_CCD_NX: int = 2048
 MEGACAM_CCD_NY: int = 4612
 MEGACAM_PIXEL_SCALE: float = 0.187
-MEGACAM_X_GAP_PX: float = 70.0
-MEGACAM_Y_GAP_PX: float = 425.0
 MEGACAM_GAIN_E_PER_ADU: float = 1.67
-
-
-def is_megacam_top_ccd(ccd: int) -> bool:
-    """Whether MegaCam reads this chip out turned by 180 degrees, as it does its top half."""
-    c = int(ccd)
-    return (c < 18) or (c in (36, 37))
 
 
 def megacam_40_layout(
@@ -91,41 +81,17 @@ def megacam_40_layout(
 ) -> tuple[FocalPlaneLayout, dict[int, tuple[float, float]]]:
     """Build the full 40-CCD CFHT MegaCam layout (36 main 9x4 + 4 ear CCDs 36–39).
 
-    Chip centers are ShapePipe's ``psfex_reg.ccd_center_fp``, in arcminutes from the middle of the
-    focal plane. On every chip, x and y increase with u and v.
+    Chip centers come from ShapePipe's ``psfex_reg.ccd_center_fp``, recentered in arcminutes about
+    the focal plane. On every chip, x and y increase with u and v.
     """
-    nx, ny = MEGACAM_CCD_NX, MEGACAM_CCD_NY
-    dx_step = MEGACAM_X_GAP_PX + nx
-    dy_step = MEGACAM_Y_GAP_PX + ny
-    xc = 0.5 * nx
-    yc = 0.5 * ny
+    from shapepipe.modules.psfex_reg_package import psfex_reg
+
+    nx, ny = int(psfex_reg.CCD_NX), int(psfex_reg.CCD_NY)
+    xc, yc = 0.5 * nx, 0.5 * ny
     arcmin_per_px = float(pixel_scale_arcsec) / 60.0
 
-    # Raw corner origins (xs, ys) in focal-plane pixels from ShapePipe psfex_reg.py.
-    centers_px = np.zeros((40, 2), dtype=np.float64)
-    for c in range(40):
-        if c < 9:
-            xs, ys = (c - 4) * dx_step, dy_step
-        elif c < 18:
-            xs, ys = (c - 13) * dx_step, 0.0
-        elif c < 27:
-            xs, ys = (c - 22) * dx_step, -dy_step
-        elif c < 36:
-            xs, ys = (c - 31) * dx_step, -2.0 * dy_step
-        elif c == 36:
-            xs, ys = -5.0 * dx_step, 0.0
-        elif c == 37:
-            xs, ys = 5.0 * dx_step, 0.0
-        elif c == 38:
-            xs, ys = -5.0 * dx_step, -dy_step
-        else:
-            xs, ys = 5.0 * dx_step, -dy_step
-        centers_px[c, 0] = xs + xc
-        centers_px[c, 1] = ys + yc
-
-    # Recenter focal plane to (0, 0).
-    fp_mean = centers_px[:36].mean(axis=0)
-    centers_px -= fp_mean[None, :]
+    centers_px = np.array([psfex_reg.ccd_center_fp(c) for c in range(40)], dtype=np.float64)
+    centers_px -= centers_px[:36].mean(axis=0)[None, :]
 
     scale_1k = 1000.0 * arcmin_per_px
     coef = np.zeros((40, 2, 3), dtype=np.float64)
@@ -144,45 +110,27 @@ def megacam_40_layout(
 def measure_higher_moments_batch(
     stamps: np.ndarray, pixel_scale: float = MEGACAM_PIXEL_SCALE, *, badpix: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
-    """HSM adaptive moments of each stamp, and its fourth moments under the same Gaussian weight.
+    """HSM adaptive and fourth moments via ShapePipe's ``psfex_interp.compute_psf_shapes_batch``.
 
     ``g1, g2`` are reduced shear, ``T`` is ``2 sigma^2`` [arcsec^2], ``cx, cy`` the centroid [pixels from
-    the stamp's center], ``status`` HSM's code (0 if it converged; otherwise the rest is NaN). In
-    coordinates ``u, v`` where the weight is a unit circle and ``r^2 = u^2 + v^2``, ``M4_0`` is
-    ``<r^4> / <r^2>^2 - 2``, and ``M4_21, M4_22`` are ``<(u^2 - v^2, 2 u v) r^2> / <r^2>^2``
-    (Zhang et al. 2023). All three vanish for a Gaussian.
+    the stamp's center], ``status`` HSM's code (0 if it converged; otherwise the rest is NaN).
+    ``M4_0`` is ``rho4 - 2`` and ``M4_21, M4_22`` are the spin-2 fourth moments; all three vanish for a Gaussian.
     """
-    import galsim
+    from shapepipe.modules.psfex_interp_package.psfex_interp import compute_psf_shapes_batch
 
-    keys = ("g1", "g2", "T", "cx", "cy", "M4_0", "M4_21", "M4_22")
-    out = {k: np.full(len(stamps), np.nan) for k in keys}
-    out["status"] = np.zeros(len(stamps), dtype=np.int64)
-    for i, stamp in enumerate(np.asarray(stamps, dtype=np.float64)):
-        bad = None if badpix is None else np.asarray(badpix[i], dtype=bool)
-        mask = None if bad is None else galsim.Image(np.ascontiguousarray(bad, dtype=np.int32), scale=1.0)
-        hsm = galsim.hsm.FindAdaptiveMom(galsim.Image(np.ascontiguousarray(stamp), scale=1.0), badpix=mask, strict=False)
-        out["status"][i] = hsm.moments_status
-        if hsm.moments_status != 0:
-            continue
-        shape, sigma = hsm.observed_shape, hsm.moments_sigma
-        x0, y0 = hsm.moments_centroid.x - 1.0, hsm.moments_centroid.y - 1.0  # GalSim counts pixels from 1
-        # The inverse of the area-preserving shear, over sigma, makes the weight a unit circle.
-        y, x = np.mgrid[: stamp.shape[0], : stamp.shape[1]]
-        u, v = np.einsum("ij,j...->i...", np.linalg.inv(shape.getMatrix()) / sigma, np.stack([x - x0, y - y0]))
-        r2 = u**2 + v**2
-        w = stamp * np.exp(-0.5 * r2)
-        if bad is not None:
-            w = np.where(bad, 0.0, w)
-        w /= w.sum()
-        norm = (w * r2).sum() ** 2
-        values = (
-            shape.g1, shape.g2, 2.0 * (sigma * pixel_scale) ** 2,
-            x0 - 0.5 * (stamp.shape[1] - 1), y0 - 0.5 * (stamp.shape[0] - 1),
-            (w * r2**2).sum() / norm - 2.0, (w * (u**2 - v**2) * r2).sum() / norm, (w * 2.0 * u * v * r2).sum() / norm,
-        )
-        for k, value in zip(keys, values):
-            out[k][i] = value
-    return out
+    raw, cx, cy, status = compute_psf_shapes_batch(stamps, badpix=badpix, return_details=True)
+    ok = status == 0
+    return {
+        "g1": np.where(ok, raw[:, 0], np.nan),
+        "g2": np.where(ok, raw[:, 1], np.nan),
+        "T": np.where(ok, 2.0 * (raw[:, 2] * pixel_scale) ** 2, np.nan),
+        "cx": np.where(ok, cx, np.nan),
+        "cy": np.where(ok, cy, np.nan),
+        "M4_0": np.where(ok, raw[:, 6] - 2.0, np.nan),
+        "M4_21": np.where(ok, raw[:, 4], np.nan),
+        "M4_22": np.where(ok, raw[:, 5], np.nan),
+        "status": status,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -470,22 +418,6 @@ def _anisotropic_matern32_field(
     return out
 
 
-def _legendre2_ccd(u_norm: np.ndarray, v_norm: np.ndarray) -> np.ndarray:
-    """Orthonormal Legendre degree-2 basis on [-1, 1]^2 (shape ``(N, 6)``)."""
-    s3 = np.sqrt(3.0)
-    s5 = np.sqrt(5.0)
-    return np.column_stack(
-        [
-            np.ones_like(u_norm),
-            s3 * u_norm,
-            s3 * v_norm,
-            s5 * 0.5 * (3.0 * u_norm * u_norm - 1.0),
-            3.0 * u_norm * v_norm,
-            s5 * 0.5 * (3.0 * v_norm * v_norm - 1.0),
-        ]
-    )
-
-
 # ---------------------------------------------------------------------------
 # Configuration & Simulation Output Containers
 # ---------------------------------------------------------------------------
@@ -732,8 +664,10 @@ def _eval_optical_otf_per_ccd_fast(
     nodes_1d = -np.cos(np.pi * np.arange(gn, dtype=np.float64) / max(gn - 1, 1))
     gu_g, gv_g = np.meshgrid(nodes_1d, nodes_1d, indexing="xy")
     gu, gv = gu_g.ravel(), gv_g.ravel()
+    from shapepipe.modules.psfex_reg_package.psfex_reg import ortho_design
+
     # Degree-2 2D basis on [-1, 1]^2 (6 modes for 3x3 grid -> well-conditioned lstsq).
-    a_grid = _legendre2_ccd(gu, gv)
+    a_grid = ortho_design(gu, gv)
     pinv_grid = np.linalg.pinv(a_grid)  # (6, gn*gn)
 
     u_loc = 2.0 * (x_px / float(nx_px)) - 1.0
@@ -793,7 +727,7 @@ def _eval_optical_otf_per_ccd_fast(
         for k_i, c_int in enumerate(grid_ccds):
             mc = np.flatnonzero(ccd == c_int)
             coef = pinv_grid @ otf_nodes[k_i]  # (6, ny_k * nx_k)
-            psi_mc = _legendre2_ccd(u_loc[mc], v_loc[mc])  # (m, 6)
+            psi_mc = ortho_design(u_loc[mc], v_loc[mc])  # (m, 6)
             out[mc] = (psi_mc @ coef).reshape(mc.size, ny_k, nx_k)
     return out
 
@@ -880,7 +814,9 @@ def _render_psf_stamps_from_state(
         dg2 += float(cfg.fresh_spatial.e_rms) * fs[:, 2]
 
     if cfg.include_ccd_jumps:
-        psi_ccd = _legendre2_ccd(u_loc, v_loc)  # (N, 6)
+        from shapepipe.modules.psfex_reg_package.psfex_reg import ortho_design
+
+        psi_ccd = ortho_design(u_loc, v_loc)  # (N, 6)
         ccd_jumps_t = state["ccd_jumps_t"]  # (n_ccd, 6)
         ccd_jumps_e1 = state["ccd_jumps_e1"]
         ccd_jumps_e2 = state["ccd_jumps_e2"]

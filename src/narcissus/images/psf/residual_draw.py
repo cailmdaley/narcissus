@@ -26,7 +26,6 @@ from scipy.ndimage import map_coordinates
 from scipy.optimize import nnls
 from scipy.special import gamma, kv
 
-CHIP_NX, CHIP_NY = 2048, 4612
 _PROJ_X, _PROJ_Y = 6, 13  # nodes per chip on which the polynomial projection is integrated
 _FFT_STEP = 0.15  # arcmin
 
@@ -62,18 +61,25 @@ class ResidualPrior:
         return self.noise0 + self.noise_snr / np.maximum(np.asarray(snr, float), 1.0) ** 2
 
 
-def chip_polynomials(x1, y1, nx: int = CHIP_NX, ny: int = CHIP_NY) -> np.ndarray:
+def chip_polynomials(x1, y1, nx: int | None = None, ny: int | None = None) -> np.ndarray:
     """The six polynomials of total degree <= 2, orthonormal over a chip, at 1-based pixels: ``(N, 6)``."""
-    x = 2.0 * (np.asarray(x1, float) - 1.0) / (nx - 1.0) - 1.0
-    y = 2.0 * (np.asarray(y1, float) - 1.0) / (ny - 1.0) - 1.0
-    p = lambda t: (np.ones_like(t), np.sqrt(3.0) * t, np.sqrt(5.0) * 0.5 * (3.0 * t * t - 1.0))
-    px, py = p(x), p(y)
-    return np.stack([px[i] * py[j] for i in range(3) for j in range(3 - i)], axis=-1)
+    from shapepipe.modules.psfex_reg_package import psfex_reg
+
+    if (nx is None or nx == int(psfex_reg.CCD_NX)) and (ny is None or ny == int(psfex_reg.CCD_NY)):
+        u, v = psfex_reg.ccd_coordinates(np.column_stack([x1, y1]))
+    else:
+        nx = int(psfex_reg.CCD_NX) if nx is None else nx
+        ny = int(psfex_reg.CCD_NY) if ny is None else ny
+        u = 2.0 * (np.asarray(x1, float) - 1.0) / (nx - 1.0) - 1.0
+        v = 2.0 * (np.asarray(y1, float) - 1.0) / (ny - 1.0) - 1.0
+    return psfex_reg.ortho_design(u, v)
 
 
 def _projection_nodes() -> tuple[np.ndarray, np.ndarray]:
-    x = 1.0 + (np.arange(_PROJ_X) + 0.5) / _PROJ_X * (CHIP_NX - 1)
-    y = 1.0 + (np.arange(_PROJ_Y) + 0.5) / _PROJ_Y * (CHIP_NY - 1)
+    from shapepipe.modules.psfex_reg_package import psfex_reg
+
+    x = psfex_reg.XC + psfex_reg.LX * (2.0 * (np.arange(_PROJ_X) + 0.5) / _PROJ_X - 1.0)
+    y = psfex_reg.YC + psfex_reg.LY * (2.0 * (np.arange(_PROJ_Y) + 0.5) / _PROJ_Y - 1.0)
     X, Y = np.meshgrid(x, y)
     return X.ravel(), Y.ravel()
 
@@ -225,12 +231,16 @@ def draw_residual_grids(
     dict
         ``{ccd: (3, ny, nx)}`` on the grids of `star_residuals.interp_grid`.
     """
+    from shapepipe.modules.psfex_reg_package import psfex_reg
+
     from .star_residuals import interp_grid
 
     rng = np.random.default_rng(seed)
     ccds = sorted(chip_uv)
-    nx, ny = CHIP_NX // step + 1, CHIP_NY // step + 1
-    X, Y = (a.ravel() for a in np.meshgrid(np.linspace(1.0, CHIP_NX, nx), np.linspace(1.0, CHIP_NY, ny)))
+    nx, ny = int(psfex_reg.CCD_NX) // step + 1, int(psfex_reg.CCD_NY) // step + 1
+    xg = psfex_reg.XC + psfex_reg.LX * np.linspace(-1.0, 1.0, nx)
+    yg = psfex_reg.YC + psfex_reg.LY * np.linspace(-1.0, 1.0, ny)
+    X, Y = (a.ravel() for a in np.meshgrid(xg, yg))
     basis = chip_polynomials(X, Y)
     trapz = np.outer(*(np.r_[0.5, np.ones(n - 2), 0.5] / (n - 1) for n in (ny, nx))).ravel()
     node_uv = {c: chip_uv[c](X, Y) for c in ccds}
