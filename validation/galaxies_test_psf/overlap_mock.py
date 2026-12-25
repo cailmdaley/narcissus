@@ -1,7 +1,8 @@
 """Leftover shears over the real Euclid x UNIONS overlap, with errors put in on purpose: which of them does each statistic find?
 
 usage: overlap_mock.py FORECAST.json THEORY.npz FOOTPRINT.npz TILES.fits OUT.json [REALISATIONS]
-Galaxies are averaged in healpix cells of 1.7'. Each cell gets the noise that forecast.py measured on a real tile. UNIONS's exposures are
+Galaxies are averaged in healpix cells of 1.7'. Each cell gets the noise that forecast.py measured on real tiles, from fitting pixels
+and from catalog shapes (these with nothing put in, to give the scatter). UNIONS's exposures are
 1 degree fields, three deep, each with its own PSF ellipticity; a pattern locked to the camera repeats in every one.
 """
 import json
@@ -17,7 +18,7 @@ from tomography import NEFF, SIGMA
 
 NSIDE = 2048
 F, T = json.load(open(sys.argv[1])), np.load(sys.argv[2])
-LEFT = np.array([b["left"] for b in F["bins"]])
+LEFT, CATALOG = np.array([b["left"] for b in F["bins"]]), np.array(F["catalog_noise"])
 CELL = hp.nside2pixarea(NSIDE, degrees=True)
 rng = np.random.default_rng(5)
 
@@ -120,7 +121,11 @@ def main():
     predicted, s8, W, use = shear_shear(T, LEFT, area)
     n = int(sys.argv[6]) if len(sys.argv) > 6 else 20
     noise = LEFT[:, None] / np.sqrt(NEFF[:, None] * CELL * 3600 * frac)
-    out = {}
+    cat = [W @ xi(ra, dec, [c / l * s * (rng.normal(size=len(pix)) + 1j * rng.normal(size=len(pix))) for s, c, l in zip(noise, CATALOG, LEFT)], frac).ravel() for _ in range(n)]
+    catsig = np.std(cat, ddof=1)
+    catformula = shear_shear(T, CATALOG, area)[0]
+    print(f"catalog shapes: scatter of the S8 shift with nothing put in {catsig:.4f}, formula {catformula:.4f}", flush=True)
+    out = dict(catalog=dict(s8=catsig, formula=catformula))
     draws = [[s * (rng.normal(size=len(pix)) + 1j * rng.normal(size=len(pix))) for s in noise] for _ in range(n)]
     for name, fields in cases.items():
         true = W @ xi(ra, dec, fields, frac).ravel() if np.any(fields[3]) else 0.0
@@ -135,8 +140,8 @@ def main():
             sig, asig = S.std(ddof=1), A.std(0, ddof=1)
             print(f"scatter of the S8 shift with nothing put in: {sig:.4f}, formula {predicted:.4f}; alpha {asig.round(4)}")
             out["scatter"] = dict(s8=sig, formula=predicted, alpha=asig.tolist(), alpha_formula=(LEFT / E_RMS / np.sqrt(2 * NEFF * area * 3600)).tolist())
-        out[name] = dict(true=float(true), found=float(S.mean()), err=float(S.std(ddof=1) / np.sqrt(m)), sigma=float(true / sig), alpha=A.mean(0).tolist(), alpha_sigma=(A.mean(0) / asig).tolist())
-        print(f"{name:42s} S8 shift put in {true:+.4f} ({true/s8:+.2f} of the survey's error), found {S.mean():+.4f} +- {S.std(ddof=1)/np.sqrt(m):.4f}: {true/sig:.1f} sigma in one overlap; alpha found {A.mean(0).round(4)}", flush=True)
+        out[name] = dict(true=float(true), found=float(S.mean()), err=float(S.std(ddof=1) / np.sqrt(m)), sigma=float(true / sig), catalog_sigma=float(true / catsig), alpha=A.mean(0).tolist(), alpha_sigma=(A.mean(0) / asig).tolist())
+        print(f"{name:42s} S8 shift put in {true:+.4f} ({true/s8:+.2f} of the survey's error), found {S.mean():+.4f} +- {S.std(ddof=1)/np.sqrt(m):.4f}: {true/sig:.1f} sigma in one overlap ({true/catsig:.1f} with catalog shapes); alpha found {A.mean(0).round(4)}", flush=True)
     json.dump(out, open(sys.argv[5], "w"), indent=1)
 
 

@@ -1,13 +1,13 @@
 """What the leftover of UNIONS minus Euclid can detect over the whole overlap, beside what stars and the survey already give.
 
-usage: forecast.py TILE_TABLE THEORY LENS_THEORY [OUT.json]
-TILE_TABLE is a real tile measured by leftover.py, with redshifts. Everything is scaled from its galaxies: noise per galaxy from
+usage: forecast.py TILE_TABLE[,TILE_TABLE...] THEORY LENS_THEORY [OUT.json]
+Each TILE_TABLE is a real tile measured by leftover.py, with redshifts; several are averaged. Everything is scaled from its galaxies: noise per galaxy from
 the scatter of the leftover itself, and the response to PSF errors from the fit.
 """
 import json
 import sys
 
-from astropy.table import Table
+from astropy.table import Table, vstack
 import numpy as np
 
 from tomography import NEFF, SIGMA, bins, r_mag, source, weight
@@ -75,9 +75,10 @@ def shear_lens(G, left, area):
 
 
 if __name__ == "__main__":
-    t, T, G = Table.read(sys.argv[1]), np.load(sys.argv[2]), np.load(sys.argv[3])
+    tiles, T, G = [Table.read(f) for f in sys.argv[1].split(",")], np.load(sys.argv[2]), np.load(sys.argv[3])
+    t = vstack(tiles, metadata_conflicts="silent")
     s, b, w = source(t), bins(t), weight(t)
-    tile_area = (np.ptp(t["x"]) * np.ptp(t["y"])) / 600**2
+    tile_area = sum(np.ptp(q["x"]) * np.ptp(q["y"]) for q in tiles) / 600**2
     out = dict(tile_area_arcmin2=tile_area, bins=[])
     left = np.zeros(4)
     print("bin  sources/arcmin2  z med  r med  leftover noise s1 s2 (clipped share)  of which UNIONS sky, VIS sky  sigma_e  ratio   response to PSF e, dT")
@@ -114,7 +115,7 @@ if __name__ == "__main__":
         e = 1 / np.sqrt(np.mean(1 / v)) / E_RMS / np.sqrt(2 * N)
         print(f"alpha from {name}: {len(i)/tile_area:.2f} per arcmin2, noise {robust(np.asarray(t['s1'], float)[i], np.ones(len(i)))[0]:.3f}, alpha to {e:.4f}")
         out["alpha " + name] = dict(density=len(i) / tile_area, noise=float(robust(np.asarray(t["s1"], float)[i], np.ones(len(i)))[0]), alpha=float(e))
-    print("PSF asked for by galaxies, per tile of", round(tile_area), "arcmin2 and over the overlap:")
+    print("PSF asked for by galaxies, per", round(tile_area), "arcmin2 and over the overlap:")
     g = (np.asarray(t["POINT_LIKE_PROB"]) < 0.1) & (t["neighbour"] > 2.5)
     st = (np.asarray(t["POINT_LIKE_PROB"]) > 0.9) & (t["neighbour"] > 2.5) & (t["mag"] < 22)
     for name, i in (("stars < 22", st), *((f"galaxies {lo}-{hi}", g & (m > lo) & (m < hi)) for lo, hi in ((18.5, 21), (21, 22), (22, 23), (23, 24), (24, 24.5)))):
