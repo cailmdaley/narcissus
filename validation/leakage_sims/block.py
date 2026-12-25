@@ -38,60 +38,18 @@ def tile_header(tile):
 
 
 def prepare_shapepipe(out):
-    """Create the empty binary catalog and empty survey mask shared by every arm in ``out``."""
-    import healsparse
-
+    """Create the empty Gaia star and binary catalogs shared by every arm in ``out``."""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    binaries = out / "no_binaries.npz"
-    if not binaries.exists():
-        tmp = out / f".no_binaries.{os.getpid()}.npz"
-        np.savez(tmp, ra=np.empty(0), dec=np.empty(0))
-        os.replace(tmp, binaries)
-    masks = out / "no_masks"
-    masks.mkdir(exist_ok=True)
-    mask_path = masks / "mask_ugriz_nside131072_n8.hsp"
-    if not mask_path.exists():
-        empty = healsparse.HealSparseMap.make_empty(32, 131072, bool)
-        empty[0] = True  # a map needs one pixel; this one is on the equator, outside the survey
-        tmp = masks / f".mask.{os.getpid()}.hsp"
-        empty.write(str(tmp), clobber=True)
-        os.replace(tmp, mask_path)
-
-
-def run_arm(block_path, out, arm, *, into="", held_out=False, shapepipe=None):
-    """Run ShapePipe on one drawn arm via `narcissus.measure.shapepipe.run_shapepipe`."""
-    from narcissus.measure.shapepipe import run_shapepipe
-
-    cfg = json.loads(Path(block_path).read_text())
-    out = Path(out).resolve()
-    prepare_shapepipe(out)
-    images = out / arm / "images"
-    config = dict(
-        machine="candide",
-        inputs=dict(masks=str(out / "no_masks")),
-        container=f"{K}/sif/sandbox",
-        outputs=dict(run_dir=str(out / into / "work" / arm)),
-        shards=dict(publish_exp=True),
-        clean=True,
-        persist_exp=["psf_model"],
-        psf_model="psfex",
-        psfex_reg_prior="rung2_nonaffine",
-        gaia_binary_cat=str(out / "no_binaries.npz"),
-        ngmix_backend="numba",
-        pythonpath=f"{K}/kit/stack1-site:{K}/site",
-        apptainer_args=f"--bind {out},{K} --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1",
-    )
-    if held_out:
-        config["psf_galaxies_held_out"] = True
-    return run_shapepipe(
-        images / "SP_tiles",
-        images / "SP_exp",
-        cfg["tiles"],
-        config,
-        out / into / "runs" / arm,
-        shapepipe=shapepipe or f"{K}/shapepipe",
-    )
+    for name, arrays in (
+        ("no_binaries.npz", dict(ra=np.empty(0), dec=np.empty(0))),
+        ("no_stars.npz", dict(ra=np.empty(0), dec=np.empty(0), phot_g_mean_mag=np.empty(0))),
+    ):
+        path = out / name
+        if not path.exists():
+            tmp = out / f".{name}.{os.getpid()}.npz"
+            np.savez(tmp, **arrays)
+            os.replace(tmp, path)
 
 
 def sky_noise():

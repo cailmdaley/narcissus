@@ -18,17 +18,12 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
-from narcissus.contracts import (
-    CatalogMetadata,
-    EllipticityType,
-    MeasuredCatalog,
-    Reddening,
-    Spin2Convention,
-)
+    from narcissus.contracts import MeasuredCatalog
 
 __all__ = ["MdetStep", "read_final_cat", "run_shapepipe", "split_images"]
 
@@ -143,6 +138,15 @@ def read_final_cat(
     those of the tile's detection repeated on every image and its `FLAGS` as `sex_flags`.
     """
     import h5py
+    import numpy as np
+
+    from narcissus.contracts import (
+        CatalogMetadata,
+        EllipticityType,
+        MeasuredCatalog,
+        Reddening,
+        Spin2Convention,
+    )
 
     with h5py.File(path) as f:
         raw = {name: np.asarray(f[name]) for name in f}

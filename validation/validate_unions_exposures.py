@@ -28,7 +28,6 @@ import json
 import time
 from pathlib import Path
 
-import fitsio
 import hpgeom as hpg
 import jax
 import numpy as np

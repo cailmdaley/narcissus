@@ -21,7 +21,7 @@ Step 9 also needs `sp_validation` and `shear_psf_leakage`: unpack a wheel of eac
 | 2 | `block.py` | One block: tiles, exposures, sky noise, star density |
 | 3 | `truth.py` | Input galaxies and stars, and the arms to draw them in |
 | 4 | `draw.py` | Exposures and coadds of every arm, and the true PSF of every exposure |
-| 5 | `block.py:run_arm` | ShapePipe's catalogs of every arm, via `narcissus.measure.shapepipe.run_shapepipe` |
+| 5 | `measure.py` | ShapePipe's catalogs of every arm, run on the host via `narcissus.measure.shapepipe.run_shapepipe` (`--galaxies-held-out` keeps the held-out stars out of the galaxies' PSF) |
 
 Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a star density each, and `run_block.sh` runs steps 4 to 6 on half a block as a batch job:
 
@@ -44,7 +44,7 @@ And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as
 | 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights |
 | 8 | `slice_figure.py` | The same as a figure |
 
-`slice_responses.py` needs sp_validation's `edge` on the Python path.
+`slice_catalogues.py`, `slice_responses.py`, `pairing_scatter.py`, and `response_fit.py` need sp_validation's `edge` on the Python path.
 
 To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
 

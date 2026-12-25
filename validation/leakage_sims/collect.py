@@ -2,7 +2,7 @@
 
     collect.py BLOCK.json OUT/every_star -j 64
 
-Reads the runs of one choice of the galaxies' PSF (`block.run_arm`) and OUT/truepsf, and writes
+Reads the runs of one choice of the galaxies' PSF (`measure.py`) and OUT/truepsf, and writes
 OUT/every_star/catalog.h5 with three groups per arm:
 
 - `catalog`: ShapePipe's tile catalogs, one after the other, with the columns used here.

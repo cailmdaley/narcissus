@@ -53,7 +53,7 @@ def static_residual_grids(
     """The part of the model error that repeats from exposure to exposure: per CCD, the
     Gaussian-kernel (``sigma_px``) weighted mean of the stars' residuals ``(N, 3)`` at the grid
     nodes, from the stars of many exposures at 1-based pixels ``(x1, y1)``. Subtract each exposure's
-    mean from ``resid`` first. Returns ``{ccd_id: (3, GRID_NY, GRID_NX)}``."""
+    mean from ``resid`` first. Returns ``{ccd_id: (3, star_field.GRID_NY, star_field.GRID_NX)}``."""
     from shapepipe.modules.psfex_reg_package import star_field
 
     xg, yg = ccd_grid()

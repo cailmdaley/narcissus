@@ -4,9 +4,9 @@
 
 Each block is remade without images from its galaxies, held-out stars, chips and true PSFs
 (`narcissus.observe.psf_leakage`): every exposure's PSF is fitted again to stars with new noise, by
-ShapePipe's own interpolation (`star_field`, which with `joint_stars` sets the moments of the model
-everywhere), each exposure of a galaxy leaks that model and its error into the shape with the
-coefficients of `response_fit.py`, and the scatter of the simulated shapes is added, shuffled.
+ShapePipe's own GP interpolation (`gp_kernel.solve_stage2_fisher_gp`), each exposure of a galaxy leaks
+that model and its error into the shape with the coefficients of `response_fit.py`, and the scatter of
+the simulated shapes is added, shuffled.
 `star_estimators.run` then gives what it gives on the images, one file per SEED. The stars that train
 the PSF are not in `catalog.h5`: they are drawn uniformly over each chip, nine to each held-out star,
 with the held-out stars' S/N and the true PSF of their place.

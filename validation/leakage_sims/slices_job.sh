@@ -34,12 +34,13 @@ for ((i = 0; i < ${#todo[@]}; i += SHARE)); do
     rm -rf "$DRAW" "$MEM/sp"
     ./candide.sh python -W ignore draw.py "$BLOCK" "$K/truth.npz" "$K/results/residual_prior.npz" "$DRAW" -j "$(nproc)" --arms "${arms[@]}" | tail -n 1
     echo "$(date -u +%T) ${arms[*]} drawn"
-    export SLURM_TMPDIR="$MEM/sp" SLURM_MEM_PER_NODE="${MEM_MB:-260000}" SP_ALLOC_SHARE="$SHARE"
+    export SLURM_TMPDIR="$MEM/sp" SLURM_MEM_PER_NODE="$((${MEM_MB:-260000} / SHARE))" SLURM_CPUS_PER_TASK="$(($(nproc) / SHARE))"
     mkdir -p "$SLURM_TMPDIR"
     ulimit -u "$(ulimit -Hu)"
     [ -d "$K/sif/sandbox" ] || APPTAINER_TMPDIR="$SLURM_TMPDIR" apptainer build --sandbox "$K/sif/sandbox" "$K/sif/shapepipe-develop.sif"
     ./candide.sh python -c "import block; block.prepare_shapepipe('$DRAW')"
-    printf '%s\n' "${arms[@]}" | xargs -P "$SHARE" -I{} bash -c "./candide.sh python -c \"import block; block.run_arm('$BLOCK', '$DRAW', '{}')\" > '$DRAW/{}.log' 2>&1; rc=\$?; echo \"\$(date -u +%T) {} exit \$rc: \$(tail -n 1 '$DRAW/{}.log')\"" || true
+    HOST_PY=$(ls "$HOME"/.cache/shapepipe/snakemake-*/bin/python 2>/dev/null | head -n 1); HOST_PY=${HOST_PY:-python3}
+    printf '%s\n' "${arms[@]}" | xargs -P "$SHARE" -I{} bash -c "PYTHONPATH='$K/narcissus/src' '$HOST_PY' measure.py '$BLOCK' '$DRAW' '{}' > '$DRAW/{}.log' 2>&1; rc=\$?; echo \"\$(date -u +%T) {} exit \$rc: \$(tail -n 1 '$DRAW/{}.log')\"" || true
     df -h /dev/shm | tail -n 1
     mkdir -p "$OUT/$NAME/logs"
     for a in "${arms[@]}"; do cp "$DRAW/runs/$a/logs/sp.log" "$OUT/$NAME/logs/$a.log"; cp "$DRAW/runs/$a/STATUS.json" "$OUT/$NAME/logs/$a.json"; done
