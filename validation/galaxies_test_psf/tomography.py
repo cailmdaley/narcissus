@@ -4,7 +4,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from astropy.table import Table
+from astropy.table import Table, vstack
 import numpy as np
 
 EDGES = (0.10, 0.38, 0.55, 0.75, 1.20)
@@ -12,17 +12,26 @@ NEFF, SIGMA = 1.62 * np.array([0.825, 0.866, 0.942, 1.446]), np.array([0.265, 0.
 TAP = "https://eas.esac.esa.int/tap-server/tap/sync"
 
 
-def redshifts(ra, dec, radius=0.4):
-    q = ("SELECT m.object_id, p.phz_median FROM dr1.mer_catalogue_wide_survey AS m JOIN dr1.phz_photo_z_wide AS p ON p.object_id=m.object_id "
-         f"WHERE 1=CONTAINS(POINT('ICRS',m.right_ascension,m.declination),CIRCLE('ICRS',{ra},{dec},{radius})) AND m.flux_detection_total > 0.55")
+CAP = 50000  # the archive cuts a longer answer here without a word
+
+
+def redshifts(ra, dec, low=0.55, high=1e9, radius=0.4):
+    q = ("SELECT m.object_id, m.right_ascension, m.declination, p.phz_median FROM dr1.mer_catalogue_wide_survey AS m JOIN dr1.phz_photo_z_wide AS p ON p.object_id=m.object_id "
+         f"WHERE 1=CONTAINS(POINT('ICRS',m.right_ascension,m.declination),CIRCLE('ICRS',{ra},{dec},{radius})) AND m.flux_detection_total > {low} AND m.flux_detection_total <= {high}")
     data = urllib.parse.urlencode(dict(REQUEST="doQuery", LANG="ADQL", FORMAT="csv", QUERY=q)).encode()
     for k in range(4):
         try:
-            return Table.read(io.BytesIO(urllib.request.urlopen(TAP, data, timeout=600).read()), format="ascii.csv")
+            t = Table.read(io.BytesIO(urllib.request.urlopen(TAP, data, timeout=600).read()), format="ascii.csv")
+            break
         except Exception as e:
             print("retry", e, flush=True)
             time.sleep(20)
-    raise IOError("archive")
+    else:
+        raise IOError("archive")
+    if len(t) < CAP:
+        return t
+    middle = float(np.sqrt(low * min(high, 50 * low)))
+    return vstack([redshifts(ra, dec, low, middle, radius), redshifts(ra, dec, middle, high, radius)])
 
 
 def add_redshift(t):

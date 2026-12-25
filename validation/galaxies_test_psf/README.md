@@ -11,9 +11,11 @@ Run them from the repository root with the environment of `validation/euclid_tru
    `--wrong G1 G2 DT` spoils the PSF model on purpose, `--order 0` removes its variation across the tile, and `--known G1 G2 DT` replaces the images by simulations with that PSF error.
    `check_fit.py` checks the fit without noise. `read_asks.py TABLE ...` prints what stars and galaxies ask of the PSF.
 3. `tests.py REAL... --control WRONG... --flat FLAT... --sims NULL.fits --out OUT.json` runs the three tests and their controls. Give the tiles in the same order in each list.
+   `sampling.py N OUT.json REAL... --control WRONG...` repeats test 3 on mocks with the real positions, and with the same response on both sides. It was written after the pilot was read.
 4. `tomography.py` adds Euclid's redshifts to a table and defines the source cut and the four bins.
 5. `lens_theory.py` and `forecast.py` give the smallest shift of S8 that each test can see over the overlap. `common_error.py` does so for an error that all galaxies share.
 6. `overlap_mock.py` puts known errors on the real overlap and looks for them. It checks the formulas of `forecast.py`.
-7. `overlap_area.py` and `units_overlap.py` give the area shared with UNIONS and the v2.1.0-rc.2 units that hold it.
+7. `retire.py TILE TABLE...` keeps a measured tile's cutouts, checks them, and deletes its two mosaics.
+8. `overlap_area.py` and `units_overlap.py` give the area shared with UNIONS and the v2.1.0-rc.2 units that hold it.
 
 The pass lines were fixed in commit `cde1366`, before the pilot tiles were measured. Don't change them or the cuts to suit a result.
