@@ -6,7 +6,8 @@
 set -o pipefail
 S=${1:?set}; AT=${2:?pairs at once}; shift 2
 HERE=/scratch/cdaley/unions/narcissus/narcissus/validation/calibration_tiles
-export N=$(dirname $(dirname "$HERE")) K=/scratch/cdaley/unions/narcissus SIF=$HOME/.cache/shapepipe/shapepipe-env-92de3d17f7a8.sif SWARP=/scratch/cdaley/unions/narcissus/bin/swarp
+export N=$(dirname $(dirname "$HERE")) K=/scratch/cdaley/unions/narcissus SWARP=/scratch/cdaley/unions/narcissus/bin/swarp
+export SIF=${SIF:-$($K/shapepipe/workflow/bin/sp container path)}
 mkdir -p "$S/logs"
 (while :; do echo "$(date +%T) $(free -g | awk '/Mem/{print "used", $3, "shared", $5, "available", $7}') GB, /dev/shm $(du -sh /dev/shm 2>/dev/null | cut -f1)"; sleep 30; done) > "$S/logs/memory-$SLURM_JOB_ID.txt" &
 todo=(); for p in "$@"; do grep -q "^$p " "$S/commits.txt" 2>/dev/null || todo+=("$p"); done

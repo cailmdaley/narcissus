@@ -12,7 +12,8 @@ for R in r-and-z r-alone; do
   echo "=== $NEW-$R against $OLD-$R, pairs $*"
   SLURM_CPUS_PER_TASK=16 $K/score.sh "$S" $NEW-$R --against $OLD-$R --tiles $tiles 2>&1 | grep -v -i warn
 done
+SIF=${SIF:-$($K/shapepipe/workflow/bin/sp container path)}
 for R in r-and-z r-alone; do
   echo "=== PSF of $NEW-$R against $OLD-$R"
-  apptainer exec --bind /scratch/cdaley ~/.cache/shapepipe/shapepipe-env-92de3d17f7a8.sif python $H/psf_between.py "$S" $NEW-$R $OLD-$R "$@"
+  apptainer exec --bind /scratch/cdaley "$SIF" python $H/psf_between.py "$S" $NEW-$R $OLD-$R "$@"
 done

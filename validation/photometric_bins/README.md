@@ -14,9 +14,9 @@ Only the sum of the two is the bias of a bin.
 python ../leakage_sims/draw_coadd.py BLOCK.json TRUTH.npz BANDS --arms 1p2z 1m2z 1z2p 1z2m --donor TILE --real TILES --catalogue FINAL_CAT.hdf5
 python photometry.py FINAL_CAT.hdf5 TILE R_IMAGES BANDS BUNDLE.npz PHOTOMETRY/TILE_SHEAR.parquet
 python colors.py TRUTH.npz SKILLS COLORS/PAIR.npz
-python objects.py SET RUN PHOTOMETRY COLORS OBJECTS FROSTZ.py BUNDLE.npz
+python objects.py SET RUN PHOTOMETRY COLORS OBJECTS BUNDLE.npz
 python whole_bias.py OBJECTS WHOLE.json
-python real_sky.py OBJECTS FROSTZ.py BUNDLE.npz REAL.json --real SAMPLE RUNDIR
+python real_sky.py OBJECTS BUNDLE.npz REAL.json --real SAMPLE RUNDIR
 ```
 
 To see what a new setting of ShapePipe does to the bins, measure the same tiles with both and take the difference, whose error is smaller than that of either:
@@ -28,13 +28,13 @@ python whole_bias.py OBJECTS_NEW DIFFERENCE.json --against OBJECTS
 For the v2.0.1 catalog, whose bins come from the photometry release:
 
 ```bash
-python release.py SET RUN OBJECTS AXES OBJECTS_RELEASE FROSTZ.py BUNDLE.npz --cuts release
+python release.py SET RUN OBJECTS AXES OBJECTS_RELEASE BUNDLE.npz --cuts release
 python whole_bias.py OBJECTS_RELEASE WHOLE_RELEASE.json --z Z_GAAP --edges 0.38 0.55 0.75
-python real_sky.py OBJECTS_RELEASE FROSTZ.py BUNDLE.npz REAL_RELEASE.json --real SAMPLE RUNDIR --release PHOTOMETRY_RELEASE --cuts 10 0.707 --edges 0.38 0.55 0.75
+python real_sky.py OBJECTS_RELEASE BUNDLE.npz REAL_RELEASE.json --real SAMPLE RUNDIR --release PHOTOMETRY_RELEASE --cuts 10 0.707 --edges 0.38 0.55 0.75
 ```
 
 `SET` and `RUN` are the tiles and the ShapePipe run of `default_shear_bias`, whose `measure.py` and `score.py` must be importable.
-`photometry.py` runs in ShapePipe's container, the others with sp_validation's Python.
+`photometry.py` runs in ShapePipe's container; the others need `sp_validation` and ShapePipe's `src` on `PYTHONPATH`.
 
 | Script | Does |
 |---|---|

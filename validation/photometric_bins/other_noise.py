@@ -1,6 +1,6 @@
 """The part of a bin's shear bias that comes from the r noise, by giving the bins another r noise.
 
-    other_noise.py OBJECTS BINS.json FROSTZ.py BUNDLE.npz OUT.json --draws 4 -j 16
+    other_noise.py OBJECTS BINS.json BUNDLE.npz OUT.json --draws 4 -j 16
 
 The shapes and the r flux on the tile hold the same noise. Here the r flux of each galaxy is replaced by what its g, i and z fluxes and its true
 colors predict, plus noise drawn from the quoted error, the same under both shears; then photo-z and bins are made again. Nothing else
@@ -16,8 +16,9 @@ from pathlib import Path
 import numpy as np
 
 from bin_bias import NEAR_EDGE, PAIRS, load, membership, nmad, with_photoz
-from objects import BANDS, frostz, photoz
+from objects import BANDS, photoz
 from score import CELLS, G, error
+from shapepipe.modules.frostz_package.frostz import load_bundle
 
 COLUMNS = [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "OK") for b in BANDS] + ["FLUX_GAAP_r"]
 
@@ -66,12 +67,12 @@ def parts(d, z, edges, R, clip):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("objects", type=Path), p.add_argument("bins", type=Path), p.add_argument("frostz"), p.add_argument("bundle"), p.add_argument("out", type=Path)
+    p.add_argument("objects", type=Path), p.add_argument("bins", type=Path), p.add_argument("bundle"), p.add_argument("out", type=Path)
     p.add_argument("--draws", type=int, default=4)
     p.add_argument("--clip", type=float, nargs="+", default=[5, 20])
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
-    bundle, found = frostz(a.frostz, a.bundle), json.loads(a.bins.read_text())
+    bundle, found = load_bundle(a.bundle), json.loads(a.bins.read_text())
     edges, R, n = np.array(found["edges"]), np.array(found["responses"]), len(found["tiles"]) * CELLS**2
     d = load(a.objects, found["tiles"], "Z_PHOT", also=[*COLUMNS, "M1", "M2"])
     d = d[d["matched"] & d["shear"].isin([p[0] for p in PAIRS]) & (d["W"] + d["W_other"] > 0) & np.isfinite(d["true_i"])].reset_index(drop=True)

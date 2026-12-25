@@ -1,19 +1,17 @@
 """One row per tile object of a simulated tile under one shear: its photometry, the sums of its galaxies' weighted shapes, and the truth.
 
-    objects.py SET RUN PHOTOMETRY COLORS OUT FROSTZ.py BUNDLE.npz -j 16
+    objects.py SET RUN PHOTOMETRY COLORS OUT BUNDLE.npz -j 16
 
 SET and RUN are those of `default_shear_bias/measure.py`, PHOTOMETRY/<tile>_<shear>.parquet the tables of `photometry.py`, COLORS/<pair>.npz those of `colors.py`,
-FROSTZ.py and BUNDLE.npz ShapePipe's photo-z code and its trained file, which also give `Z_GAAP`, the photo-z from ShapePipe's Gaussian-aperture fluxes.
+and BUNDLE.npz ShapePipe's trained `frostz` bundle, which also gives `Z_GAAP`, the photo-z from ShapePipe's Gaussian-aperture fluxes.
 A galaxy that per-image detection finds in an object takes that object's bin, so a bin's mean shape needs only the sums over
 each object: P1, P2 (weight times shape) and W (weight), with the cuts, shapes and weights of sp_validation's image-simulation
 config, away from simulated stars. M1 and M2 are the same sums on the metacalibrated images, their difference per unit shear. OUT/<tile>_<shear>.parquet also has the true galaxy (`main`, the brightest within 1") with its shape before shear, and
 the distance to its nearest neighbor brighter than r = 25; `next_object` is the distance to the next detected object, which a
 real tile has too."""
 import argparse
-import importlib
 import json
 import os
-import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -22,6 +20,7 @@ os.environ.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
+from shapepipe.modules.frostz_package.frostz import load_bundle
 
 from measure import outdir, tasks
 from score import CELLS, SELECTION, plane, read
@@ -43,18 +42,20 @@ def selected(rows, truth, cfg, tile, tiles):
     return keep, tiles.index(tile) * CELLS**2 + i * CELLS + j
 
 
-def frostz(path, bundle):
-    """ShapePipe's photo-z bundle, from its ``frostz.py`` alone."""
-    sys.path.insert(0, str(Path(path).parent))
-    return importlib.import_module("frostz").load_bundle(bundle)
-
-
 def photoz(bundle, d, prefix="FLUX_GAAP", workers=1):
-    """Photo-z of the rows of ``d`` from the fluxes called ``prefix``."""
-    stack = lambda q: np.stack([d[f"{q}_{b}"].to_numpy(float) if f"{q}_{b}" in d else np.zeros(len(d)) for b in (*BANDS, "z2")], 1)
-    r = d["FLUX_GAAP_r"].to_numpy(float)
-    mag = 23.9 - 2.5 * np.log10(np.where((d["OK_r"] == 1) & (r > 0), r, np.nan))
-    return bundle.fit(stack(prefix), stack(prefix.replace("FLUX", "FLUXERR")), stack("OK") == 1, mag, n_workers=workers, backend="numba")["Z_PHOT"]
+    """Photo-z of the rows of ``d`` from the fluxes called ``prefix``, via ShapePipe's ``FrostzBundle.fit_catalogue``."""
+    err_prefix = prefix.replace("FLUX", "FLUXERR")
+    n = len(d[f"{prefix}_r"])
+    zeros = np.zeros(n, float)
+    cat = {"OBJECT_ID": d["OBJECT_ID"].to_numpy() if "OBJECT_ID" in d else np.arange(n, dtype=np.int64)}
+    for b in (*BANDS, "z2"):
+        cat[f"{prefix}_{b}"] = d[f"{prefix}_{b}"].to_numpy(float) if f"{prefix}_{b}" in d else zeros
+        cat[f"{err_prefix}_{b}"] = d[f"{err_prefix}_{b}"].to_numpy(float) if f"{err_prefix}_{b}" in d else zeros
+        cat[f"OK_{b}"] = (d[f"OK_{b}"].to_numpy() == 1) if f"OK_{b}" in d else np.zeros(n, bool)
+    if "FLUX_GAAP_r" in d and f"{prefix}_r" != "FLUX_GAAP_r":
+        cat["FLUX_GAAP_r"] = d["FLUX_GAAP_r"].to_numpy(float)
+    mode = "gaap" if prefix == "FLUX_GAAP" else "shape_weighted"
+    return bundle.fit_catalogue(cat, n_workers=workers, backend="numba", flux_mode=mode)["Z_PHOT"]
 
 
 def catalogue(run, task, tile):
@@ -75,7 +76,7 @@ def summed(rows, keep, cell, weighting):
 
 
 def one(job):
-    root, run, task, tile, tiles, photometry, colors, out, code = job
+    root, run, task, tile, tiles, photometry, colors, out, bundle = job
     block, _, shear = task
     rows, truth = read(catalogue(run, task, tile)), dict(np.load(root / f"truth/{block}.npz"))
     cfg = json.loads((root / f"blocks/{block}.json").read_text())
@@ -84,7 +85,7 @@ def one(job):
     phot = pd.read_parquet(photometry / f"{tile}_{shear}.parquet")
     names = [f"{q}_{b}" for q in ("FLUX_SW", "FLUXERR_SW", "FLUX_GAAP", "FLUXERR_GAAP", "OK") for b in BANDS] + ["TRACTOR_RE", "TRACTOR_N", "Z_PHOT"]
     d = d.merge(phot[["OBJECT_ID", *names]], on="OBJECT_ID", how="left", validate="1:1")
-    d["Z_GAAP"] = photoz(frostz(*code), d)
+    d["Z_GAAP"] = photoz(load_bundle(bundle), d)
 
     sky = plane(*truth["centre"])
     at = sky.all_world2pix(np.stack([rows["XWIN_WORLD"][first], rows["YWIN_WORLD"][first]], 1), 0) * 3600
@@ -110,7 +111,7 @@ def one(job):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("photometry", type=Path), p.add_argument("colors", type=Path), p.add_argument("out", type=Path)
-    p.add_argument("frostz"), p.add_argument("bundle")
+    p.add_argument("bundle")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
     run = a.set / "runs" / a.run
@@ -118,5 +119,5 @@ if __name__ == "__main__":
     tiles = sorted({t for _, t in done})
     a.out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(a.j) as pool:
-        for tile, shear, n in pool.map(one, [(a.set, run, task, t, tiles, a.photometry, a.colors, a.out, (a.frostz, a.bundle)) for task, t in done]):
+        for tile, shear, n in pool.map(one, [(a.set, run, task, t, tiles, a.photometry, a.colors, a.out, a.bundle) for task, t in done]):
             print(tile, shear, n, "objects with a galaxy", flush=True)

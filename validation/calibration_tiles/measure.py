@@ -9,7 +9,7 @@ and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A 
 (SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir, and not at all where CONFIG fits r and z together."""
 import argparse
 import csv
-import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -26,10 +26,17 @@ LOCAL = Path("/dev/shm") / os.environ["USER"] / "sp"  # the node's memory disk: 
 
 
 def image(run):
-    """The sandbox of the run's ShapePipe image on the memory disk, and the image in the cache: the tag that ShapePipe's
-    container.py gives the run's checkout (Dockerfile and uv.lock)."""
-    tag = "env-" + hashlib.sha256((run / "shapepipe/Dockerfile").read_bytes() + (run / "shapepipe/uv.lock").read_bytes()).hexdigest()[:12]
-    return LOCAL / f"image-{tag}", Path.home() / f".cache/shapepipe/shapepipe-{tag}.sif"
+    """The sandbox of the run's ShapePipe image on the memory disk, and the image in the cache,
+    from ShapePipe's ``workflow/scripts/container.py``."""
+    repo = run / "shapepipe"
+    scripts = str(repo / "workflow/scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    spec = importlib.util.spec_from_file_location("_sp_container", repo / "workflow/scripts/container.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    tag = mod.tag(repo)
+    return LOCAL / f"image-{tag}", mod.CACHE / f"shapepipe-{tag}.sif"
 
 
 def config_for(run, pair, shear, with_z):

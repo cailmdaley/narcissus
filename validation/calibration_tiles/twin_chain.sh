@@ -14,8 +14,9 @@ cat > "$T/score.sh" <<S
 #!/bin/bash
 #SBATCH --nodes=1 --ntasks=1 --cpus-per-task=192 --time=1:00:00
 export SLURM_CPUS_PER_TASK=16 APPTAINERENV_PYTHONPATH=$K/narcissus/src APPTAINERENV_K=$K; cd $K/narcissus
-apptainer exec --bind /scratch/cdaley ~/.cache/shapepipe/shapepipe-env-92de3d17f7a8.sif python validation/calibration_tiles/pair_facts.py $T $P | grep -v "^$P-"
-apptainer exec --bind /scratch/cdaley ~/.cache/shapepipe/shapepipe-env-92de3d17f7a8.sif python -W ignore validation/calibration_tiles/psf_fidelity.py $T $P $T/runs/r-alone --per-chip 25
+SIF=\${SIF:-\$($K/shapepipe/workflow/bin/sp container path)}
+apptainer exec --bind /scratch/cdaley "\$SIF" python validation/calibration_tiles/pair_facts.py $T $P | grep -v "^$P-"
+apptainer exec --bind /scratch/cdaley "\$SIF" python -W ignore validation/calibration_tiles/psf_fidelity.py $T $P $T/runs/r-alone --per-chip 25
 for R in r-and-z r-alone; do echo "=== twin \$R against pair $P \$R"; $K/score.sh $T \$R --against $P-\$R --tiles $A $B --by snr 2>&1 | grep -v -i warn; done
 $H/twin_matched.sh $T $P
 S

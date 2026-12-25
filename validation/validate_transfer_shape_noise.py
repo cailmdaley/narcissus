@@ -2,7 +2,7 @@
 
 The tables are ShapePipe (ngmix metacalibration) measurements of simulated tiles matched to their truth,
 one row per preselected object, split by sky block into training, validation and test tiles
-(`emu_{train,val,test}.npz`, written by `validation/real_pipeline/track_a/emulator_weights.py`). Each row has
+(`emu_{train,val,test}.npz`). Each row has
 the true and condition inputs, the measured log signal-to-noise, log size and log shape error in the
 unsheared and the four sheared arms, and the measured ellipticities.
 

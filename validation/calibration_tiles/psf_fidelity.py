@@ -26,18 +26,21 @@ from narcissus.images.psf.star_residuals import interp_grid  # noqa: E402
 
 def drawn_moments(exp, ccd, x, y, truepsf):
     """HSM g1, g2 and T [arcsec^2] of the drawn PSF at 1-based pixels x, y of one chip."""
+    from shapepipe.modules.psfex_interp_package.psfex_interp import compute_psf_shapes_batch, local_wcs_list
+
     header = chip_header(np.load(f"{K}/kit/exp/{exp}.npz")["heads"][ccd + 1])
     drawer = ChipDrawer(header, truepsf["basis"][ccd], truepsf["frame"][ccd])
     gwcs = galsim.GSFitsWCS(header=header)
     out = np.full((len(x), 3), np.nan)
     stamps = drawer.stamps(x, y, np.ones(len(x)), np.zeros(len(x), int), distortion=interp_grid(truepsf["grids"][ccd], x, y))
-    for i, _, light in stamps:
-        if light.shape != (65, 65):
-            continue
-        m = galsim.hsm.FindAdaptiveMom(galsim.Image(np.asarray(light, float), wcs=gwcs.local(galsim.PositionD(x[i], y[i]))),
-                                       strict=False, use_sky_coords=True)
-        if m.moments_status == 0:
-            out[i] = m.observed_shape.g1, m.observed_shape.g2, 2 * m.moments_sigma**2
+    keep = [(i, np.asarray(light, float)) for i, _, light in stamps if light.shape == (65, 65)]
+    if not keep:
+        return out
+    idx = np.array([i for i, _ in keep], int)
+    batch = np.stack([light for _, light in keep])
+    res = compute_psf_shapes_batch(batch, local_wcs_list(gwcs, np.column_stack([x[idx], y[idx]])))
+    ok = res[:, 3] == 0
+    out[idx[ok]] = np.column_stack([res[ok, 0], res[ok, 1], 2 * res[ok, 2] ** 2])
     return out
 
 

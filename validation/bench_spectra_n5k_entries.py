@@ -3,7 +3,7 @@
 Each entry runs from a copy of the N5K repository (``$N5K_ENTRIES``, default ``$N5K_DIR``)
 whose compiled parts are already built (``libfftlogx``, ``levinpower``, ``matterlib``) and
 whose Python carries the mechanical CCL 3 / NumPy 2 / SciPy fixes listed in
-``docs/validation/landscape/spectra.md``. The entry reads the authors' configuration file and
+``docs/tools/spectra.md``. The entry reads the authors' configuration file and
 N5K's precomputed kernels; ``run()`` is timed as N5K's ``timer.py`` does (set-up excluded, one
 first call, then ``--niter`` repeats; the median of the repeats is the reported time). Accuracy
 is the spurious chi^2 against both benchmark sets the challenge shipped

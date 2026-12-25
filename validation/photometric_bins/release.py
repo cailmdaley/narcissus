@@ -1,6 +1,6 @@
 """The tables of `objects.py` with the fluxes and photo-z that the apertures of the UNIONS photometry release (PhotoPipe) would give.
 
-    release.py SET RUN OBJECTS AXES OUT FROSTZ.py BUNDLE.npz [--cuts release] -j 16
+    release.py SET RUN OBJECTS AXES OUT BUNDLE.npz [--cuts release] -j 16
 
 ShapePipe measures `FLUX_GAAP` in a round Gaussian aperture of sigma^2 = 0.7"^2 + (FLUX_RADIUS / 1.1774)^2, at most a sixth of its stamp. The release's
 is an ellipse along the detected galaxy, with axes sqrt(A_WORLD^2 + 0.7"^2) and sqrt(B_WORLD^2 + 0.7"^2), at most 2". Here each measured `FLUX_GAAP` is given the light that lies between the two, from the
@@ -24,8 +24,9 @@ from scipy.spatial import cKDTree
 from scipy.special import gammaincinv, gammaln, i0e
 
 from measure import tasks
-from objects import BANDS, catalogue, frostz, photoz, selected, summed
+from objects import BANDS, catalogue, photoz, selected, summed
 from score import plane, read
+from shapepipe.modules.frostz_package.frostz import load_bundle
 from sp_validation import response
 
 PIXEL, SMALLEST, LARGEST = 0.1857, 0.7, 2.0  # arcsec
@@ -59,7 +60,7 @@ def moments(job):
 
 
 def one(job):
-    path, axes, shear, out, code, weighting, (cat, truth, cfg, tile, tiles) = job
+    path, axes, shear, out, bundle, weighting, (cat, truth, cfg, tile, tiles) = job
     d, rows, truth, t = pd.read_parquet(path), read(cat), dict(np.load(truth)), fits.getdata(axes, 1)
     if weighting:
         keep, cell = selected(rows, truth, json.loads(cfg.read_text()), tile, tiles)
@@ -88,7 +89,7 @@ def one(job):
         record.append(np.median((d[f"FLUX_GAAP_{b}"] / (light * shares[0]))[(main >= 0) & (d[f"FLUX_GAAP_{b}"] > 20 * d[f"FLUXERR_GAAP_{b}"]) & (d["neighbor"] > 4) & (d[f"OK_{b}"] == 1)]))
         d[f"FLUX_GAAP_{b}"] = light * shares[1] + louder * (d[f"FLUX_GAAP_{b}"] - light * shares[0])
         d[f"FLUXERR_GAAP_{b}"] *= louder
-    d["Z_GAAP"] = photoz(frostz(*code), d, "FLUX_GAAP")
+    d["Z_GAAP"] = photoz(load_bundle(bundle), d, "FLUX_GAAP")
     d.to_parquet(out / path.name)
     return f"{path.stem}: {np.mean(far < 1):.3f} of the objects have the release's axes; light {np.median(shares[1] / shares[0].clip(1e-9)):.3f} and noise {np.median(louder):.3f} of the round aperture's; measured over true flux in it " + " ".join(f"{b} {v:.3f}" for b, v in zip(BANDS, record))
 
@@ -96,7 +97,7 @@ def one(job):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("objects", type=Path), p.add_argument("axes", type=Path), p.add_argument("out", type=Path)
-    p.add_argument("frostz"), p.add_argument("bundle")
+    p.add_argument("bundle")
     p.add_argument("--cuts", choices=["survey", "release"], default="survey")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
@@ -109,6 +110,6 @@ if __name__ == "__main__":
         if a.cuts == "release":
             weighting = response.Weighting.from_config(RELEASE)
             weighting = dataclasses.replace(weighting, fixed=weighting.table(sum(pool.map(moments, files.values()))))
-        jobs = [(a.objects / f"{t}_{s}.parquet", a.axes / f"{t}_{s}.cat", s, a.out, (a.frostz, a.bundle), weighting, f) for (t, s), f in files.items()]
+        jobs = [(a.objects / f"{t}_{s}.parquet", a.axes / f"{t}_{s}.cat", s, a.out, a.bundle, weighting, f) for (t, s), f in files.items()]
         for line in pool.map(one, jobs):
             print(line, flush=True)
