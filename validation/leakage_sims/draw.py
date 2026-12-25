@@ -45,7 +45,7 @@ from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import CEILING, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
-from narcissus.images.psf.chromatic import chip_psf_trace_arcsec2, megacam_chromatic_distortion
+from narcissus.images.psf.chromatic import chip_psf_moments, megacam_chromatic_distortion
 from shapepipe.modules.jax_psf_package.colour_term import exposure_geometry_from_header
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
@@ -187,12 +187,13 @@ def draw_chip(task):
 
     use_chromatic = should_apply_chromatic(TRUTH, cfg.get("achromatic", False))
     obs_geom = exposure_geometry_from_header(header) if use_chromatic else None
-    t_psf = chip_psf_trace_arcsec2(psf["basis"][ccd, 0]) if use_chromatic else 0.18
+    g1_psf, g2_psf, t_psf = chip_psf_moments(psf["basis"][ccd, 0]) if use_chromatic else (0.0, 0.0, 0.18)
+    g_psf = np.array([g1_psf, g2_psf], dtype=np.float64)
 
     def chrom_shift(x, y, b_ln, v_dcr):
         if not use_chromatic:
             return 0.0
-        return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf)
+        return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf, g_psf=g_psf)
 
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
     mag = TRUTH["star_MAG"][i]
