@@ -36,7 +36,7 @@ def samples(t):
     for lo, hi in ((20, 22), (22, 23), (23, 24)):
         yield f"galaxies {lo}-{hi}, < 0.6", small & (m > lo) & (m < hi)
     for lo, hi in ((0.05, 0.35), (0.35, 0.6), (0.6, 1.0), (1.0, 3.0)):
-        yield f'galaxies {lo:.2f}-{hi:.2f}"', g & (m > 20) & (m < 23.5) & (size > lo) & (size < hi)
+        yield f'galaxies {lo:.2f}-{hi:.2f}"', g & (m > 20) & (m < 23) & (size > lo) & (size < hi)
 
 
 if __name__ == "__main__":
