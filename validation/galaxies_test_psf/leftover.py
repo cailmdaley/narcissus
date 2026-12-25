@@ -72,12 +72,13 @@ def one(folder, pattern):
     return path
 
 
-def open_tile(tile):
+def open_tile(tile, band="CFIS-R"):
+    """VIS, the ground-based mosaic to predict, and Euclid's catalog. ``band``: CFIS-R is UNIONS r; WISHES-R2 and WISHES-I2 are Subaru's, in deep tiles."""
     d = DATA / str(tile)
     c, m = Table.read(one(d, "*FINAL-CAT*"), hdu=1), Table.read(one(d, "*FINAL-MORPH-CAT*"), hdu=1)
     assert (c["OBJECT_ID"] == m["OBJECT_ID"]).all()
     m.remove_column("OBJECT_ID")
-    return Mosaic(d, "*BGSUB-MOSAIC-VIS*", "*CATALOG-PSF-VIS*"), Mosaic(d, "*BGSUB-MOSAIC-CFIS-R*", "*CATALOG-PSF-CFIS-R*"), hstack([c, m])
+    return Mosaic(d, "*BGSUB-MOSAIC-VIS*", "*CATALOG-PSF-VIS*"), Mosaic(d, f"*BGSUB-MOSAIC-{band}_*", f"*CATALOG-PSF-{band}_*"), hstack([c, m])
 
 
 def transform(a):
@@ -124,9 +125,11 @@ class PSFs:
         return out / out[:, :1, :1, :1]
 
 
-def templates(target, rest, V, P):
+def templates(target, rest, V, P, shift=None):
     """Images ``(n, 14, FIT, FIT)``: object, x and y slope, neighbours, constant; UNIONS PSF g1 g2 dT; galaxy s1 s2 growth; VIS PSF g1 g2 dT."""
     T, r = transform(target), transform(rest)[:, 0]
+    if shift is not None:
+        P = P * np.exp(-1j * (KX * shift[:, 0, None, None] + KY * shift[:, 1, None, None]))[:, None]
     Vi = np.where(LOW, 1 / np.where(LOW, V[0], 1), 0)
     G = T[:, 0] * Vi
     dV = -G[:, None] * V[1:] * Vi
@@ -143,7 +146,7 @@ def empty(M, tree, bright, side, n, rng, clear):
     """Stamps of ``M`` with nothing catalogued within ``clear`` pixels of the middle and nothing bright within 30 arcsec."""
     out = []
     while len(out) < n:
-        p = rng.uniform(100, 19100, 2)
+        p = rng.uniform(100, len(M.image) - 100, 2)
         if tree.query(p)[0] > clear and bright.query(p)[0] > 300:
             s, _ = M.cut(*p, side)
             if s is not None and np.isfinite(s).all() and (s == 0).mean() < 0.01:
@@ -153,11 +156,50 @@ def empty(M, tree, bright, side, n, rng, clear):
     return out[e < 1.3 * np.median(e)]
 
 
-def solve(A, y, skies, vskies):
-    """Least squares of one object. ``A`` (pixels, 14), ``y`` data, ``skies`` (pixels, m), ``vskies`` VIS noise carried to UNIONS (pixels, m)."""
+def noise_products(V, P, vsky, disc):
+    """What VIS noise adds to the products of the templates, for each VIS pixel that the noise is in: ``(CUT, CUT, 14, 14)``.
+
+    The fit's normal matrix is quadratic in the VIS image, so its noise doesn't average out: left in, faint and large galaxies ask for a
+    broader PSF, by several per cent at the depth of the wide survey. Computed on every third pixel, and scaled for each template to its
+    power on real empty VIS sky, whose noise is correlated."""
+    at = np.arange(2, CUT, 3)
+    spots = np.array([(j, i) for j in at for i in at])
+    Q = np.zeros((len(spots), 14, 14))
+    for k in np.array_split(np.arange(len(spots)), len(spots) // 50):
+        d = np.zeros((len(k), CUT, CUT))
+        d[np.arange(len(k)), spots[k, 0], spots[k, 1]] = 1
+        t = templates(d, 0 * d, V, np.repeat(P, len(k), 0))
+        t[:, 3:5] = 0
+        a = t.reshape(len(k), 14, -1)[:, :, disc]
+        Q[k] = a @ a.transpose(0, 2, 1)
+    near = np.clip(np.round((np.arange(CUT) - 2) / 3).astype(int), 0, len(at) - 1)
+    Q = Q.reshape(len(at), len(at), 14, 14)[near][:, near]
+    power = np.zeros(14)
+    for b in np.array_split(vsky, len(vsky) // 20):
+        t = templates(b, 0 * b, V, np.repeat(P, len(b), 0))
+        t[:, 3:5] = 0
+        power += (t[:, :, disc_image(disc)] ** 2).sum((0, 2)) / len(vsky)
+    white = np.einsum("yxii->i", Q)
+    scale = np.sqrt(np.divide(power, white, out=np.zeros(14), where=white > 0))
+    return Q * scale * scale[:, None]
+
+
+def disc_image(disc):
+    return disc.reshape(FIT, FIT)
+
+
+def shift_only(t, d, disc):
+    A = t[BASE].reshape(5, -1)[:, disc].T
+    x = np.linalg.lstsq(A, d.ravel()[disc], rcond=1e-8)[0]
+    return np.clip(x[1:3] / x[0], -3, 3)
+
+
+def solve(A, y, skies, vskies, extra_noise):
+    """Least squares of one object. ``A`` (pixels, 14), ``y`` data, ``skies`` (pixels, m), ``vskies`` VIS noise carried to UNIONS (pixels, m),
+    ``extra_noise`` (14, 14) the part of ``A.T A`` that VIS noise makes."""
     size = np.maximum(np.sqrt((A**2).sum(0)), 1e-12)
     A = A / size
-    M, b, S, W = A.T @ A, A.T @ y, A.T @ skies, A.T @ vskies
+    M, b, S, W = A.T @ A - extra_noise / size / size[:, None], A.T @ y, A.T @ skies, A.T @ vskies
     out = {}
     for name, extra in (("psf", PSF), ("shape", SHAPE)):
         use = BASE + extra if size[3] > 1e-3 * size[0] else [0, 1, 2, 4] + extra
@@ -166,11 +208,16 @@ def solve(A, y, skies, vskies):
         f = x[0] / size[0]
         k = [use.index(j) for j in extra]
         to = inv[k] / size[extra][:, None] / f
-        out[name] = to @ b[use], np.std(to @ S[use], 1), np.std(to @ W[use], 1) * abs(f)
+        # A ratio of two noisy numbers: take off its mean shift to second order.
+        d0, d = inv[0] @ S[use] / size[0] / f, to @ S[use]
+        ratio = to @ b[use]
+        ratio = ratio + (d * d0).mean(1) - ratio * (d0**2).mean()
+        out[name] = ratio, np.std(d, 1), np.std(to @ W[use], 1) * abs(f)
         if name == "psf":
             i = [use.index(j) for j in (0, 1, 2)]
             first = x[i] / size[[0, 1, 2]]
             out["flux"] = f, np.std(inv[0] @ S[use]) / size[0]
+            out["snr"] = f * size[0] / np.std(S[0])  # of a detection with the right profile
             out["shift"] = first[1:] / f
             left = y - A[:, use] @ x
             out["rms"] = left.std()
@@ -197,12 +244,13 @@ def sersic(c, row, o, vpsf, upsf):
     return draw(vpsf, CUT), draw(upsf, FIT)
 
 
-def run(tile, limit=24.5, order=2, wrong=None, known=None, most=None, shipped=False, seed=1):
+def run(tile, limit=24.5, order=2, wrong=None, known=None, most=None, shipped=False, seed=1, band="CFIS-R"):
     """Table of leftovers for the tile's objects brighter than ``limit`` in VIS.
 
     ``wrong`` = (g1, g2, dT) spoils the PSF model that predicts. ``known`` replaces both images by Sersic fits on real empty sky, with
     the UNIONS image drawn through a PSF that differs from the model by ``known``: the psf fit should return it."""
-    V, U, c = open_tile(tile)
+    V, U, c = open_tile(tile, band)
+    middle = len(V.image) / 2
     rng = np.random.default_rng(seed)
     xy = np.column_stack(U.pixel(np.array(c["RIGHT_ASCENSION"]), np.array(c["DECLINATION"])))
     flux = np.array(c["FLUX_DETECTION_TOTAL"], float)
@@ -211,20 +259,21 @@ def run(tile, limit=24.5, order=2, wrong=None, known=None, most=None, shipped=Fa
     index = np.flatnonzero(real & (mag < 27))
     tree, bright = cKDTree(xy[index]), cKDTree(xy[real & (mag < 18)])
     want = np.flatnonzero((mag[index] < limit) & (mag[index] > 18.5))
-    want = want[(bright.query(xy[index][want])[0] > 150) & (np.abs(xy[index][want] - 9600).max(1) < 9500)]
+    want = want[(bright.query(xy[index][want])[0] > 150) & (np.abs(xy[index][want] - middle).max(1) < middle - 100)]
     if most:
         want = np.sort(rng.permutation(want)[:most])
     vstack = vis_psf_stack(V, c)
     psfs = PSFs(U, c, order, wrong)
     print(tile, len(want), "objects,", len(psfs.s.row), "UNIONS PSF stars", flush=True)
     disc = (np.hypot(*np.mgrid[-32:33, -32:33]) <= RADIUS).ravel()
-    sky = empty(U, cKDTree(xy[real & (mag < 25.3)]), bright, FIT, 400, rng, 35)
-    vsky = empty(V, tree, bright, CUT, 300, rng, 22)
+    sky = empty(U, cKDTree(xy[real & (mag < 25.3)]), bright, FIT, 1500 if known is not None else 400, rng, 35)
+    vsky = empty(V, tree, bright, CUT, 1000 if known is not None else 300, rng, 22)
     vk = transform(vstack)
-    middle = psfs.of([-1], [[9600, 9600]])
+    center = psfs.of([-1], [[middle, middle]])
     skies = sky.reshape(len(sky), -1)[:, disc].T
-    vskies = np.concatenate([templates(b, 0 * b, vk, np.repeat(middle, len(b), 0))[:, 0] for b in np.array_split(vsky, 10)]).reshape(len(vsky), -1)[:, disc].T
+    vskies = np.concatenate([templates(b, 0 * b, vk, np.repeat(center, len(b), 0))[:, 0] for b in np.array_split(vsky, 10)]).reshape(len(vsky), -1)[:, disc].T
     print("sky rms per pixel: UNIONS %.4f, VIS %.4f uJy" % (sky.std(), vsky.std()), flush=True)
+    Q = noise_products(vk, center, vsky, disc)
     half = CUT // 2
     yy, xx = np.mgrid[-half : half + 1, -half : half + 1]
     grid = np.column_stack([xx.ravel(), yy.ravel()])
@@ -250,14 +299,20 @@ def run(tile, limit=24.5, order=2, wrong=None, known=None, most=None, shipped=Fa
             else:
                 j = np.array(tree.query_ball_point(xy[row], half * 1.5))
                 own = (j[cKDTree(xy[index][j] - np.rint(xy[row])).query(grid)[1]] == i).reshape(xx.shape)
-            items.append((row, np.where(own, a, 0), np.where(own, 0, a), d, p))
+            items.append((row, np.where(own, a, 0), np.where(own, 0, a), d, p, own))
         if not items:
             continue
-        T = templates(np.array([t[1] for t in items]), np.array([t[2] for t in items]), vk, np.array([t[4] for t in items]))
-        for (row, _, _, d, _), t in zip(items, T):
+        target, others, data, P = (np.array([t[k] for t in items]) for k in (1, 2, 3, 4))
+        T = templates(target, others, vk, P)
+        # Second pass about the fitted place: stars have moved since UNIONS, and a shift left to first order would look like growth.
+        moved = np.array([shift_only(t, d, disc) for t, d in zip(T, data)])
+        T = templates(target, others, vk, P, moved)
+        for (row, _, _, d, _, own), t, (mx, my) in zip(items, T, moved):
             A = t.reshape(14, -1)[:, disc].T
-            f = solve(A, d.ravel()[disc], skies, vskies)
-            r = dict(row=row, flux=f["flux"][0], flux_err=f["flux"][1], dx=f["shift"][0], dy=f["shift"][1], rest=f["rest"], rms=f["rms"], R=f["R"], RV=f["RV"])
+            noise = np.tensordot(own, Q, 2)
+            noise[3, 3] = Q[~own][:, 0, 0].sum()
+            f = solve(A, d.ravel()[disc], skies, vskies, noise)
+            r = dict(row=row, flux=f["flux"][0], flux_err=f["flux"][1], snr=f["snr"], dx=mx + f["shift"][0], dy=my + f["shift"][1], rest=f["rest"], rms=f["rms"], R=f["R"], RV=f["RV"])
             for name, columns in (("psf", ("g1", "g2", "dT")), ("shape", ("s1", "s2", "sT"))):
                 for q, column in enumerate(columns):
                     r[column], r[column + "_err"], r[column + "_vis"] = f[name][0][q], f[name][1][q], f[name][2][q]
@@ -269,8 +324,9 @@ def run(tile, limit=24.5, order=2, wrong=None, known=None, most=None, shipped=Fa
     t["mag"], t["x"], t["y"] = mag[t["row"]], *xy[t["row"]].T
     t["neighbour"] = tree.query(xy[t["row"]], k=2)[0][:, 1] * SCALE
     t["psf_star"] = np.isin(t["row"], psfs.s.row)
-    p = image(psfs.of(np.full(len(t), -1), np.column_stack([t["x"], t["y"]]))[:, 0])
-    t["psf_e1"], t["psf_e2"], t["psf_T"] = moments(p)
+    at = np.column_stack([t["x"], t["y"]])
+    parts = [moments(image(psfs.of(np.full(len(q), -1), q)[:, 0])) for q in np.array_split(at, len(at) // 100 + 1)]
+    t["psf_e1"], t["psf_e2"], t["psf_T"] = np.concatenate(parts, 1)
     t.meta.update(TILE=str(tile), SKYU=float(sky.std()), SKYV=float(vsky.std()))
     return t
 
@@ -291,6 +347,6 @@ if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("tile"), a.add_argument("out")
     a.add_argument("--limit", type=float, default=24.5), a.add_argument("--order", type=int, default=2), a.add_argument("--most", type=int)
-    a.add_argument("--wrong", type=float, nargs=3), a.add_argument("--known", type=float, nargs=3), a.add_argument("--shipped", action="store_true")
+    a.add_argument("--wrong", type=float, nargs=3), a.add_argument("--known", type=float, nargs=3), a.add_argument("--shipped", action="store_true"), a.add_argument("--band", default="CFIS-R")
     a = a.parse_args()
-    run(a.tile, a.limit, a.order, a.wrong, a.known, a.most, a.shipped).write(a.out, overwrite=True)
+    run(a.tile, a.limit, a.order, a.wrong, a.known, a.most, a.shipped, band=a.band).write(a.out, overwrite=True)

@@ -1,6 +1,7 @@
 """Choose wide-survey tiles of Euclid DR1 that carry the UNIONS r mosaic, by a seeded draw, and fetch what the test needs.
 
-`fetch.py list` finds the tiles north of Dec 28 in Euclid's tile table and draws; `fetch.py get TILE ...` downloads (3.4 GB a tile).
+`fetch.py list` finds the tiles north of Dec 28 in Euclid's tile table and draws; `fetch.py get TILE ...` downloads
+(3.7 GB a tile); `fetch.py subaru TILE` adds a deep tile's Subaru r and i.
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -44,10 +45,10 @@ def part(key, a, b):
     raise IOError(key)
 
 
-def get(tile):
+def get(tile, wanted=WANTED):
     out = DATA / str(tile)
     out.mkdir(parents=True, exist_ok=True)
-    for folder, names in WANTED.items():
+    for folder, names in wanted.items():
         for key, size in listing("dr1/" + folder.format(tile)):
             name = key.split("/")[-1]
             if not (name.endswith(".fits") and any(f"EUC_MER_{n}_TILE" in name for n in names)) or (out / name).exists():
@@ -65,6 +66,8 @@ if __name__ == "__main__":
         t, n = draw()
         print("from", n, "tiles")
         t["TILE_INDEX", "RA_AVERAGE", "DEC_AVERAGE", "VIS_EXPTIME_MEAN", "GAIA_MATCHES", "UNIONS_FRACTION"].pprint()
+    elif sys.argv[1] == "subaru":  # of a deep tile, to compare a galaxy's size in r and i with VIS
+        get(sys.argv[2], {"MER/{}/HSC/": ("BGSUB-MOSAIC-WISHES-R2", "CATALOG-PSF-WISHES-R2", "BGSUB-MOSAIC-WISHES-I2", "CATALOG-PSF-WISHES-I2")})
     else:
         for tile in sys.argv[2:]:
             get(tile)
