@@ -35,7 +35,6 @@ import numpy as np
 
 from narcissus.survey import skymaps
 from narcissus.survey.surveys import site_metadata as sm
-from narcissus.survey.surveys.unions_tiles import tile_centers
 
 jax.config.update("jax_enable_x64", True)
 
@@ -166,9 +165,13 @@ def band_maps(band, tap, layout, seeing, headers):
 
 
 def footprint_check(maps):
+    from shapepipe.utilities.cfis import get_tile_coord_from_nixy
+
     names = [Path(line.strip()).parent.name.replace("UNIONS.", "") for line in
              (UNIONS / "meta" / "dr6_ugriz_tiles.txt").read_text().splitlines() if line.strip()]
-    ra, dec = tile_centers(names)
+    nix, niy = zip(*(name.split(".") for name in names))
+    ra_ang, dec_ang = get_tile_coord_from_nixy(nix, niy)
+    ra, dec = ra_ang.deg, dec_ang.deg
     res = {"n_tiles": len(names)}
     for band, m in maps.items():
         pix = hpg.angle_to_pixel(NSIDE, ra, dec, nest=True)

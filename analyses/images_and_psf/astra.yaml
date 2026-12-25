@@ -164,10 +164,11 @@ decisions:
       seeing, by up to 1e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
       real stars don't show, and draws stars up to 1.5% and galaxies' PSF up to
       0.75% larger (adaptive-moment T) than the kernel does. Both renderers of
-      `images.inject` use the kernel. A galaxy is convolved with the interpolated
-      PSF, `fast_jax.galaxy_psf`, so measure with that and not with the samples.
-      Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3";
-      _resample_psfex_to_native::order = 3.
+      `images.inject` use the kernel, and subsampled PSFEx models resample to
+      native pixels via ShapePipe's `psfex_interp.native_psf_stamps` (Lanczos-3).
+      A galaxy is convolved with the interpolated PSF, `fast_jax.galaxy_psf`, so
+      measure with that and not with the samples.
+      Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3".
     options:
       lanczos_3:
         label: Lanczos-3 interpolation of the samples, for stars and galaxies

@@ -402,7 +402,7 @@ def test_run_shapepipe_passes_the_config_through(tmp_path: Path) -> None:
     yaml = pytest.importorskip("yaml")
     sp = tmp_path / "shapepipe/workflow/bin/sp"
     sp.parent.mkdir(parents=True)
-    sp.write_text('#!/bin/sh\necho "$SP_PROFILE $*" > "$(dirname "$3")/called"\n[ -e "$(dirname "$3")/finish" ] && touch "$(dirname "$3")/COMPLETE.json"\nexit 0\n')
+    sp.write_text('#!/bin/sh\necho "$*" > "$(dirname "$3")/called"\n[ -e "$(dirname "$3")/finish" ] && touch "$(dirname "$3")/COMPLETE.json"\nexit 0\n')
     sp.chmod(0o755)
     config = {"machine": "candide", "new_option": {"a": [1, 2]}, "inputs": {"masks": "/masks"}}
     out = tmp_path / "run_a"
@@ -412,7 +412,7 @@ def test_run_shapepipe_passes_the_config_through(tmp_path: Path) -> None:
     (out / "finish").touch()
     cats = run_shapepipe(*args, shapepipe=tmp_path / "shapepipe")
     assert cats == {"253.246": out / "products/tiles/25/253.246/final_cat-253.246.hdf5"}
-    assert (out / "called").read_text().split() == ["candide", "run", "-c", str(out / "run.yaml")]
+    assert (out / "called").read_text().split() == ["run", "-c", str(out / "run.yaml")]
     written = yaml.safe_load((out / "run.yaml").read_text())
     assert written["new_option"] == {"a": [1, 2]} and written["inputs"]["masks"] == "/masks"
     assert written["inputs"]["tiles"] == str(tmp_path / "tiles") and written["input_type"] == "image_sims"

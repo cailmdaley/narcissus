@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
-import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -95,12 +94,11 @@ def run_shapepipe(
             "tiles": str(Path(tiles_dir).resolve()),
             "exposures": str(Path(exposures_dir).resolve()),
         },
-        "outputs": {"products_dir": str(out)},
+        "outputs": {**config.get("outputs", {}), "products_dir": str(out)},
     }
     (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
     done = subprocess.run(
         [str(Path(shapepipe) / "workflow/bin/sp"), "run", "-c", str(out / "run.yaml")],
-        env={**os.environ, "SP_PROFILE": str(config["machine"])},
         check=False,
     )
     # ShapePipe writes COMPLETE.json when every tile has its catalogue.

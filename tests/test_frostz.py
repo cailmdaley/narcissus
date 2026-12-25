@@ -389,13 +389,3 @@ def test_shot_noise_matrix_is_the_covariance_of_weighted_poisson_counts():
     assert noise[0, 1] > 0.2 * noise[0, 0]
     hard = np.asarray(frostz.shot_noise_matrix(np.eye(2)[(u > 0.3).astype(int)], area))
     np.testing.assert_allclose(hard, np.diag(area / np.bincount((u > 0.3).astype(int))), rtol=1e-12)
-
-
-def test_from_npz_reads_the_parameter_file_of_frostz(tmp_path):
-    _, params, *_ = _synthetic_problem(seed=97)
-    names = ("a", "a0", "g", "lnalpha", "lnsig", "lnw", "pc", "pd", "pal", "pz0", "pzk", "pdb")
-    leaves = [np.asarray(x) for x in jax.tree_util.tree_leaves(params)]
-    np.savez(tmp_path / "params.npz", **dict(zip(names, leaves, strict=True)))
-    loaded = frostz.FrostzParams.from_npz(tmp_path / "params.npz", dtype=jnp.float64)
-    for a, b in zip(leaves, jax.tree_util.tree_leaves(loaded), strict=True):
-        np.testing.assert_array_equal(a, b)

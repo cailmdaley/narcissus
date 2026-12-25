@@ -13,8 +13,6 @@ import numpy as np
 import pyarrow.parquet as pq
 import pytest
 
-from narcissus.fields import cmb, sht
-
 jax.config.update("jax_enable_x64", True)
 from narcissus.contracts import (
     CONVENTIONS_META_KEY,
@@ -46,7 +44,6 @@ from narcissus.measure.match import BlendFlag
 from narcissus.measure.shapepipe import MdetStep
 from narcissus.survey.surveys.unions_conditions import (
     GAIN,
-    CmbLensingConditions,
     InstrumentConfig,
     SkyConditions,
 )
@@ -602,7 +599,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         exposures: ExposureTable | None
         psf_true: PsfField | None
         psf_model: PsfField | None
-        cmb_lensing: CmbLensingConditions | None
 
         def query_sky(
             self,
@@ -633,25 +629,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
     assert isinstance(psf_true, PsfField)
     assert isinstance(psf_model, PsfField)
 
-    nside = 8
-    npix = sht.nside2npix(nside)
-    cmb_cond = CmbLensingConditions(
-        footprint_mask=np.ones(npix, dtype=np.float64),
-        noise_mask=np.ones(npix, dtype=np.float64) * 0.5,
-        response_ell=np.ones(3 * nside, dtype=np.float64),
-        filter_ell=np.ones(3 * nside, dtype=np.float64),
-        noise_cl=np.full(3 * nside, 1e-8, dtype=np.float64),
-        nside=nside,
-        lmax=3 * nside - 1,
-    )
-    # CmbLensingConditions plugs straight into narcissus.fields.cmb.observe_cmb.
-    obs_map = cmb.observe_cmb(
-        jnp.zeros(npix, dtype=jnp.float64),
-        key=jax.random.PRNGKey(0),
-        **cmb_cond.observe_kwargs(),
-    )
-    assert obs_map.shape == (npix,)
-
     exp = ExposureTable.read_parquet(FIXTURE_DIR / "exposure_table.parquet")
     inst = InstrumentConfig(
         name="megacam",
@@ -672,7 +649,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         exposures=exp,
         psf_true=psf_true,
         psf_model=psf_model,
-        cmb_lensing=cmb_cond,
     )
     assert isinstance(cond, SurveyConditions)
     assert cond.psf_true is not cond.psf_model

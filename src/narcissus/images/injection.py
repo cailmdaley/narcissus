@@ -125,7 +125,6 @@ class NoiseMetadata:
                 raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
 from narcissus.survey.surveys.unions_conditions import (
     PsfExField,
-    _resample_psfex_to_native,
     trim_megacam_array,
 )
 
@@ -791,7 +790,15 @@ def inject_arms(
             from narcissus.images.chip import ChipDrawer, stamp_index
 
             model = psf_field.get_model(exp_id, ccd_id)
-            basis = _resample_psfex_to_native(model.basis, model.psf_samp) if psf_field.vary else psf_field.center_stamp(exp_id, ccd_id)[None]
+            if psf_field.vary:
+                if np.isclose(model.psf_samp, 1.0):
+                    basis = model.basis
+                else:
+                    from shapepipe.modules.psfex_interp_package.psfex_interp import native_psf_stamps
+
+                    basis = native_psf_stamps(model.basis, model.psf_samp)
+            else:
+                basis = psf_field.center_stamp(exp_id, ccd_id)[None]
             drawer = ChipDrawer(hdr, basis, model.frame)
             first = arm_cols[arm_names[0]]  # its flux and size fix the stamp in every arm
             with np.errstate(divide="ignore"):

@@ -31,8 +31,7 @@ A shape, shear-response or shear-coupling input is read as measured when its nam
 of the measurement layer and not one of that layer's inputs; a name that is both
 means the true property.
 
-`apply` chains the three, `draw_latents` draws the latent arrays `apply` consumes,
-and `observer` wraps a fitted model for `narcissus.observe.selection.selection_function`.
+`apply` chains the three, and `draw_latents` draws the latent arrays `apply` consumes.
 `neighbour_features` computes local-blending inputs from a catalogue of neighbours.
 `save` and `load` write and read a fitted `TransferModel` as a pickle-free ``.npz`` file.
 """
