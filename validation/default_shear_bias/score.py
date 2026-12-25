@@ -139,6 +139,7 @@ def one(job):
         kept[-1]
         & in_tile(derived["RA"], derived["Dec"], centre)
         & apply_star_mask(derived["RA"], derived["Dec"], *radec("star_X", "star_Y"), truth["star_MAG"])
+        & (rows["MASK_NATIVE"] & 2 == 0)  # bodies of stars brighter than G = 17.5, cut from data too
     )
     xy = plane(*centre).all_world2pix(np.stack([derived["RA"], derived["Dec"]], 1), 0)
     i, j = np.clip((xy + 0.25) * 2 * CELLS, 0, CELLS - 1).astype(int).T

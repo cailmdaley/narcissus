@@ -36,7 +36,7 @@ def selected(rows, truth, cfg, tile, tiles):
     derived, kept = pipeline.preselect(rows, SELECTION, tiles)
     sky = plane(*truth["centre"])
     star = sky.all_pix2world(np.stack([truth["star_X"], truth["star_Y"]], 1).astype(float) / 3600, 0).T
-    keep = kept[-1] & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"])
+    keep = kept[-1] & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"]) & (rows["MASK_NATIVE"] & 2 == 0)  # and bodies of stars brighter than G = 17.5
     xy = plane(*cfg["tile_centres"][cfg["tiles"].index(tile)]).all_world2pix(np.stack([derived["RA"], derived["Dec"]], 1), 0)
     i, j = np.clip((xy + 0.25) * 2 * CELLS, 0, CELLS - 1).astype(int).T
     return keep, tiles.index(tile) * CELLS**2 + i * CELLS + j
