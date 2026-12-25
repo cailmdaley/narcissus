@@ -44,7 +44,13 @@ def one(job):
     for p in paths:
         rows = S.read(p)
         derived, kept = pipeline.preselect(rows, S.SELECTION, tiles)
-        data.append((rows, kept[-1] & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"]), derived))
+        data.append((
+            rows,
+            kept[-1]
+            & S.in_tile(derived["RA"], derived["Dec"], centre)
+            & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"]),
+            derived,
+        ))
     out = np.zeros((2, 2, 2 + len(BINS), 5, 3, S.CELLS**2))
     count = np.zeros((2, 2, 2 + len(BINS)))
     for wi, (weighting, table) in enumerate(S.weightings().values()):

@@ -1,22 +1,29 @@
 """Shear bias of a run of the fixed simulated tiles, and its paired difference from another run.
 
-    score.py SET RUN [--against RUN2] [--by magnitude|redshift|snr|depth] [--tiles TILE ...]
+    score.py SET RUN [--against RUN2] [--by magnitude|redshift|snr|depth] [--tiles TILE ...] [--json PATH]
 
 m is sp_validation's `shear_bias(across=True)`: the response of each shear component comes from the
-simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
-it is off by about 0.5e-3, the same for every run, and its difference between two runs is less noisy. Every number is given with the cuts and weights of
-sp_validation's image-simulation config, and again with S/N 10 to 500, size 0.4 to 9 PSF sizes and equal weights.
-Where a run fitted z with r, the cuts act on the S/N in r, and in a third version the lower cut acts on that of both bands.
-All leave out the surroundings of simulated stars and count each galaxy in one tile only.
-The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated image, the rows
-whose brightest true galaxy within 1" lies in it. Split by S/N, a bin holds the rows whose own S/N on that image
-(NGMIX_SNR: of r and z together where z was fitted) lies in it. Split by depth, a row's r depth is 1.25 log10 of the summed
-1/rms^2 of the CCDs over its position on that image (seeing left out), and the halves are the shallower and the deeper
-half of the scored tiles' area, each also split by true redshift. --tiles scores only those tiles.
+simulations sheared along the other one, divided by 1 + g^2 ("response, across"). "m, one response"
+divides by the mean response of all four simulations instead ("response, 4-sim mean"): it is off by
+a few 10^-3, similar across runs, and its difference between two runs is less noisy. Every number is
+given with the cuts and weights of sp_validation's image-simulation config, and again with S/N 10 to
+500, size 0.4 to 9 PSF sizes and equal weights. Where a run fitted z with r, the cuts act on the S/N
+in r, and in a third version the lower cut acts on that of both bands. All leave out the surroundings
+of simulated stars and cut every simulated tile to its own 0.5 deg x 0.5 deg cell in RA and Dec.
+The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated
+image, the rows whose brightest true galaxy within 1" lies in it. Split by S/N, a bin holds the rows
+whose own r-band S/N on that image (NGMIX_SNR_R where z was fitted, else NGMIX_SNR) lies in it. Split
+by depth, a row's r depth is 1.25 log10 of the summed 1/rms^2 of the CCDs over its position on that
+image (seeing left out), and the halves are the shallower and the deeper half of the scored tiles'
+area, each also split by true redshift. --tiles scores only those tiles. --json writes the JSON
+record to PATH instead of RUN/score.json.
 
-Errors delete one 5' cell of sky at a time from all simulations. The two runs measured the same images, so
-the error of the difference is that of the deleted differences. Only tiles that both runs finished count."""
+Every table prints two errors: delete-one-pair jackknife across tile pairs and delete-one-5'-cell
+jackknife across all tiles in parentheses. The two runs measured the same images, so the error of the
+difference is that of the deleted differences. Limits use the larger error. Only tiles that both runs
+finished count."""
 import argparse
+from dataclasses import replace
 import json
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -36,7 +43,7 @@ from sp_validation.sample import pipeline
 
 G = 0.025
 BINS = dict(magnitude=(18.0, 22.0, 23.0, 23.75, 26.0), redshift=(0.10, 0.38, 0.55, 0.75, 1.20),  # true, of the drawn galaxy
-            snr=(7.0, 10.0, 15.0, 30.0, 500.0))  # measured, on each image
+            snr=(7.0, 10.0, 15.0, 30.0, 500.0))  # measured r-band S/N, on each image
 TRUTH = dict(magnitude="gal_MAG", redshift="gal_Z")
 DEPTH_GRID = np.mgrid[-14.5:15, -14.5:15] / 60  # one arcminute, over a tile
 CELLS = 6  # jackknife cells along a tile's side
@@ -99,6 +106,19 @@ def plane(ra, dec):
     return w
 
 
+def in_tile(ra, dec, centre):
+    """Whether each (RA, Dec) lies in this tile's own 0.5 deg x 0.5 deg cell."""
+    dra = ((np.asarray(ra) - centre[0] + 180) % 360 - 180) * np.cos(np.radians(centre[1]))
+    ddec = np.asarray(dec) - centre[1]
+    return (dra >= -0.25) & (dra < 0.25) & (ddec >= -0.25) & (ddec < 0.25)
+
+
+def snr_r(rows, suffix):
+    """r-band S/N of one metacal branch (NGMIX_SNR_R where z was fitted, else NGMIX_SNR)."""
+    col = f"NGMIX_SNR_R_{suffix}"
+    return rows[col] if col in rows else rows[f"NGMIX_SNR_{suffix}"]
+
+
 def read(path):
     with h5py.File(path) as f:
         rows = {k: f[k][:] for k in f if f[k].ndim == 1}
@@ -114,8 +134,12 @@ def one(job):
     derived, kept = pipeline.preselect(rows, SELECTION, tiles)
     sky = plane(*truth["centre"])
     radec = lambda x, y: sky.all_pix2world(np.stack([truth[x], truth[y]], 1).astype(float) / 3600, 0).T
-    keep = kept[-1] & apply_star_mask(derived["RA"], derived["Dec"], *radec("star_X", "star_Y"), truth["star_MAG"])
     centre = cfg["tile_centres"][cfg["tiles"].index(tile)]
+    keep = (
+        kept[-1]
+        & in_tile(derived["RA"], derived["Dec"], centre)
+        & apply_star_mask(derived["RA"], derived["Dec"], *radec("star_X", "star_Y"), truth["star_MAG"])
+    )
     xy = plane(*centre).all_world2pix(np.stack([derived["RA"], derived["Dec"]], 1), 0)
     i, j = np.clip((xy + 0.25) * 2 * CELLS, 0, CELLS - 1).astype(int).T
     cell = tiles.index(tile) * CELLS**2 + i * CELLS + j
@@ -132,7 +156,7 @@ def one(job):
         seen = keep & np.isfinite(at[0]) & np.isfinite(at[1])
         for q, v in value.items():
             if q == "snr":
-                v[b] = rows[f"NGMIX_SNR_{s}"]
+                v[b] = snr_r(rows, s)
             elif q == "depth":
                 v[b] = depth(at[0], at[1], cfg, tile)
             elif per_image or not v:
@@ -168,21 +192,25 @@ def numbers(sims, extra, table):
     g = [np.linalg.solve(shared, e["c_e"]) for e in est]
     quiet = ((g[0] - g[1])[0] + (g[2] - g[3])[1]) / (4 * G) - 1
     out = {"m": (out["m1"] + out["m2"]) / 2, "m, one response": quiet} | out
-    R = np.trace(shared) / 2
-    out |= {"response": R, "galaxies": sum(e["counts"]["ns"] for e in est) / 4}
+    R_across = (est[2]["joint"][0, 0] + est[3]["joint"][0, 0] + est[0]["joint"][1, 1] + est[1]["joint"][1, 1]) / (4 * (1 + G**2))
+    R_mean = np.trace(shared) / 2
+    out |= {"response, across": R_across, "response, 4-sim mean": R_mean, "galaxies": sum(e["counts"]["ns"] for e in est) / 4}
     if extra is not None:
         psf, snr = extra
         w, e, p, ep, pp = psf[:, :1], psf[:, 1:3], psf[:, 3:5], psf[:, 5:7], psf[:, 7:9]
-        alpha = (ep - e * p / w).sum(0) / (pp - p * p / w).sum(0) / R  # one mean shape per simulation
+        alpha = (ep - e * p / w).sum(0) / (pp - p * p / w).sum(0) / R_across  # one mean shape per simulation
         out |= {"PSF leakage 1": alpha[0], "PSF leakage 2": alpha[1], "mean S/N": snr[:, 1].sum() / snr[:, 0].sum()}
-        out["shear information"] = (R * w.sum()) ** 2 / (snr[:, 2].sum() / 2) / 4  # 1 / variance of a component's mean shear, per simulation
+        out["shear information"] = (R_across * w.sum()) ** 2 / (snr[:, 2].sum() / 2) / 4  # 1 / variance of a component's mean shear, per simulation
     return out
 
 
 def score(sums, extra, table):
-    """The numbers, and the same with each cell deleted."""
-    full = numbers([s.total() for s in sims_list(sums)], None if extra is None else [x.sum(1) for x in extra], table)
-    sims, occupied = sims_list(sums), sum(s.arrays["count"].sum((0, 2)) for s in sims_list(sums)) > 0
+    """The numbers, and the same with each group deleted."""
+    sims = sims_list(sums)
+    full = numbers([s.total() for s in sims], None if extra is None else [x.sum(1) for x in extra], table)
+    occupied = sum(s.arrays["count"].sum((0, 2)) for s in sims) > 0
+    if occupied.sum() < 2:
+        return full, np.full((len(occupied), len(full)), np.nan), occupied
     deleted = []
     for k, left in enumerate(zip(*(s.deletions() for s in sims))):
         if occupied[k]:
@@ -197,8 +225,51 @@ def sims_list(sums):
 
 
 def error(deleted, used):
-    d, n = deleted[used], used.sum()
+    d, n = deleted[used], int(used.sum())
+    if n < 2:
+        return np.full(deleted.shape[1], np.nan)
     return np.sqrt((n - 1) / n * ((d - d.mean(0)) ** 2).sum(0))
+
+
+def tile_pairs(run, tiles):
+    """Cell-index arrays for each scored tile pair, in task order."""
+    seen, cells = set(), []
+    for block, pair, _ in tasks(run):
+        key = (block, tuple(pair))
+        if key not in seen:
+            seen.add(key)
+            present = [t for t in pair if t in tiles]
+            if present:
+                cells.append(np.concatenate([np.arange(CELLS**2) + tiles.index(t) * CELLS**2 for t in present]))
+    return cells
+
+
+def group_by_pair(sums, extra, pair_cells):
+    """Collapse cell-grouped sums and extras into one group per tile pair."""
+    labels = np.arange(len(pair_cells))
+    grouped = {
+        shear: replace(
+            s,
+            arrays={k: np.stack([a[..., c, :].sum(axis=-2) for c in pair_cells], axis=-2) for k, a in s.arrays.items()},
+            labels=labels,
+        )
+        for shear, s in sums.items()
+    }
+    grouped_extra = None if extra is None else [np.stack([x[:, c, :].sum(axis=1) for c in pair_cells], axis=1) for x in extra]
+    return grouped, grouped_extra
+
+
+def score_with_pairs(sums, extra, table, pair_cells):
+    """Score with both 5' cell jackknife and tile-pair jackknife."""
+    cell = score(sums, extra, table)
+    pair_sums, pair_extra = group_by_pair(sums, extra, pair_cells)
+    pair = score(pair_sums, pair_extra, table)
+    return cell, pair
+
+
+def pair_error_uncertainty(n_pairs):
+    """Fractional standard uncertainty 1 / sqrt(2 (K - 1)) on a standard error from K independent pairs."""
+    return float(1 / np.sqrt(2 * (n_pairs - 1))) if n_pairs >= 2 else np.nan
 
 
 def load(run, tiles, pool, by="magnitude", z=False, split=None):
@@ -232,17 +303,54 @@ def core_hours(run, tiles):
     return sum(s["seconds"] * s["cores"] for s in status) / 3600 / sum(s["n_tiles"] for s in status)
 
 
-FORMAT = {"response": (1, "", 4), "galaxies": (1, "", 0), "mean S/N": (1, "", 2), "PSF leakage 1": (1, "", 4), "PSF leakage 2": (1, "", 4), "shear information": (1, "", 0)}
+FORMAT = {
+    "response, across": (1, "", 4),
+    "response, 4-sim mean": (1, "", 4),
+    "galaxies": (1, "", 0),
+    "mean S/N": (1, "", 2),
+    "PSF leakage 1": (1, "", 4),
+    "PSF leakage 2": (1, "", 4),
+    "shear information": (1, "", 0),
+}
 
 
-def main(root, names, by, only=None):
+def _json_num(x):
+    return None if not np.isfinite(x) else float(x)
+
+
+def _fmt_col(v, ep, ec, unit, digits, show_pair):
+    if not show_pair:
+        return f"{v * unit:>+13.{digits}f} +- {ec * unit:<7.{digits}f}"
+    p = f"{ep * unit:<7.{digits}f}" if np.isfinite(ep) else f"{'—':<7s}"
+    c = f"({ec * unit:.{digits}f})" if np.isfinite(ec) else "(—)"
+    return f"{v * unit:>+10.{digits}f} +- {p} {c:<9s}"
+
+
+def main(root, names, by, only=None, json_out=None):
     runs = [root / "runs" / n for n in names]
     tiles = sorted(set.intersection(*map(finished, runs)) & set(only or finished(runs[0])))
     n_variants = sum(1 for d in (root / "runs").iterdir() if d.is_dir() and (d / "run.json").exists())
-    print(f"{len(tiles)} tiles, four simulations each ({n_variants} tested variants in {root / 'runs'}). m and c in units of 0.001.")
     if len(tiles) == 0:
+        print(f"0 tiles, four simulations each ({n_variants} tested variants in {root / 'runs'}). m and c in units of 0.001.")
         return
-    record = dict(tiles=tiles, n_variants=n_variants, runs={})
+    pair_cells = tile_pairs(runs[0], tiles)
+    n_pairs = len(pair_cells)
+    rel_unc = pair_error_uncertainty(n_pairs)
+    show_pair = n_pairs >= 2
+    print(f"{len(tiles)} tiles in {n_pairs} pairs, four simulations each ({n_variants} tested variants in {root / 'runs'}). m and c in units of 0.001.")
+    if show_pair:
+        print(f"Errors: +- pair ({n_pairs}-pair delete-one jackknife, itself uncertain to ~{100 * rel_unc:.0f}% = 1/sqrt(2(K-1))) and (5' cell jackknife). Limits use the larger.")
+    else:
+        print(f"Errors: +- 5' cell jackknife (only {n_pairs} pair; pair scatter needs at least 2 pairs).")
+    print("response, across is R_across / (1 + g^2), used by m; response, 4-sim mean is the mean over all four simulations, used by m, one response.")
+    record = dict(
+        tiles=tiles,
+        n_pairs=n_pairs,
+        pair_error_rel_unc=_json_num(rel_unc),
+        error_columns=["value", "pair_jk", "cell_jk"],
+        n_variants=n_variants,
+        runs={},
+    )
     z = any("hsc_z_dir" in (yaml.safe_load((r / "config.yaml").read_text()) or {}) for r in runs)
     for r in runs:
         facts = json.loads((r / "run.json").read_text())
@@ -255,26 +363,32 @@ def main(root, names, by, only=None):
         split = median_depth(root, set(tiles))
         print(f"  depth halves split at r depth {split:.3f} (the median over the tiles' area)")
         record["depth split"] = split
+    col_w = 31 if show_pair else 24
+    headers = [r.name for r in runs] + (["difference"] if len(runs) > 1 else [])
     with ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1))) as pool:
         loaded = [load(r, tiles, pool, by, z, split) for r in runs]
         for name, (_, table) in weightings(z).items():
-            scored = {s: [pool.submit(score, sums[name, s], extra[name] if s == "all" else None, table) for sums, extra in loaded] for s, _ in samples(by, split)}
+            scored = {s: [pool.submit(score_with_pairs, sums[name, s], extra[name] if s == "all" else None, table, pair_cells) for sums, extra in loaded] for s, _ in samples(by, split)}
             for sample, futures in scored.items():
                 if any(f.exception() for f in futures):  # a bin the weighting's cuts leave empty, as joint S/N 7-10 under a joint cut of 10
                     print(f"\n{name}, {sample}: no galaxies in some run ({next(f.exception() for f in futures if f.exception())})")
                     continue
                 results = [f.result() for f in futures]
-                print(f"\n{name}, {sample}\n  {'':18s}" + "".join(f"{r.name:>24s}" for r in runs) + (f"{'difference':>24s}" if len(runs) > 1 else ""))
-                errors = [error(d, used) for _, d, used in results]
-                for k, key in enumerate(results[0][0]):
+                print(f"\n{name}, {sample}\n  {'':22s}" + "".join(f"{h:>{col_w}s}" for h in headers))
+                if show_pair:
+                    print(f"  {'':22s}" + "".join(f"{'val +- pair (cell)':>{col_w}s}" for _ in headers))
+                cell_errs = [error(dc, uc) for (_, dc, uc), _ in results]
+                pair_errs = [error(dp, up) for _, (_, dp, up) in results]
+                for k, key in enumerate(results[0][0][0]):
                     unit, _, digits = FORMAT.get(key, (1e3, "", 2))
-                    cols = [(full[key], e[k]) for (full, _, _), e in zip(results, errors)]
+                    cols = [(full[key], ep[k], ec[k]) for ((full, _, _), _), ep, ec in zip(results, pair_errs, cell_errs)]
                     if len(runs) > 1:
-                        (a, da, ua), (b, db, ub) = results
-                        cols.append((a[key] - b[key], error(da - db, ua | ub)[k]))
-                    print(f"  {key:18s}" + "".join(f"{v * unit:>+13.{digits}f} +- {e * unit:<7.{digits}f}" for v, e in cols))
-                    record.setdefault(name, {}).setdefault(sample, {})[key] = [[float(v), float(e)] for v, e in cols]
-    (runs[0] / "score.json").write_text(json.dumps(record, indent=1))
+                        ((a, dac, uac), (_, dap, uap)), ((b, dbc, ubc), (_, dbp, ubp)) = results
+                        cols.append((a[key] - b[key], error(dap - dbp, uap | ubp)[k], error(dac - dbc, uac | ubc)[k]))
+                    print(f"  {key:22s}" + "".join(_fmt_col(v, ep, ec, unit, digits, show_pair) for v, ep, ec in cols))
+                    record.setdefault(name, {}).setdefault(sample, {})[key] = [[_json_num(v), _json_num(ep), _json_num(ec)] for v, ep, ec in cols]
+    out_path = json_out or (runs[0] / "score.json")
+    out_path.write_text(json.dumps(record, indent=1))
 
 
 if __name__ == "__main__":
@@ -282,5 +396,6 @@ if __name__ == "__main__":
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("--against")
     p.add_argument("--by", choices=[*BINS, "depth"], default="magnitude")
     p.add_argument("--tiles", nargs="+")
+    p.add_argument("--json", type=Path, help="write JSON output to this path instead of RUN/score.json")
     a = p.parse_args()
-    main(a.set, [a.run] + ([a.against] if a.against else []), a.by, a.tiles)
+    main(a.set, [a.run] + ([a.against] if a.against else []), a.by, a.tiles, a.json)

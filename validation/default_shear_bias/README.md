@@ -16,7 +16,8 @@ Repeat the command to resubmit failed jobs or to score again.
 In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear of each job. `SET/five_band.yaml` uses them for the other bands' images.
 `--sbatch "--cpus-per-task=8 --mem=60G"` changes what each job asks for.
 
-`score.py` prints m, c, the response, the number of galaxies, their mean S/N, the leakage on the PSF, and the shear information, for all galaxies, and m, c, response, and number in four bins of true magnitude, or of true redshift with `--by redshift`, of each image's own S/N with `--by snr`, or with `--by depth` in the shallower and deeper half of the tiles' area by r depth (1.25 log10 of the summed 1/rms² of the CCDs over each row), each half also by true redshift.
+`score.py` prints m, c, both responses (`response, across` = R_across / (1 + g²) used by m, and `response, 4-sim mean` used by `m, one response`), the number of galaxies, their mean S/N, the leakage on the PSF, and the shear information, for all galaxies, and m, c, responses, and number in four bins of true magnitude, or of true redshift with `--by redshift`, of each image's own r-band S/N with `--by snr` (`NGMIX_SNR_R` where z was fitted), or with `--by depth` in the shallower and deeper half of the tiles' area by r depth (1.25 log10 of the summed 1/rms² of the CCDs over each row), each half also by true redshift.
+Each table shows delete-one-pair jackknife errors beside delete-one-5'-cell jackknife errors in parentheses, and cuts every tile to its own 0.5° × 0.5° cell in RA and Dec.
 
 | Script | Does |
 |---|---|
@@ -25,7 +26,7 @@ In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear o
 | `gaia.py SET` | Writes the simulated stars as the Gaia files ShapePipe's star selection and star masks read |
 | `measure.py` | Runs ShapePipe, in new Slurm jobs or, with `--allocation JOBID`, on every core of one that exists |
 | `hsc_psf.py DRAWN DONOR OUT` | Copies a Subaru `g` or `z` coadd from `draw_coadd.py` and adds the rotated PSF archive of the real donor coadd, which ShapePipe's joint fits read |
-| `score.py SET RUN [--against RUN2] [--by magnitude\|redshift\|snr\|depth] [--tiles ...]` | Scores |
+| `score.py SET RUN [--against RUN2] [--by magnitude\|redshift\|snr\|depth] [--tiles ...] [--json PATH]` | Scores |
 | `matched.py SET NEW OLD` | Splits a difference into the objects both runs keep and those only one keeps; the first part has about half the error |
 | `by_pair.py SET RUN [RUN2 ...]` | m of every pair of tiles, and the error their scatter gives, which holds what a whole tile has in common |
 | `psf_only.sbatch` | Runs `psf_only.py` on every exposure: what the PSFs that two runs fitted do to noiseless galaxies, in each shear component, to 0.2 × 10⁻³; `psf_only_summary.py` prints it |
