@@ -34,6 +34,7 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
 
+from ..contracts.truth import Spin2Convention
 from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, hubble_e, linear_growth
 from ..fields import _gpu_sht, sht
 
@@ -146,10 +147,13 @@ class LensedGalaxies:
     kappa
         Convergence, shape `(N,)`.
     gamma1, gamma2
-        Shear components in the HEALPix spin-2 convention, shape `(N,)`.
+        Shear components in the `spin2` convention, shape `(N,)`.
     magnification
         `mu = 1 / ((1 - kappa)^2 - |gamma|^2)`, shape `(N,)`: multiply fluxes by
         `mu` and sizes by `sqrt(mu)`.
+    spin2
+        Spin-2 sign convention of `(gamma1, gamma2)` (`Spin2Convention.IAU` or
+        `Spin2Convention.HEALPIX`).
     """
 
     ra: np.ndarray
@@ -158,6 +162,7 @@ class LensedGalaxies:
     gamma1: np.ndarray
     gamma2: np.ndarray
     magnification: np.ndarray
+    spin2: Spin2Convention = Spin2Convention.IAU
 
 
 # ---------------------------------------------------------------------------
@@ -1600,6 +1605,7 @@ def _displace(ra: np.ndarray, dec: np.ndarray, a_theta: np.ndarray, a_phi: np.nd
     return ra_new, dec_new
 
 
+# @sc [decision:spin2_convention]
 def lens_galaxies(
     ra: np.ndarray,
     dec: np.ndarray,
@@ -1608,6 +1614,7 @@ def lens_galaxies(
     shells: Sequence[RadialWindow],
     *,
     deflection_alm: np.ndarray | jax.Array | None = None,
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
     n_iter: int = 3,
     nthreads: int = 1,
 ) -> LensedGalaxies:
@@ -1625,6 +1632,12 @@ def lens_galaxies(
     `mu = 1 / ((1 - kappa)^2 - |gamma|^2)` are evaluated at `theta`, where the
     galaxy is observed.
 
+    `spin2` sets the sign convention of the returned `(gamma1, gamma2)` and is
+    recorded on `LensedGalaxies.spin2`: `Spin2Convention.IAU` by default
+    (`gamma2_IAU = -gamma2_HEALPix`, matching `catalog.paint_sources`,
+    `TruthCatalog`, and `observe.pixels`), or `Spin2Convention.HEALPIX` for
+    field-level HEALPix components.
+
     For a flux-limited sample, draw galaxies deeper than the limit, multiply
     fluxes by `mu` (and sizes by `sqrt(mu)`), and apply the cut: the counts
     then carry magnification bias with the sample's own slope, and the
@@ -1641,6 +1654,7 @@ def lens_galaxies(
     """
     from ..fields import lensing, sht
 
+    conv = Spin2Convention.parse(spin2)
     ra = np.asarray(ra, dtype=np.float64)
     dec = np.asarray(dec, dtype=np.float64)
     k_np = np.asarray(kappa_alm)
@@ -1673,8 +1687,17 @@ def lens_galaxies(
         ra_obs, dec_obs = _xyz_to_radec(theta)
     kap = field(lambda i: k_np[i][None], 0, 1, ra_obs, dec_obs)[0]
     gam = field(lambda i: np.stack([shear_fl * k_np[i], zero]), 2, 2, ra_obs, dec_obs)
+    gamma2 = -gam[1] if conv is Spin2Convention.IAU else gam[1]
     mu = 1.0 / ((1.0 - kap) ** 2 - gam[0] ** 2 - gam[1] ** 2)
-    return LensedGalaxies(ra=ra_obs, dec=dec_obs, kappa=kap, gamma1=gam[0], gamma2=gam[1], magnification=mu)
+    return LensedGalaxies(
+        ra=ra_obs,
+        dec=dec_obs,
+        kappa=kap,
+        gamma1=gam[0],
+        gamma2=gamma2,
+        magnification=mu,
+        spin2=conv,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from narcissus.images.cutouts import cutout_kspace
-from narcissus.images.fast_jax import _crop, _kgrid, _stamp_center, psf_basis_kspace
+from narcissus.images.fast_jax import _kgrid, _stamp_center, psf_basis_kspace
 from cfis_psf import StarPSF
 from sky import SCALE, catalog, cfis, vis
 from star_stack import vis_psf_stack
@@ -38,7 +38,7 @@ def templates(target, rest, vis_psf, psf, dx, dy, matrix):
     r = cutout_kspace(rest, vis_psf, matrix, K(ku), K(kv), SCALE) * phase
     # A growth of the area alone keeps the PSF's flux; psf_basis_kspace's growth does so too.
     k = jnp.stack([t * P[:, 0], -1j * kx * t * P[:, 0], -1j * ky * t * P[:, 0], t * P[:, 1], t * P[:, 2], t * P[:, 3], r * P[:, 0]], 1)
-    out = jax.vmap(lambda a: _crop(a, S_FIT, S_FIT, FFT))(k)
+    out = jnp.fft.fftshift(jnp.fft.irfft2(k, s=(FFT, FFT)), axes=(-2, -1))[..., (FFT - S_FIT) // 2 :, (FFT - S_FIT) // 2 :][..., :S_FIT, :S_FIT]
     return jnp.concatenate([out, jnp.ones_like(out[:, :1])], 1)
 
 

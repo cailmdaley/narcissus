@@ -48,7 +48,8 @@ def one(job):
             rows,
             kept[-1]
             & S.in_tile(derived["RA"], derived["Dec"], centre)
-            & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"]),
+            & apply_star_mask(derived["RA"], derived["Dec"], *star, truth["star_MAG"])
+            & (rows["MASK_NATIVE"] & 2 == 0),  # bodies of stars brighter than G = 17.5, cut from data too
             derived,
         ))
     out = np.zeros((2, 2, 2 + len(BINS), 5, 3, S.CELLS**2))

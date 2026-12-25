@@ -1,21 +1,19 @@
 """Write the simulated stars as the Gaia files ShapePipe reads: SET/gaia_stars.npz and SET/gaia_binaries.npz.
 
-    gaia.py SET [--seed 0]        (after the set is drawn; one pair of files for all its tiles)
+    gaia.py SET [--seed 0] [--bright-stars DIR]        (after the set is drawn; one pair of files for all its tiles)
 
 A run config names them `gaia_star_cat` (and `gaia_colour_cat` when stars carry `bp_rp`) and `gaia_binary_cat`.
-`gaia_stars.npz` holds stars brighter than r = 21 (Gaia's limit, with r standing for G).
-`gaia_binaries.npz` lists a random magnitude-dependent share of stars down to r = 22.5 matching the
-real-sky fraction that Gaia does not certify as single (1 - p_single from 18 to 22.5), so simulated
-tiles fit the PSF to the same brightness distribution of stars as real tiles."""
+`gaia_stars.npz` holds stars brighter than r = 21 (including any `r = 7-17.5` bright stars in `SET/bright_stars/`
+so `MASK_NATIVE` marks star bodies and halos). `gaia_binaries.npz` separates true Gaia DR4 binaries (`ra`, `dec`,
+vetoed from both `STAR_FLAG` and PSF fitting) from Gaia-certified single stars (`single_ra`, `single_dec`, used
+for PSF fitting), so `STAR_FLAG` and PSFEx star selection both match real UNIONS tiles."""
 import argparse
 from pathlib import Path
 
 import numpy as np
 from astropy.wcs import WCS
 
-# Real-sky share of stars certified single by Gaia across r = (<19, 19-20, 20-20.5, 20.5-21, 21-21.5, 21.5-22, 22-22.5).
-SINGLE_STAR_EDGES = np.array([19.0, 20.0, 20.5, 21.0, 21.5, 22.0])
-SINGLE_STAR_KEEP = np.array([0.98, 0.94, 0.88, 0.76, 0.38, 0.08, 0.01])
+from narcissus.survey.surveys.stars import write_gaia_catalogs
 
 
 def stars(path, mag_limit=21.0):
@@ -31,30 +29,59 @@ def stars(path, mag_limit=21.0):
     return np.array(out)
 
 
-def single_star_keep_fraction(mag):
-    return SINGLE_STAR_KEEP[np.searchsorted(SINGLE_STAR_EDGES, mag, side="right")]
+def load_bright_stars(paths):
+    """Concatenate bright-star `.npz` files into `(ra, dec, g, bp_rp)` arrays, deduplicating exact sky coords."""
+    ras, decs, gs, cols = [], [], [], []
+    for p in paths:
+        with np.load(p) as z:
+            ra = np.asarray(z["ra"] if "ra" in z.files else z["star_ra"], dtype=np.float64)
+            dec = np.asarray(z["dec"] if "dec" in z.files else z["star_dec"], dtype=np.float64)
+            g = np.asarray(z["phot_g_mean_mag"], dtype=np.float64)
+            col = np.asarray(z["bp_rp"], dtype=np.float64) if "bp_rp" in z.files else np.full(len(ra), np.nan)
+            ras.append(ra), decs.append(dec), gs.append(g), cols.append(col)
+    if not ras:
+        return None, None, None, None
+    ra, dec, g, col = map(np.concatenate, (ras, decs, gs, cols))
+    keys = np.round(ra, 6) * 1e9 + np.round(dec + 90.0, 6)
+    _, unique = np.unique(keys, return_index=True)
+    return ra[unique], dec[unique], g[unique], col[unique]
 
 
-def write_gaia_files(root, *, seed=0):
+def write_gaia_files(root, *, seed=0, bright_stars_dir=None):
     root = Path(root)
     paths = sorted((root / "truth").glob("*.npz"))
     all_stars = np.concatenate([stars(f, mag_limit=22.5) for f in paths], 1)
-    bright = all_stars[2] < 21.0
-    gaia = all_stars[:, bright]
-    extra = dict(bp_rp=gaia[3]) if gaia.shape[0] > 3 else {}
-    np.savez(root / "gaia_stars.npz", ra=gaia[0], dec=gaia[1], phot_g_mean_mag=gaia[2], **extra)
+    bp_rp = all_stars[3] if all_stars.shape[0] > 3 else None
 
-    rng = np.random.default_rng(seed)
-    dropped = rng.random(all_stars.shape[1]) >= single_star_keep_fraction(all_stars[2])
-    np.savez(root / "gaia_binaries.npz", ra=all_stars[0, dropped], dec=all_stars[1, dropped])
-    return gaia, all_stars[:, dropped]
+    bdir = Path(bright_stars_dir) if bright_stars_dir is not None else (root / "bright_stars")
+    bpaths = sorted(bdir.glob("*.npz")) if bdir.is_dir() else ([bdir] if bdir.is_file() else [])
+    bra, bdec, bg, bcol = load_bright_stars(bpaths)
+
+    star_path, bin_path = write_gaia_catalogs(
+        root,
+        all_stars[0],
+        all_stars[1],
+        all_stars[2],
+        bp_rp=bp_rp,
+        bright_ra=bra,
+        bright_dec=bdec,
+        bright_g=bg,
+        bright_bp_rp=bcol,
+        seed=seed,
+    )
+    return np.load(star_path), np.load(bin_path)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--bright-stars", type=Path, default=None, help="directory or file of bright_stars.py outputs (default: SET/bright_stars)")
     a = p.parse_args()
-    gaia, binaries = write_gaia_files(a.root, seed=a.seed)
-    has_col = f", with bp_rp [{gaia[3].min():.2f}, {gaia[3].max():.2f}]" if gaia.shape[0] > 3 else ""
-    print(f"{gaia.shape[1]} stars brighter than 21, from {gaia[2].min():.1f}{has_col}; {binaries.shape[1]} listed in gaia_binaries.npz (<22.5)")
+    gaia, binaries = write_gaia_files(a.root, seed=a.seed, bright_stars_dir=a.bright_stars)
+    g = gaia["phot_g_mean_mag"]
+    has_col = f", with bp_rp [{np.nanmin(gaia['bp_rp']):.2f}, {np.nanmax(gaia['bp_rp']):.2f}]" if "bp_rp" in gaia.files else ""
+    print(
+        f"{len(g)} stars brighter than 21 ({(g <= 17.5).sum()} with G <= 17.5, from {g.min():.1f}{has_col}); "
+        f"{len(binaries['ra'])} binaries and {len(binaries['single_ra'])} certified singles (<22.5)"
+    )

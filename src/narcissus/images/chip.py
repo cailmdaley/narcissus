@@ -2,8 +2,7 @@
 
 The PSF is a linear model such as PSFEx's: basis images times polynomial terms of the pixel position,
 and optionally a small shear and growth of its own for every object. Objects are drawn in batches with
-`fast_jax`, in 0.2 ms each on one core, and their light is noiseless: noise, saturation, and the sky are
-the caller's.
+`fast_jax`, and their light is noiseless: noise, saturation, and the sky are the caller's.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ from multiprocessing import current_process
 import os
 
 import galsim
+import jax.numpy as jnp
 import numpy as np
 
 from narcissus.images.fast_jax import psf_basis_coefficients, psf_basis_kspace, render_batch_psf_basis
@@ -61,8 +61,12 @@ class ChipDrawer:
         self.half = (self.nx / 2, self.nx / 2, self.ny / 2, self.ny / 2)
         x, y = (g.ravel() for g in np.meshgrid([0, self.nx / 2, self.nx], [0, self.ny / 2, self.ny]))
         self.jac = np.linalg.lstsq(psfex_terms(self.half, x, y, 6), [jacobian(*p).ravel() for p in zip(x, y)])[0]
-        middle = jacobian(self.nx / 2, self.ny / 2)
+        middle = np.asarray(jacobian(self.nx / 2, self.ny / 2), np.float32)
         self.basis_k = {fft: psf_basis_kspace(basis, middle, fft) for _, fft in STAMPS}
+        self._basis_k_ri = {
+            fft: jnp.stack([bk.real, bk.imag], axis=-1)
+            for fft, bk in self.basis_k.items()
+        }
 
     def psf_coefficients(self, x: np.ndarray, y: np.ndarray, distortion: np.ndarray | None = None) -> np.ndarray:
         """The PSFs at 1-based pixels ``x, y`` as coefficients on ``basis_k``, for `render_batch_psf_basis`."""
@@ -71,46 +75,94 @@ class ChipDrawer:
             return psf_basis_coefficients(self.basis_flux, terms, np.zeros((len(terms), 3)))[:, : terms.shape[1]].astype(np.float32)
         return psf_basis_coefficients(self.basis_flux, terms, distortion).astype(np.float32)
 
+    def _render_batches(
+        self,
+        x: np.ndarray,
+        y: np.ndarray,
+        flux: np.ndarray,
+        size: np.ndarray,
+        sersic: tuple | None = None,
+        distortion: np.ndarray | None = None,
+        batch: int = 64,
+        cutouts: tuple | None = None,
+    ) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        coef = self.psf_coefficients(x, y, distortion)
+        ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
+        dx, dy = (x - ix).astype(np.float32), (y - iy).astype(np.float32)
+        flux32 = np.asarray(flux, np.float32)
+        jac = (psfex_terms(self.half, x, y, 6) @ self.jac).reshape(-1, 2, 2).astype(np.float32)
+        multi = sersic is not None and isinstance(sersic[0], tuple)
+        if sersic is not None:
+            if multi:
+                sersic32 = tuple(tuple(np.asarray(v, np.float32) for v in comp) for comp in sersic)
+            else:
+                sersic32 = tuple(np.asarray(v, np.float32) for v in sersic)
+        else:
+            sersic32 = None
+        for s, (side, fft) in enumerate(STAMPS):
+            half = side // 2
+            reaches = (ix > -half) & (ix <= self.nx + half) & (iy > -half) & (iy <= self.ny + half)
+            todo = np.flatnonzero((size == s) & reaches)
+            if not len(todo):
+                continue
+            nb = min(batch, max(batch >> (2 * s), 8 if s == 2 else 1))
+            bk_ri = self._basis_k_ri[fft][: coef.shape[1]]
+            for k in range(0, len(todo), nb):
+                i = todo[k : k + nb]
+                j = i if len(i) == nb else np.resize(i, nb)  # a fixed batch length compiles once; repeats are dropped
+                if sersic32 is None:
+                    s_batch = None
+                elif multi:
+                    s_batch = tuple(tuple(v[j] for v in comp) for comp in sersic32)
+                else:
+                    s_batch = tuple(v[j] for v in sersic32)
+                drawn = np.asarray(
+                    render_batch_psf_basis(
+                        flux32[j], dx[j], dy[j], coef[j], bk_ri, s_batch, jac[j],
+                        nx=side, ny=side, fft_size=fft,
+                        cutouts=None if cutouts is None else (*(np.asarray(v, np.float32)[j] for v in cutouts[:3]), cutouts[3]),
+                    )
+                )
+                yield side, i, ix[i], iy[i], drawn
+
     def stamps(
         self,
         x: np.ndarray,
         y: np.ndarray,
         flux: np.ndarray,
         size: np.ndarray,
-        sersic: tuple[np.ndarray, ...] | None = None,
+        sersic: tuple | None = None,
         distortion: np.ndarray | None = None,
-        batch: int = 128,
+        batch: int = 64,
         cutouts: tuple | None = None,
     ) -> Iterator[tuple[int, tuple[slice, slice], np.ndarray]]:
         """Yield ``(object, pixels, light)`` for every object that reaches the chip, ``light`` cut to it.
 
         ``x, y`` are 1-based pixels and ``size`` indexes `STAMPS`. ``sersic = (hlr, n, g1, g2)`` has the
-        half-light radius in arcsec and the shape in the sky frame; None draws point sources.
-        ``cutouts = (images, psfs, matrix, scale)`` draws galaxies seen by a sharper telescope, as in
+        half-light radius in arcsec and the shape in the sky frame (or a tuple of
+        ``(weight, hlr, n, g1, g2)`` tuples for multi-component galaxies); None draws point sources.
+        ``cutouts = (images, psfs, matrix, scale)`` draws galaxies seen by a sharper telescope instead, as in
         `cutouts.cutout_kspace`; ``flux`` then multiplies the images.
         ``distortion`` ``(N, 3)`` shears each object's PSF by ``(g1, g2)`` and grows its area by ``dT/T``."""
-        coef = self.psf_coefficients(x, y, distortion)
-        ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
-        jac = (psfex_terms(self.half, x, y, 6) @ self.jac).reshape(-1, 2, 2).astype(np.float32)
-        for s, (side, fft) in enumerate(STAMPS):
+        nx, ny = self.nx, self.ny
+        for side, i, ix_i, iy_i, drawn in self._render_batches(x, y, flux, size, sersic, distortion, batch, cutouts):
             half = side // 2
-            reaches = (ix > -half) & (ix <= self.nx + half) & (iy > -half) & (iy <= self.ny + half)
-            todo = np.flatnonzero((size == s) & reaches)
-            nb = batch >> (2 * s)
-            for k in range(0, len(todo), nb):
-                i = todo[k : k + nb]
-                j = np.resize(i, nb)  # a fixed batch length compiles once; the repeats are dropped below
-                f = lambda v: np.asarray(v[j], np.float32)
-                drawn = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft][: coef.shape[1]],
-                                               None if sersic is None else tuple(f(v) for v in sersic), jac[j],
-                                               nx=side, ny=side, fft_size=fft,
-                                               cutouts=None if cutouts is None else (*map(f, cutouts[:3]), cutouts[3]))
-                for obj, light in zip(i, np.asarray(drawn)):
-                    x0, y0 = ix[obj] - 1 - half, iy[obj] - 1 - half
-                    xl, xh, yl, yh = max(0, x0), min(self.nx, x0 + side), max(0, y0), min(self.ny, y0 + side)
-                    yield obj, (slice(yl, yh), slice(xl, xh)), light[yl - y0 : yh - y0, xl - x0 : xh - x0]
+            for obj, x0, y0, light in zip(i.tolist(), (ix_i - 1 - half).tolist(), (iy_i - 1 - half).tolist(), drawn):
+                xl, xh = (0 if x0 < 0 else x0), (nx if x0 + side > nx else x0 + side)
+                yl, yh = (0 if y0 < 0 else y0), (ny if y0 + side > ny else y0 + side)
+                yield obj, (slice(yl, yh), slice(xl, xh)), light[yl - y0 : yh - y0, xl - x0 : xh - x0]
 
     def add(self, canvas: np.ndarray, *objects, **options) -> None:
         """Add the light of the objects of `stamps` to ``canvas``."""
-        for _, pixels, light in self.stamps(*objects, **options):
-            canvas[pixels] += light
+        nx, ny = self.nx, self.ny
+        for side, _i, ix_i, iy_i, drawn in self._render_batches(*objects, **options):
+            half = side // 2
+            x0s = (ix_i - 1 - half).tolist()
+            y0s = (iy_i - 1 - half).tolist()
+            for x0, y0, light in zip(x0s, y0s, drawn):
+                if 0 <= x0 and x0 + side <= nx and 0 <= y0 and y0 + side <= ny:
+                    canvas[y0 : y0 + side, x0 : x0 + side] += light
+                else:
+                    xl, xh = (0 if x0 < 0 else x0), (nx if x0 + side > nx else x0 + side)
+                    yl, yh = (0 if y0 < 0 else y0), (ny if y0 + side > ny else y0 + side)
+                    canvas[yl:yh, xl:xh] += light[yl - y0 : yh - y0, xl - x0 : xh - x0]

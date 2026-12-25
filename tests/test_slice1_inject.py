@@ -495,15 +495,24 @@ def _lensed_scene():
     x, y = (g.ravel() + rng.uniform(-8, 8, 15) for g in (gx, gy))
     x[10] = 1.7
     faint = np.arange(15) % 2 == 1
-    n, star = 15, np.arange(15) == 12
-    point = star | (np.arange(15) == 13)
+    n, star, quasar = 15, np.arange(15) == 12, np.arange(15) == 13
+    point = star | quasar
     ra, dec = wcs.all_pix2world(x, y, 1)
-    hlr = np.where(faint, rng.uniform(0.1, 0.4, n), rng.uniform(0.3, 0.8, n))
+    hlr = np.where(star, 0.0, np.where(faint, rng.uniform(0.1, 0.4, n), rng.uniform(0.3, 0.8, n)))
     hlr[7] = 1.5
+    flux = np.where(faint, rng.uniform(0.5, 3, n), rng.uniform(5, 200, n))
+    flux[7] = 20.0
     noshear = _make_truth(
-        ra, dec, np.where(faint, rng.uniform(0.5, 3, n), rng.uniform(5, 200, n)), object_type=np.where(star, ObjectType.STAR, ObjectType.GALAXY),
-        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC), hlr=hlr, sersic_n=rng.uniform(0.6, 2.5, n),
-        e1_int=rng.uniform(-0.3, 0.3, n), e2_int=rng.uniform(-0.3, 0.3, n), kappa=np.full(n, 0.03),
+        ra,
+        dec,
+        flux,
+        object_type=np.where(star, ObjectType.STAR, np.where(quasar, ObjectType.QUASAR, ObjectType.GALAXY)),
+        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC),
+        hlr=hlr,
+        sersic_n=rng.uniform(0.6, 2.5, n),
+        e1_int=np.where(star, 0.0, rng.uniform(-0.3, 0.3, n)),
+        e2_int=np.where(star, 0.0, rng.uniform(-0.3, 0.3, n)),
+        kappa=np.where(star, 0.0, 0.03),
     )
     turned = noshear.to_dict(band=BAND_R)
     turned = TruthCatalog.from_dict(turned | {"e_int": -turned["e_int"]}, band=BAND_R, metadata=noshear.metadata)
@@ -1030,3 +1039,42 @@ def test_psfex_field_borrows_a_usable_model():
         assert [field.source_ccd(9000010, c) for c in range(3)] == [1, 1, 2]
         assert field.get_model(9000010, 0) is m_near
         assert PsfExField(exposures=exposures, models=by_key).get_model(9000010, 0) is broken
+
+
+def test_inject_bright_stars_draws_wings_and_bleeds():
+    """`inject(..., bright_stars=...)` draws extended bright-star wings and bleeds saturated cores."""
+    model, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.70, stamp_size=65)
+    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, n_exp=1, noise_var=16.0, saturation_adu=32760.0, zp=30.0, psf_model=model)
+    ra0, dec0 = wcs.all_pix2world(128.0, 128.0, 1)
+
+    # Mode 1: bright star supplied in truth with bright_stars=True
+    truth_bright = TruthCatalog.from_dict(
+        dict(
+            ra=[float(ra0)], dec=[float(dec0)], mag=[10.0], z_true=[0.0],
+            hlr=[0.0], sersic_n=[1.0], e_int=[[0.0, 0.0]], gamma=[[0.0, 0.0]],
+            object_type=[int(ObjectType.STAR)], morph_type=[int(MorphType.POINT)],
+        ),
+        band=BAND_R,
+    )
+    img_plain = inject(truth_bright, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=False).get_ccd(9000001, 0, BAND_R).science
+    img_true = inject(truth_bright, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=True).get_ccd(9000001, 0, BAND_R).science
+    # Plain batched rendering stops at the 65x65 stamp edge (r ~ 32 px); bright_stars extends wings beyond 50 px
+    assert float(img_plain[127, 190]) == 0.0
+    assert float(img_true[127, 190]) > 5.0
+    # Saturated core bleeds vertically along column 127 and clips at saturation_adu
+    assert float(img_true.max()) <= 32760.0
+    assert int(np.sum(img_true[:, 127] >= 32759.0)) > 20
+
+    # Mode 2: external bright_stars mapping with a faint galaxy truth
+    truth_faint = TruthCatalog.from_dict(
+        dict(
+            ra=[float(ra0) + 0.01], dec=[float(dec0)], mag=[22.0], z_true=[0.5],
+            hlr=[0.3], sersic_n=[1.0], e_int=[[0.0, 0.0]], gamma=[[0.0, 0.0]],
+            object_type=[int(ObjectType.GALAXY)], morph_type=[int(MorphType.SERSIC)],
+        ),
+        band=BAND_R,
+    )
+    ext = dict(star_ra=np.array([float(ra0)]), star_dec=np.array([float(dec0)]), star_r=np.array([10.0]), exposure=np.array(["9000001"]), light=np.array([[120.0, 15.0]]))
+    img_ext = inject(truth_faint, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=ext).get_ccd(9000001, 0, BAND_R).science
+    assert float(img_ext[127, 190]) > 5.0
+    assert int(np.sum(img_ext[:, 127] >= 32759.0)) > 20

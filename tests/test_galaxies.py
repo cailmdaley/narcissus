@@ -11,11 +11,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from narcissus.contracts.truth import Spin2Convention
 from narcissus.cosmology import theory
 from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
-pytestmark = [pytest.mark.decision("galaxies_and_survey.galaxy_position_sampling"), pytest.mark.decision("galaxies_and_survey.galaxy_bias_model")]
+pytestmark = [
+    pytest.mark.decision("galaxies_and_survey.galaxy_position_sampling"),
+    pytest.mark.decision("galaxies_and_survey.galaxy_bias_model"),
+    pytest.mark.decision("spin2_convention"),
+]
 
 jax.config.update("jax_enable_x64", True)
 
@@ -226,6 +231,45 @@ def test_lens_deflection_is_gradient_of_potential():
     back = clustering._radec_to_xyz(*clustering._displace(lensed.ra, lensed.dec, -a[0], -a[1]))
     assert np.max(np.linalg.norm(back - clustering._radec_to_xyz(ra, dec), axis=0)) < 1e-12
     assert np.allclose(lensed.magnification, 1.0 / ((1 - kap) ** 2 - lensed.gamma1**2 - lensed.gamma2**2))
+
+
+def test_lens_galaxies_spin2_convention_defaults_iau_and_matches_healpix():
+    lmax = 16
+    rng = np.random.default_rng(17)
+    nalm = sht.nalm(lmax)
+    ell, m = sht.alm_ell_m(lmax)
+    kappa_alm = (rng.standard_normal(nalm) + 1j * rng.standard_normal(nalm)) * 1e-3 / (1.0 + ell)
+    kappa_alm[m == 0] = kappa_alm[m == 0].real
+    kappa_alm[ell < 2] = 0.0
+    shells = theory.linear_windows(np.array([0.0, 0.5, 1.0]))
+    ra = rng.uniform(0, 360, 128)
+    dec = np.degrees(np.arcsin(rng.uniform(-0.8, 0.8, 128)))
+    z = np.full(128, 0.5)
+
+    lensed_iau = clustering.lens_galaxies(ra, dec, z, kappa_alm[None], shells)
+    lensed_hp = clustering.lens_galaxies(ra, dec, z, kappa_alm[None], shells, spin2="HEALPix")
+    assert lensed_iau.spin2 is Spin2Convention.IAU
+    assert lensed_hp.spin2 is Spin2Convention.HEALPIX
+    np.testing.assert_array_equal(lensed_iau.ra, lensed_hp.ra)
+    np.testing.assert_array_equal(lensed_iau.dec, lensed_hp.dec)
+    np.testing.assert_array_equal(lensed_iau.kappa, lensed_hp.kappa)
+    np.testing.assert_array_equal(lensed_iau.gamma1, lensed_hp.gamma1)
+    np.testing.assert_array_equal(lensed_iau.gamma2, -lensed_hp.gamma2)
+    assert np.max(np.abs(lensed_iau.gamma2)) > 1e-5
+
+    # Compare directly against field-level HEALPix shear synthesis at the observed positions.
+    shear_alm = np.asarray(lensing.kappa_alm_to_shear_alm(jnp.asarray(kappa_alm), lmax=lmax))
+    gam_hp = clustering._synthesis_at(shear_alm, 2, lensed_hp.ra, lensed_hp.dec, 1)
+    np.testing.assert_allclose(lensed_hp.gamma1, gam_hp[0], rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(lensed_hp.gamma2, gam_hp[1], rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(lensed_iau.gamma2, -gam_hp[1], rtol=1e-12, atol=1e-14)
+
+    for bad_str in ("iau", "COSMO"):
+        with pytest.raises(ValueError, match="spin2"):
+            clustering.lens_galaxies(ra[:4], dec[:4], z[:4], kappa_alm[None], shells, spin2=bad_str)
+    for bad_non_str in (1, -1, True):
+        with pytest.raises((ValueError, TypeError), match="spin2"):
+            clustering.lens_galaxies(ra[:4], dec[:4], z[:4], kappa_alm[None], shells, spin2=bad_non_str)  # type: ignore[arg-type]
 
 
 def test_halo_galaxies_occupation():

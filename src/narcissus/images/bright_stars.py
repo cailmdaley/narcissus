@@ -91,6 +91,8 @@ def add_stars(
     bleed yet: call `bleed` when everything is on the chip."""
     ny, nx = canvas.shape
     x, y, flux = (np.asarray(v, float) for v in (x, y, flux))
+    if len(x) == 0:
+        return
     for i, (rows, columns), light in drawer.stamps(x, y, flux, np.zeros(len(x), int), distortion=distortion):
         r = np.hypot(np.arange(columns.start, columns.stop) + 1 - x[i], np.arange(rows.start, rows.stop)[:, None] + 1 - y[i])
         canvas[rows, columns] += light * (1 - _step(r, *JOIN))

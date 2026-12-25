@@ -16,7 +16,7 @@ import argparse
 import h5py
 import numpy as np
 from scipy.spatial import cKDTree
-from shapepipe.modules.sextractor_package.native_detection import gaia_star_body_radius, gaia_star_halo_radius
+from shapepipe.modules.detection_package.native_detection import gaia_star_body_radius, gaia_star_halo_radius
 
 from truth import tangent_plane
 

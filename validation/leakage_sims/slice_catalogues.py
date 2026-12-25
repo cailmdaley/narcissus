@@ -33,7 +33,7 @@ RADIUS = 1.0  # arcsec
 PER_IMAGE = dict(ra="RA", dec="DEC", g1="G1", g2="G2", g1_err="G1_ERR", g2_err="G2_ERR", T="T", T_err="T_ERR", T_psf_reconv="T_PSF_RECONV",
                  flux="FLUX", flux_err="FLUX_ERR", s2n="SNR", flags="FLAGS", detection_nu="DET_NU", detection_status="DET_STATUS")
 PER_TILE_ROW = dict(psf_g1="NGMIX_G1_PSF_ORIG_NOSHEAR", psf_g2="NGMIX_G2_PSF_ORIG_NOSHEAR", psf_T="NGMIX_T_PSF_ORIG_NOSHEAR", n_epoch="NGMIX_N_EPOCH",
-                    slot="NGMIX_SLOT", tile_row="NUMBER", unique="TILE_UNIQUE_ID", flags_tile="FLAGS", imaflags_iso="NGMIX_IMAFLAGS_ISO",
+                    slot="NGMIX_SLOT", tile_row="NUMBER", unique="TILE_UNIQUE_ID", flags_tile="FLAGS",
                     tile_ra="XWIN_WORLD", tile_dec="YWIN_WORLD", tile_flux="FLUX_AUTO", tile_flux_err="FLUXERR_AUTO")
 
 

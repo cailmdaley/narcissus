@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import IntEnum, IntFlag, StrEnum
+from enum import Enum, IntEnum, IntFlag, StrEnum
 import json
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
@@ -36,6 +36,20 @@ class Spin2Convention(StrEnum):
 
     IAU = "IAU"
     HEALPIX = "HEALPix"
+
+    @classmethod
+    def parse(cls, value: Spin2Convention | str) -> Spin2Convention:
+        """Validate and normalize a `Spin2Convention` enum or exact string (`'IAU'` / `'HEALPix'`)."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str) and not isinstance(value, Enum):
+            try:
+                return cls(str(value))
+            except ValueError:
+                pass
+        raise ValueError(
+            f"spin2 must be 'IAU' or 'HEALPix' (Spin2Convention), got {value!r} ({type(value).__name__})."
+        )
 
 
 # @sc [label:convention] truth-hlr-reduced-ellipticity
@@ -126,6 +140,11 @@ class CatalogMetadata:
     seed_manifest: Mapping[str, int] | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "spin2", Spin2Convention.parse(self.spin2))
+        if not isinstance(self.ellipticity_type, EllipticityType):
+            object.__setattr__(self, "ellipticity_type", EllipticityType(self.ellipticity_type))
+        if not isinstance(self.reddening, Reddening):
+            object.__setattr__(self, "reddening", Reddening(self.reddening))
         object.__setattr__(self, "seed_manifest", _normalize_seed_manifest(self.seed_manifest))
 
     def to_json(self, catalog_type: str) -> bytes:
@@ -262,6 +281,34 @@ _ARROW_TO_NUMPY: dict[pa.DataType, np.dtype] = {
 }
 
 _VALID_MDET_STEPS = frozenset({"noshear", "1p", "1m", "2p", "2m"})
+_VALID_OBJECT_TYPES = frozenset(int(v) for v in ObjectType)
+_VALID_MORPH_TYPES = frozenset(int(v) for v in MorphType)
+_ENUM_COLUMNS: dict[str, tuple[frozenset[int], type[IntEnum]]] = {
+    "object_type": (_VALID_OBJECT_TYPES, ObjectType),
+    "morph_type": (_VALID_MORPH_TYPES, MorphType),
+}
+
+
+def _validate_enum_column(
+    name: str,
+    values: Sequence | np.ndarray,
+    valid: frozenset[int],
+    enum_cls: type[IntEnum],
+) -> np.ndarray:
+    arr = np.asarray(values)
+    if arr.ndim != 1:
+        raise ValueError(f"Column {name!r} must be 1D, got shape {arr.shape}.")
+    if arr.size == 0:
+        return np.empty(0, dtype=np.uint8)
+    if arr.dtype == np.bool_ or not np.issubdtype(arr.dtype, np.integer):
+        raise ValueError(
+            f"Column {name!r} must contain integer {enum_cls.__name__} codes, got dtype {arr.dtype}."
+        )
+    bad = sorted({int(v) for v in np.unique(arr)} - valid)
+    if bad:
+        codes = ", ".join(f"{m.name}={int(m)}" for m in enum_cls)
+        raise ValueError(f"Invalid {name} values {bad}; expected {enum_cls.__name__} codes ({codes}).")
+    return arr.astype(np.uint8, copy=False)
 
 
 def _arrow_schema(
@@ -347,6 +394,9 @@ def _table_from_arrays(
             dtype = known[name]
             if name in _FLOAT64_COORD_COLS and arr.dtype != np.float64:
                 raise ValueError(f"Coordinate column {name!r} must be float64, got {arr.dtype}.")
+            if name in _ENUM_COLUMNS:
+                valid, enum_cls = _ENUM_COLUMNS[name]
+                arr = _validate_enum_column(name, arr, valid, enum_cls)
             if pa.types.is_string(dtype):
                 arrays[name] = pa.array([str(v) for v in values], type=dtype)
             else:
@@ -515,23 +565,120 @@ class TruthCatalog(_ColumnarCatalog):
 
     def __post_init__(self) -> None:
         self._init_table()
+        self._validate_object_contracts()
 
-    def to_dict(self, *, band: str | None = None) -> dict[str, np.ndarray]:
+    def _validate_object_contracts(self) -> None:
+        obj = _validate_enum_column("object_type", self["object_type"], _VALID_OBJECT_TYPES, ObjectType)
+        morph = _validate_enum_column("morph_type", self["morph_type"], _VALID_MORPH_TYPES, MorphType)
+        hlr = self["hlr"]
+        neg_hlr = int(np.sum(hlr < 0.0))
+        if neg_hlr:
+            raise ValueError(f"Found {neg_hlr} rows with negative hlr.")
+
+        star = obj == int(ObjectType.STAR)
+        if np.any(star):
+            issues: list[str] = []
+            bad_morph = int(np.sum(morph[star] != int(MorphType.POINT)))
+            if bad_morph:
+                issues.append(f"{bad_morph} with morph_type != POINT")
+            bad_hlr = int(np.sum((~np.isnan(hlr[star])) & (hlr[star] != 0.0)))
+            if bad_hlr:
+                issues.append(f"{bad_hlr} with nonzero hlr")
+            e1, e2 = self["e1_int"][star], self["e2_int"][star]
+            bad_e = int(np.sum(((~np.isnan(e1)) & (e1 != 0.0)) | ((~np.isnan(e2)) & (e2 != 0.0))))
+            if bad_e:
+                issues.append(f"{bad_e} with nonzero e_int")
+            g1, g2, kap = self["gamma1"][star], self["gamma2"][star], self["kappa"][star]
+            bad_lens = int(np.sum((g1 != 0.0) | (g2 != 0.0) | (kap != 0.0)))
+            if bad_lens:
+                issues.append(f"{bad_lens} with nonzero or non-finite gamma/kappa")
+            if issues:
+                raise ValueError(
+                    f"Rows with object_type=STAR ({int(ObjectType.STAR)}) cannot carry extended galaxy "
+                    f"or lensing properties ({'; '.join(issues)}). Check for swapped codes: "
+                    f"ObjectType.GALAXY={int(ObjectType.GALAXY)}, "
+                    f"ObjectType.STAR={int(ObjectType.STAR)}, "
+                    f"ObjectType.QUASAR={int(ObjectType.QUASAR)}."
+                )
+
+        extended = (morph == int(MorphType.SERSIC)) | (morph == int(MorphType.BDF))
+        if np.any(extended):
+            bad_ext_hlr = int(np.sum(~(np.isfinite(hlr[extended]) & (hlr[extended] > 0.0))))
+            if bad_ext_hlr:
+                raise ValueError(
+                    f"Rows with extended morph_type (SERSIC/BDF) must have finite hlr > 0 "
+                    f"({bad_ext_hlr} invalid rows). For point sources set "
+                    f"morph_type=MorphType.POINT ({int(MorphType.POINT)}) "
+                    f"(and object_type=ObjectType.STAR ({int(ObjectType.STAR)}) for stars; "
+                    f"ObjectType.GALAXY={int(ObjectType.GALAXY)})."
+                )
+
+    @classmethod
+    def read_parquet(
+        cls,
+        path: str | Path,
+        *,
+        columns: Sequence[str] | None = None,
+    ) -> TruthCatalog:
+        instance = super().read_parquet(path, columns=columns)
+        if columns is not None:
+            names = set(instance.column_names)
+            for col_name, (valid, enum_cls) in _ENUM_COLUMNS.items():
+                if col_name in names:
+                    _validate_enum_column(col_name, instance[col_name], valid, enum_cls)
+        return instance
+
+    def to_dict(
+        self,
+        *,
+        band: str | None = None,
+        spin2: Spin2Convention | str | None = None,
+    ) -> dict[str, np.ndarray]:
         """Convert to the dict-of-arrays catalogue schema used by `observe` and recipes.
 
         Packs `(e1_int, e2_int)` into `e_int` `(n, 2)`, `(gamma1, gamma2)` into
         `gamma` `(n, 2)`, and `flux_<band>` (nanomaggies) into AB `mag`.
+        Refuses to strip `Spin2Convention.HEALPIX` into an unlabeled dict unless
+        `spin2` is passed explicitly (`'IAU'` converts `e2_int`/`gamma2` to IAU;
+        `'HEALPix'` keeps HEALPix components).
         """
         names = set(self.column_names)
+        has_e = "e1_int" in names and "e2_int" in names
+        has_g = "gamma1" in names and "gamma2" in names
+        if spin2 is None:
+            if (has_e or has_g) and self.metadata.spin2 is not Spin2Convention.IAU:
+                raise ValueError(
+                    "TruthCatalog has spin2='HEALPix'; pass spin2='IAU' to convert to the IAU dict "
+                    "schema or spin2='HEALPix' to keep HEALPix components explicitly."
+                )
+            target_spin2 = self.metadata.spin2
+        else:
+            target_spin2 = Spin2Convention.parse(spin2)
+        sign = np.float32(1.0 if target_spin2 is self.metadata.spin2 else -1.0)
+
         out = {
             k: self[k]
-            for k in ("object_id", "ra", "dec", "z_true", "hlr", "kappa", "weight", "tomo_bin")
+            for k in (
+                "object_id",
+                "object_type",
+                "morph_type",
+                "ra",
+                "dec",
+                "z_true",
+                "hlr",
+                "sersic_n",
+                "bulge_frac",
+                "bulge_hlr",
+                "kappa",
+                "weight",
+                "tomo_bin",
+            )
             if k in names
         }
-        if "e1_int" in names and "e2_int" in names:
-            out["e_int"] = np.column_stack([self["e1_int"], self["e2_int"]])
-        if "gamma1" in names and "gamma2" in names:
-            out["gamma"] = np.column_stack([self["gamma1"], self["gamma2"]])
+        if has_e:
+            out["e_int"] = np.column_stack([self["e1_int"], sign * self["e2_int"]])
+        if has_g:
+            out["gamma"] = np.column_stack([self["gamma1"], sign * self["gamma2"]])
         if band is None and len(self.metadata.bands) == 1:
             band = self.metadata.bands[0]
         if band is not None and f"flux_{band}" in names:
@@ -549,9 +696,44 @@ class TruthCatalog(_ColumnarCatalog):
         *,
         band: str,
         metadata: CatalogMetadata | None = None,
+        spin2: Spin2Convention | str | None = None,
         seed_manifest: Mapping[str, int] | None = None,
     ) -> TruthCatalog:
-        """Build a `TruthCatalog` from a dict-of-arrays catalogue in the `observe` schema."""
+        """Build a `TruthCatalog` from a dict-of-arrays catalogue in the `observe` schema.
+
+        Defaults to `Spin2Convention.IAU` unless `metadata`, `spin2`, or `columns["spin2"]`
+        declares another convention; conflicting spin-2 declarations raise `ValueError`.
+        When `morph_type` is omitted, `ObjectType.GALAXY` rows default to `MorphType.SERSIC`
+        and `STAR`/`QUASAR` rows default to `MorphType.POINT`.
+        """
+        col_spin2 = (
+            Spin2Convention.parse(columns["spin2"])
+            if "spin2" in columns and columns["spin2"] is not None
+            else None
+        )
+        arg_spin2 = Spin2Convention.parse(spin2) if spin2 is not None else None
+        if col_spin2 is not None and arg_spin2 is not None and col_spin2 is not arg_spin2:
+            raise ValueError(
+                f"Conflicting spin2 conventions: columns['spin2']={col_spin2.value!r} "
+                f"vs spin2={arg_spin2.value!r}."
+            )
+        resolved_spin2 = arg_spin2 or col_spin2
+        if metadata is not None:
+            if resolved_spin2 is not None and resolved_spin2 is not metadata.spin2:
+                raise ValueError(
+                    f"Conflicting spin2 conventions: metadata.spin2={metadata.spin2.value!r} "
+                    f"vs {resolved_spin2.value!r}."
+                )
+            meta = metadata
+        else:
+            meta = CatalogMetadata(
+                spin2=resolved_spin2 or Spin2Convention.IAU,
+                ellipticity_type=EllipticityType.SHEAR,
+                reddening=Reddening.EXTINCTED,
+                bands=(band,),
+                seed_manifest=seed_manifest,
+            )
+
         ra = np.asarray(columns["ra"], dtype=np.float64)
         dec = np.asarray(columns["dec"], dtype=np.float64)
         n = ra.shape[0]
@@ -564,6 +746,29 @@ class TruthCatalog(_ColumnarCatalog):
         e_int = np.asarray(columns["e_int"], dtype=np.float32) if "e_int" in columns else np.zeros((n, 2), dtype=np.float32)
         gamma = np.asarray(columns["gamma"], dtype=np.float32) if "gamma" in columns else np.zeros((n, 2), dtype=np.float32)
 
+        obj_type = (
+            _validate_enum_column("object_type", columns["object_type"], _VALID_OBJECT_TYPES, ObjectType)
+            if "object_type" in columns
+            else np.full(n, int(ObjectType.GALAXY), dtype=np.uint8)
+        )
+        morph_type = (
+            _validate_enum_column("morph_type", columns["morph_type"], _VALID_MORPH_TYPES, MorphType)
+            if "morph_type" in columns
+            else np.where(
+                obj_type == int(ObjectType.GALAXY), int(MorphType.SERSIC), int(MorphType.POINT)
+            ).astype(np.uint8)
+        )
+        z_true = (
+            np.asarray(columns["z_true"], dtype=np.float32)
+            if "z_true" in columns
+            else np.where(obj_type == int(ObjectType.STAR), 0.0, 0.5).astype(np.float32)
+        )
+        hlr = (
+            np.asarray(columns["hlr"], dtype=np.float32)
+            if "hlr" in columns or not np.all(morph_type == int(MorphType.POINT))
+            else np.zeros(n, dtype=np.float32)
+        )
+
         def _col(name: str, default: Any, dtype: Any) -> np.ndarray:
             if name in columns:
                 return np.asarray(columns[name], dtype=dtype)
@@ -571,10 +776,10 @@ class TruthCatalog(_ColumnarCatalog):
 
         cols = {
             "object_id": np.asarray(columns["object_id"], dtype=np.int64) if "object_id" in columns else np.arange(1, n + 1, dtype=np.int64),
-            "object_type": _col("object_type", int(ObjectType.GALAXY), np.uint8),
+            "object_type": obj_type,
             "ra": ra,
             "dec": dec,
-            "z_true": _col("z_true", 0.5, np.float32),
+            "z_true": z_true,
             "e1_int": e_int[:, 0],
             "e2_int": e_int[:, 1],
             "gamma1": gamma[:, 0],
@@ -582,8 +787,8 @@ class TruthCatalog(_ColumnarCatalog):
             "kappa": _col("kappa", 0.0, np.float32),
             "weight": _col("weight", 1.0, np.float32),
             "sed_id": _col("sed_id", 0, np.int32),
-            "morph_type": _col("morph_type", int(MorphType.SERSIC), np.uint8),
-            "hlr": np.asarray(columns["hlr"], dtype=np.float32),
+            "morph_type": morph_type,
+            "hlr": hlr,
             "sersic_n": _col("sersic_n", 1.0, np.float32),
             "bulge_frac": _col("bulge_frac", 0.0, np.float32),
             "bulge_hlr": _col("bulge_hlr", np.nan, np.float32),
@@ -594,13 +799,6 @@ class TruthCatalog(_ColumnarCatalog):
             "rot_angle": _col("rot_angle", 0.0, np.float32),
             f"flux_{band}": flux,
         }
-        meta = metadata or CatalogMetadata(
-            spin2=Spin2Convention.IAU,
-            ellipticity_type=EllipticityType.SHEAR,
-            reddening=Reddening.EXTINCTED,
-            bands=(band,),
-            seed_manifest=seed_manifest,
-        )
         return cls.from_arrays(cols, metadata=meta)
 
     def magnification(self) -> np.ndarray:

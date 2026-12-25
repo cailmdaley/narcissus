@@ -814,4 +814,172 @@ def test_unions_sky_loaders_roundtrip(tmp_path: Path) -> None:
     assert np.isclose(sky_pq.maps["depth_r"][100], 24.5, rtol=1e-6)
 
 
+def test_spin2_parsing_and_to_from_dict_conventions() -> None:
+    from narcissus.contracts import ExposureMetadata
+
+    # Spin2Convention.parse normalizes exact strings to enum instances and rejects invalid values.
+    assert Spin2Convention.parse("IAU") is Spin2Convention.IAU
+    assert Spin2Convention.parse("HEALPix") is Spin2Convention.HEALPIX
+    assert Spin2Convention.parse(np.str_("IAU")) is Spin2Convention.IAU
+    assert Spin2Convention.parse(Spin2Convention.IAU) is Spin2Convention.IAU
+
+    # Non-beartype callers passing raw strings into __post_init__ still normalize to enum instances.
+    meta_raw = object.__new__(CatalogMetadata)
+    object.__setattr__(meta_raw, "spin2", "IAU")
+    object.__setattr__(meta_raw, "ellipticity_type", "shear")
+    object.__setattr__(meta_raw, "reddening", "extincted")
+    object.__setattr__(meta_raw, "bands", (BAND_R,))
+    object.__setattr__(meta_raw, "detection_bands", ())
+    object.__setattr__(meta_raw, "adapter_version", None)
+    object.__setattr__(meta_raw, "seed_manifest", None)
+    meta_raw.__post_init__()
+    assert meta_raw.spin2 is Spin2Convention.IAU
+    assert meta_raw.ellipticity_type is EllipticityType.SHEAR
+    assert meta_raw.reddening is Reddening.EXTINCTED
+
+    exp_raw = object.__new__(ExposureMetadata)
+    object.__setattr__(exp_raw, "spin2", "HEALPix")
+    object.__setattr__(exp_raw, "seed_manifest", None)
+    object.__setattr__(exp_raw, "survey", None)
+    exp_raw.__post_init__()
+    assert exp_raw.spin2 is Spin2Convention.HEALPIX
+
+    for bad_str in ("iau", "healpix", "COSMO"):
+        with pytest.raises(ValueError, match="spin2"):
+            Spin2Convention.parse(bad_str)
+    for bad_non_str in (1, -1, True, False):
+        with pytest.raises((ValueError, TypeError), match="spin2|value"):
+            Spin2Convention.parse(bad_non_str)  # type: ignore[arg-type]
+
+    full = TruthCatalog.read_parquet(FIXTURE_DIR / "truth_catalog.parquet")
+    # to_dict preserves object_type, morph_type, and Sersic morphology across round-trip.
+    as_dict = full.to_dict(band=BAND_R)
+    rebuilt = TruthCatalog.from_dict(as_dict, band=BAND_R)
+    np.testing.assert_array_equal(rebuilt["object_type"], full["object_type"])
+    np.testing.assert_array_equal(rebuilt["morph_type"], full["morph_type"])
+    np.testing.assert_array_equal(rebuilt["sersic_n"], full["sersic_n"])
+
+    # HEALPix TruthCatalog refuses silent stripping in to_dict(), and converts explicitly when asked.
+    hp_meta = CatalogMetadata(
+        spin2=Spin2Convention.HEALPIX,
+        ellipticity_type=full.metadata.ellipticity_type,
+        reddening=full.metadata.reddening,
+        bands=full.metadata.bands,
+    )
+    hp_cat = TruthCatalog.from_arrays({c: full[c] for c in full.column_names}, metadata=hp_meta)
+    with pytest.raises(ValueError, match="HEALPix"):
+        hp_cat.to_dict(band=BAND_R)
+    d_iau = hp_cat.to_dict(band=BAND_R, spin2="IAU")
+    np.testing.assert_array_equal(d_iau["gamma"][:, 0], hp_cat["gamma1"])
+    np.testing.assert_array_equal(d_iau["gamma"][:, 1], -hp_cat["gamma2"])
+    np.testing.assert_array_equal(d_iau["e_int"][:, 1], -hp_cat["e2_int"])
+    d_hp = hp_cat.to_dict(band=BAND_R, spin2=Spin2Convention.HEALPIX)
+    np.testing.assert_array_equal(d_hp["gamma"][:, 1], hp_cat["gamma2"])
+
+    # from_dict honors spin2 in dict or kwarg and refuses conflicting declarations.
+    rebuilt_hp = TruthCatalog.from_dict({**d_hp, "spin2": "HEALPix"}, band=BAND_R)
+    assert rebuilt_hp.metadata.spin2 is Spin2Convention.HEALPIX
+    np.testing.assert_array_equal(rebuilt_hp["gamma2"], hp_cat["gamma2"])
+    with pytest.raises(ValueError, match="Conflicting spin2"):
+        TruthCatalog.from_dict({**d_hp, "spin2": "HEALPix"}, band=BAND_R, spin2="IAU")
+    with pytest.raises(ValueError, match="Conflicting spin2"):
+        TruthCatalog.from_dict(d_hp, band=BAND_R, metadata=full.metadata, spin2="HEALPix")
+
+
+def test_truth_catalog_refuses_swapped_object_type_and_bad_enum_codes(tmp_path: Path) -> None:
+    base_gal = dict(
+        ra=np.array([150.0, 150.01]),
+        dec=np.array([2.0, 2.01]),
+        mag=np.array([21.5, 22.0]),
+        hlr=np.array([0.45, 0.35]),
+        e_int=np.array([[0.2, -0.1], [-0.15, 0.25]]),
+        gamma=np.array([[0.02, -0.01], [0.01, 0.02]]),
+        kappa=np.array([0.01, -0.01]),
+    )
+
+    # Swapping galaxy -> star code fails loudly instead of drawing unlensed point sources.
+    with pytest.raises(ValueError, match="object_type=STAR"):
+        TruthCatalog.from_dict({**base_gal, "object_type": np.full(2, ObjectType.STAR, np.uint8)}, band=BAND_R)
+
+    # Even with zero shear/e_int, a star with hlr > 0 or SERSIC morph_type fails loudly.
+    with pytest.raises(ValueError, match="nonzero hlr"):
+        TruthCatalog.from_dict(
+            dict(ra=[150.0], dec=[2.0], mag=[19.0], hlr=[0.4], object_type=[int(ObjectType.STAR)]),
+            band=BAND_R,
+        )
+    with pytest.raises(ValueError, match="morph_type != POINT"):
+        TruthCatalog.from_dict(
+            dict(
+                ra=[150.0], dec=[2.0], mag=[19.0], hlr=[0.0],
+                object_type=[int(ObjectType.STAR)], morph_type=[int(MorphType.SERSIC)],
+            ),
+            band=BAND_R,
+        )
+
+    # Reverse swap: stars labeled as GALAXY (default SERSIC) with hlr=0 or NaN fail loudly.
+    for bad_hlr in (0.0, np.nan):
+        with pytest.raises(ValueError, match="finite hlr > 0"):
+            TruthCatalog.from_dict(
+                dict(ra=[150.0], dec=[2.0], mag=[19.0], hlr=[bad_hlr], object_type=[int(ObjectType.GALAXY)]),
+                band=BAND_R,
+            )
+
+    # Negative hlr fails loudly.
+    with pytest.raises(ValueError, match="negative hlr"):
+        TruthCatalog.from_dict(dict(ra=[150.0], dec=[2.0], mag=[21.0], hlr=[-0.2]), band=BAND_R)
+
+    # Boolean masks and out-of-range / negative / uint8-wrapping integers fail loudly before coercion.
+    for bad_ot in (
+        np.array([True, False]),
+        np.array([0, 3]),
+        np.array([-1, 0]),
+        np.array([256, 0]),
+        np.array([0.0, 1.0]),
+    ):
+        with pytest.raises(ValueError, match="object_type"):
+            TruthCatalog.from_dict({**base_gal, "object_type": bad_ot}, band=BAND_R)
+    for bad_mt in (np.array([True, False]), np.array([1, 99]), np.array([-1, 1]), np.array([257, 1])):
+        with pytest.raises(ValueError, match="morph_type"):
+            TruthCatalog.from_dict({**base_gal, "morph_type": bad_mt}, band=BAND_R)
+
+    # Empty from_dict succeeds cleanly.
+    empty = TruthCatalog.from_dict(
+        dict(ra=np.array([]), dec=np.array([]), mag=np.array([]), hlr=np.array([])),
+        band=BAND_R,
+    )
+    assert len(empty) == 0
+
+    # Partial read_parquet(columns=...) still validates object_type / morph_type codes.
+    import pyarrow as pa
+
+    good_cat = TruthCatalog.from_dict(base_gal, band=BAND_R)
+    bad_pq = tmp_path / "bad_enum.parquet"
+    tbl = good_cat.table
+    idx_ot = tbl.schema.get_field_index("object_type")
+    bad_tbl = tbl.set_column(idx_ot, "object_type", pa.array([0, 99], type=pa.uint8()))
+    pq.write_table(bad_tbl, bad_pq)
+    with pytest.raises(ValueError, match="object_type"):
+        TruthCatalog.read_parquet(bad_pq, columns=["object_type"])
+
+    # Valid stars (with morph_type omitted -> POINT), quasars (lensed POINT), and galaxies all succeed.
+    mixed = TruthCatalog.from_dict(
+        dict(
+            ra=np.array([150.0, 150.01, 150.02]),
+            dec=np.array([2.0, 2.01, 2.02]),
+            mag=np.array([22.0, 19.0, 21.0]),
+            hlr=np.array([0.4, 0.0, np.nan]),
+            e_int=np.array([[0.2, -0.1], [0.0, 0.0], [0.0, 0.0]]),
+            gamma=np.array([[0.02, -0.01], [0.0, 0.0], [0.01, 0.02]]),
+            kappa=np.array([0.01, 0.0, 0.02]),
+            object_type=np.array([ObjectType.GALAXY, ObjectType.STAR, ObjectType.QUASAR], dtype=np.uint8),
+        ),
+        band=BAND_R,
+    )
+    np.testing.assert_array_equal(
+        mixed["morph_type"], [int(MorphType.SERSIC), int(MorphType.POINT), int(MorphType.POINT)]
+    )
+    assert mixed["z_true"][1] == 0.0
+
+
+
 

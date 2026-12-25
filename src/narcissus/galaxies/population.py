@@ -40,8 +40,10 @@ import jax.numpy as jnp
 from jax.scipy.special import gammaln
 import numpy as np
 
+from ..contracts.truth import Spin2Convention
+
 if TYPE_CHECKING:
-    from ..contracts.truth import Spin2Convention, TruthCatalog
+    from ..contracts.truth import TruthCatalog
 
 __all__ = [
     "bandpass_names",
@@ -858,7 +860,7 @@ def sersic_morphology(
     *,
     pa_deg: np.ndarray | None = None,
     pa_convention: Literal["ccw_from_x", "east_of_north"] = "ccw_from_x",
-    spin2: Spin2Convention | None = None,
+    spin2: Spin2Convention | str | None = None,
     flux_radius_pix: np.ndarray | None = None,
     kron_radius_pix: np.ndarray | None = None,
     pixel_scale: float | None = None,
@@ -911,8 +913,6 @@ def sersic_morphology(
     SersicMorphology
         NumPy arrays (`float64`, `bool`). Not differentiable.
     """
-    from ..contracts.truth import Spin2Convention
-
     r_maj = np.asarray(r_maj_arcsec, dtype=np.float64)
     q = np.asarray(axis_ratio, dtype=np.float64)
     n_ser = np.asarray(sersic_n, dtype=np.float64)
@@ -935,10 +935,10 @@ def sersic_morphology(
     hlr[valid] = r_maj[valid] * np.sqrt(q[valid])
     e_abs[valid] = (1.0 - q[valid]) / (1.0 + q[valid])
 
+    conv = Spin2Convention.IAU if spin2 is None else Spin2Convention.parse(spin2)
     e1: np.ndarray | None = None
     e2: np.ndarray | None = None
     if pa_deg is not None:
-        conv = Spin2Convention.IAU if spin2 is None else spin2
         if pa_convention == "ccw_from_x":
             beta = np.radians(pa[valid])
         elif pa_convention == "east_of_north":
@@ -986,6 +986,7 @@ def sersic_morphology(
 # ---------------------------------------------------------------------------
 
 
+# @sc [decision:spin2_convention]
 def truth_catalog(
     population: Population,
     ra: np.ndarray,
@@ -995,6 +996,7 @@ def truth_catalog(
     gamma1: np.ndarray | None = None,
     gamma2: np.ndarray | None = None,
     kappa: np.ndarray | None = None,
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
 ) -> TruthCatalog:
     """Assemble a `narcissus.contracts.truth.TruthCatalog` from a population and its positions.
 
@@ -1007,7 +1009,10 @@ def truth_catalog(
     bands
         Band names for the ``flux_<band>`` columns, length ``B`` (e.g. ``("u", "g", "r", "i", "z")``).
     gamma1, gamma2, kappa
-        Lensing at each object (zero if omitted), HEALPix spin-2 convention.
+        Lensing at each object (zero if omitted), in the declared `spin2` convention.
+    spin2
+        Spin-2 sign convention of `(gamma1, gamma2)` and intrinsic shapes
+        (`Spin2Convention.IAU` by default, matching `TruthCatalog` and `clustering.lens_galaxies`).
 
     Returns
     -------
@@ -1020,16 +1025,16 @@ def truth_catalog(
         MorphType,
         ObjectType,
         Reddening,
-        Spin2Convention,
         TruthCatalog,
     )
 
+    conv = Spin2Convention.parse(spin2)
     n = len(population.z)
     zeros = np.zeros(n, dtype=np.float32)
     galaxy = population.object_type == int(ObjectType.GALAXY)
     columns = {
         "object_id": np.arange(n, dtype=np.int64),
-        "object_type": population.object_type.astype(np.uint8),
+        "object_type": population.object_type,
         "ra": np.asarray(ra, dtype=np.float64),
         "dec": np.asarray(dec, dtype=np.float64),
         "z_true": population.z.astype(np.float32),
@@ -1054,7 +1059,7 @@ def truth_catalog(
     for i, b in enumerate(bands):
         columns[f"flux_{b}"] = population.flux[:, i].astype(np.float32)
     metadata = CatalogMetadata(
-        spin2=Spin2Convention.HEALPIX,
+        spin2=conv,
         ellipticity_type=EllipticityType.SHEAR,
         reddening=Reddening.INTRINSIC,
         bands=tuple(bands),

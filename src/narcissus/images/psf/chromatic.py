@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import inspect
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,7 @@ __all__ = [
     "sed_weighted_psf",
     "star_spectral_moments",
     "star_bp_rp_from_bln",
+    "chip_psf_moments",
     "chip_psf_trace_arcsec2",
     "megacam_chromatic_distortion",
 ]
@@ -417,12 +419,18 @@ def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np
     return float(bp_rp[0]) if scalar else bp_rp.reshape(b.shape)
 
 
-def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
-    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] via ShapePipe's ``star_field.moments``."""
+def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> tuple[float, float, float]:
+    """Adaptive moments ``(g1, g2, T_arcsec2)`` of a chip PSF stamp via ShapePipe's ``star_field.moments``."""
     from shapepipe.modules.psfex_reg_package import star_field
 
-    t_pix = float(star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0, 2])
-    return max(t_pix * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
+    g1, g2, t_pix = star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0]
+    t = max(float(t_pix) * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
+    return (float(g1) if np.isfinite(g1) else 0.0), (float(g2) if np.isfinite(g2) else 0.0), t
+
+
+def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
+    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] via ShapePipe's ``star_field.moments``."""
+    return chip_psf_moments(stamp, pixel_scale=pixel_scale)[2]
 
 
 # @sc [decision:images_and_psf.megacam_chromatic_psf]
@@ -438,12 +446,14 @@ def megacam_chromatic_distortion(
     params=None,
     b_ln_ref: float | None = None,
     v_dcr_ref: float | None = None,
+    g_psf: Sequence[float] | np.ndarray | None = None,
 ) -> np.ndarray:
     """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
 
-    Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates
-    and physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts), converting
-    ``dlnT`` to ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs.
+    Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates,
+    physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts, and chromatic seeing
+    dilution ``-p_see * g_psf * db_ln`` when ``g_psf`` is supplied), converting ``dlnT`` to
+    ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs.
     """
     from shapepipe.modules.jax_psf_package import colour_term
 
@@ -454,6 +464,15 @@ def megacam_chromatic_distortion(
     b_ref = colour_term.MEAN_STAR_BLN_644 if b_ln_ref is None else float(b_ln_ref)
     v_ref = colour_term.MEAN_STAR_VDCR if v_dcr_ref is None else float(v_dcr_ref)
     xa, ya = colour_term.focal_plane_arcmin(int(ccd), np.column_stack([x1, y1]))
+    kwargs: dict[str, Any] = dict(
+        xa_arcmin=xa,
+        ya_arcmin=ya,
+        params=colour_term.MEGACAM_CALIBRATED if params is None else params,
+        b_ln_ref=b_ref,
+        v_dcr_ref=v_ref,
+    )
+    if g_psf is not None and "g_psf" in inspect.signature(colour_term.predict_physical_chromatic_moments).parameters:
+        kwargs["g_psf"] = np.asarray(g_psf, dtype=np.float64)
     shift = colour_term.predict_physical_chromatic_moments(
         np.where(np.isfinite(b), b, b_ref),
         np.where(np.isfinite(v), v, v_ref),
@@ -461,11 +480,7 @@ def megacam_chromatic_distortion(
         float(obs_geom.get("dcr_u1", 0.0)),
         float(obs_geom.get("dcr_u2", 0.0)),
         float(t_psf_arcsec2),
-        xa_arcmin=xa,
-        ya_arcmin=ya,
-        params=colour_term.MEGACAM_CALIBRATED if params is None else params,
-        b_ln_ref=b_ref,
-        v_dcr_ref=v_ref,
+        **kwargs,
     )
     shift[:, 2] = np.expm1(shift[:, 2])
     return shift

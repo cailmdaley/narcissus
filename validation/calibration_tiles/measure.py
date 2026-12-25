@@ -84,7 +84,8 @@ if __name__ == "__main__":
         mc.write_text(mc.read_text().replace("SHAPE_MEASUREMENT_TYPE = ngmix\n", "SHAPE_MEASUREMENT_TYPE = ngmix\n\nSAVE_PSF_DATA = True\n\nN_EPOCH_SLOTS = 12\n", 1))
         facts["per_exposure_psf"] = "SAVE_PSF_DATA" in mc.read_text()
         (run / "run.json").write_text(json.dumps(facts, indent=1))
-    fits_z = yaml.safe_load((run / "config.yaml").read_text()).get("hsc_z_fit", True)
+    cfg = yaml.safe_load((run / "config.yaml").read_text()) or {}
+    fits_z = bool(cfg.get("hsc_z_dir")) and bool(cfg.get("hsc_z_fit", True))
     todo = [(pair, shear) for pair in a.pairs for shear in SHEARS
             if (pairs[pair]["subaru_z"] == "1" or not fits_z)
             and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]

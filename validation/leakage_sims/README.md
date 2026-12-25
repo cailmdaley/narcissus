@@ -53,13 +53,13 @@ To send a block through five-band photometry and photometric redshifts, draw the
 | `draw_coadd.py` | The block's tiles in u, g, i and z, with the PSF and noise of a real tile |
 | `photometry_check.py` | Measured colors, flux errors, and photometric bins against what was drawn |
 
-Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
+Drawing one tile (four exposures) in all four arms with bulge-plus-disk rendering takes about 5 minutes on 8 EPYC cores (~1 minute on 64 cores), and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself; each exposure's weight map (`simu_weight`) carries `1 / rms²` on unflagged pixels and `0` on flagged pixels, and `draw.py` resolves SWarp from `--swarp`, `$SWARP`, `PATH`, or `/softs/astromatic/bin/swarp`.
 With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
 
-The truth file's stars start at r = 17.5. `bright_stars.py` lists the real sky's stars of r = 7 to 17.5 over a block, and `draw.py --bright-stars STARS.npz` adds them with their halos, spikes, and bled charge (smooth PSF wings are enabled by default; pass `--raw-wings` to keep raw PSFEx wings).
-The same file is ShapePipe's `gaia_star_cat`, which marks the objects inside the survey's star masks.
+The truth file's stars start at r = 17.5. `bright_stars.py` generates the stars of r = 7 to 17.5 over a block offline from local UNIONS Gaia DR3/DR4 HDF5 tables (or reproducible TRILEGAL counts when no local Gaia catalog covers the block), and `draw.py --bright-stars STARS.npz` and `draw_coadd.py --bright-stars STARS.npz` add them with their halos, spikes, and bled charge in the exposures, and with the donor's own star wing and saturation masks in the coadds (smooth PSF wings are enabled by default; pass `--raw-wings` to keep raw PSFEx wings).
+`gaia.py` and `gaia_pair.py` merge those `G <= 17.5` stars into `gaia_stars.npz` (ShapePipe's `gaia_star_cat` and `gaia_colour_cat`) and write `gaia_binaries.npz` with `ra`/`dec` for true Gaia binaries (`veto_cut_a` rate, vetoed from `STAR_FLAG` and PSF fitting) and `single_ra`/`single_dec` for Gaia-certified single stars (`gaia_single` rate, used to train the PSF).
 `around_stars.py` counts false rows and completeness against the distance from those stars.
 
 The simulations include MegaCam chromatic PSF size and DCR shifts when both stars and galaxies in the truth catalog carry `(B_LN, V_DCR)` (from `truth.py --counts` with colors or `--colors`), and leave out brighter-fatter effects. Bright stars added via `--bright-stars` ($r < 17.5$) remain achromatic.

@@ -86,6 +86,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
         ],
         "chromatic": [
             "ChromaticPsfMoments",
+            "chip_psf_moments",
             "chip_psf_trace_arcsec2",
             "chromatic_psf_moments",
             "load_bandpass",

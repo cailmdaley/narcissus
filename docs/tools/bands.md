@@ -12,12 +12,13 @@ cd validation/leakage_sims
 python deep_counts.py 'skills/skills*.feather' COSMOS2020_CLASSIC_R1_v2.2.fits 'candels/*.tsv' table.npz \
     --farmer COSMOS2020_FARMER_R1_v2.2.fits --frostz-bundle frostz_bundle.npz -j 8
 python truth.py block.json truth.npz --shears --counts table.npz --bulge-disk
-python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z
+python bright_stars.py block.json bright_stars.npz
+python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z --bright-stars bright_stars.npz
 python draw_coadd.py block.json truth.npz OUT --arms 1p2z 1m2z --bands u g i z \
-    --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 -j 16
+    --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 --bright-stars bright_stars.npz -j 16
 ```
 
-`OUT/<arm>/bands` holds the files under the survey's names, and `validation/default_shear_bias/gaia.py` writes `gaia_stars.npz` with Gaia-like `bp_rp` colors so ShapePipe keeps its chromatic pixel PSF active. Name `OUT/<arm>/bands` in ShapePipe's run config, and leave extinction out, because the images have no dust:
+`OUT/<arm>/bands` holds the files under the survey's names, and `validation/default_shear_bias/gaia.py` writes `gaia_stars.npz` with Gaia-like `bp_rp` colors so ShapePipe keeps its chromatic pixel PSF active. Name `OUT/<arm>/bands` in ShapePipe's run config, and leave extinction out, unless the block has dust (`ebv`, see below):
 
 ```python
 config["gaia_colour_cat"] = "SET/gaia_stars.npz"
@@ -26,19 +27,20 @@ config["frostz"] = {"bundle": BUNDLE}
 run_shapepipe("OUT/1p2z/images/SP_tiles", "OUT/1p2z/images/SP_exp", ["182.277"], config, "RUNS/1p2z", shapepipe=SHAPEPIPE)
 ```
 
-One tile in four bands under two shears takes about 25 core-minutes (about 35 core-minutes with two-component bulge-plus-disk rendering). ShapePipe then takes 17 to 25 minutes on 16 cores for each shear.
+One tile in four bands under four shears with two-component bulge-plus-disk rendering takes about 2.5 minutes on 8 cores (~12 core-minutes). ShapePipe then takes 17 to 25 minutes on 16 cores for each shear.
 
 ## Method
 
 The donor gives each band what the sky gave it, pixel for pixel:
 
-- **PSF.** In `g` and `z`, Hyper Suprime-Cam's own coadd PSF at the position of each object. In `u` and `i`, stacked stars, smoothed over the tile.
+- **PSF.** In `g` and `z`, Hyper Suprime-Cam's own coadd PSF at the position of each object. In `u` and `i`, stacked stars, smoothed over the tile. `draw_coadd.py` renders stars and galaxies with `lanczos=False` (direct Fourier phase shift): ShapePipe reads the attached `HscCoaddPsf` archive directly for `g` and `z` without refitting PSFEx, and stacks simulated `u` and `i` stars by Fourier shift for photometry, so omitting Lanczos-3 preserves the exact donor PSF size.
 - **Noise.** The donor's depth across the tile, its unusable pixels, and the correlation between neighboring pixels. All arms share the same noise. The photon noise of objects comes from the variance planes in `g` and `z`, from the gain in `u`, and in `i` from the noise of the sky at an assumed 19.4 mag per square arcsecond.
 - **Weights of bright pixels.** Pan-STARRS `i` weights fall wherever the image is steep, by a factor of up to about 200 in the core of a bright star. The simulated weights follow the same relation with the slope and curvature of the image. In `g` and `z`, the weights include photon noise; in `u`, they don't change.
 
 Three color-dependent layers sit on top of the SKiLLS sky:
 
 - **Five-band galaxy colors and spectral moments (`truth.py --counts` / `--colors`).** `deep_counts.py --farmer` dereddens COSMOS2020 FARMER galaxies with the official COSMOS2020 R1_v2.2 Milky Way extinction table (`COSMOS_EXTINCTION`, matching the 0.86-rescaled `EBV_MW` column), transforms `HSC_r` (617 nm) to CFIS `r` (640 nm) and `HSC_i` (770 nm) to Pan-STARRS `i` (752 nm) linearly in $\ln \lambda$, and evaluates noiseless MegaCam $r$-band spectral moments $(b_{\ln}, V_{\mathrm{DCR}})$ with `frostz`. In each $(z, r)$ cell (including the faint $r = 25.5$ to 30 bin), `truth.py` pairs SKiLLS galaxies to COSMOS2020 templates with a Gaussian copula ($\rho = 0.5$) between Sérsic index $n$ and $g - i$, preserving the joint four-color distribution while keeping concentrated galaxies redder.
+- **Milky Way dust (`truth.py:milky_way_dust`).** A block with `"ebv": E` (SFD $E(B-V)$ in mag) dims its galaxies by $(4.14, 3.19, 2.15, 1.67, 1.26)\,E$ mag in $(u, g, r, i, z)$ and shifts their MegaCam $r$ moments by $-0.0131\,E$ in $b_{\ln}$ and $-2.6 \times 10^{-4}\,E$ arcsec$^2$ in $V_{\mathrm{DCR}}$. The numbers come from `survey.skymaps.fitzpatrick99` and the bands' transmission curves, for a spectrum flat in $f_\lambda$. ShapePipe's own $b_{\ln}$ constant, $-0.01299$, agrees to 1%. Stars keep their colors, which Gaia observes behind the dust. Point ShapePipe's `dust_map` at a HEALPix map that holds $E$ everywhere.
 - **Band-dependent galaxy morphology (`truth.py --bulge-disk`, `narcissus.images.morphology`).** Each galaxy splits into a smaller, rounder, redder bulge ($R_b / R_d = 0.50$, intrinsic thickness $c / a = 0.65$, $n_b \in [2.5, 4.5]$) and a larger, flatter, bluer disk ($c / a = 0.20$, $n_d \in [0.5, 1.0]$). This two-component model is chosen over an empirical $r \to z$ size scaling because real bright galaxies also become rounder in joint $r + z$ fits (smaller $\langle e^2 \rangle$), which a size-only rescaling misses; its parameters were tuned against real-sky bright-galaxy $r + z$ shape targets ($T_{rz} / T_r$, $\langle e_{rz}^2 \rangle / \langle e_r^2 \rangle$, and shear-information gain). Both components share the galaxy's position angle and cosmic shear, conserve total flux in every band, approximately preserve the $r$-band area and ellipticity (within 3% to 6.5% in half-light radius and 5% to 8% in ellipticity at $q = 0.3, n \ge 2.5$), and shift the bulge-to-total fraction across bands with bulge-minus-disk color offsets $(+1.00, +0.55, 0.00, -0.20, -0.35)$ mag in $(u, g, r, i, z)$. `truth.py --bulge-disk` keeps the exact catalog galaxy ellipticity in `gal_G1`/`gal_G2` and writes the disk ellipticity to `gal_DISK_G1`/`gal_DISK_G2`, so `--single-component` draws the exact catalog shapes.
 - **Star `bp_rp` and chromatic drawn PSF (`narcissus.images.psf.chromatic`).** When a color table is supplied, `truth.py` draws stars from the matching nine-band TRILEGAL field ($17.5 \le r < 26.0$), maps their $(g - r, r - i)$ onto the DESI-calibrated MegaCam $r$ stellar locus for $b_{\ln}$ (and the Pickles locus for $V_{\mathrm{DCR}}$), and inverts ShapePipe's DESI-calibrated 2D Gaia DR3 $(BP - RP, r) \to b_{\ln}$ table to store `star_BP_RP`; without a color table, `truth.py` keeps the original `r`-only star-magnitude RNG sequence and omits chromatic columns. `validation/default_shear_bias/gaia.py` and `bright_stars.py` write `bp_rp` into the Gaia star files. `draw.py` applies physical atmospheric ($p_{\mathrm{see}} = 0.84$), MegaCam wide-field corrector, and Maunakea differential chromatic refraction (DCR) distortions `(dg1, dg2, dT/T)` only when both stars and galaxies carry `(B_LN, V_DCR)` (so uncolored truth catalogs stay strictly achromatic). Bright Gaia stars added via `--bright-stars` ($r < 17.5$, below ShapePipe's $18 < \mathrm{MAG\_AUTO} < 22.5$ PSF star selection cut) remain achromatic.
 

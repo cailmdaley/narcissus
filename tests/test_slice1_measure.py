@@ -430,3 +430,40 @@ def test_match_empty_catalogs() -> None:
     assert len(m_no_det) == 1
     assert bool(m_no_det["detected"][0]) is False
     assert int(m_no_det["meas_id"][0]) == -1
+
+
+def test_match_refuses_spin2_mismatch_and_read_final_cat_flips_healpix(tmp_path: Path) -> None:
+    truth_iau = _make_truth([150.0], [33.0], [10.0])
+    meas_iau = _make_measured([150.0], [33.0], [10.0])
+    hp_meta = CatalogMetadata(
+        spin2=Spin2Convention.HEALPIX,
+        ellipticity_type=meas_iau.metadata.ellipticity_type,
+        reddening=meas_iau.metadata.reddening,
+        bands=meas_iau.metadata.bands,
+        detection_bands=meas_iau.metadata.detection_bands,
+        adapter_version=meas_iau.metadata.adapter_version,
+    )
+    meas_hp = MeasuredCatalog(table=meas_iau.table, metadata=hp_meta)
+    with pytest.raises(ValueError, match="Spin-2 convention mismatch"):
+        match(truth_iau, meas_hp)
+
+    path = tmp_path / "final_cat-253.246.hdf5"
+    _write_final_cat(path, per_image=False)
+    cat_iau = read_final_cat(path, spin2=Spin2Convention.IAU)
+    cat_hp = read_final_cat(path, spin2=Spin2Convention.HEALPIX)
+    assert cat_hp.metadata.spin2 is Spin2Convention.HEALPIX
+    np.testing.assert_array_equal(cat_hp["e1"], cat_iau["e1"])
+    np.testing.assert_array_equal(cat_hp["e2"], -cat_iau["e2"])
+    np.testing.assert_array_equal(cat_hp["psf_e2"], -cat_iau["psf_e2"])
+    step_iau = cat_iau["mdet_step"]
+    step_hp = cat_hp["mdet_step"]
+    expected_steps = np.where(step_iau == "2p", "2m", np.where(step_iau == "2m", "2p", step_iau))
+    np.testing.assert_array_equal(step_hp, expected_steps)
+    # Flipping e2 and swapping 2p/2m preserves positive metacalibration responses R11 and R22.
+    for cat in (cat_iau, cat_hp):
+        s = cat["mdet_step"]
+        r11 = float(cat["e1"][s == "1p"].mean() - cat["e1"][s == "1m"].mean()) / 0.02
+        r22 = float(cat["e2"][s == "2p"].mean() - cat["e2"][s == "2m"].mean()) / 0.02
+        assert np.isclose(r11, 0.8)
+        assert np.isclose(r22, 0.8)
+

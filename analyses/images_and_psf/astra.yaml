@@ -157,17 +157,23 @@ decisions:
   drawn_psf_between_pixels:
     label: Value of the drawn PSF between the samples of its model
     rationale: >-
-      A PSFEx model has about one sample per pixel, and PSFEx interpolates them
-      with a Lanczos-3 kernel (`INTERPTYPE` in its `vignet.h`) when it fits stars
-      between pixels. Drawing with the same kernel gives the star that the model
-      predicts. A Fourier shift rings along the star's row and column in sharp
-      seeing, by up to 1e-3 of the flux at 8 to 20 pixels at 0.5 arcsec, which
-      real stars don't show, and draws stars up to 1.5% and galaxies' PSF up to
-      0.75% larger (adaptive-moment T) than the kernel does. Both renderers of
-      `images.inject` use the kernel, and subsampled PSFEx models resample to
-      native pixels via ShapePipe's `psfex_interp.native_psf_stamps` (Lanczos-3).
-      A galaxy is convolved with the interpolated PSF, `fast_jax.galaxy_psf`, so
-      measure with that and not with the samples.
+      A single-exposure PSFEx model has about one sample per pixel, and PSFEx
+      interpolates them with a Lanczos-3 kernel (`INTERPTYPE` in its `vignet.h`)
+      when it fits stars between pixels. Drawing single exposures with the same
+      kernel (`lanczos=True`) gives the star that the model predicts. A Fourier
+      shift rings along the star's row and column in sharp seeing, by up to 1e-3
+      of the flux at 8 to 20 pixels at 0.5 arcsec, which real stars don't show,
+      and draws stars up to 1.5% and galaxies' PSF up to 0.75% larger
+      (adaptive-moment T) than the kernel does. Both renderers of `images.inject`
+      use the kernel, and subsampled PSFEx models resample to native pixels via
+      ShapePipe's `psfex_interp.native_psf_stamps` (Lanczos-3). A galaxy in a
+      single-exposure simulation is convolved with the interpolated PSF,
+      `fast_jax.galaxy_psf`, so measure with that and not with the samples.
+      Coadd PSFs in `draw_coadd.py` render with `lanczos=False` (direct Fourier
+      phase shift): HSC `g`/`z` coadds attach the `HscCoaddPsf` archive that
+      ShapePipe reads directly without refitting PSFEx, and `u`/`i` coadds are
+      stacked from simulated stars by Fourier shifting in ShapePipe's Tractor
+      photometry, so omitting Lanczos-3 preserves the exact donor PSF size.
       Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3".
     options:
       lanczos_3:
@@ -215,6 +221,28 @@ decisions:
         label: A wing and a halo for each exposure, all other shapes shared
       one_profile:
         label: One profile for all exposures
+
+  gaia_star_classification:
+    label: Which simulated stars Gaia calls binary, certainly single, or neither
+    rationale: >-
+      ShapePipe takes a star off `STAR_FLAG` and the PSF fit when Gaia DR4 calls it a
+      binary, and fits the PSF only to stars Gaia is certain are single. Every
+      simulated star is single and lies on the stellar locus, so
+      `survey.surveys.stars.classify_gaia_stars` draws both labels at random at the
+      rates of real stellar-locus objects in seven bins of r. Binaries fall from 3% of
+      them at r < 19 to 0.2% at r = 21.5 to 22 (15 real tiles), and certain single
+      stars from 96% to 8%. `write_gaia_catalogs` writes the two as separate lists in
+      `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
+      same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
+      at r = 21.5 to 22, off `STAR_FLAG`.
+      Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
+      BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
+      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010).
+    options:
+      binaries_and_singles_apart:
+        label: Binaries and certain single stars drawn at their real rates, listed apart
+      one_list_of_not_single:
+        label: One list of every star not certainly single
 
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel

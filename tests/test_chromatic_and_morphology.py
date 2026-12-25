@@ -14,6 +14,7 @@ from narcissus.images.morphology import (
     shear_ellipticity,
 )
 from narcissus.images.psf.chromatic import (
+    chip_psf_moments,
     chip_psf_trace_arcsec2,
     megacam_chromatic_distortion,
     star_bp_rp_from_bln,
@@ -93,6 +94,35 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
         np.testing.assert_allclose(dln_t, np.log1p(dist[:, 2]), atol=5e-4)
         # Bluer star (b_ln > ref) must be LARGER in seeing (p_see > 0) and vice versa.
         assert dln_t[1] > 0.008 and dln_t[2] < -0.008
+
+
+def test_megacam_chromatic_distortion_seeing_dilution_g_psf():
+    """Passing achromatic chip g_psf applies -p_see * g_psf * db_ln seeing dilution."""
+    ellip_psf = (
+        galsim.Moffat(beta=3.5, fwhm=0.70)
+        .shear(g1=0.05, g2=-0.03)
+        .drawImage(nx=51, ny=51, scale=0.187, method="no_pixel", dtype=float)
+        .array
+    )
+    ellip_psf /= ellip_psf.sum()
+    g1, g2, t_psf = chip_psf_moments(ellip_psf, pixel_scale=0.187)
+    np.testing.assert_allclose([g1, g2], [0.05, -0.03], atol=1e-3)
+    np.testing.assert_allclose(t_psf, chip_psf_trace_arcsec2(ellip_psf, pixel_scale=0.187), rtol=1e-12)
+
+    hdr = _megacam_header(top=False)
+    geom = colour_term.exposure_geometry_from_header(hdr)
+    b_vals = np.array([colour_term.MEAN_STAR_BLN_644, 0.015, -0.010])
+    v_vals = np.full(3, colour_term.MEAN_STAR_VDCR)
+    x = np.array([500.0, 1000.0, 1500.0])
+    y = np.array([1500.0, 2300.0, 3100.0])
+
+    d0 = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf)
+    dg = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf, g_psf=np.array([g1, g2]))
+    db = b_vals - colour_term.MEAN_STAR_BLN_644
+    p_see = colour_term.MEGACAM_CALIBRATED.p_see
+    np.testing.assert_allclose(dg[:, 0] - d0[:, 0], -p_see * g1 * db, atol=1e-12)
+    np.testing.assert_allclose(dg[:, 1] - d0[:, 1], -p_see * g2 * db, atol=1e-12)
+    np.testing.assert_allclose(dg[:, 2], d0[:, 2], atol=1e-12)
 
 
 def test_star_spectral_moments_and_bp_rp_monotonic():
@@ -197,6 +227,25 @@ def test_chromatic_gating_and_legacy_star_sampling(tmp_path):
     assert pop == "field_a"
     assert set(cols) == {"MAG"}
     np.testing.assert_array_equal(cols["MAG"], expected)
+
+
+def test_milky_way_dust_agrees_with_shapepipe():
+    """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
+    import sys
+    from pathlib import Path
+
+    from shapepipe.modules.tractor_package.constants import EXT_COEFF
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    extinction, d_bln, d_vdcr = truth.milky_way_dust(0.15)
+    for band, a in extinction.items():
+        np.testing.assert_allclose(a / 0.15, EXT_COEFF[band], rtol=0.07)
+    assert abs(d_bln - 0.15 * colour_term.MW_DUST_DBLN_PER_EBV) < 1e-4
+    assert abs(d_vdcr - 0.15 * colour_term.MW_DUST_DVDCR_PER_EBV) < 4e-5
 
 
 def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():

@@ -15,9 +15,9 @@ It doesn't mask neighbors, so its magnitudes and sizes are biased on blends: don
 
 Both observers use one schema:
 
-- `c`: `mag`, `hlr` (arcsec), `e_int` `(n, 2)`, `gamma` `(n, 2)`, optional `kappa`, `ra`, `dec`, and extra model inputs.
+- `c`: `mag`, `hlr` (arcsec), `e_int` `(n, 2)`, `gamma` `(n, 2)`, optional `kappa`, `ra`, `dec`, `object_type`, `morph_type`, and extra numeric model inputs (keep `c` pure arrays when calling `emulated.observe`).
 - `cond` (emulated): `transfer`, `e_psf` `(2,)` or `(n, 2)`, optional `selection` mapping columns to `(lo, hi)` or `(lo, hi, width)`, optional `features(c_lensed, cond)`, and condition columns.
-- `cond` (pixels): `survey`, `band`, `coadd`, `measure`, optional `bg`, `selection`, and `renderer` (`"batched"` by default; `"galsim"` for profiles other than Sérsic or PSFs other than a `PsfExField`).
+- `cond` (pixels): `survey`, `band`, `coadd`, `measure`, optional `bg`, `selection`, `spin2` (defaults to `"IAU"`; `pixels.observe` also accepts a `TruthCatalog` or a NumPy dict carrying `spin2`), and `renderer` (`"batched"` by default; `"galsim"` for profiles other than Sérsic or PSFs other than a `PsfExField`). `pixels.observe` validates `ObjectType`/`MorphType` consistency through `TruthCatalog` and returns `e` in the same `Spin2Convention` as `c`.
 - `c_hat`: `ra`, `dec`, `p_det`, `weight`, measured columns (`mag`, `hlr`, `snr`), and `e` `(n, 2)`.
 
 ```python

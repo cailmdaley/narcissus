@@ -192,12 +192,16 @@ decisions:
       spherical Kaiser-Squires applies a negative sign
       `E_lm = -sqrt((l+2)(l-1)/(l(l+1))) * kappa_lm`. Catalog, pixel, and
       measurement boundaries (`contracts.truth`, `contracts.conditions`,
-      `galaxies.catalog`, `images.injection`) default to the IAU convention
-      (`e2_IAU = -gamma2_HEALPix`), converted explicitly at the catalog
-      painting and `recipes.threextwopt` cross-spectrum boundaries.
+      `galaxies.catalog`, `galaxies.clustering.lens_galaxies`,
+      `galaxies.population.truth_catalog`, `images.injection`) default to the
+      IAU convention (`e2_IAU = -gamma2_HEALPix`), converted explicitly at the
+      catalog lensing/painting and `recipes.threextwopt` cross-spectrum
+      boundaries.
       Values: Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
       ExposureMetadata.spin2 = Spin2Convention.IAU;
-      paint_catalog::spin2 = "IAU".
+      paint_catalog::spin2 = "IAU";
+      lens_galaxies::spin2 = Spin2Convention.IAU;
+      truth_catalog::spin2 = Spin2Convention.IAU.
     options:
       iau_boundary_healpix_fields:
         label: HEALPix spin-2 inside spherical fields, IAU at catalog/pixel boundaries
@@ -288,6 +292,7 @@ universes:
       images_and_psf.drawn_psf_between_pixels: lanczos_3
       images_and_psf.drawn_pixel_noise: one_gain_white_noise
       images_and_psf.bright_star_light: two_numbers_per_exposure
+      images_and_psf.gaia_star_classification: binaries_and_singles_apart
       images_and_psf.coadd_resampling: lanczos3
       images_and_psf.five_band_galaxy_colors: cosmos2020_copula_frostz
       images_and_psf.bulge_disk_morphology: two_component_bulge_disk
