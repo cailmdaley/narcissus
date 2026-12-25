@@ -12,9 +12,10 @@ cd validation/leakage_sims
 python deep_counts.py 'skills/skills*.feather' COSMOS2020_CLASSIC_R1_v2.2.fits 'candels/*.tsv' table.npz \
     --farmer COSMOS2020_FARMER_R1_v2.2.fits --frostz-bundle frostz_bundle.npz -j 8
 python truth.py block.json truth.npz --shears --counts table.npz --bulge-disk
-python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z
+python bright_stars.py block.json bright_stars.npz
+python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z --bright-stars bright_stars.npz
 python draw_coadd.py block.json truth.npz OUT --arms 1p2z 1m2z --bands u g i z \
-    --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 -j 16
+    --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 --bright-stars bright_stars.npz -j 16
 ```
 
 `OUT/<arm>/bands` holds the files under the survey's names, and `validation/default_shear_bias/gaia.py` writes `gaia_stars.npz` with Gaia-like `bp_rp` colors so ShapePipe keeps its chromatic pixel PSF active. Name `OUT/<arm>/bands` in ShapePipe's run config, and leave extinction out, unless the block has dust (`ebv`, see below):

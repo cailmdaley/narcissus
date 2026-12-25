@@ -216,6 +216,28 @@ decisions:
       one_profile:
         label: One profile for all exposures
 
+  gaia_star_classification:
+    label: Which simulated stars Gaia calls binary, certainly single, or neither
+    rationale: >-
+      ShapePipe takes a star off `STAR_FLAG` and the PSF fit when Gaia DR4 calls it a
+      binary, and fits the PSF only to stars Gaia is certain are single. Every
+      simulated star is single and lies on the stellar locus, so
+      `survey.surveys.stars.classify_gaia_stars` draws both labels at random at the
+      rates of real stellar-locus objects in seven bins of r. Binaries fall from 3% of
+      them at r < 19 to 0.2% at r = 21.5 to 22 (15 real tiles), and certain single
+      stars from 96% to 8%. `write_gaia_catalogs` writes the two as separate lists in
+      `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
+      same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
+      at r = 21.5 to 22, off `STAR_FLAG`.
+      Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
+      BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
+      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010).
+    options:
+      binaries_and_singles_apart:
+        label: Binaries and certain single stars drawn at their real rates, listed apart
+      one_list_of_not_single:
+        label: One list of every star not certainly single
+
   coadd_resampling:
     label: Image and PSF coaddition resampling kernel
     rationale: >-

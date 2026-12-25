@@ -205,9 +205,10 @@ def draw_chip(task):
         b = _load_bright(cfg["bright_stars"])
         bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
         near = (bx > -BRIGHT_MARGIN) & (bx < NX + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < NY + BRIGHT_MARGIN)
-        bx, by = bx[near], by[near]
-        center = wcs.all_world2pix([[header["CRVAL1"], header["CRVAL2"]]], 1)[0]
-        add_stars(stars, drawer, bx, by, flux(b["star_r"][near]), *b["light"][list(b["exposure"]).index(exp)], tuple(center), error(bx, by))
+        if near.any():
+            bx, by = bx[near], by[near]
+            center = wcs.all_world2pix([[header["CRVAL1"], header["CRVAL2"]]], 1)[0]
+            add_stars(stars, drawer, bx, by, flux(b["star_r"][near]), *b["light"][list(b["exposure"]).index(exp)], tuple(center), error(bx, by))
     unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0}

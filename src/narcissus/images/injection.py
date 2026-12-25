@@ -132,6 +132,8 @@ DEFAULT_FOLDING_THRESHOLD = 1e-4
 DEFAULT_MAX_FFT_SIZE = 32768
 DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
+BRIGHT_STAR_MAG_CUT = 17.5
+BRIGHT_MARGIN = 3000
 # @sc [label:units] nanomaggy-ab-zeropoint
 # AB nanomaggy flux zeropoint (ZP = 22.5; flux = 10**((22.5 - mag) / 2.5)).
 NANOMAGGY_ZP = 22.5
@@ -517,6 +519,33 @@ def _ccd_psfs(
         yield _psf_to_gsobject(val, lw, pixel_frame=False, gsparams=gsparams)
 
 
+def _bright_star_wing_halo(
+    exp_id: int,
+    basis_smooth: np.ndarray,
+    bright_stars: Mapping[str, Any] | bool,
+    seed: int,
+) -> tuple[float, float]:
+    """Per-exposure ``(wing, halo)`` for `bright_stars.add_stars`, from metadata or drawn from `HALOS`."""
+    from narcissus.images.bright_stars import HALOS, wing_of
+
+    if isinstance(bright_stars, Mapping) and "exposure" in bright_stars and "light" in bright_stars:
+        exps = [str(e) for e in bright_stars["exposure"]]
+        if str(exp_id) in exps:
+            w, h = bright_stars["light"][exps.index(str(exp_id))]
+            return float(w), float(h)
+    img = basis_smooth[0]
+    side = img.shape[-1]
+    if side >= 63:
+        c = side // 2
+        yy, xx = np.mgrid[:side, :side] - c
+        ring = np.abs(np.hypot(xx, yy) - 30.0) < 1.0
+        psf_light = float(img[ring].mean() / max(float(img.sum()), 1e-30) * 1e8)
+    else:
+        psf_light = 150.0
+    halo = float(np.random.default_rng([seed, exp_id, 3]).choice(HALOS))
+    return wing_of(psf_light, halo), halo
+
+
 # @sc [decision:images_and_psf.injection_domain_and_noise,label:ordering] single-exposure-real-bg-noise-order
 # Render synthetic flux to zero buffer -> add CRN Poisson residual -> add real CCD image last -> clip saturation; reuse unsheared stamp_n across all paired arms.
 def inject_arms(
@@ -539,6 +568,7 @@ def inject_arms(
     clip_saturation: bool = True,
     apply_lensing_mu: bool = True,
     renderer: str | Renderer = Renderer.GALSIM,
+    bright_stars: Mapping[str, Any] | bool = False,
 ) -> dict[str, ImageSet]:
     """Inject one or more paired `TruthCatalog` arms into single exposures.
 
@@ -609,6 +639,8 @@ def inject_arms(
             raise ValueError(
                 "renderer='batched' draws point sources and untruncated Sersic galaxies with a PsfExField; use renderer='galsim'."
             )
+    elif bright_stars:
+        raise ValueError("bright_stars requires renderer='batched' (with a PsfExField).")
 
     # Precompute tile edge-buffer flags if tile geometry is available on cond.
     tile_edge_mask: dict[str, np.ndarray] = {name: np.zeros(n_obj, dtype=bool) for name in arm_names}
@@ -786,8 +818,11 @@ def inject_arms(
             inside = (x > 1.0 - margin) & (x < nx + margin) & (y > 1.0 - margin) & (y < ny + margin)
             drawn[name] = np.flatnonzero(inside & (arm_cols[name]["flux"] > 0.0) & (not dark))
 
-        if renderer is Renderer.BATCHED and any(len(i) for i in drawn.values()):
+        has_bright = bool(bright_stars) and (not dark)
+        if renderer is Renderer.BATCHED and (any(len(i) for i in drawn.values()) or has_bright):
+            from narcissus.images.bright_stars import add_stars
             from narcissus.images.chip import ChipDrawer, stamp_index
+            from narcissus.images.psf.wings import smooth_wings
 
             model = psf_field.get_model(exp_id, ccd_id)
             if psf_field.vary:
@@ -799,14 +834,63 @@ def inject_arms(
                     basis = native_psf_stamps(model.basis, model.psf_samp)
             else:
                 basis = psf_field.center_stamp(exp_id, ccd_id)[None]
+            if has_bright:
+                basis = smooth_wings(basis)
             drawer = ChipDrawer(hdr, basis, model.frame)
             first = arm_cols[arm_names[0]]  # its flux and size fix the stamp in every arm
             with np.errstate(divide="ignore"):
-                size = stamp_index(NANOMAGGY_ZP - 2.5 * np.log10(first["flux"]), first["hlr"])
+                first_mag = NANOMAGGY_ZP - 2.5 * np.log10(first["flux"])
+                size = stamp_index(first_mag, first["hlr"])
+
+            if has_bright:
+                wing, halo = _bright_star_wing_halo(exp_id, basis, bright_stars, shot_seed)
+                center = wcs.all_world2pix([[float(hdr["CRVAL1"]), float(hdr["CRVAL2"])]], 1)[0]
+                if isinstance(bright_stars, Mapping):
+                    bra = np.asarray(bright_stars["ra"] if "ra" in bright_stars else bright_stars["star_ra"], dtype=np.float64)
+                    bdec = np.asarray(bright_stars["dec"] if "dec" in bright_stars else bright_stars["star_dec"], dtype=np.float64)
+                    bmag = np.asarray(bright_stars["star_r"] if "star_r" in bright_stars else bright_stars["phot_g_mean_mag"], dtype=np.float64)
+                    if ra_min <= ra_max:
+                        b_near_sky = (bra >= ra_min - pad_ra) & (bra <= ra_max + pad_ra)
+                    else:
+                        b_near_sky = (bra >= ra_min - pad_ra) | (bra <= ra_max + pad_ra)
+                    b_near_sky &= (bdec >= dec_min - pad_dec) & (bdec <= dec_max + pad_dec) & np.isfinite(bmag)
+                    if np.any(b_near_sky):
+                        bx, by = wcs.all_world2pix(bra[b_near_sky], bdec[b_near_sky], 1)
+                        in_b = (bx > -BRIGHT_MARGIN) & (bx < nx + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < ny + BRIGHT_MARGIN)
+                        if np.any(in_b):
+                            bflux = 10.0 ** (-0.4 * (bmag[b_near_sky][in_b] - zp))
+                            bright_plane = np.zeros((ny, nx), dtype=np.float64)
+                            add_stars(bright_plane, drawer, bx[in_b], by[in_b], bflux, wing, halo, (float(center[0]), float(center[1])))
+                            for name in arm_names:
+                                syn_bufs[name] += bright_plane
+
             for name in arm_names:
                 x, y = arm_xy[name]
                 c = _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu)
                 stars, galaxies = (drawn[name][c["point"][drawn[name]] == point] for point in (True, False))
+                if bright_stars is True and not dark:
+                    with np.errstate(divide="ignore"):
+                        star_mags = NANOMAGGY_ZP - 2.5 * np.log10(arm_cols[name]["flux"])
+                    is_bright_truth = (
+                        c["point"]
+                        & (arm_cols[name]["flux"] > 0.0)
+                        & (star_mags < BRIGHT_STAR_MAG_CUT)
+                        & (x > -BRIGHT_MARGIN)
+                        & (x < nx + BRIGHT_MARGIN)
+                        & (y > -BRIGHT_MARGIN)
+                        & (y < ny + BRIGHT_MARGIN)
+                    )
+                    bright_idx = np.flatnonzero(is_bright_truth)
+                    if len(bright_idx):
+                        add_stars(
+                            syn_bufs[name], drawer, x[bright_idx], y[bright_idx], c["flux"][bright_idx],
+                            wing, halo, (float(center[0]), float(center[1])),
+                        )
+                        for oi in bright_idx:
+                            if 0.5 <= x[oi] <= nx + 0.5 and 0.5 <= y[oi] <= ny + 0.5:
+                                arm_hits[name][oi] += 1
+                                n_rendered[name] += 1
+                        stars = stars[star_mags[stars] >= BRIGHT_STAR_MAG_CUT]
                 for i, stamp, sersic in (
                     (stars, np.zeros(len(stars), int), None),
                     (galaxies, size[galaxies], tuple(c[k][galaxies] for k in ("hlr", "n", "g1", "g2"))),
@@ -880,7 +964,7 @@ def inject_arms(
                     imask[:, -eb:] |= np.uint8(InjectionMask.EDGE_BUFFER)
 
             if bg_mode is BackgroundMode.REAL:
-                if n_rendered[name] == 0:
+                if n_rendered[name] == 0 and not np.any(syn):
                     # Bit-identical reproduction of the real exposure (Rung 2 Gate 1 & dark mode).
                     sci_out = real_sci.copy()
                     wht_out = wht_orig.copy()
@@ -942,6 +1026,12 @@ def inject_arms(
                                 arm_flags[name][oi] |= np.uint32(InjectionFlag.SATURATED)
             else:
                 # Synthetic background mode.
+                if has_bright:
+                    from narcissus.images.bright_stars import bleed
+                    from narcissus.images.delivered import sky_level
+
+                    sky = sky_level(np.sqrt(var_0)) if var_0 > 0.0 else 0.0
+                    syn = bleed(syn + sky) - sky
                 if apply_noise:
                     if nc_mode in (NoiseCancellation.COMMON, NoiseCancellation.INVERT):
                         rng_shot = np.random.default_rng([shot_seed, exp_id, ccd_id])
@@ -1108,6 +1198,7 @@ def inject(
     arm_name: str = "default",
     nproc: int = 1,
     renderer: str | Renderer = Renderer.GALSIM,
+    bright_stars: Mapping[str, Any] | bool = False,
 ) -> ImageSet:
     """Inject one `TruthCatalog` into single exposures; see `inject_arms`.
 
@@ -1132,6 +1223,7 @@ def inject(
         clip_saturation=clip_saturation,
         apply_lensing_mu=apply_lensing_mu,
         renderer=renderer,
+        bright_stars=bright_stars,
     )
     if nproc == 1:
         return draw(cond)[arm_name]
