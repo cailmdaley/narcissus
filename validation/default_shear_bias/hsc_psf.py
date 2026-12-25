@@ -109,15 +109,16 @@ def attach_in_place(donor, drawn_paths):
 
 
 def premultiply_ap12(drawn_paths):
-    """Multiply each visit's archive weight by its chip-center 12-px aperture flux fraction.
+    """Multiply each visit's archive weight by its ``basis[0]`` 12-px aperture flux fraction.
 
     Use on HSC coadds drawn without 12-px aperture weight normalization so ShapePipe's
-    ``HscCoaddPsf(..., ap12_normalize=True)`` divides the factor back out and recovers
-    the drawn PSF. Idempotent: stamps ``AP12PREM = True`` in HDU 0 and skips files that
-    already carry it.
+    ``HscCoaddPsf(..., ap12_normalize=True)`` divides the exact factor back out and recovers
+    the drawn PSF (including half-dead and edge CCDs). Idempotent: stamps ``AP12PREM = True``
+    in HDU 0 and skips files that already carry it.
     """
-    from shapepipe.utilities.hsc import _psfex_monomials, ap12_fraction, ap12_mask_for
+    from shapepipe.utilities.hsc import ap12_fraction, ap12_mask_for
 
+    unit_poly = np.array([1.0], dtype=np.float64)
     results = []
     for drawn in drawn_paths:
         path = Path(drawn)
@@ -155,23 +156,15 @@ def premultiply_ap12(drawn_paths):
                 p1_row = hdu_data[p1_hdu][p1_r0]
                 pixstep = float(p0_row["_pixstep"])
                 size = np.asarray(p1_row["_size"], dtype=int)
-                nx, ny, ncomp = int(size[0]), int(size[1]), int(size[2])
-                basis = np.asarray(p1_row["_comp"], dtype=np.float64)[: ncomp * ny * nx].reshape(ncomp, ny, nx)
-                degree = int(p1_row["degree"])
-                ctx_offset = np.asarray(p1_row["_context_first"], dtype=np.float64)
-                ctx_scale = np.asarray(p1_row["_context_second"], dtype=np.float64)
-                xc = 0.5 * (float(inp_data["bbox_min_x"][k]) + float(inp_data["bbox_max_x"][k]))
-                yc = 0.5 * (float(inp_data["bbox_min_y"][k]) + float(inp_data["bbox_max_y"][k]))
-                u = (xc - ctx_offset[0]) / ctx_scale[0]
-                v = (yc - ctx_offset[1]) / ctx_scale[1]
-                poly = _psfex_monomials(u, v, degree)
+                nx, ny = int(size[0]), int(size[1])
+                basis0 = np.asarray(p1_row["_comp"], dtype=np.float64)[: ny * nx].reshape(1, ny, nx)
                 mkey = (ny, nx, pixstep)
                 if mkey not in mask_cache:
                     mask_cache[mkey] = ap12_mask_for(ny, nx, pixstep)
-                f12 = ap12_fraction(basis, poly, mask_cache[mkey])
+                f12 = ap12_fraction(basis0, unit_poly, mask_cache[mkey])
                 inp_data["weight"][k] = wt * f12
                 factors.append(f12)
-            hdul[0].header["AP12PREM"] = (True, "Weights premultiplied by chip-center f12")
+            hdul[0].header["AP12PREM"] = (True, "Weights premultiplied by basis[0] f12")
             results.append((str(path), len(factors), float(np.median(factors)) if factors else 1.0))
     return results
 
