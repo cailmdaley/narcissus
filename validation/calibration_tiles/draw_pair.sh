@@ -24,9 +24,7 @@ run "$L/draw.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$K/results/residual_prio
 run "$L/draw_coadd.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$W" --bands "${bands[@]}" --donor "$DONOR" --real "$R" \
     --catalogue "$R/final_cat-$DONOR.hdf5" -j "$J"
 if [[ " ${bands[*]} " == *" z "* ]]; then
-  for f in "$W"/*/bands/WISHES.*.z.fits; do
-    run "$D/hsc_psf.py" "$f" "$R/WISHES.$DONOR.z.fits" "$f.psf" && mv "$f.psf" "$f"
-  done
+  run "$D/hsc_psf.py" --in-place "$R/WISHES.$DONOR.z.fits" "$W"/*/bands/WISHES.*.z.fits
 fi
 run "$N/validation/calibration_tiles/gaia_pair.py" "$S/truth/$P.npz" "$S/gaia/$P"
 
