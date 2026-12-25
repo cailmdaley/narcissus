@@ -5,6 +5,7 @@
 - `pairing`: further draws of a sky: turned by 90 degrees or with flipped noise, to cancel shape and pixel noise, or with some galaxies sheared.
 - `fast_jax`: the batched stamps `chip` draws with: any Sérsic index, a PSF for every object, differentiable.
 - `chip`: point sources and Sérsic galaxies added to one chip in batches, each with the PSF of its own position.
+- `cutouts`: galaxies given as images from a sharper telescope, such as Euclid, for `chip` to draw.
 - `bright_stars`: a star's light beyond its PSF's core (halo, spikes, reflection) and the charge that bleeds from it.
 - `injection`: sources added to single exposures, with GalSim or `chip`.
 - `coaddition`: injected exposures coadded with SWarp.
@@ -18,10 +19,11 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered", "morphology"],
+    ["psf", "sampling", "pairing", "fast_jax", "chip", "cutouts", "bright_stars", "injection", "coaddition", "delivered", "morphology"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
+        "cutouts": ["cutout_kspace"],
         "bright_stars": ["add_stars", "bleed", "star_light"],
         "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters", "shear_ellipticity"],
         "injection": [

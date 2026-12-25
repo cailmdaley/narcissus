@@ -26,6 +26,8 @@ import numpy as np
 from scipy.fft import fht, fhtoffset, set_workers
 from scipy.special import gammaincinv, gammaln
 
+from narcissus.images.cutouts import cutout_kspace
+
 SERSIC_N_MIN = 0.3
 SERSIC_N_MAX = 6.2
 _HANKEL_DN: float = 0.025
@@ -172,14 +174,18 @@ def _crop(total_k: jax.Array, nx: int, ny: int, fft_size: int) -> jax.Array:
     return images[:, y_start : y_start + ny, x_start : x_start + nx]
 
 
+def _sky_kgrid(wcs_jacobian, fft_size: int) -> tuple[jax.Array, jax.Array]:
+    """The sky wavevector of each pixel wavevector, k_sky = J^-T k_pix, ``(N, fft_size, fft_size // 2 + 1)`` each."""
+    kx, ky = _kgrid(fft_size, wcs_jacobian.dtype)
+    column = lambda v: v[:, None, None]
+    inverse = jnp.linalg.inv(wcs_jacobian)
+    return column(inverse[:, 0, 0]) * kx + column(inverse[:, 1, 0]) * ky, column(inverse[:, 0, 1]) * kx + column(inverse[:, 1, 1]) * ky
+
+
 def _sersic_kspace(hlr, sersic_n, g1, g2, wcs_jacobian, fft_size: int) -> jax.Array:
     """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of centered unit-flux Sersic galaxies."""
-    kx, ky = _kgrid(fft_size, hlr.dtype)
     column = lambda v: v[:, None, None]
-    # The sky wavevector of each pixel wavevector, k_sky = J^-T k_pix.
-    inverse = jnp.linalg.inv(wcs_jacobian)
-    ku = column(inverse[:, 0, 0]) * kx + column(inverse[:, 1, 0]) * ky
-    kv = column(inverse[:, 0, 1]) * kx + column(inverse[:, 1, 1]) * ky
+    ku, kv = _sky_kgrid(wcs_jacobian, fft_size)
     # As GSObject.shear(g): the profile's covariance becomes A A^T with
     # A = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
     norm = 1.0 / jnp.maximum(1.0 - g1 * g1 - g2 * g2, 1e-6)
@@ -262,17 +268,21 @@ def galaxy_psf(samples) -> np.ndarray:
     return np.fft.ifft2(np.fft.fft2(samples, (2 * n, 2 * n)) * k[:, None] * k).real[..., :n, :n]
 
 
-def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_size: int) -> jax.Array:
-    """Stamps of point sources or Sersic galaxies with the PSF transforms ``psf_k``."""
+def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_size: int, cutouts=None) -> jax.Array:
+    """Stamps of point sources, Sersic galaxies or galaxies seen as cutouts, with the PSF transforms ``psf_k``."""
     kx, ky = _kgrid(fft_size, flux.dtype)
     center_x, center_y = _stamp_center(nx, ny, fft_size)
     x, y = center_x + dx, center_y + dy
-    if sersic is None:
+    if sersic is None and cutouts is None:
         obj_k = _lanczos_shift(kx[0], x)[:, None, :] * _lanczos_shift(ky[:, 0], y)[:, :, None]
     else:
         kernel = jnp.asarray(_lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size)), flux.dtype)
         phase = jnp.exp(-1j * (kx * x[:, None, None] + ky * y[:, None, None]))
-        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * _sersic_kspace(*sersic, wcs_jacobian, fft_size) * phase
+        if cutouts is None:
+            galaxy_k = _sersic_kspace(*sersic, wcs_jacobian, fft_size)
+        else:
+            galaxy_k = cutout_kspace(*cutouts[:3], *_sky_kgrid(wcs_jacobian, fft_size), cutouts[3])
+        obj_k = kernel[:, None] * kernel[: fft_size // 2 + 1] * galaxy_k * phase
     return _crop(flux[:, None, None] * obj_k * psf_k, nx, ny, fft_size)
 
 
@@ -289,6 +299,7 @@ def render_batch_psf_basis(
     nx: int,
     ny: int,
     fft_size: int,
+    cutouts: tuple | None = None,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
 
@@ -311,6 +322,9 @@ def render_batch_psf_basis(
     sersic : tuple of jax.Array | None
         Columns ``(hlr, n, g1, g2)`` of galaxies: half-light radius [arcsec], Sersic index, clamped
         to [0.3, 6.2], and reduced shear in the sky frame. None draws point sources.
+    cutouts : tuple | None
+        ``(images, psfs, matrix, scale)`` of galaxies seen as images instead, as in `cutouts.cutout_kspace`.
+        ``flux`` multiplies the images.
     wcs_jacobian : jax.Array | None
         ``(N, 2, 2)`` local Jacobians ``[[du/dx, du/dy], [dv/dx, dv/dy]]`` [arcsec / pixel], as
         ``galsim.BaseWCS.local(pos).getMatrix()``. Point sources don't use it.
@@ -319,7 +333,7 @@ def render_batch_psf_basis(
         grid: light beyond ``fft_size / 2`` of the center wraps back into the stamp.
     """
     psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
-    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, cutouts)
 
 
 @partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
@@ -334,10 +348,11 @@ def render_batch(
     nx: int,
     ny: int,
     fft_size: int,
+    cutouts: tuple | None = None,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with a PSF image of its own, shape ``(N, ny, nx)``.
 
     ``psf`` is ``(N, P, P)``, P odd, on the pixel grid, with the pixel response included. The rest is as in
     `render_batch_psf_basis`, which is for PSFs that are sums of a few images."""
     psf_k = jax.vmap(lambda p: _psf_kspace(p, fft_size))(psf)
-    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, cutouts)

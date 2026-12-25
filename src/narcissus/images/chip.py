@@ -80,11 +80,14 @@ class ChipDrawer:
         sersic: tuple[np.ndarray, ...] | None = None,
         distortion: np.ndarray | None = None,
         batch: int = 128,
+        cutouts: tuple | None = None,
     ) -> Iterator[tuple[int, tuple[slice, slice], np.ndarray]]:
         """Yield ``(object, pixels, light)`` for every object that reaches the chip, ``light`` cut to it.
 
         ``x, y`` are 1-based pixels and ``size`` indexes `STAMPS`. ``sersic = (hlr, n, g1, g2)`` has the
         half-light radius in arcsec and the shape in the sky frame; None draws point sources.
+        ``cutouts = (images, psfs, matrix, scale)`` draws galaxies seen by a sharper telescope, as in
+        `cutouts.cutout_kspace`; ``flux`` then multiplies the images.
         ``distortion`` ``(N, 3)`` shears each object's PSF by ``(g1, g2)`` and grows its area by ``dT/T``."""
         coef = self.psf_coefficients(x, y, distortion)
         ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
@@ -100,7 +103,8 @@ class ChipDrawer:
                 f = lambda v: np.asarray(v[j], np.float32)
                 drawn = render_batch_psf_basis(f(flux), f(x - ix), f(y - iy), coef[j], self.basis_k[fft][: coef.shape[1]],
                                                None if sersic is None else tuple(f(v) for v in sersic), jac[j],
-                                               nx=side, ny=side, fft_size=fft)
+                                               nx=side, ny=side, fft_size=fft,
+                                               cutouts=None if cutouts is None else (*map(f, cutouts[:3]), cutouts[3]))
                 for obj, light in zip(i, np.asarray(drawn)):
                     x0, y0 = ix[obj] - 1 - half, iy[obj] - 1 - half
                     xl, xh, yl, yh = max(0, x0), min(self.nx, x0 + side), max(0, y0), min(self.ny, y0 + side)
