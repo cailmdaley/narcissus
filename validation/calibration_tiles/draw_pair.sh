@@ -8,7 +8,7 @@
 # tile, the donor: the pair's row in SET/donors.csv (pair,donor, coadds and final_cat in $K/donors/<donor>), else 254.289 in $K/donor.
 set -eo pipefail
 S=${1:?set}; P=${2:?pair}; J=${3:?cores}
-N=$(cd "$(dirname "$0")/../.." && pwd); L=$N/validation/leakage_sims; D=$N/validation/default_shear_bias
+N=${N:-$(cd "$(dirname "$0")/../.." && pwd)}; L=$N/validation/leakage_sims; D=$N/validation/default_shear_bias
 W=/dev/shm/$USER-draw-$P
 export APPTAINERENV_PYTHONPATH=$N/src:$L:$D APPTAINERENV_K=$K APPTAINERENV_JAX_PLATFORMS=cpu APPTAINERENV_MPLCONFIGDIR=/dev/shm/mpl-$USER
 export APPTAINERENV_SWARP=$SWARP APPTAINERENV_SKILLS="$K/kit/skills/skills_v07Ds_input_part*.feather"
