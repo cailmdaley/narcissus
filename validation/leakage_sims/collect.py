@@ -2,7 +2,7 @@
 
     collect.py BLOCK.json OUT/every_star -j 64
 
-Reads the runs of one choice of the galaxies' PSF (`shapepipe_runs.py`) and OUT/truepsf, and writes
+Reads the runs of one choice of the galaxies' PSF (`block.run_arm`) and OUT/truepsf, and writes
 OUT/every_star/catalog.h5 with three groups per arm:
 
 - `catalog`: ShapePipe's tile catalogs, one after the other, with the columns used here.
@@ -70,18 +70,18 @@ def true_stamps(psf, ccd, header, x, y):
 
 def moments(stamps, wcs, x, y):
     """Adaptive moments (g1, g2, T [arcsec^2]) in the sky frame; NaN where they fail."""
-    out = np.full((len(stamps), 3), np.nan)
-    for i, s in enumerate(stamps):
-        local = wcs.local(galsim.PositionD(float(x[i]), float(y[i])))
-        m = galsim.hsm.FindAdaptiveMom(galsim.Image(np.ascontiguousarray(s, dtype=float), wcs=local), strict=False, use_sky_coords=True)
-        if not m.error_message:
-            out[i] = m.observed_shape.g1, m.observed_shape.g2, 2 * m.moments_sigma**2
-    return out
+    from shapepipe.modules.psfex_interp_package.psfex_interp import compute_psf_shapes_batch, local_wcs_list
+
+    if len(stamps) == 0:
+        return np.empty((0, 3))
+    res = compute_psf_shapes_batch(stamps, local_wcs_list(wcs, np.column_stack([x, y])))
+    bad = res[:, 3] != 0
+    return np.column_stack([np.where(bad, np.nan, res[:, 0]), np.where(bad, np.nan, res[:, 1]), np.where(bad, np.nan, 2 * res[:, 2] ** 2)])
 
 
 def chip(task):
     """Every arm's objects and held-out stars on one chip."""
-    from shapepipe.modules.psfex_interp_package.psfex_interp import evaluate_psfex
+    from shapepipe.modules.psfex_interp_package.psfex_interp import evaluate_psfex, galaxy_slot
 
     exp, ccd, rms, out = task
     psf = dict(np.load(out.parent / f"truepsf/{exp}.npz"))
@@ -108,7 +108,7 @@ def chip(task):
                 f.write(tar.extractfile(names[0]).read())
                 f.flush()
                 at = np.stack([x, y], 1)
-                fit = [evaluate_psfex(f.name, at, star_thresh=22, chi2_thresh=2, reserve_verdict=True, held_out=h, offsets=at - np.round(at))
+                fit = [evaluate_psfex(f.name, at, star_thresh=22, chi2_thresh=2, reserve_verdict=True, star_field_slot=galaxy_slot(held_out=h), offsets=at - np.round(at))
                        for h in (False, True)]
         if isinstance(fit[0], str):
             continue
@@ -136,7 +136,7 @@ if __name__ == "__main__":
     where = {arm: np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1) for arm, c in cats.items()}
     with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(where,)) as pool:
         parts = list(pool.map(chip, [(e, c, cfg["rms"][e][c], a.out) for e in cfg["rms"] for c in range(40)]))
-    held_out = yaml.safe_load(open(a.out / "r0p.yaml")).get("psf_galaxies_held_out", False)
+    held_out = yaml.safe_load(open(a.out / "runs/r0p/run.yaml")).get("psf_galaxies_held_out", False)
     with h5py.File(a.out / "catalog.h5", "w") as h:
         h.attrs["galaxies"] = "fit_heldout" if held_out else "fit"
         for arm in ARMS:

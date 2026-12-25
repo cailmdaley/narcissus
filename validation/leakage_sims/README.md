@@ -21,7 +21,7 @@ Step 9 also needs `sp_validation` and `shear_psf_leakage`: unpack a wheel of eac
 | 2 | `block.py` | One block: tiles, exposures, sky noise, star density |
 | 3 | `truth.py` | Input galaxies and stars, and the arms to draw them in |
 | 4 | `draw.py` | Exposures and coadds of every arm, and the true PSF of every exposure |
-| 5 | `shapepipe_runs.py`, `run_shapepipe.sh` | ShapePipe's catalogs of every arm (`--per-image` detects on each metacalibrated image, `--galaxies-held-out` keeps the held-out stars out of the galaxies' PSF, `--pixel-psf` fits the PSF to the stars' pixels, all chips at once) |
+| 5 | `block.py:run_arm` | ShapePipe's catalogs of every arm, via `narcissus.measure.shapepipe.run_shapepipe` |
 
 Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a star density each, and `run_block.sh` runs steps 4 to 6 on half a block as a batch job:
 
@@ -33,19 +33,18 @@ Then for PSF leakage, where `plan_blocks.py` plans 20 blocks of 20 tiles with a 
 | 9 | `star_estimators.py` | How far each of six ρ templates moves α and β in a fit weighted as the survey's, and the survey's own fit (`sp_validation.leakage_fit`) on the same catalogs |
 | 10 | `response_fit.py` | How α and β depend on a galaxy's size and S/N, for `narcissus.observe.psf_leakage` |
 | | `response_figure.py` | Response to a PSF error against size and S/N, from step 10 ([figure](../../docs/tools/psf_leakage.md)) |
-| 11 | `mock_closure.py` | The same on a catalog-level mock of each block, whose PSFs ShapePipe's own interpolation fits (`star_field`); with `--fitted-truth`, for true PSFs that vary across a chip as the sky's do |
+| 11 | `mock_closure.py` | The same on a catalog-level mock of each block, whose PSFs ShapePipe's own GP fits (`gp_kernel.solve_stage2_fisher_gp`); with `--fitted-truth`, for true PSFs that vary across a chip as the sky's do |
 | 12 | `verdict_figure.py` | The shifts of α and β for each template, on the images and on the mocks |
-| 13 | `residual_check.py` | The PSF model's error in each half-block beside that of v2.1.0-rc.2, at the same number of held-out stars per chip |
 
 And for redshift slices, where `slices_job.sh` runs steps 3 to 6 on one block as a batch job, as many arms at a time as fit in the node's memory:
 
 | Step | Script | Result |
 |---|---|---|
 | 6 | `slice_catalogues.py` | Every detection of every image, with true redshifts attached |
-| 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights; with `--photoz`, in photometric bins too |
+| 7 | `slice_responses.py` | Each redshift bin's response to shear in each slice, with sp_validation's `zslice_blending` and the survey's cuts and weights |
 | 8 | `slice_figure.py` | The same as a figure |
 
-`slice_responses.py` needs sp_validation's `edge` on the Python path. `photometric_bins.py` gives its rows a photometric redshift bin.
+`slice_responses.py` needs sp_validation's `edge` on the Python path.
 
 To send a block through five-band photometry and photometric redshifts, draw the other bands after step 4 ([how, and what it recovers](../../docs/tools/bands.md)):
 

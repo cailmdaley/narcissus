@@ -7,14 +7,19 @@ import argparse
 import glob
 import json
 import os
-import re
+from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from narcissus.survey.surveys.unions_conditions import CCD_NX as NX, CCD_NY as NY, trim_megacam_header
+from narcissus.survey.surveys.unions_conditions import (
+    CCD_NX as NX,
+    CCD_NY as NY,
+    parse_history_exposures,
+    trim_megacam_header,
+)
 
 K = os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims")
 FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
@@ -28,8 +33,65 @@ def chip_header(text):
 def tile_header(tile):
     """Header cards of a real tile (the kit keeps the header alone) and the exposures it coadds."""
     h = fits.Header.fromstring(open(f"{K}/kit/dark/inputs/tiles/CFIS.{tile}.r.fits", "rb").read().decode("latin1"))
-    exps = sorted({m.group(1) for line in h["HISTORY"] if (m := re.search(r"(\d{7})p\.fits", str(line)))})
+    exps = [str(e) for e in parse_history_exposures(h)]
     return h, exps
+
+
+def prepare_shapepipe(out):
+    """Create the empty binary catalog and empty survey mask shared by every arm in ``out``."""
+    import healsparse
+
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    binaries = out / "no_binaries.npz"
+    if not binaries.exists():
+        tmp = out / f".no_binaries.{os.getpid()}.npz"
+        np.savez(tmp, ra=np.empty(0), dec=np.empty(0))
+        os.replace(tmp, binaries)
+    masks = out / "no_masks"
+    masks.mkdir(exist_ok=True)
+    mask_path = masks / "mask_ugriz_nside131072_n8.hsp"
+    if not mask_path.exists():
+        empty = healsparse.HealSparseMap.make_empty(32, 131072, bool)
+        empty[0] = True  # a map needs one pixel; this one is on the equator, outside the survey
+        tmp = masks / f".mask.{os.getpid()}.hsp"
+        empty.write(str(tmp), clobber=True)
+        os.replace(tmp, mask_path)
+
+
+def run_arm(block_path, out, arm, *, into="", held_out=False, shapepipe=None):
+    """Run ShapePipe on one drawn arm via `narcissus.measure.shapepipe.run_shapepipe`."""
+    from narcissus.measure.shapepipe import run_shapepipe
+
+    cfg = json.loads(Path(block_path).read_text())
+    out = Path(out).resolve()
+    prepare_shapepipe(out)
+    images = out / arm / "images"
+    config = dict(
+        machine="candide",
+        inputs=dict(masks=str(out / "no_masks")),
+        container=f"{K}/sif/sandbox",
+        outputs=dict(run_dir=str(out / into / "work" / arm)),
+        shards=dict(publish_exp=True),
+        clean=True,
+        persist_exp=["psf_model"],
+        psf_model="psfex",
+        psfex_reg_prior="rung2_nonaffine",
+        gaia_binary_cat=str(out / "no_binaries.npz"),
+        ngmix_backend="numba",
+        pythonpath=f"{K}/kit/stack1-site:{K}/site",
+        apptainer_args=f"--bind {out},{K} --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1",
+    )
+    if held_out:
+        config["psf_galaxies_held_out"] = True
+    return run_shapepipe(
+        images / "SP_tiles",
+        images / "SP_exp",
+        cfg["tiles"],
+        config,
+        out / into / "runs" / arm,
+        shapepipe=shapepipe or f"{K}/shapepipe",
+    )
 
 
 def sky_noise():

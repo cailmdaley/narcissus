@@ -22,9 +22,10 @@ import jax
 import numpy as np
 
 from block import K
-from direct_leakage import matched, selected
+from direct_leakage import matched, normal_equations, selected
 from narcissus.observe.psf_leakage import leakage_terms, response
-from pairing_scatter import size_of, snr_of
+from pairing_scatter import CUTS
+from sp_validation import response as sp_response
 from truth import ARMS
 
 jax.config.update("jax_enable_x64", True)
@@ -44,10 +45,12 @@ def swap(folder):
                 o = {k: h[f"{arm}/objects/{k}"][:] for k in ("row", "weight", "fit", "fit_heldout")}
         a, b = cats
         assert np.array_equal(a["NUMBER"], b["NUMBER"]) and np.array_equal(a["TILE_ID"], b["TILE_ID"])
-        size, snr = (size_of(a) + size_of(b)) / 2, (snr_of(a) + snr_of(b)) / 2
+        ca, cb = sp_response.branch_columns(a, "ns"), sp_response.branch_columns(b, "ns")
+        size, snr = (ca["size"] + cb["size"]) / 2, (ca["snr"] + cb["snr"]) / 2
         shape = lambda c: np.stack([c["NGMIX_G1_NOSHEAR"], c["NGMIX_G2_NOSHEAR"]], 1)
         e = shape(b) - shape(a)
-        ok = (a["FLAGS"] <= 2) & (a["NGMIX_MCAL_FLAGS"] == 0) & (b["NGMIX_MCAL_FLAGS"] == 0) & (snr > 10) & (snr < 500) & (size > 0.4) & (size < 9)
+        avg = dict(ca, snr=snr, snr_cut=snr, size=size, flag=ca["flag"] | cb["flag"])
+        ok = (a["FLAGS"] <= 2) & (a["NGMIX_MCAL_FLAGS"] == 0) & (b["NGMIX_MCAL_FLAGS"] == 0) & sp_response.select(avg, CUTS)
         ok &= np.isfinite(e).all(1)
         shear = np.mean([(a["NGMIX_G1_1P"] - a["NGMIX_G1_1M"])[ok].mean(), (a["NGMIX_G2_2P"] - a["NGMIX_G2_2M"])[ok].mean()]) / 0.02
         index = np.where(ok, np.cumsum(ok) - 1, -1)
@@ -64,16 +67,6 @@ def swap(folder):
     return dict(g, cell=np.unique(g["cell"], axis=0, return_inverse=True)[1].ravel())
 
 
-def sums(e, columns, group):
-    """Normal equations of each group for coefficients common to both components, plus a constant for each."""
-    n, m = len(e), group.max() + 1
-    design = np.concatenate([np.concatenate([columns[:, k], np.eye(2)[np.full(n, k)]], 1) for k in (0, 1)])
-    y, c = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([group, group])
-    k = design.shape[1]
-    ata = np.stack([np.stack([np.bincount(c, design[:, i] * design[:, j], m) for j in range(k)], 1) for i in range(k)], 1)
-    return ata, np.stack([np.bincount(c, design[:, i] * y, m) for i in range(k)], 1)
-
-
 def solve(ata, aty):
     return np.linalg.solve(ata.sum(0), aty.sum(0))[:-2]
 
@@ -81,7 +74,7 @@ def solve(ata, aty):
 def fit(galaxies, columns):
     """Coefficients and covariance over a list of half-blocks."""
     many = len(galaxies) >= 4
-    parts = [sums(g["e"], columns(g), np.zeros(len(g["e"]), int) if many else g["cell"]) for g in galaxies]
+    parts = [normal_equations(g["e"], columns(g), np.zeros(len(g["e"]), int) if many else g["cell"]) for g in galaxies]
     ata, aty = (np.concatenate([p[i] for p in parts]) for i in (0, 1))
     n = len(ata)
     if many:

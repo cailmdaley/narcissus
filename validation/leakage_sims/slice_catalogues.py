@@ -24,6 +24,8 @@ import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
 from draw import arms_of
+from narcissus.measure.shapepipe import split_images
+from sp_validation.zslice_blending import match_truth
 from truth import N_SLICES, tangent_plane
 
 IMAGES = ("noshear", "1p", "1m", "2p", "2m")
@@ -37,13 +39,23 @@ PER_TILE_ROW = dict(psf_g1="NGMIX_G1_PSF_ORIG_NOSHEAR", psf_g2="NGMIX_G2_PSF_ORI
 
 def stacked(path):
     """The five images of a ShapePipe catalogue, one after the other, each with the rows it detected."""
+    needed = (
+        {f"NGMIX_{v}_{img.upper()}" for v in PER_IMAGE.values() for img in IMAGES}
+        | {f"NGMIX_DETECTED_{img.upper()}" for img in IMAGES}
+        | set(PER_TILE_ROW.values())
+        | {"NGMIX_SLOT"}
+    )
     with h5py.File(path) as f:
-        parts = []
-        for number, image in enumerate(IMAGES):
-            on = f[f"NGMIX_DETECTED_{image.upper()}"][:] == 1
-            part = {k: f[f"NGMIX_{v}_{image.upper()}"][:][on] for k, v in PER_IMAGE.items()}
-            part |= {k: f[v][:][on] for k, v in PER_TILE_ROW.items()}
-            parts.append(part | dict(image=np.full(on.sum(), number, np.int8)))
+        raw = {k: f[k][:] for k in needed if k in f}
+    for alias, col in PER_TILE_ROW.items():
+        raw[alias] = raw[col]
+    by_image = split_images(raw)
+    parts = []
+    for number, image in enumerate(IMAGES):
+        cat = by_image[image]
+        part = {k: cat[f"NGMIX_{v}"] for k, v in PER_IMAGE.items()}
+        part |= {k: cat[k] for k in PER_TILE_ROW}
+        parts.append(part | dict(image=np.full(len(cat["tile_row"]), number, np.int8)))
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
@@ -57,32 +69,30 @@ def drawn_positions(truth, arm):
     return np.column_stack([x, y])
 
 
-def redshifts(at, xy, mag, z):
+def redshifts(det_ra, det_dec, at, plane, xy, mag, z):
     """Redshift of the brightest and the nearest galaxy within `RADIUS` of each point, and the flux-weighted mean."""
-    out = {k: np.full(len(at), np.nan, "f4") for k in ("z_brightest", "z_nearest", "z_flux", "mag_brightest", "sep_brightest", "sep_nearest")}
-    pairs = cKDTree(at).sparse_distance_matrix(cKDTree(xy), RADIUS, output_type="coo_matrix")
-    i, j, d = pairs.row, pairs.col, pairs.data
-    for key, suffix in ((mag[j], "brightest"), (d, "nearest")):
-        order = np.lexsort((key, i))
-        first = order[np.unique(i[order], return_index=True)[1]]
-        out[f"z_{suffix}"][i[first]], out[f"sep_{suffix}"][i[first]] = z[j[first]], d[first]
-        if suffix == "brightest":
-            out["mag_brightest"][i[first]] = mag[j[first]]
-    flux = 10 ** (-0.4 * (mag[j] - 25))
-    total = np.bincount(i, flux, len(at))
-    seen = total > 0
-    out["z_flux"][seen] = np.bincount(i, flux * z[j], len(at))[seen] / total[seen]
-    return out
+    truth_ra, truth_dec = plane.all_pix2world(xy / 3600.0, 0).T
+    m = match_truth(det_ra, det_dec, truth_ra, truth_dec, z, 10.0 ** (-0.4 * (mag - 25.0)), max_radius_arcsec=RADIUS)
+    b, n = m["brightest_idx"], m["nearest_idx"]
+    return dict(
+        z_brightest=m["z_brightest"].astype("f4"),
+        z_nearest=m["z_nearest"].astype("f4"),
+        z_flux=m["z_flux_weighted"].astype("f4"),
+        mag_brightest=np.where(b >= 0, mag[b], np.nan).astype("f4"),
+        sep_brightest=np.where(b >= 0, np.hypot(*(at - xy[b]).T), np.nan).astype("f4"),
+        sep_nearest=np.where(n >= 0, np.hypot(*(at - xy[n]).T), np.nan).astype("f4"),
+    )
 
 
 def collect(task):
     truth_path, out, catalogues, tile, arm = task
     truth = dict(np.load(truth_path))
     cat = stacked(out / f"runs/{arm}/products/tiles/{tile[:2]}/{tile}/final_cat-{tile}.hdf5")
-    at = tangent_plane(*truth["centre"]).all_world2pix(np.column_stack([cat["ra"], cat["dec"]]), 0) * 3600
-    cat |= redshifts(at, drawn_positions(truth, arm), truth["gal_MAG"], truth["gal_Z"])
+    plane = tangent_plane(*truth["centre"])
+    at = plane.all_world2pix(np.column_stack([cat["ra"], cat["dec"]]), 0) * 3600
+    cat |= redshifts(cat["ra"], cat["dec"], at, plane, drawn_positions(truth, arm), truth["gal_MAG"], truth["gal_Z"])
     unsheared = np.column_stack([truth["gal_X0"], truth["gal_Y0"]]).astype(float)
-    cat |= {f"{k}_unsheared": v for k, v in redshifts(at, unsheared, truth["gal_MAG"], truth["gal_Z"]).items() if k[0] == "z"}
+    cat |= {f"{k}_unsheared": v for k, v in redshifts(cat["ra"], cat["dec"], at, plane, unsheared, truth["gal_MAG"], truth["gal_Z"]).items() if k[0] == "z"}
     cat |= {f"sep_slice{s}": cKDTree(unsheared[truth["gal_SLICE"] == s]).query(at)[0] for s in range(N_SLICES)}
     sep, k = cKDTree(np.column_stack([truth["star_X"], truth["star_Y"]])).query(at)
     cat |= dict(star_sep=sep.astype("f4"), star_mag=truth["star_MAG"][k].astype("f4"))

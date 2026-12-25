@@ -15,8 +15,7 @@ import numpy as np
 
 from narcissus.images.psf.residual_draw import fit_residual_prior, residual_pairs
 from narcissus.images.psf.star_residuals import interp_grid, static_residual_grids
-
-OVERSCAN = 32
+from narcissus.survey.surveys.unions_conditions import OVERSCAN_X
 
 
 def load(path):
@@ -26,7 +25,7 @@ def load(path):
               c["HSM_T_STAR"] / c["HSM_T_PSF"] - 1.0], 1).astype(float)
     ok = (c["HSM_FLAG_PSF"] == 0) & (c["HSM_FLAG_STAR"] == 0) & (c["ACCEPTED"] == 1)
     ok &= (np.abs(d[:, :2]) < 0.05).all(1) & (np.abs(d[:, 2]) < 0.15)
-    s = dict(exposure=c["EXPOSURE"], ccd=c["CCD"], x1=c["X"].astype(float) - OVERSCAN, y1=c["Y"].astype(float),
+    s = dict(exposure=c["EXPOSURE"], ccd=c["CCD"], x1=c["X"].astype(float) - OVERSCAN_X, y1=c["Y"].astype(float),
          ra=c["RA"], dec=c["DEC"], snr=c["SNR"].astype(float), d=d)
     print(f"{len(ok)} stars, {ok.mean():.3f} kept; x {s['x1'][ok].min():.0f}..{s['x1'][ok].max():.0f}")
     return {k: v[ok] for k, v in s.items()}

@@ -21,7 +21,7 @@ import h5py
 import jax
 import numpy as np
 from scipy.spatial import cKDTree
-from shapepipe.modules.psfex_interp_package.psfex_interp import on_ccd_grid
+from shapepipe.modules.jax_psf_package import gp_kernel
 from shapepipe.modules.psfex_reg_package import star_field
 from shapepipe.modules.psfex_reg_package.psfex_reg import ccd_coordinates
 
@@ -56,16 +56,38 @@ def shapepipe_fit(chip, xy, psf, snr, at_chip, at):
         stars, wanted = chip // 100 == exposure, at_chip // 100 == exposure
         geometry = [star_field.points(c, *ccd_coordinates(xy[stars & (chip == exposure * 100 + c)])) for c in range(40)]
         order = np.concatenate([np.flatnonzero(stars & (chip == exposure * 100 + c)) for c in range(40)])
-        geometry = {k: np.concatenate([g[k] for g in geometry]) for k in geometry[0]}
+        geom_tr = {k: np.concatenate([g[k] for g in geometry]) for k in geometry[0]}
         mean = psf[order].mean(0)
-        values = star_field.relative(psf[order], mean[None])
+        values = psf[order] - mean[None]
+        values[:, 2] /= mean[2]
         ccds = np.unique(at_chip[wanted] % 100)
-        nodes = [star_field.points(c, *star_field.grid_nodes()) for c in ccds]
-        both = [star_field.interpolate(geometry, values[:, c], snr[order], nodes, star_field.SCALES[k]) for k, c in (("shape", slice(0, 2)), ("size", slice(2, 3)))]
-        for ccd, shape, size in zip(ccds, *both):
+        node_parts = [star_field.points(c, *star_field.grid_nodes()) for c in ccds]
+        geom_te = {k: np.concatenate([g[k] for g in node_parts]) for k in node_parts[0]}
+        s = np.maximum(snr[order], 1.0)
+        inv_var = np.column_stack([(s / 0.985) ** 2, (s / 0.985) ** 2, (s / 2.35) ** 2])
+        F3 = np.zeros((len(order), 3, 3), dtype=np.float64)
+        F3[:, 0, 0], F3[:, 1, 1], F3[:, 2, 2] = inv_var[:, 0], inv_var[:, 1], inv_var[:, 2]
+        res = gp_kernel.solve_stage2_fisher_gp(
+            geom_tr_raw=geom_tr,
+            geom_te_raw=geom_te,
+            F3_tr=F3,
+            h3_tr=inv_var * values,
+            base_theta_tr=np.zeros((len(order), 3), dtype=np.float64),
+            chi2_tr=np.ones(len(order), dtype=np.float64),
+            mag_tr=np.full(len(order), 20.0, dtype=np.float64),
+            cov_idx=np.empty(0, dtype=np.int32),
+            kernel="exp",
+            fit_gp_hyper=False,
+            fit_gp_noise=False,
+            use_brighter_fatter=False,
+            n_irls=1,
+            return_loo=False,
+        )
+        n_nodes = star_field.GRID_NY * star_field.GRID_NX
+        for k, ccd in enumerate(ccds):
             on = at_chip == exposure * 100 + ccd
-            grid = np.concatenate([shape, size], 1).T.reshape(3, star_field.GRID_NY, star_field.GRID_NX)
-            out[on] = mean + on_ccd_grid(grid, at[on]) * [1, 1, mean[2]]
+            grid = res["pred_mean"][k * n_nodes : (k + 1) * n_nodes].T.reshape(3, star_field.GRID_NY, star_field.GRID_NX)
+            out[on] = mean + star_field.on_ccd_grid(grid, at[on]) * [1, 1, mean[2]]
     return out
 
 

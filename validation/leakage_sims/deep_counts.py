@@ -121,9 +121,9 @@ def read_cosmos_colors(farmer_path, frostz_bundle=None, n_workers=4):
         b_ln = np.asarray(res["B_LN"], dtype=np.float32)
         v_dcr = np.asarray(res["V_DCR"], dtype=np.float32)
     else:
-        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_colours
+        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_powerlaw_gi
 
-        sm = spectral_moments_from_colours(r_i=ri, g_r=gr)
+        sm = spectral_moments_from_powerlaw_gi(gr + ri)
         b_ln = np.asarray(sm["b_ln"], dtype=np.float32)
         v_dcr = np.asarray(sm["v_dcr_45"], dtype=np.float32)
     return dict(
