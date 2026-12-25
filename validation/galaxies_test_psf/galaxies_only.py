@@ -35,7 +35,7 @@ def main():
     k = sys.argv.index("--control")
     n, files, control = int(sys.argv[1]), sys.argv[3:k], sys.argv[k + 1 :]
     result = {}
-    for length in (4.0, 2.0):
+    for length in (4.0,):
         for own in (False, True):
             rng = np.random.default_rng(11)
             tiles = []
@@ -57,15 +57,15 @@ def main():
                     row.append(statistic(t, t.g * np.exp(2j * np.pi * rng.random(len(g))) + t.each * np.sqrt(t.power) * g, s))
                 mocks.append(row)
             mocks = np.array(mocks)
-            w = 1 / mocks.var(0)
-            w = w / w.sum(0)
-            x, m = (w * data).sum(0), (w * mocks).sum(1)
-            inv = np.linalg.inv(np.cov(m.T))
-            chi = lambda v: np.einsum("...i,ij,...j->...", v - m.mean(0), inv, v - m.mean(0))
-            p = (chi(m) >= chi(x)).mean()
-            name = f"length {length}', R {'of each galaxy' if own else 'one per tile'}"
-            result[name] = dict(data=x.tolist(), mean=m.mean(0).tolist(), sd=m.std(0).tolist(), chi2=float(chi(x)), p=float(p), tiles=data.tolist(), tile_sd=mocks.std(0).tolist())
-            print(f"{name}: 1e-5: data {(1e5*x).round(2)}, mocks {(1e5*m.mean(0)).round(2)} +- {(1e5*m.std(0)).round(2)}; chi2 {chi(x):.1f} of 5, p {p:.4f}")
+            for by, w in (("least variance", 1 / mocks.var(0)), ("pairs", np.array([t.data[1] for t in tiles]))):
+                w = w / w.sum(0)
+                x, m = (w * data).sum(0), (w * mocks).sum(1)
+                inv = np.linalg.inv(np.cov(m.T))
+                chi = lambda v: np.einsum("...i,ij,...j->...", v - m.mean(0), inv, v - m.mean(0))
+                p = (chi(m) >= chi(x)).mean()
+                name = f"length {length}', R {'of each galaxy' if own else 'one per tile'}, tiles by {by}"
+                result[name] = dict(data=x.tolist(), mean=m.mean(0).tolist(), sd=m.std(0).tolist(), chi2=float(chi(x)), p=float(p), tiles=data.tolist(), tile_sd=mocks.std(0).tolist())
+                print(f"{name}: 1e-5: data {(1e5*x).round(2)}, mocks {(1e5*m.mean(0)).round(2)} +- {(1e5*m.std(0)).round(2)}; chi2 {chi(x):.1f} of 5, p {p:.4f}")
             print("   per tile, sigma:", ((data - mocks.mean(0)) / mocks.std(0)).round(1).tolist(), flush=True)
     json.dump(result, open(sys.argv[2], "w"), indent=1)
 
