@@ -30,17 +30,50 @@ _PROJ_X, _PROJ_Y = 6, 13  # nodes per chip on which the polynomial projection is
 _FFT_STEP = 0.15  # arcmin
 
 _NU = 5.0 / 6.0
-_LOG_R_GRID = np.linspace(np.log(1e-5), np.log(60.0), 4000)
-_MATERN_GRID = (
+_R_MIN = 1e-5
+_R_MAX = 60.0
+_LOG_R_GRID = np.linspace(np.log(_R_MIN), np.log(_R_MAX), 4000)
+_MATERN_LOG_GRID = (
     (2.0 ** (1.0 - _NU) / gamma(_NU)) * np.exp(_LOG_R_GRID) ** _NU * kv(_NU, np.exp(_LOG_R_GRID))
 )
+
+_R_CUT = 36.0
+_S_MAX = float(np.sqrt(_R_CUT))
+_N_S = 16384
+_S_GRID = np.linspace(0.0, _S_MAX, _N_S + 1)
+_R_GRID = _S_GRID * _S_GRID
+_MATERN_S = np.empty(_N_S + 2, dtype=np.float64)
+_MATERN_S[0] = 1.0
+_MATERN_S[1 : _N_S + 1] = (
+    (2.0 ** (1.0 - _NU) / gamma(_NU)) * _R_GRID[1:] ** _NU * kv(_NU, _R_GRID[1:])
+)
+_MATERN_S[_N_S + 1] = 0.0
+_MATERN_S_DIFF = np.empty(_N_S + 2, dtype=np.float64)
+_MATERN_S_DIFF[:-1] = np.diff(_MATERN_S)
+_MATERN_S_DIFF[-1] = 0.0
+_INV_DS = _N_S / _S_MAX
+_S_LAST = float(_N_S)
+
+
+def _matern_from_r2(r2: np.ndarray) -> np.ndarray:
+    """Branchless linear interpolation of `matern_5_6(sqrt(r2))` on a uniform ``r**(1/2)`` grid."""
+    u = np.minimum(np.sqrt(np.sqrt(r2)) * _INV_DS, _S_LAST)
+    idx = u.astype(np.intp)
+    return _MATERN_S[idx] + (u - idx) * _MATERN_S_DIFF[idx]
 
 
 def matern_5_6(r: np.ndarray | float) -> np.ndarray:
     """Unit-variance Matérn correlation with index 5/6, von Kármán turbulence's, at scaled radius `r`."""
     r_arr = np.asarray(r, dtype=np.float64)
-    out = np.interp(np.log(np.maximum(r_arr, 1e-5)), _LOG_R_GRID, _MATERN_GRID, right=0.0)
-    return np.where(r_arr <= 1e-5, 1.0, out)
+    return np.where(
+        r_arr <= _R_MIN,
+        1.0,
+        np.where(
+            r_arr >= _R_MAX,
+            0.0,
+            np.interp(np.log(np.maximum(r_arr, _R_MIN)), _LOG_R_GRID, _MATERN_LOG_GRID),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -97,35 +130,81 @@ class _Points:
 
 
 def _matern(a: np.ndarray, b: np.ndarray, length: float) -> np.ndarray:
-    d2 = (a[:, None, 0] - b[None, :, 0]) ** 2 + (a[:, None, 1] - b[None, :, 1]) ** 2
-    return matern_5_6(np.sqrt(d2) / length)
+    a2 = np.sum(a * a, axis=1)[:, None]
+    b2 = np.sum(b * b, axis=1)[None, :]
+    d2 = np.maximum(a2 + b2 - 2.0 * (a @ b.T), 0.0)
+    return _matern_from_r2(d2 * (1.0 / (length * length)))
 
 
-def _unit_covariances(a: _Points, b: _Points, chip_uv, length: float) -> tuple[np.ndarray, np.ndarray]:
+def _matern_matvec(a: np.ndarray, b: np.ndarray, w: np.ndarray, length: float, *, chunk: int = 512) -> np.ndarray:
+    """Compute ``_matern(a, b, length) @ w`` in row chunks to stay cache-resident."""
+    n = len(a)
+    if len(b) == 0:
+        return np.zeros((n, w.shape[1]), dtype=np.float64)
+    out = np.empty((n, w.shape[1]), dtype=np.float64)
+    b2 = np.sum(b * b, axis=1)[None, :]
+    b_t = b.T
+    inv_l2 = 1.0 / (length * length)
+    for s in range(0, n, chunk):
+        ac = a[s : s + chunk]
+        d2 = np.maximum(np.sum(ac * ac, axis=1)[:, None] + b2 - 2.0 * (ac @ b_t), 0.0)
+        out[s : s + chunk] = _matern_from_r2(d2 * inv_l2) @ w
+    return out
+
+
+def _cheb_interp_matrix(t_target: np.ndarray, n_cheb: int) -> tuple[np.ndarray, np.ndarray]:
+    """1D Chebyshev extrema nodes on ``[-1, 1]`` and exact interpolation matrix onto ``t_target``."""
+    nodes = np.cos(np.pi * np.arange(n_cheb, dtype=np.float64) / (n_cheb - 1))
+    deg = n_cheb - 1
+    v_nodes = np.polynomial.chebyshev.chebvander(nodes, deg)
+    v_target = np.polynomial.chebyshev.chebvander(t_target, deg)
+    return nodes, np.linalg.solve(v_nodes.T, v_target.T).T
+
+
+def _unit_covariances(
+    a: _Points, b: _Points, chip_uv, length: float, *, proj_uv: dict | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Covariance between points of the projected unit-variance Matérn field, and of the
     unit-variance chip polynomials."""
     nx1, ny1 = _projection_nodes()
-    q = chip_polynomials(nx1, ny1) / len(nx1)  # node weights of each polynomial's coefficient
+    n_proj = len(nx1)
+    q = chip_polynomials(nx1, ny1) / n_proj  # node weights of each polynomial's coefficient
     ca, cb = np.unique(a.ccd), np.unique(b.ccd)
-    node_a = {c: chip_uv[c](nx1, ny1) for c in ca}
-    node_b = {c: chip_uv[c](nx1, ny1) for c in cb}
-    k = _matern(a.uv, b.uv, length)
-    poly = np.zeros_like(k)
-    coef_a_b = {c: q.T @ _matern(node_a[c], b.uv, length) for c in ca}  # <coefficient, field at b>
-    a_coef_b = {c: _matern(a.uv, node_b[c], length) @ q for c in cb}
-    out = k.copy()
-    for c in ca:
-        m = a.ccd == c
-        out[m] -= a.poly[m] @ coef_a_b[c]
-    for c in cb:
+    na, nb = len(ca), len(cb)
+    node_a = np.concatenate(
+        [proj_uv[int(c)] if proj_uv is not None and int(c) in proj_uv else chip_uv[int(c)](nx1, ny1) for c in ca],
+        axis=0,
+    )
+    node_b = np.concatenate(
+        [proj_uv[int(c)] if proj_uv is not None and int(c) in proj_uv else chip_uv[int(c)](nx1, ny1) for c in cb],
+        axis=0,
+    )
+    out = _matern(a.uv, b.uv, length)
+    poly = np.zeros_like(out)
+
+    coef_a_b = np.matmul(
+        q.T[None, :, :], _matern(node_a, b.uv, length).reshape(na, n_proj, len(b.uv))
+    )  # (na, 6, N_b)
+    a_coef_b = np.matmul(
+        _matern(a.uv, node_b, length).reshape(len(a.uv), nb, n_proj), q
+    )  # (N_a, nb, 6)
+    k_nq = np.matmul(_matern(node_a, node_b, length).reshape(na * n_proj, nb, n_proj), q).reshape(na, n_proj, nb * 6)
+    cc_all = np.matmul(q.T[None, :, :], k_nq).reshape(na, 6, nb * 6)
+
+    tmp_a = np.empty((len(a.uv), nb, 6), dtype=np.float64)
+    masks_a = {}
+    for d_i, d in enumerate(ca):
+        m = a.ccd == d
+        masks_a[int(d)] = m
+        out[m] -= a.poly[m] @ coef_a_b[d_i]
+        tmp_a[m] = (a.poly[m] @ cc_all[d_i]).reshape(-1, nb, 6)
+    for c_i, c in enumerate(cb):
         m = b.ccd == c
-        out[:, m] -= a_coef_b[c] @ b.poly[m].T
-        for d in ca:
-            n = a.ccd == d
-            cc = q.T @ _matern(node_a[d], node_b[c], length) @ q
-            out[np.ix_(n, m)] += a.poly[n] @ cc @ b.poly[m].T
-            if c == d:
-                poly[np.ix_(n, m)] = a.poly[n] @ b.poly[m].T
+        bp_t = b.poly[m].T
+        out[:, m] += (tmp_a[:, c_i, :] - a_coef_b[:, c_i, :]) @ bp_t
+        if int(c) in masks_a:
+            ma = masks_a[int(c)]
+            poly[np.ix_(ma, m)] = a.poly[ma] @ bp_t
     return out, poly
 
 
@@ -142,6 +221,8 @@ def residual_pairs(exposure: dict, *, lengths=LENGTHS, bins=BINS) -> dict:
     e = exposure
     nb = len(bins) - 1
     pts = _Points(e["x1"], e["y1"], e["ccd"], e["chip_uv"])
+    nx1, ny1 = _projection_nodes()
+    proj_uv = {c: e["chip_uv"][c](nx1, ny1) for c in np.unique(pts.ccd)}
     d = e["d"] - e["d"].mean(axis=0)
     iu = np.triu_indices(len(d), 1)
     which = np.digitize(np.hypot(*(pts.uv[iu[0]] - pts.uv[iu[1]]).T), bins) - 1
@@ -149,7 +230,7 @@ def residual_pairs(exposure: dict, *, lengths=LENGTHS, bins=BINS) -> dict:
     pair_sum = lambda m: np.bincount(which[ok], m[iu][ok], minlength=nb)
     unit, diag = np.zeros((len(lengths), 2, nb)), np.zeros(len(lengths))
     for j, length in enumerate(lengths):
-        covs = _unit_covariances(pts, pts, e["chip_uv"], length)
+        covs = _unit_covariances(pts, pts, e["chip_uv"], length, proj_uv=proj_uv)
         diag[j] = np.diag(covs[0]).mean()
         for t, k in enumerate(covs):
             unit[j, t] = pair_sum(k - k.mean(0) - k.mean(1)[:, None] + k.mean())
@@ -251,6 +332,27 @@ def draw_residual_grids(
 
     n_star = len(stars["ccd"])
     pts = _Points(stars["x1"], stars["y1"], stars["ccd"], chip_uv) if n_star else None
+    nx1, ny1 = _projection_nodes()
+    q_proj = chip_polynomials(nx1, ny1) / len(nx1)
+    proj_uv = {c: chip_uv[c](nx1, ny1) for c in ccds} if n_star else {}
+    star_ccds = np.unique(stars["ccd"]) if n_star else np.empty(0, int)
+    star_masks = {int(c): stars["ccd"] == c for c in star_ccds}
+    node_b_all = np.concatenate([proj_uv[int(c)] for c in star_ccds], axis=0) if n_star else None
+    chip_bbox = {c: (node_uv[c].min(0), node_uv[c].max(0)) for c in ccds} if n_star else {}
+
+    ncx, ncy = 9, 17
+    use_cheb_grid = bool(n_star and nx * ny > 2 * ncx * ncy)
+    if use_cheb_grid:
+        tx_nodes, mx_cheb = _cheb_interp_matrix(np.linspace(-1.0, 1.0, nx), ncx)
+        ty_nodes, my_cheb = _cheb_interp_matrix(np.linspace(-1.0, 1.0, ny), ncy)
+        cx_px = psfex_reg.XC + psfex_reg.LX * tx_nodes
+        cy_px = psfex_reg.YC + psfex_reg.LY * ty_nodes
+        cx_grid, cy_grid = (a.ravel() for a in np.meshgrid(cx_px, cy_px))
+        cheb_uv = {c: chip_uv[c](cx_grid, cy_grid) for c in ccds}
+    else:
+        mx_cheb = my_cheb = None
+        cheb_uv = {}
+
     mean = static or {c: np.zeros((3, 2, 2)) for c in ccds}
     out = {c: np.empty((3, ny, nx)) for c in ccds}
     for cols, prior in (([0, 1], priors[0]), ([2], priors[1])):
@@ -263,17 +365,49 @@ def draw_residual_grids(
         if n_star:
             var = prior.star_variance(stars["snr"])
             miss = stars["d"][:, cols] - rng.standard_normal((n_star, len(cols))) * np.sqrt(var)[:, None]
-            for c in np.unique(stars["ccd"]):
-                m = stars["ccd"] == c
+            for c, m in star_masks.items():
                 x1, y1 = stars["x1"][m], stars["y1"][m]
                 miss[m] -= (interp_grid(out[c], x1, y1) + interp_grid(mean[c], x1, y1))[:, cols]
-            k, poly = _unit_covariances(pts, pts, chip_uv, prior.length)
+            k, poly = _unit_covariances(pts, pts, chip_uv, prior.length, proj_uv=proj_uv)
             k = prior.var * k + prior.poly_var * poly + np.diag(var)
             weights = cho_solve(cho_factor(k, lower=True), miss)
+            v_by_ccd = {c: pts.poly[m].T @ weights[m] for c, m in star_masks.items()}
+            u_all = np.concatenate([q_proj @ v_by_ccd[int(c)] for c in star_ccds], axis=0)
+            src_uv = np.vstack([pts.uv, node_b_all])
+            src_w = np.vstack([weights, -u_all])
+            cut = _R_CUT * prior.length
+            do_cheb = use_cheb_grid and prior.length >= 1.5
+            pad = 2.5
             for c in ccds:
-                nodes = _Points(X, Y, np.full(X.size, c), chip_uv)
-                k, poly = _unit_covariances(nodes, pts, chip_uv, prior.length)
-                out[c][cols] += ((prior.var * k + prior.poly_var * poly) @ weights).T.reshape(len(cols), ny, nx)
+                bmin, bmax = chip_bbox[c]
+                in_cut = (
+                    (src_uv[:, 0] >= bmin[0] - cut)
+                    & (src_uv[:, 0] <= bmax[0] + cut)
+                    & (src_uv[:, 1] >= bmin[1] - cut)
+                    & (src_uv[:, 1] <= bmax[1] + cut)
+                )
+                if do_cheb:
+                    in_near = (
+                        (src_uv[:, 0] >= bmin[0] - pad)
+                        & (src_uv[:, 0] <= bmax[0] + pad)
+                        & (src_uv[:, 1] >= bmin[1] - pad)
+                        & (src_uv[:, 1] <= bmax[1] + pad)
+                    )
+                    near = in_cut & in_near
+                    far = in_cut & (~in_near)
+                    kv = _matern_matvec(node_uv[c], src_uv[near], src_w[near], prior.length)
+                    if np.any(far):
+                        kv_c = _matern_matvec(cheb_uv[c], src_uv[far], src_w[far], prior.length)
+                        kv = kv + np.einsum(
+                            "ya,xb,abk->yxk", my_cheb, mx_cheb, kv_c.reshape(ncy, ncx, len(cols))
+                        ).reshape(ny * nx, len(cols))
+                else:
+                    kv = _matern_matvec(node_uv[c], src_uv[in_cut], src_w[in_cut], prior.length)
+                kv_proj = q_proj.T @ _matern_matvec(proj_uv[c], src_uv[in_cut], src_w[in_cut], prior.length)
+                delta = prior.var * (kv - basis @ kv_proj)
+                if c in v_by_ccd:
+                    delta = delta + prior.poly_var * (basis @ v_by_ccd[c])
+                out[c][cols] += delta.T.reshape(len(cols), ny, nx)
     for c in ccds:
         out[c] += interp_grid(mean[c], X, Y).T.reshape(3, ny, nx)
     return out

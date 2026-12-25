@@ -19,6 +19,7 @@ from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
 __all__ = ["CEILING", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level"]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
+_COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
 
 
 def sky_level(rms: float) -> float:
@@ -33,6 +34,23 @@ def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:
     return np.sqrt(rms**2 + np.maximum(light, 0) / GAIN)
 
 
+def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """Offsets and size-sorted indices into ``library``, cached by array object identity when reused across chips."""
+    global _COSMIC_RAY_INDEX_CACHE
+    side = library["shape"]
+    core = library["core"]
+    cached = _COSMIC_RAY_INDEX_CACHE
+    if cached is not None and cached[0] is side and cached[1] is core:
+        return cached[2], cached[3], cached[4], cached[5], cached[6]
+    start = np.concatenate([[0], np.cumsum(side.prod(1))])
+    size = np.add.reduceat(core, start[:-1], dtype=np.intp)
+    order = np.argsort(size, kind="stable")
+    size_sorted = size[order]
+    smin, smax = int(size_sorted[0]), int(size_sorted[-1])
+    _COSMIC_RAY_INDEX_CACHE = (side, core, start, size_sorted, order, smin, smax)
+    return start, size_sorted, order, smin, smax
+
+
 def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, shape: tuple[int, int] = (4612, 2048)) -> np.ndarray:
     """One chip's cosmic rays at random pixels, in units of the sky noise.
 
@@ -43,18 +61,17 @@ def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, sha
     """
     ny, nx = shape
     side = library["shape"]
-    start = np.concatenate([[0], np.cumsum(side.prod(1))])
-    size = np.add.reduceat(library["core"].astype(int), start[:-1])
-    order = np.argsort(size, kind="stable")
+    light_all = library["light"]
+    start, size_sorted, order, size_min, size_max = _cosmic_ray_index(library)
     chip = rng.integers(len(library["n_per_ccd"]))
     n = round(library["n_per_ccd"][chip] * ny * nx / library["good"][chip])
-    want = np.clip(rng.choice(library["size_all"], n), size.min(), size.max())
-    low, high = (np.searchsorted(size[order], want, s) for s in ("left", "right"))
+    want = np.clip(rng.choice(library["size_all"], n), size_min, size_max)
+    low, high = (np.searchsorted(size_sorted, want, s) for s in ("left", "right"))
     # A size that no patch has takes the next larger one.
     patch = order[np.minimum(low + (rng.random(n) * np.maximum(high - low, 1)).astype(int), len(order) - 1)]
     out = np.zeros((ny, nx), np.float32)
     for i, y, x in zip(patch, rng.integers(0, ny, n), rng.integers(0, nx, n)):
-        light = library["light"][start[i] : start[i + 1]].reshape(side[i])[: ny - y, : nx - x]
+        light = light_all[start[i] : start[i + 1]].reshape(side[i])[: ny - y, : nx - x]
         out[y : y + light.shape[0], x : x + light.shape[1]] += light
     return out
 

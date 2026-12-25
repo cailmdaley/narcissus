@@ -16,6 +16,7 @@ the tangent plane at ``centre``, good to 1 mas. A block with ``ebv`` (SFD E(B-V)
 by the Milky Way's dust (``milky_way_dust``); every ``gal_`` magnitude and spectral moment is then as observed.
 Stars are uniform at the block's density, with TRILEGAL magnitudes."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import glob
 import json
 import os
@@ -23,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.wcs import WCS
-from scipy.stats import norm
+from scipy.special import ndtr, ndtri
 
 from narcissus.images.morphology import bulge_disk_parameters, shear_ellipticity
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
@@ -65,13 +66,22 @@ def read_skills(pattern, patch, half):
 
     cols = {"index": "SKILLS_INDEX", "ra": "ra", "dec": "dec", "r_SDSS_apparent_corr": "MAG", "zobs": "Z", "Re_arcsec": "RE",
             "BA": "Q", "shape/sersic_n": "N", "PA_random": "PA"}
-    parts = []
-    for path in sorted(glob.glob(pattern)):
-        t = feather.read_table(path, columns=list(cols))
-        t = {v: t[k].to_numpy() for k, v in cols.items()}
-        ok = (np.abs(t["dec"] - patch[1]) < half) & (np.abs(t["ra"] - patch[0]) * np.cos(np.radians(patch[1])) < half)
-        ok &= (t["MAG"] >= 15) & (t["MAG"] < R_MAX)
-        parts.append({k: v[ok] for k, v in t.items()})
+    col_names = list(cols)
+    cos_dec = float(np.cos(np.radians(patch[1])))
+
+    def _read_one(path):
+        t = feather.read_table(path, columns=col_names)
+        d = {v: t[k].to_numpy() for k, v in cols.items()}
+        ok = (np.abs(d["dec"] - patch[1]) < half) & (np.abs(d["ra"] - patch[0]) * cos_dec < half)
+        ok &= (d["MAG"] >= 15) & (d["MAG"] < R_MAX)
+        return {k: v[ok] for k, v in d.items()}
+
+    paths = sorted(glob.glob(pattern))
+    if len(paths) > 1:
+        with ThreadPoolExecutor(max_workers=min(8, len(paths))) as pool:
+            parts = list(pool.map(_read_one, paths))
+    else:
+        parts = [_read_one(p) for p in paths]
     return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
@@ -108,30 +118,51 @@ def like_deep_colors(mag_r, z, sersic_n, table, rng):
     n_gal = len(mag_r)
     cr, cz = table["col_r"], table["col_z"]
     cgi = table["col_gr"] + table["col_ri"]
-    gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, len(COLOR_Z_EDGES) - 2)
-    gr = np.clip(np.digitize(mag_r, COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
-    tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, len(COLOR_Z_EDGES) - 2)
-    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, len(COLOR_R_EDGES) - 2)
+    n_z = len(COLOR_Z_EDGES) - 1
+    n_r = len(COLOR_R_EDGES) - 1
+    gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, n_z - 1)
+    gr = np.clip(np.digitize(mag_r, COLOR_R_EDGES) - 1, 0, n_r - 1)
+    tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, n_z - 1)
+    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, n_r - 1)
+
+    # Bucket galaxies and templates by (iz, ir) in one stable pass (preserves exact row order per cell).
+    g_cell = gz * n_r + gr
+    g_idx = np.argsort(g_cell, kind="stable")
+    g_bounds = np.searchsorted(g_cell[g_idx], np.arange(n_z * n_r + 1))
+
+    t_cell = tz * n_r + tr
+    t_idx = np.argsort(t_cell, kind="stable")
+    t_bounds = np.searchsorted(t_cell[t_idx], np.arange(n_z * n_r + 1))
+    tz_idx = np.argsort(tz, kind="stable")
+    tz_bounds = np.searchsorted(tz[tz_idx], np.arange(n_z + 1))
+    all_t = np.arange(len(cr))
+    sqrt_one_minus_rho2 = np.sqrt(1.0 - COLOR_MORPH_RHO**2)
 
     pick = np.empty(n_gal, dtype=np.int64)
-    for iz in range(len(COLOR_Z_EDGES) - 1):
-        in_z_t = np.flatnonzero(tz == iz)
+    for iz in range(n_z):
+        in_z_t = tz_idx[tz_bounds[iz] : tz_bounds[iz + 1]]
         if len(in_z_t) == 0:
-            in_z_t = np.arange(len(cr))
-        for ir in range(len(COLOR_R_EDGES) - 1):
-            gi = np.flatnonzero((gz == iz) & (gr == ir))
+            in_z_t = all_t
+        in_z_sorted = None
+        for ir in range(n_r):
+            c = iz * n_r + ir
+            gi = g_idx[g_bounds[c] : g_bounds[c + 1]]
             if len(gi) == 0:
                 continue
-            ti = np.flatnonzero((tz == iz) & (tr == ir))
+            ti = t_idx[t_bounds[c] : t_bounds[c + 1]]
             if len(ti) < 20:
-                ti = in_z_t
-            # Sort COSMOS pool by g - i color (bluest to reddest).
-            ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
+                if in_z_sorted is None:
+                    in_z_sorted = in_z_t[np.argsort(cgi[in_z_t], kind="stable")]
+                ti_sorted = in_z_sorted
+            else:
+                ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
             # Gaussian copula rank from Sérsic n + noise -> uniform quantile in (0, 1).
-            order = np.argsort(np.argsort(sersic_n[gi], kind="stable"), kind="stable")
+            perm = np.argsort(sersic_n[gi], kind="stable")
+            order = np.empty(len(gi), dtype=np.intp)
+            order[perm] = np.arange(len(gi))
             u_n = (order + 0.5) / len(gi)
-            score = COLOR_MORPH_RHO * norm.ppf(u_n) + np.sqrt(1.0 - COLOR_MORPH_RHO**2) * rng.standard_normal(len(gi))
-            q = norm.cdf(score)
+            score = COLOR_MORPH_RHO * ndtri(u_n) + sqrt_one_minus_rho2 * rng.standard_normal(len(gi))
+            q = ndtr(score)
             idx = np.clip((q * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
             pick[gi] = ti_sorted[idx]
 

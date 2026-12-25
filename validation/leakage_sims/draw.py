@@ -113,12 +113,47 @@ def on_chip(wcs, plane, x, y):
     return i[ok], px[ok], py[ok]
 
 
-def start_worker(path, wanted):
+_EXP_CACHE = None
+_RAYS_CACHE = None
+_BRIGHT_CACHE = None
+PLANE = None
+
+
+def start_worker(path, wanted, rays_path="", bright_path=""):
     """Pin a worker to one core and load the input catalogue."""
-    global TRUTH, LAYERS, ARMS
+    global TRUTH, LAYERS, ARMS, PLANE, _RAYS_CACHE, _BRIGHT_CACHE
     pin_worker()
     TRUTH = dict(np.load(path))
     LAYERS, ARMS = arms_of(TRUTH, wanted)
+    PLANE = tangent_plane(*TRUTH["centre"])
+    if rays_path:
+        _RAYS_CACHE = (rays_path, dict(np.load(rays_path)))
+    if bright_path:
+        _BRIGHT_CACHE = (bright_path, dict(np.load(bright_path)))
+
+
+def _load_exposure_cache(exp, out):
+    global _EXP_CACHE
+    key = (exp, str(out))
+    if _EXP_CACHE is None or _EXP_CACHE[0] != key:
+        psf = dict(np.load(out / f"truepsf/{exp}.npz"))
+        heads = np.load(f"{K}/kit/exp/{exp}.npz")["heads"]
+        _EXP_CACHE = (key, psf, heads)
+    return _EXP_CACHE[1], _EXP_CACHE[2]
+
+
+def _load_rays(path):
+    global _RAYS_CACHE
+    if _RAYS_CACHE is None or _RAYS_CACHE[0] != path:
+        _RAYS_CACHE = (path, dict(np.load(path)))
+    return _RAYS_CACHE[1]
+
+
+def _load_bright(path):
+    global _BRIGHT_CACHE
+    if _BRIGHT_CACHE is None or _BRIGHT_CACHE[0] != path:
+        _BRIGHT_CACHE = (path, dict(np.load(path)))
+    return _BRIGHT_CACHE[1]
 
 
 def arms_of(truth, wanted=None):
@@ -139,10 +174,11 @@ def should_apply_chromatic(truth, achromatic=False):
 
 def draw_chip(task):
     exp, ccd, cfg, out = task
-    psf = dict(np.load(out / f"truepsf/{exp}.npz"))
-    heads = np.load(f"{K}/kit/exp/{exp}.npz")["heads"]
+    psf, heads = _load_exposure_cache(exp, out)
     header = chip_header(heads[ccd + 1])
-    wcs, plane, zp = WCS(header), tangent_plane(*TRUTH["centre"]), header["PHOTZP"]
+    wcs = WCS(header)
+    plane = PLANE if PLANE is not None else tangent_plane(*TRUTH["centre"])
+    zp = header["PHOTZP"]
     drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
     flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
@@ -164,7 +200,7 @@ def draw_chip(task):
     stars = np.zeros((NY, NX), np.float32)
     drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=star_dist)
     if cfg["bright_stars"]:
-        b = np.load(cfg["bright_stars"])
+        b = _load_bright(cfg["bright_stars"])
         bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
         near = (bx > -BRIGHT_MARGIN) & (bx < NX + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < NY + BRIGHT_MARGIN)
         bx, by = bx[near], by[near]
@@ -172,7 +208,9 @@ def draw_chip(task):
         add_stars(stars, drawer, bx, by, flux(b["star_r"][near]), *b["light"][list(b["exposure"]).index(exp)], tuple(center), error(bx, by))
     unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
     bright = mag < STAR_MAG
-    signs = {1: 1.0, -1: noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)}
+    signs = {1: 1.0}
+    if any(sign == -1 for _, sign in ARMS.values()):
+        signs[-1] = noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)
     use_bd = ("gal_BULGE_FRAC" in TRUTH) and not cfg.get("single_component", False)
     drawn, n_gal = {}, 0
     for name, (columns, part) in LAYERS.items():
@@ -205,14 +243,19 @@ def draw_chip(task):
         n_gal += len(i)
     rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
     if cfg["rays"]:
-        rays = rms * cosmic_rays(np.load(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
+        rays = rms * cosmic_rays(_load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
-        light, normal = stars + sum(drawn[p] for p in parts), unit * signs[sign]
+        light = stars + sum(drawn[p] for p in parts)
+        normal = unit if sign == 1 else unit * signs[sign]
         if cfg["bright_stars"]:
             sky = level if cfg["rays"] else sky_level(rms)
             light = bleed(light + sky) - sky
         if cfg["rays"]:
-            images = {arm: as_delivered(light, rms, level, normal), f"{arm}-rays": as_delivered(light, rms, level, normal, rays)}
+            base = light + level + pixel_noise(light, rms) * normal
+            images = {
+                arm: np.clip(np.rint(base), 0, CEILING).astype(np.int16),
+                f"{arm}-rays": np.clip(np.rint(base + rays), 0, CEILING).astype(np.int16),
+            }
         else:
             images = {arm: (light + pixel_noise(light, rms) * normal).astype(np.float32)}
             if cfg["bright_stars"]:
@@ -331,14 +374,28 @@ if __name__ == "__main__":
     (a.out / "arms.txt").write_text("".join(f"{arm}\n" for arm in arms))
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
-    with ProcessPoolExecutor(a.j, mp_context=get_context("spawn"), initializer=start_worker, initargs=(a.truth, a.arms)) as pool:
+    mp_ctx = get_context("spawn")
+    with ProcessPoolExecutor(min(a.j, len(exps)), mp_context=mp_ctx) as pool:
         list(pool.map(make_psf, [(e, cfg, prior, stars, a.smooth_wings, a.out) for e in exps]))
-        print("true PSFs drawn", flush=True)
+    print("true PSFs drawn", flush=True)
+    with ProcessPoolExecutor(
+        min(a.j, len(exps) * 40),
+        mp_context=mp_ctx,
+        initializer=start_worker,
+        initargs=(a.truth, a.arms, a.delivered, a.bright_stars),
+    ) as pool:
         for r in pool.map(draw_chip, [(e, c, cfg, a.out) for e in exps for c in range(40)]):
             if r[1] == 39:
                 print("exposure %s drawn (last chip: %d galaxies in all layers, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
-        list(pool.map(assemble, [(e, part, arms, a.out, cfg["rms"][e]) for e in exps for part in ("weight", "flag", *arms)]))
-        if not a.exposures:
-            list(pool.map(coadd, [(t, arm, a.out, 4, cfg) for t in cfg["tiles"] for arm in clean]))
+    assemble_tasks = [(e, part, arms, a.out, cfg["rms"][e]) for e in exps for part in ("weight", "flag", *arms)]
+    with ProcessPoolExecutor(min(a.j, len(assemble_tasks)), mp_context=mp_ctx) as pool:
+        list(pool.map(assemble, assemble_tasks))
+    if not a.exposures:
+        coadd_pairs = [(t, arm) for t in cfg["tiles"] for arm in clean]
+        swarp_threads = max(1, min(8, a.j // max(1, len(coadd_pairs))))
+        coadd_workers = min(len(coadd_pairs), max(1, a.j // swarp_threads))
+        # Run SWarp in an unpinned pool so its threads use all allocated cores rather than fighting over one pinned core.
+        with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
+            list(pool.map(coadd, [(t, arm, a.out, swarp_threads, cfg) for t, arm in coadd_pairs]))
     shutil.rmtree(a.out / "tmp")
     print("done", flush=True)

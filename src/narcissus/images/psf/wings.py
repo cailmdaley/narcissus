@@ -6,6 +6,8 @@ with one shows that noise as speckles above the sky, which a real star does not 
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 # @sc [decision:images_and_psf.drawn_psf_wings]
@@ -19,6 +21,7 @@ def _step(r: np.ndarray, start: float, stop: float) -> np.ndarray:
     return w * w * (3 - 2 * w)
 
 
+@lru_cache(maxsize=8)
 def _wing_terms(side: int) -> tuple[np.ndarray, np.ndarray]:
     """Radius in pixels, ``(side, side)``, and the terms of a smooth wing on that grid."""
     y, x = np.mgrid[:side, :side] - (side - 1) // 2
