@@ -37,8 +37,9 @@ On first call (about 0.15 s), `sersic_hankel_table` builds a table of the transf
 For batched k-space rendering, an 8-piece degree-10 Horner polynomial expansion in $\ln q$ evaluates $\hat{S}_n(q)$ without table gathers to $10^{-6}$ across $n \in [0.3, 6.2]$.
 Each stamp multiplies $\hat{S}_n(q)$, evaluated at the sky wavevectors $J^{-\mathsf{T}} \mathbf{k}$, by the object's PSF transform and a separable subpixel phase with folded `fftshift` signs, then applies a pruned inverse FFT and crops.
 Multi-component galaxies pass a tuple of `(weight, hlr, n, g1, g2)` tuples to share one PSF contraction, phase shift, and inverse FFT across components.
-Between pixels, the PSF is its samples interpolated with PSFEx's Lanczos-3 kernel.
+Between pixels, the PSF is its samples interpolated with PSFEx's Lanczos-3 kernel (`lanczos=True`, the default).
 A Fourier shift of a star would ring by $10^{-3}$ of its flux at 0.5″ seeing.
+For pre-evaluated coadd PSFs that downstream measurement does not refit with PSFEx (such as `HscCoaddPsf` in `draw_coadd.py`), pass `lanczos=False` to shift and convolve directly in Fourier space without the Lanczos-3 kernel.
 
 **Measure with `galaxy_psf(samples)`, not with the samples.**
 A galaxy is convolved with the interpolated PSF, whose adaptive-moment size is 0.2% to 0.75% smaller than that of the samples.

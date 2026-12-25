@@ -33,7 +33,7 @@ One tile in four bands under four shears with two-component bulge-plus-disk rend
 
 The donor gives each band what the sky gave it, pixel for pixel:
 
-- **PSF.** In `g` and `z`, Hyper Suprime-Cam's own coadd PSF at the position of each object. In `u` and `i`, stacked stars, smoothed over the tile.
+- **PSF.** In `g` and `z`, Hyper Suprime-Cam's own coadd PSF at the position of each object. In `u` and `i`, stacked stars, smoothed over the tile. `draw_coadd.py` renders stars and galaxies with `lanczos=False` (direct Fourier phase shift): ShapePipe reads the attached `HscCoaddPsf` archive directly for `g` and `z` without refitting PSFEx, and stacks simulated `u` and `i` stars by Fourier shift for photometry, so omitting Lanczos-3 preserves the exact donor PSF size.
 - **Noise.** The donor's depth across the tile, its unusable pixels, and the correlation between neighboring pixels. All arms share the same noise. The photon noise of objects comes from the variance planes in `g` and `z`, from the gain in `u`, and in `i` from the noise of the sky at an assumed 19.4 mag per square arcsecond.
 - **Weights of bright pixels.** Pan-STARRS `i` weights fall wherever the image is steep, by a factor of up to about 200 in the core of a bright star. The simulated weights follow the same relation with the slope and curvature of the image. In `g` and `z`, the weights include photon noise; in `u`, they don't change.
 

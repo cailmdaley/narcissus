@@ -417,7 +417,25 @@ def galaxy_psf(samples) -> np.ndarray:
     return np.fft.ifft2(np.fft.fft2(samples, (2 * n, 2 * n)) * k[:, None] * k).real[..., :n, :n]
 
 
-def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_size: int) -> jax.Array:
+def _fourier_shift(k: jax.Array, d: jax.Array, nyquist: int) -> jax.Array:
+    """Hermitian-symmetric Fourier phase ``exp(-i k d)`` with real Nyquist entry ``cos(pi d)``."""
+    phase = jnp.exp(-1j * k * d[:, None])
+    return phase.at[:, nyquist].set(phase[:, nyquist].real)
+
+
+def _render(
+    flux,
+    dx,
+    dy,
+    psf_k,
+    sersic,
+    wcs_jacobian,
+    nx: int,
+    ny: int,
+    fft_size: int,
+    *,
+    lanczos: bool = True,
+) -> jax.Array:
     """Stamps of point sources or Sersic galaxies (single or multi-component) with PSF transforms ``psf_k``."""
     dtype = flux.dtype
     kx_1d, ky_1d = _kgrid_1d(fft_size, dtype)
@@ -425,8 +443,10 @@ def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_siz
     center_x, center_y = _stamp_center(nx, ny, fft_size)
     x, y = center_x + dx, center_y + dy
     if sersic is None:
-        px = (flux[:, None] * jnp.asarray(sign_x, dtype)) * _lanczos_shift(kx_1d, x)
-        py = jnp.asarray(sign_y, dtype) * _lanczos_shift(ky_1d, y)
+        sx = _lanczos_shift(kx_1d, x) if lanczos else _fourier_shift(kx_1d, x, -1)
+        sy = _lanczos_shift(ky_1d, y) if lanczos else _fourier_shift(ky_1d, y, fft_size // 2)
+        px = (flux[:, None] * jnp.asarray(sign_x, dtype)) * sx
+        py = jnp.asarray(sign_y, dtype) * sy
         total_k = (psf_k * py[:, :, None]) * px[:, None, :]
     else:
         kx2 = (kx_1d * kx_1d)[None, None, :]
@@ -441,13 +461,15 @@ def _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx: int, ny: int, fft_siz
                 gal_k = gal_k + w[:, None, None] * _sersic_kspace_from_inv(hlr, n, g1, g2, inv_j, kx2, ky2, kxky)
         else:
             gal_k = _sersic_kspace_from_inv(*sersic, inv_j, kx2, ky2, kxky)
-        px = (flux[:, None] * jnp.asarray(kx_kern, dtype)) * jnp.exp(-1j * kx_1d * x[:, None])
-        py = jnp.asarray(ky_kern, dtype) * jnp.exp(-1j * ky_1d * y[:, None])
+        fx = kx_kern if lanczos else sign_x
+        fy = ky_kern if lanczos else sign_y
+        px = (flux[:, None] * jnp.asarray(fx, dtype)) * _fourier_shift(kx_1d, x, -1)
+        py = jnp.asarray(fy, dtype) * _fourier_shift(ky_1d, y, fft_size // 2)
         total_k = ((gal_k * psf_k) * py[:, :, None]) * px[:, None, :]
     return _pruned_crop(total_k, nx, ny, fft_size)
 
 
-@partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "lanczos"))
 def render_batch_psf_basis(
     flux: jax.Array,
     dx: jax.Array,
@@ -462,12 +484,15 @@ def render_batch_psf_basis(
     nx: int,
     ny: int,
     fft_size: int,
+    lanczos: bool = True,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
 
-    Between pixels the model is its samples interpolated with a Lanczos-3 kernel, as PSFEx defines it.
-    A star reads that function at the pixels. A galaxy is convolved with it; its own light is taken to
-    be negligible beyond the pixels' highest frequency, which is good to 1e-3 of its peak at 0.5" seeing.
+    With ``lanczos=True`` (the default), the model is interpolated between pixels with a Lanczos-3 kernel,
+    as PSFEx defines it: a star reads that function at the pixels, and a galaxy is convolved with it.
+    With ``lanczos=False``, stars and galaxies use direct Fourier phase shifts without an interpolation
+    kernel, preserving the exact Fourier spectrum of pre-evaluated coadd PSF stamps that downstream
+    measurement reads directly without refitting PSFEx.
 
     Parameters
     ----------
@@ -494,16 +519,19 @@ def render_batch_psf_basis(
     nx, ny, fft_size : int
         Stamp shape and the FFT grid it is cropped from. The image is periodic on that
         grid: light beyond ``fft_size / 2`` of the center wraps back into the stamp.
+    lanczos : bool, optional
+        If ``True`` (default), interpolate the PSF samples with the Lanczos-3 kernel matching PSFEx.
+        If ``False``, shift and convolve directly in Fourier space without the Lanczos-3 kernel.
     """
     if basis_k.ndim == 4:
         pk_ri = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
         psf_k = jax.lax.complex(pk_ri[..., 0], pk_ri[..., 1])
     else:
         psf_k = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
-    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, lanczos=lanczos)
 
 
-@partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "lanczos"))
 def render_batch_psf_k(
     flux: jax.Array,
     dx: jax.Array,
@@ -517,12 +545,13 @@ def render_batch_psf_k(
     nx: int,
     ny: int,
     fft_size: int,
+    lanczos: bool = True,
 ) -> jax.Array:
     """Draw ``N`` stamps from precomputed PSF transforms ``psf_k`` of shape ``(N, fft_size, fft_size // 2 + 1)``."""
-    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, lanczos=lanczos)
 
 
-@partial(jax.jit, static_argnames=("nx", "ny", "fft_size"))
+@partial(jax.jit, static_argnames=("nx", "ny", "fft_size", "lanczos"))
 def render_batch(
     flux: jax.Array,
     dx: jax.Array,
@@ -536,10 +565,11 @@ def render_batch(
     nx: int,
     ny: int,
     fft_size: int,
+    lanczos: bool = True,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with a PSF image of its own, shape ``(N, ny, nx)``.
 
     ``psf`` is ``(N, P, P)``, P odd, on the pixel grid, with the pixel response included. The rest is as in
     `render_batch_psf_basis`, which is for PSFs that are sums of a few images."""
     psf_k = jax.vmap(lambda p: _psf_kspace(p, fft_size))(psf)
-    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size)
+    return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, lanczos=lanczos)

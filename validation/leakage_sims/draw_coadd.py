@@ -657,7 +657,7 @@ def patch(task):
             terms = StackedPsf.terms(ax / N, ay / N)
             coef = (terms / (terms @ basis_flux)[:, None]).astype(np.float32)
             return flux, lambda s, side, fft, fl, dx, dy, j, sb, jb: render_batch_psf_basis(
-                fl, dx, dy, coef[j], bk_ri_map[fft], sb, jb, nx=side, ny=side, fft_size=fft
+                fl, dx, dy, coef[j], bk_ri_map[fft], sb, jb, nx=side, ny=side, fft_size=fft, lanczos=False
             )
     else:
         def make_renderer(x, y, own, size, flux):
@@ -700,7 +700,7 @@ def patch(task):
                     remap[used] = np.arange(len(used), dtype=np.int32)
                     psf_k_by_s[s] = (_psf_kspace_numpy(u_stamps[used], fft), remap)
             return active_flux, lambda s, side, fft, fl, dx, dy, j, sb, jb: render_batch_psf_k(
-                fl, dx, dy, psf_k_by_s[s][0][psf_k_by_s[s][1][ids[j]]], sb, jb, nx=side, ny=side, fft_size=fft
+                fl, dx, dy, psf_k_by_s[s][0][psf_k_by_s[s][1][ids[j]]], sb, jb, nx=side, ny=side, fft_size=fft, lanczos=False
             )
 
     base = np.zeros((n, n), "f4")
