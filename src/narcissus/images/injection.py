@@ -768,10 +768,7 @@ def inject_arms(
 
             x = np.full(n_obj, np.nan, dtype=np.float64)
             y = np.full(n_obj, np.nan, dtype=np.float64)
-            if ra_min <= ra_max:
-                ra_near = (ra_arr >= ra_min - pad_ra) & (ra_arr <= ra_max + pad_ra)
-            else:
-                ra_near = (ra_arr >= ra_min - pad_ra) | (ra_arr <= ra_max + pad_ra)
+            ra_near = (ra_arr - ra_min + pad_ra) % 360.0 <= (ra_max - ra_min) % 360.0 + 2 * pad_ra  # also across RA = 0
             near = (~bad_coord) & ra_near & (dec_arr >= dec_min - pad_dec) & (dec_arr <= dec_max + pad_dec)
             near_idx = np.flatnonzero(near)
             if near_idx.size > 0:
@@ -849,10 +846,7 @@ def inject_arms(
                     bra = np.asarray(bright_stars["ra"] if "ra" in bright_stars else bright_stars["star_ra"], dtype=np.float64)
                     bdec = np.asarray(bright_stars["dec"] if "dec" in bright_stars else bright_stars["star_dec"], dtype=np.float64)
                     bmag = np.asarray(bright_stars["star_r"] if "star_r" in bright_stars else bright_stars["phot_g_mean_mag"], dtype=np.float64)
-                    if ra_min <= ra_max:
-                        b_near_sky = (bra >= ra_min - pad_ra) & (bra <= ra_max + pad_ra)
-                    else:
-                        b_near_sky = (bra >= ra_min - pad_ra) | (bra <= ra_max + pad_ra)
+                    b_near_sky = (bra - ra_min + pad_ra) % 360.0 <= (ra_max - ra_min) % 360.0 + 2 * pad_ra  # also across RA = 0
                     b_near_sky &= (bdec >= dec_min - pad_dec) & (bdec <= dec_max + pad_dec) & np.isfinite(bmag)
                     if np.any(b_near_sky):
                         bx, by = wcs.all_world2pix(bra[b_near_sky], bdec[b_near_sky], 1)

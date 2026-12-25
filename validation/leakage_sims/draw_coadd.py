@@ -416,8 +416,9 @@ def star_wing(image, bad, x, y, psf):
         with np.errstate(all="ignore"):
             rings = np.array([np.nanmedian(cut[ring == k]) for k in range(len(edges) - 1)])
             t = len(stamp) // 2
-            on = core[h - t : h + t + 1, h - t : h + t + 1]
-            flux = (np.nanmedian(cut[core]) - rings[-1]) / np.median(stamp[on])
+            cut = cut[h - t : h + t + 1, h - t : h + t + 1]
+            on = core[h - t : h + t + 1, h - t : h + t + 1] & np.isfinite(cut)
+            flux = (np.median(cut[on]) - rings[-1]) / np.median(stamp[on])
         profiles.append((rings[:-1] - rings[-1]) / flux)
     light = np.nanmedian(profiles, 0)
     return np.sqrt(edges[1:-1] * edges[:-2]), np.maximum(np.minimum.accumulate(light), 0), len(profiles)

@@ -7,7 +7,7 @@ set -eo pipefail
 S=$1; N=$2; B=$(printf %02d "$SLURM_ARRAY_TASK_ID"); K=/n17data/cdaley/scratch/psf-leakage-sims; L=$N/validation/leakage_sims
 export APPTAINERENV_PYTHONPATH=$N/src:$L:${SP_SRC:-$K/shapepipe/src}:$K/site APPTAINERENV_K=$K APPTAINERENV_JAX_PLATFORMS=cpu APPTAINERENV_MPLCONFIGDIR=/dev/shm/mpl-$USER
 for v in OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS; do export APPTAINERENV_$v=1; done
-run() { apptainer exec --cleanenv --bind /n17data,/n08data,/softs,/dev/shm $K/sif/shapepipe-develop.sif python -W ignore "$@"; }
+run() { apptainer exec --cleanenv --bind /n23data1,/n17data,/n08data,/softs,/dev/shm $K/sif/shapepipe-develop.sif python -W ignore "$@"; }
 mkdir -p "$S/truth" "$S/bright_stars" "$S/images"
 run "$L/truth.py" "$S/blocks/$B.json" "$S/truth/$B.npz" --shears
 [[ -f $S/bright_stars/$B.npz ]] || run "$L/bright_stars.py" "$S/blocks/$B.json" "$S/bright_stars/$B.npz"

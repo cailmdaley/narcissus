@@ -492,7 +492,7 @@ def run_micro(args) -> dict:
                     gal_t[f"b_{arm_name}"] = np.stack([bg1_t, bg2_t])
                 ist = near_t(truth_d["star_X"], truth_d["star_Y"])
                 stars_t = np.stack([*pixel_t(truth_d["star_X"][ist], truth_d["star_Y"][ist]),
-                                    10 ** (-0.4 * (truth_d[f"star_MAG_{band}"][ist] - BAND_ZP[band]))])
+                                    10 ** (-0.4 * (truth_d[f"star_MAG_{band}"][ist] - BAND_ZP[band])), np.zeros(len(ist))])
                 names_t = list(arms_d)
 
                 def patch_of(xx, yy):
