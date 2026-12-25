@@ -63,6 +63,11 @@ if __name__ == "__main__":
         subprocess.run(["rsync", "-a", "--exclude=.git", f"{a.shapepipe.resolve()}/", f"{run}/shapepipe/"], check=True)
         git = lambda *c: subprocess.run(["git", "-C", a.shapepipe, *c], text=True, capture_output=True, check=True).stdout.strip()
         facts = dict(shapepipe=str(a.shapepipe.resolve()), commit=git("rev-parse", "HEAD"), edited=bool(git("status", "--porcelain", "-uno")), tiles=None)
+        # Each tile's final_cat keeps the per-exposure PSF columns (HSM_*_PSF_n), as for data: they give the spread of seeing among
+        # a galaxy's exposures (pair_facts.py). This adds catalogue columns only.
+        mc = run / "shapepipe/workflow/config/cfis_image_sims/config_tile_Mc.ini"
+        mc.write_text(mc.read_text().replace("SHAPE_MEASUREMENT_TYPE = ngmix\n", "SHAPE_MEASUREMENT_TYPE = ngmix\n\nSAVE_PSF_DATA = True\n\nN_EPOCH_SLOTS = 12\n", 1))
+        facts["per_exposure_psf"] = "SAVE_PSF_DATA" in mc.read_text()
         (run / "run.json").write_text(json.dumps(facts, indent=1))
     fits_z = yaml.safe_load((run / "config.yaml").read_text()).get("hsc_z_fit", True)
     todo = [(pair, shear) for pair in a.pairs for shear in SHEARS

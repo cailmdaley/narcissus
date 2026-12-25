@@ -20,6 +20,7 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 | `SET/donors.csv` | The donor of each pair of half 2: seven real tiles at the quantiles of the real Subaru z noise (FLUXERR_z 0.12 to 0.23) and spanning its PSF size, kept with their `final_cat` in `$K/donors`, in turn. Half 1 takes 254.289 alone, deeper in z than most tiles, so the halves show whether the depth of z matters |
 | `run_draw.sh SET AT_ONCE PAIR ...` | `draw_pair.sh` on one node, AT_ONCE pairs at a time |
 | `measure.py`, `run_measure.sh SET RUN CORES PAIR ...` | One `sp run` of two tiles for each pair and shear, as many at once as the node has cores for |
+| `pair_facts.py SET PAIR` | What sets a pair's response, per run, tile and shear: r exposures, the spread of seeing among them (harmonic over arithmetic mean of the per-exposure T_PSF), z PSF over r PSF, and the S/N that z adds. The per-exposure PSF columns need `SAVE_PSF_DATA = True` and `N_EPOCH_SLOTS = 12` in each run's copy of ShapePipe's `workflow/config/cfis_image_sims/config_tile_Mc.ini`, as the data config has; both runs carry it from pair 050 and the rest of half 1 on |
 | `to_vault.py SET DEST [--watch S]` | On the data mover `tri-dm4`: each pair, once measured in every run, goes to `vos:cfis/DEST` as one tar of everything but the images, for Candide to fetch |
 | `against_real.py` | Tile by tile against real tiles: r and z noise, galaxies and stars per square degree, r − z, and the S/N that z adds at r-band S/N 10 to 15, each set against the depth or star density that drives it |
 

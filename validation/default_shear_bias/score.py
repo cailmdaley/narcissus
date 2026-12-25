@@ -213,6 +213,9 @@ def main(root, names, by, only=None):
         for name, (_, table) in weightings(z).items():
             scored = {s: [pool.submit(score, sums[name, s], extra[name] if s == "all" else None, table) for sums, extra in loaded] for s in samples(by)}
             for sample, futures in scored.items():
+                if any(f.exception() for f in futures):  # a bin the weighting's cuts leave empty, as joint S/N 7-10 under a joint cut of 10
+                    print(f"\n{name}, {sample}: no galaxies in some run ({next(f.exception() for f in futures if f.exception())})")
+                    continue
                 results = [f.result() for f in futures]
                 print(f"\n{name}, {sample}\n  {'':18s}" + "".join(f"{r.name:>24s}" for r in runs) + (f"{'difference':>24s}" if len(runs) > 1 else ""))
                 errors = [error(d, used) for _, d, used in results]
