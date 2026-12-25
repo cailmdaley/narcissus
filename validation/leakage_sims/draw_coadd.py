@@ -483,11 +483,12 @@ def start(psf=None):
 def _resolve_psf(psf_spec):
     if psf_spec is None:
         return PSF
-    if isinstance(psf_spec, str):
-        model = _HSC_CACHE.get(psf_spec)
+    if isinstance(psf_spec, (str, os.PathLike)):
+        key = os.fspath(psf_spec)
+        model = _HSC_CACHE.get(key)
         if model is None:
-            model = HscPsf(psf_spec)
-            _HSC_CACHE[psf_spec] = model
+            model = HscPsf(key)
+            _HSC_CACHE[key] = model
         return model
     return psf_spec
 
@@ -756,7 +757,7 @@ if __name__ == "__main__":
             print(f"{band}: {Path(donor['path']).name}, sky rms {np.median(donor['depth']) ** 0.5:.3f} in the weights, {donor['scale'] ** 0.5:.3f} times that in the pixels, "
                   f"correlation with the next pixel {donor['correlation'][0, 1]:.3f}, photon noise {donor['per_count']:.4f} per count, "
                   f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor['in_weight'][0], 1)}: {np.round(donor['in_weight'][1], 3)}, unusable {donor['bad'].mean():.4f}", flush=True)
-            psf_spec = donor["psf"].path if isinstance(donor["psf"], HscPsf) else donor["psf"]
+            psf_spec = os.fspath(donor["psf"].path) if isinstance(donor["psf"], HscPsf) else donor["psf"]
             noise_power = _correlation_power(donor["correlation"], workers=fft_workers)
             sky_scale = np.sqrt(donor["depth"] * donor["scale"]).astype(np.float32)
             for k, tile in enumerate(cfg["tiles"]):
