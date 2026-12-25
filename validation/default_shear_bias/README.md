@@ -11,7 +11,7 @@ python measure.py SET NEW --shapepipe CHECKOUT --config CONFIG.yaml --against AC
 
 `measure.py` submits one Slurm job per pair of tiles and shear, then the scoring job, which writes `SET/runs/NEW/score.txt`.
 Repeat the command to resubmit failed jobs or to score again.
-`CONFIG.yaml` holds ShapePipe settings only, for example `psf_model: psfex`; without it ShapePipe doesn't fit a PSF to simulated stars.
+`CONFIG.yaml` holds ShapePipe settings only, for example `psf_model: fitted`; without it ShapePipe doesn't fit a PSF to simulated stars.
 `SET/edge_r_alone.yaml` and `SET/edge_five_band.yaml` are the settings of ShapePipe's `edge`, with shapes from r alone and from r and z.
 In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear of each job. `SET/five_band.yaml` uses them for the other bands' images.
 `--sbatch "--cpus-per-task=8 --mem=60G"` changes what each job asks for.
