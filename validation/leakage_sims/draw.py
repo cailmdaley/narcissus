@@ -65,8 +65,17 @@ def exposure_sky(cfg, exp):
     return sky_level(np.median(cfg["rms"][exp])) if cfg["rays"] else 0.0
 
 
+def zoom(basis, s):
+    """PSF basis images grown by ``s`` about their centre, each keeping its flux: the same exposure in sharper or blurrier seeing."""
+    from scipy.ndimage import affine_transform
+
+    c = (basis.shape[-1] - 1) / 2
+    return np.stack([affine_transform(b, np.eye(2) / s, offset=c - c / s, order=3) / s**2 for b in basis])
+
+
 def exposure_psf(exp, cfg, prior, stars, smooth=False):
-    """Real PSFEx models of an exposure (a chip whose model is unusable, or of another polynomial degree than most, takes the nearest usable one's) and one draw of their error."""
+    """Real PSFEx models of an exposure (a chip whose model is unusable, or of another polynomial degree than most, takes the nearest usable one's) and one draw of their error.
+    A block's ``psf_zoom: {exposure: s}`` grows that exposure's models by s."""
     kit = np.load(f"{K}/kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
     wcs = [WCS(h) for h in heads]
@@ -87,6 +96,8 @@ def exposure_psf(exp, cfg, prior, stars, smooth=False):
                                 tuple(ResidualPrior(**json.loads(str(prior[f"prior_{k}"]))) for k in "et"),
                                 static=dict(enumerate(prior["static"])), seed=[cfg["seed"], int(exp), 7])
     basis = [smooth_wings(models[c].basis) if smooth else models[c].basis for c in source]
+    if s := cfg.get("psf_zoom", {}).get(exp):
+        basis = [zoom(b, s) for b in basis]
     return dict(basis=np.stack(basis).astype("f4"), frame=np.array([models[c].frame for c in source]),
                 grids=np.stack([grids[c] for c in range(40)]).astype("f4"), source=source, n_stars=m.sum())
 

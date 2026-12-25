@@ -1,7 +1,7 @@
 #!/bin/bash
 # Draw one pair of calibration tiles in four shears and five bands, on a node's memory disk, then keep what ShapePipe reads.
 #   draw_pair.sh SET PAIR CORES          (inside a Slurm job; K, SIF and SWARP from the environment, see run_draw.sh)
-# SET/blocks/PAIR.json and SET/pairs.csv come from pairs.py. Writes SET/truth/PAIR.npz, SET/gaia/PAIR/*.npz and
+# SET/blocks/PAIR.json and SET/pairs.csv come from pairs.py. Writes SET/truth/PAIR.npz (unless there), SET/gaia/PAIR/*.npz and
 # SET/images/PAIR/<shear>-rays/images/{SP_tiles,SP_exp} (exposures with cosmic rays, which ShapePipe's weightmask masks),
 # SET/images/PAIR/<shear>/bands (u, g, i and, if the pair has Subaru z, z with the donor's PSF model) and
 # SET/images/PAIR/truepsf. The exposures without cosmic rays are not kept. The u, g, i and z noise and PSF come from a real
@@ -19,7 +19,7 @@ R=$K/donors/$DONOR; [[ $DONOR == 254.289 ]] && R=$K/donor
 bands=(u g i); grep -q "^$P,[0-9],[^,]*,[0-9]*,1," "$S/pairs.csv" && bands+=(z)
 
 mkdir -p "$S/truth" "$S/gaia/$P" "$W"
-run "$L/truth.py" "$S/blocks/$P.json" "$S/truth/$P.npz" --shears --bulge-disk
+[[ -f $S/truth/$P.npz ]] || run "$L/truth.py" "$S/blocks/$P.json" "$S/truth/$P.npz" --shears --bulge-disk  # a pair keeps its first truth
 run "$L/draw.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$K/results/residual_prior.npz" "$W" --delivered "$K/kit/cosmic_rays.npz" -j "$J"
 run "$L/draw_coadd.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$W" --bands "${bands[@]}" --donor "$DONOR" --real "$R" \
     --catalogue "$R/final_cat-$DONOR.hdf5" -j "$J"

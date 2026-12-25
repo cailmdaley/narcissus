@@ -24,4 +24,6 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 | `to_vault.py SET DEST [--watch S]` | On the data mover `tri-dm4`: each pair, once measured in every run, goes to `vos:cfis/DEST` as one tar of everything but the images, for Candide to fetch |
 | `against_real.py` | Tile by tile against real tiles: r and z noise, galaxies and stars per square degree, r − z, and the S/N that z adds at r-band S/N 10 to 15, each set against the depth or star density that drives it |
 
+A block's `psf_zoom: {exposure: s}` grows that exposure's true PSF by s (`draw.py`). `$K/calibration-seeing` on Trillium holds the twin of pair 050 with the same truth, noise and z donor, but with its r exposures zoomed to 0.43 or 0.81 arcsec FWHM: the mixed seeing of real tile 439.239, where the harmonic mean of the galaxies' r PSF areas is 0.71 of the arithmetic mean. Its `runs/050-*` link to the main set's runs, so `score.sh $K/calibration-seeing r-and-z --against 050-r-and-z --tiles 226.244 227.244` compares the twins.
+
 A pair takes 12 minutes to draw on a whole node and 85 GB of disk.
