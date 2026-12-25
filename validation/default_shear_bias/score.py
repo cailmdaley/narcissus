@@ -1,6 +1,6 @@
 """Shear bias of a run of the fixed simulated tiles, and its paired difference from another run.
 
-    score.py SET RUN [--against RUN2] [--by magnitude|redshift]
+    score.py SET RUN [--against RUN2] [--by magnitude|redshift|snr] [--tiles TILE ...]
 
 m is sp_validation's `shear_bias(across=True)`: the response of each shear component comes from the
 simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
@@ -9,7 +9,8 @@ sp_validation's image-simulation config, and again with S/N 10 to 500, size 0.4 
 Where a run fitted z with r, the cuts act on the S/N in r, and in a third version the lower cut acts on that of both bands.
 All leave out the surroundings of simulated stars and count each galaxy in one tile only.
 The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated image, the rows
-whose brightest true galaxy within 1" lies in it.
+whose brightest true galaxy within 1" lies in it. Split by S/N, a bin holds the rows whose own S/N on that image
+(NGMIX_SNR: of r and z together where z was fitted) lies in it. --tiles scores only those tiles.
 
 Errors delete one 5' cell of sky at a time from all simulations. The two runs measured the same images, so
 the error of the difference is that of the deleted differences. Only tiles that both runs finished count."""
@@ -32,7 +33,8 @@ from sp_validation.image_sims.truth import apply_star_mask, match_truth
 from sp_validation.sample import pipeline
 
 G = 0.025
-BINS = dict(magnitude=(18.0, 22.0, 23.0, 23.75, 26.0), redshift=(0.10, 0.38, 0.55, 0.75, 1.20))  # true, of the drawn galaxy
+BINS = dict(magnitude=(18.0, 22.0, 23.0, 23.75, 26.0), redshift=(0.10, 0.38, 0.55, 0.75, 1.20),  # true, of the drawn galaxy
+            snr=(7.0, 10.0, 15.0, 30.0, 500.0))  # measured, on each image
 TRUTH = dict(magnitude="gal_MAG", redshift="gal_Z")
 CELLS = 6  # jackknife cells along a tile's side
 ROOT = Path(response.__file__).parents[2]
@@ -84,11 +86,14 @@ def one(job):
     i, j = np.clip((xy + 0.25) * 2 * CELLS, 0, CELLS - 1).astype(int).T
     cell = tiles.index(tile) * CELLS**2 + i * CELLS + j
 
-    galaxies = np.array([*radec(f"gal_X_{shear}", f"gal_Y_{shear}"), truth[TRUTH[by]], 10 ** (-0.4 * (truth["gal_MAG"] - 30.0))])
+    galaxies = np.array([*radec(f"gal_X_{shear}", f"gal_Y_{shear}"), truth[TRUTH.get(by, "gal_MAG")], 10 ** (-0.4 * (truth["gal_MAG"] - 30.0))])
     galaxies = galaxies[:, (np.abs(plane(*centre).all_world2pix(galaxies[:2].T, 0)) < 0.3).all(1)]  # around this tile
     per_image = "NGMIX_SLOT" in rows
     value = {}
     for b, s in response.SUFFIX.items():
+        if by == "snr":
+            value[b] = rows[f"NGMIX_SNR_{s}"]
+            continue
         if per_image or not value:
             at = (rows[f"NGMIX_RA_{s}"], rows[f"NGMIX_DEC_{s}"]) if per_image else (derived["RA"], derived["Dec"])
             seen = keep & np.isfinite(at[0]) & np.isfinite(at[1])
@@ -188,9 +193,9 @@ def core_hours(run, tiles):
 FORMAT = {"response": (1, "", 4), "galaxies": (1, "", 0), "mean S/N": (1, "", 2), "PSF leakage 1": (1, "", 4), "PSF leakage 2": (1, "", 4), "shear information": (1, "", 0)}
 
 
-def main(root, names, by):
+def main(root, names, by, only=None):
     runs = [root / "runs" / n for n in names]
-    tiles = sorted(set.intersection(*map(finished, runs)))
+    tiles = sorted(set.intersection(*map(finished, runs)) & set(only or finished(runs[0])))
     n_variants = sum(1 for d in (root / "runs").iterdir() if d.is_dir() and (d / "run.json").exists())
     print(f"{len(tiles)} tiles, four simulations each ({n_variants} tested variants in {root / 'runs'}). m and c in units of 0.001.")
     if len(tiles) == 0:
@@ -226,5 +231,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("--against")
     p.add_argument("--by", choices=BINS, default="magnitude")
+    p.add_argument("--tiles", nargs="+")
     a = p.parse_args()
-    main(a.set, [a.run] + ([a.against] if a.against else []), a.by)
+    main(a.set, [a.run] + ([a.against] if a.against else []), a.by, a.tiles)
