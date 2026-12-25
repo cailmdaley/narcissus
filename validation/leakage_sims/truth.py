@@ -82,7 +82,7 @@ def like_deep_counts(g, x, y, table, rng):
     slices = np.digitize(g["Z"], table["z"][1:-1])
     for k in range(len(table["z"]) - 1):
         i = np.flatnonzero(slices == k)
-        i = i[np.argsort(g["MAG"][i])]
+        i = i[np.argsort(g["MAG"][i], kind="stable")]
         nearest = np.searchsorted(g["MAG"][i], g["MAG"][i] + np.interp(g["MAG"][i], table["mag"], table["shift"][:, k]))
         keep = nearest < len(i)
         own.append(i[keep]), donor.append(i[nearest[keep]])
@@ -120,9 +120,9 @@ def like_deep_colors(mag_r, z, sersic_n, table, rng):
             if len(ti) < 20:
                 ti = in_z_t
             # Sort COSMOS pool by g - i color (bluest to reddest).
-            ti_sorted = ti[np.argsort(cgi[ti])]
+            ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
             # Gaussian copula rank from Sérsic n + noise -> uniform quantile in (0, 1).
-            order = np.argsort(np.argsort(sersic_n[gi]))
+            order = np.argsort(np.argsort(sersic_n[gi], kind="stable"), kind="stable")
             u_n = (order + 0.5) / len(gi)
             score = COLOR_MORPH_RHO * norm.ppf(u_n) + np.sqrt(1.0 - COLOR_MORPH_RHO**2) * rng.standard_normal(len(gi))
             q = norm.cdf(score)
