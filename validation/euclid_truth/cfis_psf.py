@@ -34,7 +34,10 @@ class StarPSF:
             if np.hypot(cx, cy) > 2:
                 continue
             s = shift(s, (-cy, -cx), order=5)[32 - half : 33 + half, 32 - half : 33 + half]
-            stamps.append(s / s[r <= 15].sum())
+            total_flux = s[r <= 15].sum()
+            if not np.isfinite(total_flux) or total_flux == 0:  # the mosaic is empty here, and one NaN would reject every star below
+                continue
+            stamps.append(s / total_flux)
             row.append(i)
         stamps, row = np.array(stamps), np.array(row)
         self.frame = tuple(float(v) for v in (xy[row, 0].mean(), np.ptp(xy[row, 0]) / 2, xy[row, 1].mean(), np.ptp(xy[row, 1]) / 2))
