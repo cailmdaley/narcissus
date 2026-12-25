@@ -15,6 +15,7 @@ A real tile, the donor, gives each band what the sky gave it, pixel for pixel:
 The noise is the same in every arm. Galactic extinction is left out, so run the photometry with `dust_scale: 0`."""
 import argparse
 import glob
+import hashlib
 import json
 import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -163,14 +164,14 @@ class HscPsf:
                 0.5 * (ey0 + ey1) + 0.5 * (ey1 - ey0) * nodes_t,
             )
             rx, ry = gx_r.ravel(), gy_r.ravel()
-            xs_fd = np.concatenate([rx, rx + eps, rx - eps, rx, rx])
-            ys_fd = np.concatenate([ry, ry, ry, ry + eps, ry - eps])
+            xs_fd = np.concatenate([rx + eps, rx - eps, rx, rx])
+            ys_fd = np.concatenate([ry, ry, ry + eps, ry - eps])
             ras_fd, decs_fd = model.wcs.all_pix2world(xs_fd, ys_fd, 0)
             xfd, yfd = entry.wcs.sky_to_pixel(ras_fd, decs_fd)
-            dxc_dx = (xfd[nc : 2 * nc] - xfd[2 * nc : 3 * nc]) / (2.0 * eps)
-            dyc_dx = (yfd[nc : 2 * nc] - yfd[2 * nc : 3 * nc]) / (2.0 * eps)
-            dxc_dy = (xfd[3 * nc : 4 * nc] - xfd[4 * nc : 5 * nc]) / (2.0 * eps)
-            dyc_dy = (yfd[3 * nc : 4 * nc] - yfd[4 * nc : 5 * nc]) / (2.0 * eps)
+            dxc_dx = (xfd[0:nc] - xfd[nc : 2 * nc]) / (2.0 * eps)
+            dyc_dx = (yfd[0:nc] - yfd[nc : 2 * nc]) / (2.0 * eps)
+            dxc_dy = (xfd[2 * nc : 3 * nc] - xfd[3 * nc : 4 * nc]) / (2.0 * eps)
+            dyc_dy = (yfd[2 * nc : 3 * nc] - yfd[3 * nc : 4 * nc]) / (2.0 * eps)
 
             tx = np.zeros(len(idx)) if ex1 == ex0 else 2.0 * (qxi - ex0) / (ex1 - ex0) - 1.0
             ty = np.zeros(len(idx)) if ey1 == ey0 else 2.0 * (qyi - ey0) / (ey1 - ey0) - 1.0
@@ -241,7 +242,7 @@ def pixel_correlation(image, sky, n=3):
         rows = m + p
         s_slice = sky[r0:y1]
         s_buf[:rows, :w] = s_slice
-        np.multiply(image[r0:y1], s_slice, out=v_buf[:rows, :w])
+        v_buf[:rows, :w] = np.where(s_slice, image[r0:y1], np.float32(0.0))
         vf = v_buf[:rows].ravel()
         sf = s_buf[:rows].ravel()
         off = p * stride
@@ -421,6 +422,8 @@ def galaxy_magnitudes(index, bands):
         return hit, {b: t[f"{b}_SDSS_apparent_corr"].to_numpy()[at[hit]] for b in bands}
 
     out = {b: np.full(len(index), np.nan, "f4") for b in bands}
+    if not paths:
+        return out
     with ThreadPoolExecutor(max_workers=min(len(paths), 4)) as ex:
         for hit, vals in ex.map(_read_part, paths):
             for b in bands:
@@ -445,7 +448,7 @@ def galaxies_of(truth, layers, parts, component=None, idx=slice(None)):
 
     ``component`` selects total catalog shape (``None``), ``"disk"`` (``DISK_G*``), or ``"bulge"`` (``BG*``).
     """
-    n_out = len(truth["gal_MAG"]) if isinstance(idx, slice) and idx == slice(None) else len(idx)
+    n_out = len(truth["gal_MAG"][idx])
     out = np.zeros((4, n_out))
     sl = truth["gal_SLICE"][idx] if any(layers[part][1] is not None for part in parts) else None
     for part in parts:
@@ -467,7 +470,7 @@ def galaxies_of(truth, layers, parts, component=None, idx=slice(None)):
 
 
 PSF = None
-_STACKED_CACHE: dict[int, tuple[np.ndarray, dict[int, object]]] = {}
+_STACKED_CACHE: dict[tuple, tuple[np.ndarray, dict[int, object]]] = {}
 _HSC_CACHE: dict[str, HscPsf] = {}
 
 
@@ -493,16 +496,16 @@ def _stacked_basis_k(psf: StackedPsf):
     import jax.numpy as jnp
     from narcissus.images.fast_jax import _psf_kspace_numpy
 
-    key = (psf.basis.shape, psf.basis.tobytes()[:64])
+    basis32 = np.ascontiguousarray(psf.basis, dtype=np.float32)
+    key = (basis32.shape, hashlib.blake2b(basis32, digest_size=16).digest())
     cached = _STACKED_CACHE.get(key)
     if cached is not None:
         return cached
-    basis32 = np.ascontiguousarray(psf.basis, dtype=np.float32)
     basis_flux = basis32.sum((1, 2), dtype=np.float64)
     bk_ri = {}
     for _, fft in STAMPS:
-        bk = np.ascontiguousarray(_psf_kspace_numpy(basis32, fft))
-        bk_ri[fft] = jnp.asarray(bk.view(np.float32).reshape(*bk.shape, 2))
+        bk = jnp.asarray(_psf_kspace_numpy(basis32, fft))
+        bk_ri[fft] = jnp.stack([bk.real, bk.imag], axis=-1)
     cached = (basis_flux, bk_ri)
     _STACKED_CACHE[key] = cached
     return cached
@@ -536,141 +539,21 @@ def patch(task):
     jac = galsim.GSFitsWCS(header=header).local(galsim.PositionD(x0 + PATCH / 2, y0 + PATCH / 2)).getMatrix().astype("f4")
     is_stacked = isinstance(psf, StackedPsf)
 
-    if is_stacked:
-        basis_flux, bk_ri_map = _stacked_basis_k(psf)
-
-        def stacked_coef(x, y, own):
-            ax = np.clip(np.where(own, x, (np.floor(x / CELL) + 0.5) * CELL), 0, N - 1)
-            ay = np.clip(np.where(own, y, (np.floor(y / CELL) + 0.5) * CELL), 0, N - 1)
-            terms = StackedPsf.terms(ax / N, ay / N)
-            return (terms / (terms @ basis_flux)[:, None]).astype(np.float32)
-
-        def draw_stacked(canvas, x, y, flux, coef, size, sersic):
-            ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
-            dx, dy = (x - ix).astype(np.float32), (y - iy).astype(np.float32)
-            flux32 = np.asarray(flux, dtype=np.float32)
-            multi = sersic is not None and isinstance(sersic[0], tuple)
-            if sersic is not None:
-                if multi:
-                    sersic32 = tuple(tuple(np.asarray(v, np.float32) for v in comp) for comp in sersic)
-                else:
-                    sersic32 = tuple(np.asarray(v, np.float32) for v in sersic)
-            else:
-                sersic32 = None
-            for s, (side, fft) in enumerate(STAMPS):
-                todo = np.flatnonzero((size == s) & (flux32 > 0))
-                if not len(todo):
-                    continue
-                nb = 64 >> (2 * s)
-                jac_b = np.broadcast_to(jac, (nb, 2, 2))
-                bk_ri = bk_ri_map[fft]
-                for k in range(0, len(todo), nb):
-                    i = todo[k : k + nb]
-                    j = i if len(i) == nb else np.resize(i, nb)
-                    if sersic32 is None:
-                        s_batch = None
-                    elif multi:
-                        s_batch = tuple(tuple(v[j] for v in comp) for comp in sersic32)
-                    else:
-                        s_batch = tuple(v[j] for v in sersic32)
-                    stamps = np.asarray(
-                        render_batch_psf_basis(
-                            flux32[j], dx[j], dy[j], coef[j], bk_ri, s_batch, jac_b,
-                            nx=side, ny=side, fft_size=fft,
-                        )
-                    )
-                    _accumulate_stamps(canvas, stamps, ix[i], iy[i], x0, y0, side, n)
-
-        base = np.zeros((n, n), "f4")
-        if len(sx):
-            sc = stacked_coef(sx, sy, np.ones(len(sx), bool))
-            draw_stacked(base, sx, sy, sf, sc, np.zeros(len(sx), int), None)
-        out = {arm: base.copy() for arm in arms}
-        if len(gal["flux"]):
-            x, y, _, _ = gal[arms[0]]
-            gc = stacked_coef(x, y, gal["bright"])
-            flux_g, size_g = gal["flux"], gal["size"]
-            use_bd = "bf" in gal
-            if use_bd:
-                w_d = (1.0 - gal["bf"]).astype(np.float32)
-                w_b = gal["bf"].astype(np.float32)
-                d_hlr, d_n = gal["d_hlr"], gal["d_n"]
-                b_hlr, b_n = gal["b_hlr"], gal["b_n"]
-            for arm in arms:
-                x, y, g1, g2 = gal[arm]
-                if use_bd:
-                    bg1, bg2 = gal[f"b_{arm}"]
-                    sersic = ((w_d, d_hlr, d_n, g1, g2), (w_b, b_hlr, b_n, bg1, bg2))
-                else:
-                    sersic = (gal["hlr"], gal["n"], g1, g2)
-                draw_stacked(out[arm], x, y, flux_g, gc, size_g, sersic)
-        return x0, y0, out
-
-    # Non-linear / position-varying PSF (HSC coadd): deduplicate cell and cross-arm PSF transforms.
-    cells: dict[tuple[float, float], int] = {}
-
-    def unique_psfs(x, y, own):
-        qx, qy = [], []
-        ids = np.empty(len(x), dtype=np.int32)
-        for idx, (a, b, o) in enumerate(zip(x, y, own)):
-            if not o:
-                ca = (np.floor(a / CELL) + 0.5) * CELL
-                cb = (np.floor(b / CELL) + 0.5) * CELL
-                key = (ca, cb)
-                uid = cells.get(key)
-                if uid is None:
-                    uid = len(qx)
-                    qx.append(np.clip(ca, 0, N - 1))
-                    qy.append(np.clip(cb, 0, N - 1))
-                    cells[key] = uid
-                ids[idx] = uid
-            else:
-                ids[idx] = len(qx)
-                qx.append(np.clip(a, 0, N - 1))
-                qy.append(np.clip(b, 0, N - 1))
-        if not qx:
-            return np.empty((0, 51, 51), dtype=np.float32), ids, np.zeros(len(x), dtype=bool)
-        qxa, qya = np.asarray(qx, dtype=np.float64), np.asarray(qy, dtype=np.float64)
-        if hasattr(psf, "evaluate_batch"):
-            u_stamps, u_valid = psf.evaluate_batch(qxa, qya, 51)
-        else:
-            raw = [psf.evaluate(float(a), float(b)) for a, b in zip(qxa, qya)]
-            u_valid = np.array([s is not None for s in raw], dtype=bool)
-            size = next((len(s) for s in raw if s is not None), 51)
-            u_stamps = np.array([np.zeros((size, size)) if s is None else s for s in raw], dtype=np.float32)
-        seen = u_valid[ids]
-        return u_stamps, ids, seen
-
-    def prepare_psf_k(unique_stamps, ids, size, active_mask):
-        psf_k_by_s = {}
-        for s, (_, fft) in enumerate(STAMPS):
-            used = np.unique(ids[active_mask & (size == s)])
-            if not len(used):
-                continue
-            remap = np.empty(len(unique_stamps), dtype=np.int32)
-            remap[used] = np.arange(len(used), dtype=np.int32)
-            psf_k_by_s[s] = (_psf_kspace_numpy(unique_stamps[used], fft), remap)
-        return psf_k_by_s
-
-    def draw_psf_k(canvas, x, y, flux, psf_k_by_s, ids, size, sersic):
+    def draw_batched(canvas, x, y, flux, size, sersic, render_fn):
         ix, iy = np.rint(x).astype(int), np.rint(y).astype(int)
         dx, dy = (x - ix).astype(np.float32), (y - iy).astype(np.float32)
         flux32 = np.asarray(flux, dtype=np.float32)
         multi = sersic is not None and isinstance(sersic[0], tuple)
-        if sersic is not None:
-            if multi:
-                sersic32 = tuple(tuple(np.asarray(v, np.float32) for v in comp) for comp in sersic)
-            else:
-                sersic32 = tuple(np.asarray(v, np.float32) for v in sersic)
-        else:
+        if sersic is None:
             sersic32 = None
+        elif multi:
+            sersic32 = tuple(tuple(np.asarray(v, np.float32) for v in comp) for comp in sersic)
+        else:
+            sersic32 = tuple(np.asarray(v, np.float32) for v in sersic)
         for s, (side, fft) in enumerate(STAMPS):
-            if s not in psf_k_by_s:
-                continue
             todo = np.flatnonzero((size == s) & (flux32 > 0))
             if not len(todo):
                 continue
-            psf_k_arr, remap = psf_k_by_s[s]
             nb = 64 >> (2 * s)
             jac_b = np.broadcast_to(jac, (nb, 2, 2))
             for k in range(0, len(todo), nb):
@@ -682,29 +565,74 @@ def patch(task):
                     s_batch = tuple(tuple(v[j] for v in comp) for comp in sersic32)
                 else:
                     s_batch = tuple(v[j] for v in sersic32)
-                stamps = np.asarray(
-                    render_batch_psf_k(
-                        flux32[j], dx[j], dy[j], psf_k_arr[remap[ids[j]]], s_batch, jac_b,
-                        nx=side, ny=side, fft_size=fft,
-                    )
-                )
+                stamps = np.asarray(render_fn(s, side, fft, flux32[j], dx[j], dy[j], j, s_batch, jac_b))
                 _accumulate_stamps(canvas, stamps, ix[i], iy[i], x0, y0, side, n)
+
+    if is_stacked:
+        basis_flux, bk_ri_map = _stacked_basis_k(psf)
+
+        def make_renderer(x, y, own, _size, flux):
+            ax = np.clip(np.where(own, x, (np.floor(x / CELL) + 0.5) * CELL), 0, N - 1)
+            ay = np.clip(np.where(own, y, (np.floor(y / CELL) + 0.5) * CELL), 0, N - 1)
+            terms = StackedPsf.terms(ax / N, ay / N)
+            coef = (terms / (terms @ basis_flux)[:, None]).astype(np.float32)
+            return flux, lambda s, side, fft, fl, dx, dy, j, sb, jb: render_batch_psf_basis(
+                fl, dx, dy, coef[j], bk_ri_map[fft], sb, jb, nx=side, ny=side, fft_size=fft
+            )
+    else:
+        def make_renderer(x, y, own, size, flux):
+            cells: dict[tuple[float, float], int] = {}
+            qx, qy = [], []
+            ids = np.empty(len(x), dtype=np.int32)
+            for idx, (a, b, o) in enumerate(zip(x, y, own)):
+                if not o:
+                    ca = (np.floor(a / CELL) + 0.5) * CELL
+                    cb = (np.floor(b / CELL) + 0.5) * CELL
+                    key = (ca, cb)
+                    uid = cells.get(key)
+                    if uid is None:
+                        uid = len(qx)
+                        qx.append(np.clip(ca, 0, N - 1))
+                        qy.append(np.clip(cb, 0, N - 1))
+                        cells[key] = uid
+                    ids[idx] = uid
+                else:
+                    ids[idx] = len(qx)
+                    qx.append(np.clip(a, 0, N - 1))
+                    qy.append(np.clip(b, 0, N - 1))
+            if not qx:
+                return np.zeros_like(flux), lambda *args: np.empty((0, 0, 0), dtype=np.float32)
+            qxa, qya = np.asarray(qx, dtype=np.float64), np.asarray(qy, dtype=np.float64)
+            if hasattr(psf, "evaluate_batch"):
+                u_stamps, u_valid = psf.evaluate_batch(qxa, qya, 51)
+            else:
+                raw = [psf.evaluate(float(a), float(b)) for a, b in zip(qxa, qya)]
+                u_valid = np.array([st is not None for st in raw], dtype=bool)
+                sz = next((len(st) for st in raw if st is not None), 51)
+                u_stamps = np.array([np.zeros((sz, sz)) if st is None else st for st in raw], dtype=np.float32)
+            active_flux = u_valid[ids] * flux
+            active_mask = active_flux > 0
+            psf_k_by_s = {}
+            for s, (_, fft) in enumerate(STAMPS):
+                used = np.unique(ids[active_mask & (size == s)])
+                if len(used):
+                    remap = np.empty(len(u_stamps), dtype=np.int32)
+                    remap[used] = np.arange(len(used), dtype=np.int32)
+                    psf_k_by_s[s] = (_psf_kspace_numpy(u_stamps[used], fft), remap)
+            return active_flux, lambda s, side, fft, fl, dx, dy, j, sb, jb: render_batch_psf_k(
+                fl, dx, dy, psf_k_by_s[s][0][psf_k_by_s[s][1][ids[j]]], sb, jb, nx=side, ny=side, fft_size=fft
+            )
 
     base = np.zeros((n, n), "f4")
     if len(sx):
-        s_stamps, s_ids, s_seen = unique_psfs(sx, sy, np.ones(len(sx), bool))
-        s_flux = s_seen * sf
         s_size = np.zeros(len(sx), int)
-        s_psf_k = prepare_psf_k(s_stamps, s_ids, s_size, s_flux > 0)
-        draw_psf_k(base, sx, sy, s_flux, s_psf_k, s_ids, s_size, None)
+        s_flux, s_render = make_renderer(sx, sy, np.ones(len(sx), bool), s_size, sf)
+        draw_batched(base, sx, sy, s_flux, s_size, None, s_render)
     out = {arm: base.copy() for arm in arms}
     if len(gal["flux"]):
-        cells.clear()
-        x, y, _, _ = gal[arms[0]]
-        g_stamps, g_ids, g_seen = unique_psfs(x, y, gal["bright"])
-        g_flux = g_seen * gal["flux"]
+        x0_g, y0_g, _, _ = gal[arms[0]]
         g_size = gal["size"]
-        g_psf_k = prepare_psf_k(g_stamps, g_ids, g_size, g_flux > 0)
+        g_flux, g_render = make_renderer(x0_g, y0_g, gal["bright"], g_size, gal["flux"])
         use_bd = "bf" in gal
         if use_bd:
             w_d = (1.0 - gal["bf"]).astype(np.float32)
@@ -718,7 +646,7 @@ def patch(task):
                 sersic = ((w_d, d_hlr, d_n, g1, g2), (w_b, b_hlr, b_n, bg1, bg2))
             else:
                 sersic = (gal["hlr"], gal["n"], g1, g2)
-            draw_psf_k(out[arm], x, y, g_flux, g_psf_k, g_ids, g_size, sersic)
+            draw_batched(out[arm], x, y, g_flux, g_size, sersic, g_render)
     return x0, y0, out
 
 

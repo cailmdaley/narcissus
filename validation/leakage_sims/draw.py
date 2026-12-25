@@ -43,7 +43,7 @@ from block import FAINT_LIGHT, K, NX, NY, chip_header, tile_header
 from fit_residual_prior import load
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
-from narcissus.images.delivered import CEILING, as_delivered, cosmic_rays, pixel_noise, sky_level
+from narcissus.images.delivered import CEILING, cosmic_rays, pixel_noise, sky_level
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.chromatic import chip_psf_trace_arcsec2, megacam_chromatic_distortion
 from shapepipe.modules.jax_psf_package.colour_term import exposure_geometry_from_header
@@ -125,7 +125,8 @@ def start_worker(path, wanted, rays_path="", bright_path=""):
     pin_worker()
     TRUTH = dict(np.load(path))
     LAYERS, ARMS = arms_of(TRUTH, wanted)
-    PLANE = tangent_plane(*TRUTH["centre"])
+    centre_key = tuple(float(v) for v in TRUTH["centre"])
+    PLANE = (centre_key, tangent_plane(*centre_key))
     if rays_path:
         _RAYS_CACHE = (rays_path, dict(np.load(rays_path)))
     if bright_path:
@@ -177,7 +178,8 @@ def draw_chip(task):
     psf, heads = _load_exposure_cache(exp, out)
     header = chip_header(heads[ccd + 1])
     wcs = WCS(header)
-    plane = PLANE if PLANE is not None else tangent_plane(*TRUTH["centre"])
+    centre_key = tuple(float(v) for v in TRUTH["centre"])
+    plane = PLANE[1] if (PLANE is not None and PLANE[0] == centre_key) else tangent_plane(*centre_key)
     zp = header["PHOTZP"]
     drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
     error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
@@ -375,11 +377,11 @@ if __name__ == "__main__":
     stars, prior = load(f"{K}/kit/trial/val.npz"), dict(np.load(a.prior))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
     mp_ctx = get_context("spawn")
-    with ProcessPoolExecutor(min(a.j, len(exps)), mp_context=mp_ctx) as pool:
+    with ProcessPoolExecutor(max(1, min(a.j, len(exps))), mp_context=mp_ctx) as pool:
         list(pool.map(make_psf, [(e, cfg, prior, stars, a.smooth_wings, a.out) for e in exps]))
     print("true PSFs drawn", flush=True)
     with ProcessPoolExecutor(
-        min(a.j, len(exps) * 40),
+        max(1, min(a.j, len(exps) * 40)),
         mp_context=mp_ctx,
         initializer=start_worker,
         initargs=(a.truth, a.arms, a.delivered, a.bright_stars),
@@ -388,14 +390,15 @@ if __name__ == "__main__":
             if r[1] == 39:
                 print("exposure %s drawn (last chip: %d galaxies in all layers, %d stars with r < 22.5)" % (r[0], *r[2:]), flush=True)
     assemble_tasks = [(e, part, arms, a.out, cfg["rms"][e]) for e in exps for part in ("weight", "flag", *arms)]
-    with ProcessPoolExecutor(min(a.j, len(assemble_tasks)), mp_context=mp_ctx) as pool:
+    with ProcessPoolExecutor(max(1, min(a.j, len(assemble_tasks))), mp_context=mp_ctx) as pool:
         list(pool.map(assemble, assemble_tasks))
     if not a.exposures:
         coadd_pairs = [(t, arm) for t in cfg["tiles"] for arm in clean]
-        swarp_threads = max(1, min(8, a.j // max(1, len(coadd_pairs))))
-        coadd_workers = min(len(coadd_pairs), max(1, a.j // swarp_threads))
-        # Run SWarp in an unpinned pool so its threads use all allocated cores rather than fighting over one pinned core.
-        with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
-            list(pool.map(coadd, [(t, arm, a.out, swarp_threads, cfg) for t, arm in coadd_pairs]))
+        if coadd_pairs:
+            swarp_threads = max(1, min(8, a.j // len(coadd_pairs)))
+            coadd_workers = max(1, min(len(coadd_pairs), max(1, a.j // swarp_threads)))
+            # Run SWarp in an unpinned pool so its threads use all allocated cores rather than fighting over one pinned core.
+            with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
+                list(pool.map(coadd, [(t, arm, a.out, swarp_threads, cfg) for t, arm in coadd_pairs]))
     shutil.rmtree(a.out / "tmp")
     print("done", flush=True)

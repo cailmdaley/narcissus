@@ -64,7 +64,7 @@ class ChipDrawer:
         middle = np.asarray(jacobian(self.nx / 2, self.ny / 2), np.float32)
         self.basis_k = {fft: psf_basis_kspace(basis, middle, fft) for _, fft in STAMPS}
         self._basis_k_ri = {
-            fft: jnp.asarray(np.ascontiguousarray(bk).view(np.float32).reshape(*bk.shape, 2))
+            fft: jnp.stack([bk.real, bk.imag], axis=-1)
             for fft, bk in self.basis_k.items()
         }
 
@@ -93,11 +93,9 @@ class ChipDrawer:
         multi = sersic is not None and isinstance(sersic[0], tuple)
         if sersic is not None:
             if multi:
-                sersic32 = tuple(
-                    tuple(None if v is None else np.asarray(v, np.float32) for v in comp) for comp in sersic
-                )
+                sersic32 = tuple(tuple(np.asarray(v, np.float32) for v in comp) for comp in sersic)
             else:
-                sersic32 = tuple(None if v is None else np.asarray(v, np.float32) for v in sersic)
+                sersic32 = tuple(np.asarray(v, np.float32) for v in sersic)
         else:
             sersic32 = None
         for s, (side, fft) in enumerate(STAMPS):
@@ -114,9 +112,9 @@ class ChipDrawer:
                 if sersic32 is None:
                     s_batch = None
                 elif multi:
-                    s_batch = tuple(tuple(None if v is None else v[j] for v in comp) for comp in sersic32)
+                    s_batch = tuple(tuple(v[j] for v in comp) for comp in sersic32)
                 else:
-                    s_batch = tuple(None if v is None else v[j] for v in sersic32)
+                    s_batch = tuple(v[j] for v in sersic32)
                 drawn = np.asarray(
                     render_batch_psf_basis(
                         flux32[j], dx[j], dy[j], coef[j], bk_ri, s_batch, jac[j],

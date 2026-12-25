@@ -44,10 +44,10 @@ _S_GRID = np.linspace(0.0, _S_MAX, _N_S + 1)
 _R_GRID = _S_GRID * _S_GRID
 _MATERN_S = np.empty(_N_S + 2, dtype=np.float64)
 _MATERN_S[0] = 1.0
-_MATERN_S[1 : _N_S + 1] = (
-    (2.0 ** (1.0 - _NU) / gamma(_NU)) * _R_GRID[1:] ** _NU * kv(_NU, _R_GRID[1:])
+_MATERN_S[1:_N_S] = (
+    (2.0 ** (1.0 - _NU) / gamma(_NU)) * _R_GRID[1:_N_S] ** _NU * kv(_NU, _R_GRID[1:_N_S])
 )
-_MATERN_S[_N_S + 1] = 0.0
+_MATERN_S[_N_S:] = 0.0
 _MATERN_S_DIFF = np.empty(_N_S + 2, dtype=np.float64)
 _MATERN_S_DIFF[:-1] = np.diff(_MATERN_S)
 _MATERN_S_DIFF[-1] = 0.0

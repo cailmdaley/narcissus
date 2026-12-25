@@ -36,7 +36,6 @@ _HANKEL_Q_MIN: float = 1e-3
 _HANKEL_Q_MAX: float = 1e4
 _POLY_DEG: int = 10
 _POLY_Q_INNER: tuple[float, ...] = (0.1, 0.5, 1.5, 3.5, 8.0, 20.0, 100.0)  # 7 interior knots -> 8 pieces
-_INV_B1_SQ: float = 1.0 / float(gammaincinv(2.0, 0.5)) ** 2  # exact exponential (n = 1) Hankel scale
 
 
 @lru_cache(maxsize=1)
@@ -188,8 +187,8 @@ def _eval_sersic_hankel_q2(sersic_n: jax.Array, q2: jax.Array, *, dtype: Any) ->
     inv_dn = jnp.asarray(1.0 / (n_grid_np[1] - n_grid_np[0]), dtype=dtype)
     c_tab = jnp.asarray(coeffs_np, dtype=dtype)
 
-    u_n = jnp.clip((jnp.asarray(sersic_n, dtype=dtype) - n0) * inv_dn, 1.0, float(n_len - 2) - 1e-6)
-    i_n = jnp.floor(u_n).astype(jnp.int32)
+    u_n = jnp.clip((jnp.asarray(sersic_n, dtype=dtype) - n0) * inv_dn, 1.0, float(n_len - 2) - 1e-4)
+    i_n = jnp.minimum(jnp.floor(u_n).astype(jnp.int32), n_len - 3)
     wn = _catmull_rom_weights(u_n - i_n.astype(dtype))
     c = (
         wn[0][:, None, None] * c_tab[i_n - 1]
@@ -268,19 +267,14 @@ def _stamp_center(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
     return x_start + 0.5 * (nx - 1) - fft_size // 2, y_start + 0.5 * (ny - 1) - fft_size // 2
 
 
-def _crop(total_k: jax.Array, nx: int, ny: int, fft_size: int) -> jax.Array:
-    """Stamps ``(N, ny, nx)`` cut from the middle of the inverse transforms of ``total_k``."""
-    x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
-    images = jnp.fft.fftshift(jnp.fft.irfft2(total_k, s=(fft_size, fft_size)), axes=(-2, -1))
-    return images[:, y_start : y_start + ny, x_start : x_start + nx]
-
-
 def _pruned_crop(total_k: jax.Array, nx: int, ny: int, fft_size: int) -> jax.Array:
     """Inverse transform and crop when ``(-1)^(kx+ky)`` has already centered the output at ``fft_size // 2``.
 
     Slices the ``ny`` kept rows between the column ``ifft`` and row ``irfft``, skipping unused row FFTs
     and avoiding any ``fftshift`` copy.
     """
+    if fft_size % 2 != 0:
+        raise ValueError(f"fft_size must be even, got {fft_size}")
     x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
     y_space = jnp.fft.ifft(total_k, axis=-2)[:, y_start : y_start + ny, :]
     return jnp.fft.irfft(y_space, n=fft_size, axis=-1)[:, :, x_start : x_start + nx]
@@ -294,7 +288,7 @@ def _inv2x2(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
 
 def _sersic_kspace_from_inv(
     hlr: jax.Array,
-    sersic_n: jax.Array | None,
+    sersic_n: jax.Array,
     g1: jax.Array,
     g2: jax.Array,
     inv_j: tuple[jax.Array, jax.Array, jax.Array, jax.Array],
@@ -302,10 +296,7 @@ def _sersic_kspace_from_inv(
     ky2: jax.Array,
     kxky: jax.Array,
 ) -> jax.Array:
-    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of centered unit-flux Sersic galaxies.
-
-    Pass ``sersic_n=None`` for exact exponential (``n = 1``) profiles evaluated analytically.
-    """
+    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of centered unit-flux Sersic galaxies."""
     j00, j01, j10, j11 = inv_j
     # As GSObject.shear(g): the profile's covariance becomes A A^T with
     # A = [[1 + g1, g2], [g2, 1 - g1]] / sqrt(1 - |g|^2).
@@ -318,19 +309,7 @@ def _sersic_kspace_from_inv(
     a_yy = (hlr2 * (m_uu * j10 * j10 + 2.0 * m_uv * j10 * j11 + m_vv * j11 * j11))[:, None, None]
     a_2xy = (2.0 * hlr2 * (m_uu * j00 * j10 + m_uv * (j00 * j11 + j01 * j10) + m_vv * j01 * j11))[:, None, None]
     q2 = (a_xx * kx2 + a_yy * ky2) + a_2xy * kxky
-    if sersic_n is None:
-        r = jax.lax.rsqrt(jnp.asarray(1.0, hlr.dtype) + jnp.maximum(q2, 0.0) * jnp.asarray(_INV_B1_SQ, hlr.dtype))
-        return r * r * r
     return _eval_sersic_hankel_q2(sersic_n, q2, dtype=hlr.dtype)
-
-
-def _sersic_kspace(hlr, sersic_n, g1, g2, wcs_jacobian, fft_size: int) -> jax.Array:
-    """Transforms ``(N, fft_size, fft_size // 2 + 1)`` of centered unit-flux Sersic galaxies."""
-    kx_1d, ky_1d = _kgrid_1d(fft_size, hlr.dtype)
-    kx2 = (kx_1d * kx_1d)[None, None, :]
-    ky2 = (ky_1d * ky_1d)[None, :, None]
-    kxky = (ky_1d[:, None] * kx_1d[None, :])[None, :, :]
-    return _sersic_kspace_from_inv(hlr, sersic_n, g1, g2, _inv2x2(wcs_jacobian), kx2, ky2, kxky)
 
 
 @partial(jax.jit, static_argnames=("fft_size",))
@@ -371,9 +350,10 @@ def psf_basis_kspace(basis: ArrayLike, wcs_jacobian: ArrayLike, fft_size: int) -
         stacked = np.concatenate([basis, basis * u_grid, basis * v_grid], axis=0)
         tr = _psf_kspace_numpy(stacked, fft_size)
         b_len = basis.shape[0]
+        neg_i = np.dtype(tr.dtype).type(-1j)
         f = tr[:b_len]
-        fu = -1j * tr[b_len : 2 * b_len]
-        fv = -1j * tr[2 * b_len :]
+        fu = neg_i * tr[b_len : 2 * b_len]
+        fv = neg_i * tr[2 * b_len :]
         out = np.concatenate([f, ku * fu - kv * fv, kv * fu + ku * fv, np.asarray(0.5, dtype) * (ku * fu + kv * fv)])
         return jnp.asarray(out)
     return _psf_basis_kspace_jax(jnp.asarray(basis), jnp.asarray(wcs_jacobian), fft_size)
@@ -474,8 +454,8 @@ def render_batch_psf_basis(
     dy: jax.Array,
     psf_coefficients: jax.Array,
     basis_k: jax.Array,
-    sersic: tuple[jax.Array, jax.Array | None, jax.Array, jax.Array]
-    | tuple[tuple[jax.Array, jax.Array, jax.Array | None, jax.Array, jax.Array], ...]
+    sersic: tuple[jax.Array, jax.Array, jax.Array, jax.Array]
+    | tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], ...]
     | None,
     wcs_jacobian: jax.Array | None,
     *,
@@ -505,9 +485,9 @@ def render_batch_psf_basis(
         response of its own.
     sersic : tuple of jax.Array | tuple of (weight, hlr, n, g1, g2) tuples | None
         Columns ``(hlr, n, g1, g2)`` of single-component galaxies (half-light radius [arcsec], Sersic
-        index clamped to [0.3, 6.2] or ``None`` for analytic exponential ``n = 1``, and reduced shear
-        in the sky frame), a tuple of ``(weight, hlr, n, g1, g2)`` tuples for multi-component galaxies
-        sharing one PSF and IFFT, or None for point sources.
+        index clamped to [0.3, 6.2], and reduced shear in the sky frame), a tuple of
+        ``(weight, hlr, n, g1, g2)`` tuples for multi-component galaxies sharing one PSF and IFFT,
+        or None for point sources.
     wcs_jacobian : jax.Array | None
         ``(N, 2, 2)`` local Jacobians ``[[du/dx, du/dy], [dv/dx, dv/dy]]`` [arcsec / pixel], as
         ``galsim.BaseWCS.local(pos).getMatrix()``. Point sources don't use it.
@@ -529,8 +509,8 @@ def render_batch_psf_k(
     dx: jax.Array,
     dy: jax.Array,
     psf_k: jax.Array,
-    sersic: tuple[jax.Array, jax.Array | None, jax.Array, jax.Array]
-    | tuple[tuple[jax.Array, jax.Array, jax.Array | None, jax.Array, jax.Array], ...]
+    sersic: tuple[jax.Array, jax.Array, jax.Array, jax.Array]
+    | tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], ...]
     | None,
     wcs_jacobian: jax.Array | None,
     *,
@@ -548,8 +528,8 @@ def render_batch(
     dx: jax.Array,
     dy: jax.Array,
     psf: jax.Array,
-    sersic: tuple[jax.Array, jax.Array | None, jax.Array, jax.Array]
-    | tuple[tuple[jax.Array, jax.Array, jax.Array | None, jax.Array, jax.Array], ...]
+    sersic: tuple[jax.Array, jax.Array, jax.Array, jax.Array]
+    | tuple[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array], ...]
     | None,
     wcs_jacobian: jax.Array | None,
     *,
