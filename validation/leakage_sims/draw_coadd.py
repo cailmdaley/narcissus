@@ -214,12 +214,25 @@ class HscPsf:
             weights_c = (cw_e[:, :, None] * poly_m[:, None, :]).reshape(len(idx), nc * ncomp)
             stamps_e = weights_c @ wb.reshape(nc * ncomp, -1)
 
+            if hasattr(model, "entry_weight"):
+                wt = model.entry_weight(entry, poly_m)
+            elif getattr(model, "ap12_normalize", False) and getattr(entry, "ap12_mask", None) is not None:
+                msum = poly_m @ entry.basis.sum(axis=(1, 2))
+                ap12 = poly_m @ entry.basis[:, entry.ap12_mask].sum(axis=1)
+                good_m = msum > 0.0
+                f12 = np.divide(ap12, msum, out=np.zeros_like(msum), where=good_m)
+                ok_f = good_m & (f12 >= 0.5) & (f12 <= 1.2)
+                wt = np.where(ok_f, entry.weight / np.where(ok_f, f12, 1.0), entry.weight)
+            else:
+                wt = np.full(len(idx), entry.weight, dtype=np.float64)
+
             flux = stamps_e.sum(axis=1)
             good_f = np.isfinite(flux) & (flux > 0.0)
             if np.any(good_f):
                 idx_g = idx[good_f]
-                accum[idx_g] += (entry.weight / flux[good_f])[:, None] * stamps_e[good_f]
-                wsum[idx_g] += entry.weight
+                wt_g = wt[good_f]
+                accum[idx_g] += (wt_g / flux[good_f])[:, None] * stamps_e[good_f]
+                wsum[idx_g] += wt_g
 
         valid = wsum > 0.0
         out = np.zeros((n, stamp_size, stamp_size), dtype=np.float32)
