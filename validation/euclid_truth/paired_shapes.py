@@ -25,18 +25,21 @@ def fit(job):
     import ngmix
 
     images, psf, sigma, seed = job
-    rng = np.random.RandomState(seed)
     out = np.full((len(images), 7), np.nan)
     half = images.shape[-1] // 2
     jac = ngmix.DiagonalJacobian(row=half, col=half, scale=PIX)
     pjac = ngmix.DiagonalJacobian(row=psf.shape[0] // 2, col=psf.shape[0] // 2, scale=PIX)
-    prior = ngmix.joint_prior.PriorSimpleSep(
-        ngmix.priors.CenPrior(0, 0, PIX, PIX, rng=rng), ngmix.priors.GPriorBA(0.3, rng=rng),
-        ngmix.priors.FlatPrior(-1, 200, rng=rng), ngmix.priors.FlatPrior(-1e4, 1e9, rng=rng))
-    psf_runner = ngmix.runners.PSFRunner(ngmix.fitting.Fitter(model="gauss"), ngmix.guessers.SimplePSFGuesser(rng=rng, guess_from_moms=True), ntry=5)
-    runner = ngmix.runners.Runner(ngmix.fitting.Fitter(model="gauss", prior=prior), ngmix.guessers.TPSFFluxAndPriorGuesser(rng=rng, T=0.25, prior=prior), ntry=5)
-    boot = ngmix.metacal.MetacalBootstrapper(runner, psf_runner, rng=rng, psf="fitgauss", types=["noshear", "1p", "1m"], step=0.01)
     for k, im in enumerate(images):
+        # The same random numbers for every version and shear, so that they cancel in the differences.
+        rng = np.random.RandomState(seed)
+        prior = ngmix.joint_prior.PriorSimpleSep(
+            ngmix.priors.CenPrior(0, 0, PIX, PIX, rng=rng), ngmix.priors.GPriorBA(0.3, rng=rng),
+            ngmix.priors.FlatPrior(-1, 200, rng=rng), ngmix.priors.FlatPrior(-1e4, 1e9, rng=rng))
+        psf_runner = ngmix.runners.PSFRunner(ngmix.fitting.Fitter(model="gauss"), ngmix.guessers.SimplePSFGuesser(rng=rng, guess_from_moms=True), ntry=5)
+        runner = ngmix.runners.Runner(ngmix.fitting.Fitter(model="gauss", prior=prior), ngmix.guessers.TPSFFluxAndPriorGuesser(rng=rng, T=0.25, prior=prior), ntry=5)
+        # Metacalibration adds noise at the level of the weights, which images without noise must not get.
+        clean = k < len(images) // 2
+        boot = ngmix.metacal.MetacalBootstrapper(runner, psf_runner, rng=rng, psf="fitgauss", types=["noshear", "1p", "1m"], step=0.01, fixnoise=not clean)
         obs = ngmix.Observation(im, weight=np.full(im.shape, 1 / sigma**2), jacobian=jac, psf=ngmix.Observation(psf, jacobian=pjac))
         try:
             r, o = boot.go(obs)
@@ -163,8 +166,7 @@ def main(out, n=1200, lo=20.0, hi=24.5, procs=2):
         for k in range(len(ids)):
             noise = rng.normal(0, sigma, (side, side))
             clean = drawn[k].reshape(-1, side, side)
-            faint = rng.normal(0, sigma / 300, (side, side))
-            jobs.append((np.concatenate([clean + faint, clean + noise]), div[k], sigma, int(ids[k])))
+            jobs.append((np.concatenate([clean, clean + noise]), div[k], sigma, int(ids[k])))
         if start % 160 == 0:
             print("drawn", start, flush=True)
         if start == 0:
