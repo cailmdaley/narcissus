@@ -186,11 +186,12 @@ def _draw_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndar
 def _to_galsim_shear(
     e1: float,
     e2: float,
-    spin2: Spin2Convention,
+    spin2: Spin2Convention | str,
     ellipticity_type: EllipticityType,
 ) -> galsim.Shear:
+    conv = Spin2Convention.parse(spin2)
     s1 = float(e1)
-    s2 = float(e2) if spin2 is Spin2Convention.IAU else -float(e2)
+    s2 = float(e2) if conv is Spin2Convention.IAU else -float(e2)
     if ellipticity_type is EllipticityType.SHEAR:
         return galsim.Shear(g1=s1, g2=s2)
     return galsim.Shear(e1=s1, e2=s2)
@@ -224,7 +225,7 @@ def _build_base_profile(
     bulge_hlr: float,
     e1_int: float,
     e2_int: float,
-    spin2: Spin2Convention,
+    spin2: Spin2Convention | str,
     ellipticity_type: EllipticityType,
     gsparams: galsim.GSParams,
     trunc_hlr: float | None = None,
@@ -299,14 +300,15 @@ def _apply_lensing(
     gamma1: float,
     gamma2: float,
     kappa: float,
-    spin2: Spin2Convention,
+    spin2: Spin2Convention | str,
     apply_lensing_mu: bool = True,
 ) -> galsim.GSObject:
     """Apply cosmic reduced shear and optional magnification to extragalactic profiles."""
     if object_type == int(ObjectType.STAR):
         return gal
+    conv = Spin2Convention.parse(spin2)
     g1_gs = float(gamma1)
-    g2_gs = float(gamma2) if spin2 is Spin2Convention.IAU else -float(gamma2)
+    g2_gs = float(gamma2) if conv is Spin2Convention.IAU else -float(gamma2)
     k = float(kappa)
     if g1_gs == 0.0 and g2_gs == 0.0 and k == 0.0:
         return gal

@@ -31,7 +31,7 @@ lensed = clustering.lens_galaxies(cat.ra, cat.dec, cat.z, kappa_alm, shells, nth
 Use `bias_model` to choose `linear`, `loglinear`, `quadratic` ($b_1$, $b_2$, $b_{s^2}$), or any function of $\delta$.
 Each parameter can be a number, a per-shell array, or a function of redshift.
 `sample_halo_galaxies` populates halos with central and NFW satellite galaxies instead of applying a bias model.
-`lens_galaxies` returns the magnification; apply it to fluxes before a flux cut to reproduce magnification bias.
+`lens_galaxies` returns the magnification and shear in the IAU spin-2 convention by default (`spin2=Spin2Convention.IAU`, matching `catalog.paint_sources`, `TruthCatalog`, and `observe.pixels`; pass `spin2="HEALPix"` for HEALPix components, recorded on `LensedGalaxies.spin2`). Apply the magnification to fluxes before a flux cut to reproduce magnification bias.
 `hybrid_bias` combines the Lagrangian basis shells of `nbody.pm_shells(..., operators=...)` into the hybrid-EFT galaxy overdensity ([Lagrangian operators](../studies/lagrangian-operators.md)).
 For the full options, see the [API reference](../api/galaxies.md).
 

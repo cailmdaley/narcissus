@@ -376,6 +376,11 @@ def match(
         raise ValueError(f"match_radius_arcsec must be > 0, got {match_radius_arcsec!r}")
     if unmatched_cost <= 0.0:
         raise ValueError(f"unmatched_cost must be > 0, got {unmatched_cost!r}")
+    if truth.metadata.spin2 is not measured.metadata.spin2:
+        raise ValueError(
+            f"Spin-2 convention mismatch between truth ({truth.metadata.spin2.value!r}) "
+            f"and measured ({measured.metadata.spin2.value!r})."
+        )
 
     n_truth = len(truth)
     n_meas = len(measured)

@@ -48,6 +48,7 @@ from narcissus.contracts import (
     ExposureTable,
     MeasuredCatalog,
     ObjectType,
+    Spin2Convention,
     SurveyConditions,
     TruthCatalog,
 )
@@ -61,11 +62,25 @@ __all__ = ["observe"]
 
 
 def _to_truth_catalog(
-    c: TruthCatalog | Mapping[str, Any], band: str, seed_manifest: dict[str, int]
+    c: TruthCatalog | Mapping[str, Any],
+    band: str,
+    seed_manifest: dict[str, int],
+    *,
+    spin2: Spin2Convention | str | None = None,
 ) -> tuple[TruthCatalog, np.dtype]:
     if isinstance(c, TruthCatalog):
+        if spin2 is not None:
+            expected = Spin2Convention.parse(spin2)
+            if c.metadata.spin2 is not expected:
+                raise ValueError(
+                    f"Conflicting spin2 conventions: truth.metadata.spin2={c.metadata.spin2.value!r} "
+                    f"vs cond['spin2']={expected.value!r}."
+                )
         return c, np.dtype(np.float32)
-    return TruthCatalog.from_dict(c, band=band, seed_manifest=seed_manifest), np.asarray(c["mag"]).dtype
+    return (
+        TruthCatalog.from_dict(c, band=band, spin2=spin2, seed_manifest=seed_manifest),
+        np.asarray(c["mag"]).dtype,
+    )
 
 
 def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
@@ -168,6 +183,7 @@ def _measure(
 ) -> MeasuredCatalog:
     method = str(cond["measure"]).lower()
     zp = float(cset.read_header().get("PHOTZP", 30.0))
+    spin2 = truth.metadata.spin2 if truth is not None else Spin2Convention.IAU
     if method == "shapepipe":
         sp = cond["shapepipe"]
         images = cset.science_path.parent
@@ -179,9 +195,11 @@ def _measure(
         cats = shapepipe.run_shapepipe(
             images, images / "exposures", [cset.tile_id], sp_cfg, sp["outdir"], shapepipe=sp["repo"]
         )
-        return shapepipe.read_final_cat(cats[cset.tile_id], band=band, zeropoint=zp, seed_manifest=seed_manifest)
+        return shapepipe.read_final_cat(
+            cats[cset.tile_id], band=band, zeropoint=zp, spin2=spin2, seed_manifest=seed_manifest
+        )
     if method == "sep":
-        cfg = sep.SepConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
+        cfg = sep.SepConfig(band=band, zeropoint=zp, spin2=spin2, seed_manifest=seed_manifest)
         return sep.run_sep(cset.science_path, cset.weight_path, config=cfg, psf_stamp=_psf_stamp(survey, band))
     raise ValueError(f"cond['measure'] must be 'shapepipe' or 'sep'; got {method!r}.")
 
@@ -193,7 +211,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     band = str(cond["band"])
     rng = np.random.default_rng(int(seed))
     seed_manifest = {k: int(rng.integers(1, 2**31 - 1)) for k in ("shot_noise", "background")}
-    truth, phot_dtype = _to_truth_catalog(c, band, seed_manifest)
+    truth, phot_dtype = _to_truth_catalog(c, band, seed_manifest, spin2=cond.get("spin2"))
     exps = survey.exposures
     seeded_survey = dataclasses.replace(
         survey, exposures=ExposureTable(exps.table, dataclasses.replace(exps.metadata, seed_manifest=seed_manifest))

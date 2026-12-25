@@ -8,10 +8,13 @@ import numpy as np
 import pytest
 from scipy import integrate
 
-from narcissus.contracts.truth import ObjectType, TruthCatalog
+from narcissus.contracts.truth import ObjectType, Spin2Convention, TruthCatalog
 from narcissus.galaxies import population as pop
 
-pytestmark = pytest.mark.decision("galaxies_and_survey.galaxy_population_morphology")
+pytestmark = [
+    pytest.mark.decision("galaxies_and_survey.galaxy_population_morphology"),
+    pytest.mark.decision("spin2_convention"),
+]
 
 jax.config.update("jax_enable_x64", True)
 
@@ -215,10 +218,17 @@ def test_truth_catalog_roundtrip(tmp_path, tables, params):
     p = pop.sample_population(params, tables, 0.01, jax.random.key(10), mag_limit=22.0, band="cfht_megacam-r")
     n = len(p.z)
     cat = pop.truth_catalog(p, np.zeros(n), np.zeros(n), bands=("u", "g", "r", "i", "z", "B"))
+    assert cat.metadata.spin2 is Spin2Convention.IAU
     cat.write_parquet(tmp_path / "t.parquet")
     back = TruthCatalog.read_parquet(tmp_path / "t.parquet")
     assert len(back) == n
+    assert back.metadata.spin2 is Spin2Convention.IAU
     assert np.allclose(back["flux_r"], p.flux[:, 2].astype(np.float32))
+
+    cat_hp = pop.truth_catalog(p, np.zeros(n), np.zeros(n), bands=("u", "g", "r", "i", "z", "B"), spin2="HEALPix")
+    assert cat_hp.metadata.spin2 is Spin2Convention.HEALPIX
+    with pytest.raises(ValueError, match="spin2"):
+        pop.truth_catalog(p, np.zeros(n), np.zeros(n), bands=("u", "g", "r", "i", "z", "B"), spin2="iau")
 
 
 def test_sersic_morphology():
@@ -246,10 +256,14 @@ def test_sersic_morphology():
     assert np.isclose(m_gen.sersic_n[5], 9.5)
     assert m_gen.hlr_flux is None and m_gen.concentration is None
 
-    # HEALPix spin-2 flips e2 relative to IAU
+    # HEALPix spin-2 flips e2 relative to IAU; raw string "IAU" matches Spin2Convention.IAU.
+    m_iau_str = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, spin2="IAU")
+    assert np.allclose(m_iau_str.e2[m_iau_str.valid], m_gen.e2[m_gen.valid])
     m_hp = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, spin2=Spin2Convention.HEALPIX)
     assert np.allclose(m_hp.e1[m_hp.valid], m_gen.e1[m_gen.valid])
     assert np.allclose(m_hp.e2[m_hp.valid], -m_gen.e2[m_gen.valid])
+    with pytest.raises(ValueError, match="spin2"):
+        pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, spin2="iau")
 
     # east_of_north in IAU (West, North): PA=0 (North-South) -> e1=-|e|, PA=45 (NE-SW) -> e2=-|e|
     m_eon = pop.sersic_morphology(r_maj, q, n_ser, pa_deg=pa_deg, pa_convention="east_of_north")

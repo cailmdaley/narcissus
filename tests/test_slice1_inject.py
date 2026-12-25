@@ -495,15 +495,24 @@ def _lensed_scene():
     x, y = (g.ravel() + rng.uniform(-8, 8, 15) for g in (gx, gy))
     x[10] = 1.7
     faint = np.arange(15) % 2 == 1
-    n, star = 15, np.arange(15) == 12
-    point = star | (np.arange(15) == 13)
+    n, star, quasar = 15, np.arange(15) == 12, np.arange(15) == 13
+    point = star | quasar
     ra, dec = wcs.all_pix2world(x, y, 1)
-    hlr = np.where(faint, rng.uniform(0.1, 0.4, n), rng.uniform(0.3, 0.8, n))
+    hlr = np.where(star, 0.0, np.where(faint, rng.uniform(0.1, 0.4, n), rng.uniform(0.3, 0.8, n)))
     hlr[7] = 1.5
+    flux = np.where(faint, rng.uniform(0.5, 3, n), rng.uniform(5, 200, n))
+    flux[7] = 20.0
     noshear = _make_truth(
-        ra, dec, np.where(faint, rng.uniform(0.5, 3, n), rng.uniform(5, 200, n)), object_type=np.where(star, ObjectType.STAR, ObjectType.GALAXY),
-        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC), hlr=hlr, sersic_n=rng.uniform(0.6, 2.5, n),
-        e1_int=rng.uniform(-0.3, 0.3, n), e2_int=rng.uniform(-0.3, 0.3, n), kappa=np.full(n, 0.03),
+        ra,
+        dec,
+        flux,
+        object_type=np.where(star, ObjectType.STAR, np.where(quasar, ObjectType.QUASAR, ObjectType.GALAXY)),
+        morph_type=np.where(point, MorphType.POINT, MorphType.SERSIC),
+        hlr=hlr,
+        sersic_n=rng.uniform(0.6, 2.5, n),
+        e1_int=np.where(star, 0.0, rng.uniform(-0.3, 0.3, n)),
+        e2_int=np.where(star, 0.0, rng.uniform(-0.3, 0.3, n)),
+        kappa=np.where(star, 0.0, 0.03),
     )
     turned = noshear.to_dict(band=BAND_R)
     turned = TruthCatalog.from_dict(turned | {"e_int": -turned["e_int"]}, band=BAND_R, metadata=noshear.metadata)
