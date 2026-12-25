@@ -1,8 +1,8 @@
 """Send each measured pair of calibration tiles to the CADC vault, for Candide to fetch: everything but the images.
 
-    to_vault.py SET DEST [--watch 600]        (on Trillium's data mover tri-dm4, which reaches the internet)
+    to_vault.py SET DEST [--runs r-and-z r-alone] [--watch 600]        (on Trillium's data mover tri-dm4, which reaches the internet)
 
-A pair goes once every run in SET/runs has finished it (all of its COMPLETE.json; a pair without Subaru z has no
+A pair goes once every one of RUNS (in SET/runs) has finished it (all of its COMPLETE.json; a pair without Subaru z has no
 r-and-z): one tar, DEST/<pair>.tar under vos:cfis, with SET/truth/<pair>.npz, SET/gaia/<pair>, SET/blocks/<pair>.json,
 SET/images/<pair>/truepsf, and each run's out/<pair>_* without its logs. SET/pairs.csv, SET/commits.txt and each run's
 config.yaml and run.json go along as DEST/set.tar each time. SET/vault.json records what went, with sizes and MD5 sums.
@@ -27,9 +27,9 @@ def md5(path):
     return h.hexdigest()
 
 
-def finished(s, row):
+def finished(s, runs, row):
     tile = row["tiles"].split()[0]
-    runs = [r for r in (s / "runs").iterdir() if r.is_dir()]
+    runs = [s / "runs" / r for r in runs]
     runs = [r for r in runs if row["subaru_z"] == "1" or "r-and-z" not in r.name]
     return all((r / "out" / f"{row['pair']}_{tile}_{shear}" / "COMPLETE.json").exists() for r in runs for shear in SHEARS)
 
@@ -44,17 +44,17 @@ def send(path, dest):
     raise RuntimeError(f"{path.name}: size on the vault differs: {out}")
 
 
-def one_pass(s, dest, sent):
+def one_pass(s, runs, dest, sent):
     tmp = s / "vault-tmp"
     tmp.mkdir(exist_ok=True)
-    rows = [r for r in csv.DictReader(open(s / "pairs.csv")) if r["pair"] not in sent and finished(s, r)]
+    rows = [r for r in csv.DictReader(open(s / "pairs.csv")) if r["pair"] not in sent and finished(s, runs, r)]
     for row in rows:
         p = row["pair"]
         tar = tmp / f"{p}.tar"
         with tarfile.open(tar, "w") as t:
             for name in (f"truth/{p}.npz", f"gaia/{p}", f"blocks/{p}.json", f"images/{p}/truepsf"):
                 t.add(s / name, arcname=name)
-            for out in sorted(s.glob(f"runs/*/out/{p}_*")):
+            for out in sorted(o for r in runs for o in s.glob(f"runs/{r}/out/{p}_*")):
                 t.add(out, arcname=str(out.relative_to(s)), filter=lambda m: None if "/logs" in m.name else m)
         send(tar, dest)
         sent[p] = dict(size=tar.stat().st_size, md5=md5(tar), at=time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -64,8 +64,7 @@ def one_pass(s, dest, sent):
     if rows:
         tar = tmp / "set.tar"
         with tarfile.open(tar, "w") as t:
-            for name in ["pairs.csv", "commits.txt", *[str(f.relative_to(s)) for f in s.glob("runs/*/run.json")],
-                         *[str(f.relative_to(s)) for f in s.glob("runs/*/config.yaml")]]:
+            for name in ["pairs.csv", "commits.txt", *[f"runs/{r}/{f}" for r in runs for f in ("run.json", "config.yaml")]]:
                 t.add(s / name, arcname=name)
         send(tar, dest)
         tar.unlink()
@@ -74,12 +73,13 @@ def one_pass(s, dest, sent):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("set", type=Path), p.add_argument("dest")
+    p.add_argument("--runs", nargs="+", default=["r-and-z", "r-alone"])
     p.add_argument("--watch", type=int, default=0, help="seconds between passes; 0 for one pass")
     a = p.parse_args()
     sent = json.loads((a.set / "vault.json").read_text()) if (a.set / "vault.json").exists() else {}
     subprocess.run(["uvx", "--from", "vos", "vmkdir", "-p", f"vos:cfis/{a.dest}"], check=True)
     while True:
-        one_pass(a.set, a.dest, sent)
+        one_pass(a.set, a.runs, a.dest, sent)
         if not a.watch:
             break
         time.sleep(a.watch)

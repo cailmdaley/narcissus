@@ -9,6 +9,7 @@ and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A 
 (SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir, and not at all where CONFIG fits r and z together."""
 import argparse
 import csv
+import hashlib
 import json
 import os
 import subprocess
@@ -20,8 +21,15 @@ import yaml
 
 SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
 MB_PER_CORE = 3500  # what Snakemake may plan for; the node has 755 GB, with the memory disk in it
-IMAGE = Path.home() / ".cache/shapepipe/shapepipe-env-92de3d17f7a8.sif"
+
 LOCAL = Path("/dev/shm") / os.environ["USER"] / "sp"  # the node's memory disk: every sp run's work, and the image unpacked once
+
+
+def image(run):
+    """The sandbox of the run's ShapePipe image on the memory disk, and the image in the cache: the tag that ShapePipe's
+    container.py gives the run's checkout (Dockerfile and uv.lock)."""
+    tag = "env-" + hashlib.sha256((run / "shapepipe/Dockerfile").read_bytes() + (run / "shapepipe/uv.lock").read_bytes()).hexdigest()[:12]
+    return LOCAL / f"image-{tag}", Path.home() / f".cache/shapepipe/shapepipe-{tag}.sif"
 
 
 def config_for(run, pair, shear, with_z):
@@ -30,7 +38,7 @@ def config_for(run, pair, shear, with_z):
     if not with_z:
         config["tractor"]["bands"] = ",".join(b for b in config["tractor"]["bands"].split(",") if b != "z")
         config.pop("hsc_z_dir", None)
-    return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}, "container": str(LOCAL / "image")} | config
+    return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}, "container": str(image(run)[0])} | config
 
 
 def one(run, pair, tiles, shear, with_z, cores):
@@ -73,9 +81,10 @@ if __name__ == "__main__":
     todo = [(pair, shear) for pair in a.pairs for shear in SHEARS
             if (pairs[pair]["subaru_z"] == "1" or not fits_z)
             and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
-    if todo and not (LOCAL / "image").is_dir():  # several sp runs that unpack the image at once fail
+    sandbox, sif = image(run)
+    if todo and not sandbox.is_dir():  # several sp runs that unpack the image at once fail
         LOCAL.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["apptainer", "build", "--sandbox", LOCAL / "image", IMAGE], check=True, capture_output=True,
+        subprocess.run(["apptainer", "build", "--sandbox", sandbox, sif], check=True, capture_output=True,
                        env=os.environ | {"APPTAINER_TMPDIR": str(LOCAL), "APPTAINER_CACHEDIR": str(LOCAL)})
     cores = sorted(os.sched_getaffinity(0))
     free = [cores[i : i + a.cores] for i in range(0, len(cores) - a.cores + 1, a.cores)]
