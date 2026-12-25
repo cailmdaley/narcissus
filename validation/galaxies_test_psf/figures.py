@@ -58,8 +58,8 @@ def two_point(pilot, sampling, out):
 
 def reach(out):
     """1 sigma shifts of S8, five tiles, from forecast.py and common_error.py; stars and the survey from pando unions/psf/what-is-settled."""
-    rows = [("Stars: known PSF errors, whole survey", 0.0006, 0.0006, GREY), ("Galaxies: one error shared by all", 0.00060, 0.00091, BLUE), ("Galaxies: average around lenses", 0.0024, 0.0032, BLUE),
-            ("Survey's own B modes", 0.0055, 0.0055, GREY), ("Galaxies: error free in each bin", 0.0056, 0.0088, BLUE), ("Statistical error of S8", 0.0135, 0.0135, INK)]
+    rows = [("Stars: known PSF errors, whole survey", 0.0006, 0.0006, GREY), ("Galaxies: one error shared by all", 0.00085, 0.0013, BLUE), ("Galaxies: average around lenses", 0.0024, 0.0032, BLUE),
+            ("Survey's own B modes", 0.0078, 0.0078, GREY), ("Galaxies: error free in each bin pair", 0.0079, 0.0124, BLUE), ("Statistical error of S8", 0.0135, 0.0135, INK)]
     fig, a = plt.subplots(figsize=(9.5, 4))
     for i, (n, lo, hi, c) in enumerate(rows):
         a.plot([lo, hi], [-i, -i], color=c, lw=6, solid_capstyle="round", marker="o", ms=8)

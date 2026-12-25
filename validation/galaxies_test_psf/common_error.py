@@ -25,5 +25,5 @@ for name, cut in (("r < 22", r < 22), ("r < 23", r < 23), ("all sources", r < 24
     catalog = (2.8 / np.asarray(t["snr"], float)[i]) ** 2 + vis[i] ** 2
     for kind, v in (("pixels", pixels), ("catalog shapes", catalog)):
         info = np.sum(1 / v) / tile_area  # per arcmin2
-        s = [np.sqrt(np.sum(per_scale**2 * 2 / (info**2 * ring * a * MIN2))) for a in (AREA, RC2)]
+        s = [np.sqrt(np.sum(per_scale**2 * 4 / (info**2 * ring * a * MIN2))) for a in (AREA, RC2)]
         print(f"{name:12s} {kind:15s} {len(i)/tile_area:.1f} per arcmin2: S8 shift of a common error +-{s[0]:.5f} over {AREA:.0f} deg2, +-{s[1]:.5f} over {RC2:.0f}; survey error {s8:.4f}")

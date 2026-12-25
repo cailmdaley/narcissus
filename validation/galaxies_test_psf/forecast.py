@@ -55,7 +55,8 @@ def shear_shear(T, left, area, lo=12, hi=83):
     C = T["cov"][:, use][:, :, :, use].reshape(d.size, d.size)
     w, s8 = shift(d, C)
     ring = np.pi * (edges[1:] ** 2 - edges[:-1] ** 2)[use]
-    var = np.array([[2 * left[a] ** 2 * left[b] ** 2 * (1 + (a == b)) / 2 / (NEFF[a] * NEFF[b] * r * area * MIN2) for r in ring] for a, b in pairs])
+    # A catalog paired with itself has half as many different pairs, so twice the variance: 4 s^4 / (n^2 ring area), against 2 for two catalogs.
+    var = np.array([[2 * left[a] ** 2 * left[b] ** 2 * (1 + (a == b)) / (NEFF[a] * NEFF[b] * r * area * MIN2) for r in ring] for a, b in pairs])
     return np.sqrt(w**2 @ var.ravel()), s8, w, use
 
 
