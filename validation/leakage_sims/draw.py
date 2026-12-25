@@ -66,11 +66,15 @@ def exposure_sky(cfg, exp):
 
 
 def zoom(basis, s):
-    """PSF basis images grown by ``s`` about their centre, each keeping its flux: the same exposure in sharper or blurrier seeing."""
+    """PSF basis images of the same exposure in seeing ``s`` times wider: each image is zoomed by s about its centre,
+    keeping its flux, and the pixel response it holds, zoomed with it, is set back to one pixel's (sinc(k) / sinc(s k))."""
     from scipy.ndimage import affine_transform
 
     c = (basis.shape[-1] - 1) / 2
-    return np.stack([affine_transform(b, np.eye(2) / s, offset=c - c / s, order=3) / s**2 for b in basis])
+    zoomed = np.stack([affine_transform(b, np.eye(2) / s, offset=c - c / s, order=3) / s**2 for b in basis])
+    k = np.fft.fftfreq(basis.shape[-1])
+    pixel = np.sinc(k) / np.sinc(s * k)
+    return np.fft.ifft2(np.fft.fft2(zoomed) * np.outer(pixel, pixel)).real
 
 
 def exposure_psf(exp, cfg, prior, stars, smooth=False):
