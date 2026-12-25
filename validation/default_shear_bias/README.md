@@ -24,7 +24,7 @@ In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear o
 | `sbatch draw.sh SET CHECKOUT` | Draws them with a Narcissus checkout, whose commit goes to `SET/commits.txt` |
 | `gaia.py SET` | Writes the simulated stars as the Gaia files ShapePipe's star selection and star masks read |
 | `measure.py` | Runs ShapePipe, in new Slurm jobs or, with `--allocation JOBID`, on every core of one that exists |
-| `hsc_psf.py DRAWN DONOR OUT` | Copies a z coadd from `draw_coadd.py` and adds the PSF model of the real coadd it was drawn with, which ShapePipe's fit of r and z reads |
+| `hsc_psf.py DRAWN DONOR OUT` | Copies a Subaru `g` or `z` coadd from `draw_coadd.py` and adds the rotated PSF archive of the real donor coadd, which ShapePipe's joint fits read |
 | `score.py SET RUN [--against RUN2] [--by magnitude\|redshift\|snr\|depth] [--tiles ...]` | Scores |
 | `matched.py SET NEW OLD` | Splits a difference into the objects both runs keep and those only one keeps; the first part has about half the error |
 | `by_pair.py SET RUN [RUN2 ...]` | m of every pair of tiles, and the error their scatter gives, which holds what a whole tile has in common |
