@@ -4,7 +4,7 @@
 `inject` renders a [`TruthCatalog`](contracts.md) into real single-epoch CCD exposures (Balrog-style) or into synthetic backgrounds, one exposure at a time.
 It adds the sources' photon noise and saturation, and on a synthetic background the chip's white noise, `noise_var` in [`surveys`](surveys.md).
 It convolves each source with the point-spread function (PSF) at its position.
-It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), about 100 times faster.
+It draws with C++ GalSim, or with `renderer="batched"` through [`chip`](#draw-many-objects-on-one-chip), about 250 times faster.
 `coadd` stacks exposures onto the UNIONS tile grid with `backend="swarp"` (external SWarp) or `backend="python"` (a bilinear inverse-variance stack in NumPy/SciPy), and `coadd_psf_stamps` returns the matching coadd PSF, including the size change from resampling.
 
 ## Usage
@@ -25,7 +25,7 @@ Pass `nproc` to draw that many chips at once; the pixels stay the same, up to fl
 
 ## Draw many objects on one chip
 
-`images.chip` adds point sources and Sérsic galaxies to an array, each with the PSF of its own position, at 0.2 to 0.3 ms per object on one core against 25 to 40 ms for GalSim.
+`images.chip` adds point sources and Sérsic galaxies (single- or multi-component) to an array, each with the PSF of its own position, at about 0.1 ms per object on one core against 25 to 40 ms for GalSim.
 
 ```python
 from narcissus.images.chip import ChipDrawer, stamp_index
@@ -41,7 +41,7 @@ Any PSF that is a sum of basis images times PSFEx's polynomial terms works.
 Pass `distortion`, one shear and growth `(g1, g2, dT/T)` per object, to give each object a PSF slightly different from the model's.
 `inject` with `renderer="batched"` and the [PSF leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) both draw this way.
 Galaxies are cut at stamps of 65, 129, or 255 pixels, which loses 0.3% of the light at $r = 21$ to 23; `inject` ignores `gsparams` when it draws this way, and uses `stamp_max` only to decide how far off the chip an object may lie.
-Use GalSim for truncated profiles, bulge-plus-disk galaxies, and any other PSF.
+Use GalSim for truncated profiles and any other PSF.
 To draw stamps yourself, or to differentiate them, call the engine beneath, [`images.fast_jax`](fast_jax.md).
 
 ## Turn a chip into one as CFHT delivers it

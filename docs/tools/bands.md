@@ -26,7 +26,7 @@ config["frostz"] = {"bundle": BUNDLE}
 run_shapepipe("OUT/1p2z/images/SP_tiles", "OUT/1p2z/images/SP_exp", ["182.277"], config, "RUNS/1p2z", shapepipe=SHAPEPIPE)
 ```
 
-One tile in four bands under two shears takes about 25 core-minutes (about 35 core-minutes with two-component bulge-plus-disk rendering). ShapePipe then takes 17 to 25 minutes on 16 cores for each shear.
+One tile in four bands under four shears with two-component bulge-plus-disk rendering takes about 2.5 minutes on 8 cores (~12 core-minutes). ShapePipe then takes 17 to 25 minutes on 16 cores for each shear.
 
 ## Method
 

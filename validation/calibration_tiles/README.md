@@ -27,4 +27,4 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 
 A block's `psf_zoom: {exposure: s}` grows that exposure's true PSF by s (`draw.py`). `$K/calibration-seeing` on Trillium holds the twin of pair 050 with the same truth, noise and z donor, but with its r exposures zoomed to 0.43 or 0.81 arcsec FWHM: the mixed seeing of real tile 439.239, where the harmonic mean of the galaxies' r PSF areas is 0.71 of the arithmetic mean. Its `runs/050-*` link to the main set's runs, so `score.sh $K/calibration-seeing r-and-z --against 050-r-and-z --tiles 226.244 227.244` compares the twins. `twin.py` makes a twin, `twin_chain.sh TWIN PAIR TILE1 TILE2` draws, measures, scores and matches it (`twin_matched.sh`: the change on galaxies both keep) through debug one job at a time, and `psf_fidelity.py` compares ShapePipe's fitted PSF with the drawn one.
 
-A pair takes 12 minutes to draw on a whole node and 85 GB of disk.
+A pair takes about 5 minutes to draw on a whole node (or about 8 minutes per tile on 8 EPYC cores across all five bands) and 85 GB of disk.

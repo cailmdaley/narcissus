@@ -34,7 +34,9 @@ You can differentiate the renderer with respect to every array it takes, and `ps
 A sheared Sérsic profile's Fourier transform depends on the wavevector only through $q = r_e |A \mathbf{k}|$.
 On first call (about 0.15 s), `sersic_hankel_table` builds a table of the transform $\hat{S}_n(q)$ with FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ in steps of 0.025 and $q \in [10^{-3}, 10^{4}]$.
 `eval_sersic_hankel` interpolates it with a bicubic Catmull-Rom spline in $(n, \ln q)$, whose first derivatives are continuous, and returns 1 below the table and 0 above it.
-Each stamp multiplies $\hat{S}_n(q)$, evaluated at the sky wavevectors $J^{-\mathsf{T}} \mathbf{k}$, by the object's PSF transform and a subpixel phase, then applies an inverse FFT and crops.
+For batched k-space rendering, an 8-piece degree-10 Horner polynomial expansion in $\ln q$ evaluates $\hat{S}_n(q)$ without table gathers to $10^{-6}$ across $n \in [0.3, 6.2]$.
+Each stamp multiplies $\hat{S}_n(q)$, evaluated at the sky wavevectors $J^{-\mathsf{T}} \mathbf{k}$, by the object's PSF transform and a separable subpixel phase with folded `fftshift` signs, then applies a pruned inverse FFT and crops.
+Multi-component galaxies pass a tuple of `(weight, hlr, n, g1, g2)` tuples to share one PSF contraction, phase shift, and inverse FFT across components.
 Between pixels, the PSF is its samples interpolated with PSFEx's Lanczos-3 kernel.
 A Fourier shift of a star would ring by $10^{-3}$ of its flux at 0.5″ seeing.
 
@@ -63,4 +65,4 @@ A PSFEx model fitted to real stars at one sample per pixel needs the same correc
 - **Wrap-around.** The image is periodic on the FFT grid, so light beyond `fft_size / 2` from the center wraps into the stamp. For $n = 4$ and a half-light radius of 2 arcsec, `fft_size` at twice the stamp side adds 1.9% to the flux, and four times adds 0.19%.
 - **No checks on the inputs.** The renderer clamps $n$ to $[0.3, 6.2]$ and returns a meaningless stamp for $|g| \ge 1$.
 - **Small PSF distortions only.** They're first-order terms, so a size change of `dT/T` is off by about its square.
-- **Sérsic galaxies and points only.** Draw a bulge and a disk as two objects, and use GalSim for truncated profiles.
+- **Sérsic galaxies and points only.** Pass a tuple of `(weight, hlr, n, g1, g2)` tuples for multi-component bulge-plus-disk galaxies, and use GalSim for truncated profiles.

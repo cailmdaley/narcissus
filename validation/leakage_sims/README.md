@@ -53,7 +53,7 @@ To send a block through five-band photometry and photometric redshifts, draw the
 | `draw_coadd.py` | The block's tiles in u, g, i and z, with the PSF and noise of a real tile |
 | `photometry_check.py` | Measured colors, flux errors, and photometric bins against what was drawn |
 
-Drawing two tiles (seven exposures) in all four arms takes about two minutes on 64 cores, and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
+Drawing one tile (four exposures) in all four arms with bulge-plus-disk rendering takes about 5 minutes on 8 EPYC cores (~1 minute on 64 cores), and ShapePipe takes 0.6 core-hours per tile plus 0.16 per exposure, for each arm.
 
 By default the exposures have no sky level, saturation, or cosmic rays, so ShapePipe can't mask them itself; each exposure's weight map (`simu_weight`) carries `1 / rms²` on unflagged pixels and `0` on flagged pixels, and `draw.py` resolves SWarp from `--swarp`, `$SWARP`, `PATH`, or `/softs/astromatic/bin/swarp`.
 With `draw.py --delivered RAYS.npz` they do, and each arm is drawn a second time with cosmic rays, as `ARM-rays`.
