@@ -1,6 +1,6 @@
 """Shear bias of a run of the fixed simulated tiles, and its paired difference from another run.
 
-    score.py SET RUN [--against RUN2] [--by magnitude|redshift|snr] [--tiles TILE ...]
+    score.py SET RUN [--against RUN2] [--by magnitude|redshift|snr|depth] [--tiles TILE ...]
 
 m is sp_validation's `shear_bias(across=True)`: the response of each shear component comes from the
 simulations sheared along the other one. "m, one response" divides by the mean response of all four instead:
@@ -10,7 +10,9 @@ Where a run fitted z with r, the cuts act on the S/N in r, and in a third versio
 All leave out the surroundings of simulated stars and count each galaxy in one tile only.
 The sample is also split by the true r magnitude or redshift: a bin holds, on each metacalibrated image, the rows
 whose brightest true galaxy within 1" lies in it. Split by S/N, a bin holds the rows whose own S/N on that image
-(NGMIX_SNR: of r and z together where z was fitted) lies in it. --tiles scores only those tiles.
+(NGMIX_SNR: of r and z together where z was fitted) lies in it. Split by depth, a row's r depth is 1.25 log10 of the summed
+1/rms^2 of the CCDs over its position on that image (seeing left out), and the halves are the shallower and the deeper
+half of the scored tiles' area, each also split by true redshift. --tiles scores only those tiles.
 
 Errors delete one 5' cell of sky at a time from all simulations. The two runs measured the same images, so
 the error of the difference is that of the deleted differences. Only tiles that both runs finished count."""
@@ -36,6 +38,7 @@ G = 0.025
 BINS = dict(magnitude=(18.0, 22.0, 23.0, 23.75, 26.0), redshift=(0.10, 0.38, 0.55, 0.75, 1.20),  # true, of the drawn galaxy
             snr=(7.0, 10.0, 15.0, 30.0, 500.0))  # measured, on each image
 TRUTH = dict(magnitude="gal_MAG", redshift="gal_Z")
+DEPTH_GRID = np.mgrid[-14.5:15, -14.5:15] / 60  # one arcminute, over a tile
 CELLS = 6  # jackknife cells along a tile's side
 ROOT = Path(response.__file__).parents[2]
 SELECTION = yaml.safe_load((ROOT / "config/calibration/mask_per_image_detection_im_sim.yaml").read_text())
@@ -45,8 +48,39 @@ PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_
 BOTH = "survey cuts and weights, lower S/N cut on r and z together"
 
 
-def samples(by):
-    return ["all", *(f"{by} {lo:.2f}-{hi:.2f}" for lo, hi in zip(BINS[by], BINS[by][1:]))]
+def samples(by, split=None):
+    """[(name, [(quantity, low, high), ...])]: all rows, then the bins of ``by``; for depth, the halves on either side of
+    ``split``, and each half by true redshift."""
+    bins = lambda q: [(q, lo, hi) for lo, hi in zip(BINS[q], BINS[q][1:])]
+    if by != "depth":
+        return [("all", []), *((f"{q} {lo:.2f}-{hi:.2f}", [(q, lo, hi)]) for q, lo, hi in bins(by))]
+    halves = [("shallow", ("depth", -np.inf, split)), ("deep", ("depth", split, np.inf))]
+    return [("all", []), *((f"depth {h}", [c]) for h, c in halves),
+            *((f"depth {h}, redshift {lo:.2f}-{hi:.2f}", [c, (q, lo, hi)]) for h, c in halves for q, lo, hi in bins("redshift"))]
+
+
+def depth(ra, dec, cfg, tile):
+    """r depth at each point: 1.25 log10 of the summed 1/rms^2 of the CCDs (their boxes in RA and Dec) that cover it."""
+    ivar = np.zeros(np.shape(ra))
+    for x in cfg["tile_exposures"][tile]:
+        for box, rms in zip(np.array(cfg["exposure_corners"][x]).reshape(-1, 4, 2), cfg["rms"][x]):
+            (r0, d0), (r1, d1) = box.min(0), box.max(0)
+            ivar += ((ra > r0) & (ra < r1) & (dec > d0) & (dec < d1)) / rms**2
+    with np.errstate(divide="ignore"):
+        return np.where(ivar > 0, 1.25 * np.log10(ivar), np.nan)
+
+
+def median_depth(root, tiles):
+    """The depth that halves the area of the tiles, on a grid of one arcminute."""
+    found = []
+    for path in sorted((root / "blocks").glob("*.json")):
+        cfg = json.loads(path.read_text())
+        for tile, (ra, dec) in zip(cfg["tiles"], cfg["tile_centres"]):
+            if tile in tiles:
+                y, x = DEPTH_GRID
+                found.append(depth(ra + x / np.cos(np.radians(dec)), dec + y, cfg, tile).ravel())
+    d = np.concatenate(found)
+    return float(np.median(d[np.isfinite(d)]))
 
 
 def weightings(z=False):
@@ -74,7 +108,7 @@ def read(path):
 
 def one(job):
     """Sums of one tile under one shear, for every weighting and sample, and what the leakage and S/N need."""
-    root, block, tile, shear, path, tiles, by, z = job
+    root, block, tile, shear, path, tiles, by, z, split = job
     rows, truth = read(path), np.load(root / f"truth/{block}.npz")
     cfg = json.loads((root / f"blocks/{block}.json").read_text())
     derived, kept = pipeline.preselect(rows, SELECTION, tiles)
@@ -86,27 +120,35 @@ def one(job):
     i, j = np.clip((xy + 0.25) * 2 * CELLS, 0, CELLS - 1).astype(int).T
     cell = tiles.index(tile) * CELLS**2 + i * CELLS + j
 
-    galaxies = np.array([*radec(f"gal_X_{shear}", f"gal_Y_{shear}"), truth[TRUTH.get(by, "gal_MAG")], 10 ** (-0.4 * (truth["gal_MAG"] - 30.0))])
-    galaxies = galaxies[:, (np.abs(plane(*centre).all_world2pix(galaxies[:2].T, 0)) < 0.3).all(1)]  # around this tile
+    def galaxies(q):
+        g = np.array([*radec(f"gal_X_{shear}", f"gal_Y_{shear}"), truth[TRUTH[q]], 10 ** (-0.4 * (truth["gal_MAG"] - 30.0))])
+        return g[:, (np.abs(plane(*centre).all_world2pix(g[:2].T, 0)) < 0.3).all(1)]  # around this tile
+
+    wanted = samples(by, split)
     per_image = "NGMIX_SLOT" in rows
-    value = {}
+    value = {q: {} for q in {c[0] for _, conds in wanted for c in conds}}
     for b, s in response.SUFFIX.items():
-        if by == "snr":
-            value[b] = rows[f"NGMIX_SNR_{s}"]
-            continue
-        if per_image or not value:
-            at = (rows[f"NGMIX_RA_{s}"], rows[f"NGMIX_DEC_{s}"]) if per_image else (derived["RA"], derived["Dec"])
-            seen = keep & np.isfinite(at[0]) & np.isfinite(at[1])
-            here = np.full(len(keep), np.nan)
-            here[seen] = match_truth(at[0][seen], at[1][seen], *galaxies)["z_brightest"]  # the value given in the redshift's place
-        value[b] = here
+        at = (rows[f"NGMIX_RA_{s}"], rows[f"NGMIX_DEC_{s}"]) if per_image else (derived["RA"], derived["Dec"])
+        seen = keep & np.isfinite(at[0]) & np.isfinite(at[1])
+        for q, v in value.items():
+            if q == "snr":
+                v[b] = rows[f"NGMIX_SNR_{s}"]
+            elif q == "depth":
+                v[b] = depth(at[0], at[1], cfg, tile)
+            elif per_image or not v:
+                v[b] = np.full(len(keep), np.nan)
+                v[b][seen] = match_truth(at[0][seen], at[1][seen], *galaxies(q))["z_brightest"]  # the value given in the redshift's place
+            else:
+                v[b] = v["ns"]
     out = {}
     for name, (weighting, table) in weightings(z).items():
-        for k, sample in enumerate(samples(by)):
+        for sample, conds in wanted:
             cut = dict(rows)
-            if k:  # a row outside the bin on one image leaves that image only
-                for b, s in response.SUFFIX.items():
-                    cut[f"NGMIX_FLAGS_{s}"] = np.where((value[b] >= BINS[by][k - 1]) & (value[b] < BINS[by][k]), rows[f"NGMIX_FLAGS_{s}"], 1)
+            for b, s in response.SUFFIX.items():  # a row outside the bin on one image leaves that image only
+                inside = np.ones(len(keep), bool)
+                for q, lo, hi in conds:
+                    inside &= (value[q][b] >= lo) & (value[q][b] < hi)
+                cut[f"NGMIX_FLAGS_{s}"] = np.where(inside, rows[f"NGMIX_FLAGS_{s}"], 1)
             out[name, sample] = weighting.accumulate(cut, preselection=keep, groups=cell)
         c = weighting.branch(rows, "ns")
         on = keep & response.select(c, weighting.cuts)
@@ -159,18 +201,18 @@ def error(deleted, used):
     return np.sqrt((n - 1) / n * ((d - d.mean(0)) ** 2).sum(0))
 
 
-def load(run, tiles, pool, by="magnitude", z=False):
+def load(run, tiles, pool, by="magnitude", z=False, split=None):
     """{(weighting, sample): {shear: Sums}}, {weighting: arrays (simulation, cell, term)}"""
     jobs = []
     for task in tasks(run):
         block, pair, shear = task
         for t in pair:
             if t in tiles:
-                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by, z))
+                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by, z, split))
     done = list(pool.map(one, jobs))
     labels, sums, extra = np.arange(len(tiles) * CELLS**2), {}, {}
     for name in weightings(z):
-        for sample in samples(by):
+        for sample, _ in samples(by, split):
             sums[name, sample] = {s: response.Sums.gather([o[name, sample] for _, shear, o in done if shear == s], labels) for s in SHEARS}
         extra[name] = [np.stack([sum(o[name, k] for _, shear, o in done if shear == s) for s in SHEARS]) for k in ("psf", "snr")]
     return sums, extra
@@ -208,10 +250,15 @@ def main(root, names, by, only=None):
         print(f"  {r.name}: ShapePipe {facts['commit'][:9]}{' (edited)' if facts['edited'] else ''}, {cost:.2f} core-hours per tile and simulation, "
               f"settings {json.dumps(yaml.safe_load((r / 'config.yaml').read_text()))}")
         record["runs"][r.name] = facts | dict(core_hours=cost)
+    split = None
+    if by == "depth":
+        split = median_depth(root, set(tiles))
+        print(f"  depth halves split at r depth {split:.3f} (the median over the tiles' area)")
+        record["depth split"] = split
     with ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1))) as pool:
-        loaded = [load(r, tiles, pool, by, z) for r in runs]
+        loaded = [load(r, tiles, pool, by, z, split) for r in runs]
         for name, (_, table) in weightings(z).items():
-            scored = {s: [pool.submit(score, sums[name, s], extra[name] if s == "all" else None, table) for sums, extra in loaded] for s in samples(by)}
+            scored = {s: [pool.submit(score, sums[name, s], extra[name] if s == "all" else None, table) for sums, extra in loaded] for s, _ in samples(by, split)}
             for sample, futures in scored.items():
                 if any(f.exception() for f in futures):  # a bin the weighting's cuts leave empty, as joint S/N 7-10 under a joint cut of 10
                     print(f"\n{name}, {sample}: no galaxies in some run ({next(f.exception() for f in futures if f.exception())})")
@@ -233,7 +280,7 @@ def main(root, names, by, only=None):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("set", type=Path), p.add_argument("run"), p.add_argument("--against")
-    p.add_argument("--by", choices=BINS, default="magnitude")
+    p.add_argument("--by", choices=[*BINS, "depth"], default="magnitude")
     p.add_argument("--tiles", nargs="+")
     a = p.parse_args()
     main(a.set, [a.run] + ([a.against] if a.against else []), a.by, a.tiles)
