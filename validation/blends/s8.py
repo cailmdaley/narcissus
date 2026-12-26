@@ -62,7 +62,7 @@ assert abs(shift()) < 1e-6
 low = src.nz.copy()
 bump = np.exp(-0.5 * ((Z_GRID - 0.3) / 0.08) ** 2)
 low[3] = 0.99 * low[3] + 0.01 * bump / np.trapezoid(bump, Z_GRID)
-print("check: 1%% of bin 4 at z = 0.3: %+.3f sigma (published chains: 0.25 in size)" % shift(replace(src, nz=low)))
+print("check: 1%% of bin 4 at z = 0.3: %+.3f sigma (full chains gave 0.25 in size)" % shift(replace(src, nz=low)))
 print("m = +1e-3 in every bin: %+.3f sigma" % shift(m=[1e-3] * 4))
 for i in range(4):
     m = [0.0] * 4
