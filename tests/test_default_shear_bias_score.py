@@ -159,11 +159,16 @@ def test_snr_cut_weightings_and_average_m_cuts():
     assert S.SNR_CUT_FACTORS[-1] == 1.06
 
     wts = S.snr_cut_weightings(z=True)
-    assert len(wts) == 24  # 12 off-center factors x 2 survey weightings (r and r+z)
+    assert len(wts) == 36  # 12 off-center factors x 3 weightings (survey r, plain S/N>10, survey r+z)
     assert (S.SURVEY, 1.0) not in wts
+    assert (S.PLAIN_NAME, 1.0) not in wts
     base_min = S.SELECTION["metacal"]["gal_snr_min"]
     assert np.isclose(wts[S.SURVEY, 0.94][0].cuts.snr_min, base_min * 0.94)
     assert np.isclose(wts[S.BOTH, 1.06][0].cuts.snr_min, base_min * 1.06)
+    plain_w, plain_t = wts[S.PLAIN_NAME, 0.94]
+    assert np.isclose(plain_w.cuts.snr_min, 9.4)
+    assert np.all(plain_t.w == 1.0)
+    assert plain_t.snr == plain_w.cuts.snr
 
     # Synthetic 13-cut jackknife replicates: run A and run B differ by a constant +2e-3 plus zero-mean cut jitter
     n_pairs, n_cells = 5, 10

@@ -20,10 +20,11 @@ record to PATH instead of RUN/score.json.
 
 Every table prints two errors: delete-one-pair jackknife across tile pairs and delete-one-5'-cell
 jackknife across all tiles in parentheses. The two runs measured the same images, so the error of the
-difference is that of the deleted differences. When comparing two runs (--against), survey-weighted
-tables also print `m (13 S/N cuts)` right under `m`: the mean of m and its jackknife replicates over
-thirteen lower S/N cuts spaced by 1% from 0.94 to 1.06 times the survey cut (6.58 to 7.42), so a
-difference at the survey's cut can be read beside its cut-averaged value. Limits use the larger error.
+difference is that of the deleted differences. When comparing two runs (--against), every table not
+split by S/N also prints `m (13 S/N cuts)` right under `m`: the mean of m and its jackknife
+replicates over thirteen lower S/N cuts spaced by 1% from 0.94 to 1.06 times that table's lower S/N
+cut (6.58 to 7.42 for the survey cuts, 9.4 to 10.6 for S/N > 10), so a difference at the nominal cut
+can be read beside its cut-averaged value. Limits use the larger error.
 Only tiles that both runs finished count."""
 import argparse
 from dataclasses import replace
@@ -56,6 +57,7 @@ PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_
 
 
 SURVEY = "survey cuts and weights"
+PLAIN_NAME = "S/N > 10, equal weights"
 BOTH = "survey cuts and weights, lower S/N cut on r and z together"
 SNR_CUT_FACTORS = tuple(float(f) for f in np.round(np.arange(0.94, 1.061, 0.01), 3))
 SNR_CUT_KEY = "m (13 S/N cuts)"
@@ -99,7 +101,7 @@ def median_depth(root, tiles):
 def weightings(z=False):
     """{name: (weighting, table)}; ``z`` says that a run fitted z too."""
     survey, plain = response.Weighting.from_config(SELECTION["metacal"]), response.Weighting.from_config(PLAIN)
-    out = {SURVEY: (survey, survey.fixed), "S/N > 10, equal weights": (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
+    out = {SURVEY: (survey, survey.fixed), PLAIN_NAME: (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
     if z:
         both = response.Weighting.from_config(SELECTION["metacal"] | dict(gal_snr_min_band="both"))
         out[BOTH] = (both, both.fixed)
@@ -107,18 +109,19 @@ def weightings(z=False):
 
 
 def snr_cut_weightings(z=False):
-    """Off-center (f != 1.0) survey weightings scaling ``gal_snr_min`` by ``SNR_CUT_FACTORS``."""
+    """Off-center (f != 1.0) weightings scaling ``gal_snr_min`` by ``SNR_CUT_FACTORS``."""
     base = SELECTION["metacal"]
-    cfgs = [(SURVEY, base)]
+    cfgs = [(SURVEY, base, False), (PLAIN_NAME, PLAIN, True)]
     if z:
-        cfgs.append((BOTH, base | {"gal_snr_min_band": "both"}))
+        cfgs.append((BOTH, base | {"gal_snr_min_band": "both"}, False))
     out = {}
-    for name, cfg in cfgs:
+    for name, cfg, unit in cfgs:
         for f in SNR_CUT_FACTORS:
             if f == 1.0:
                 continue
             w = response.Weighting.from_config(cfg | {"gal_snr_min": cfg["gal_snr_min"] * f})
-            out[name, f] = (w, w.fixed)
+            t = response.unit_table(w.edges)._replace(snr=w.cuts.snr) if unit else w.fixed
+            out[name, f] = (w, t)
     return out
 
 
