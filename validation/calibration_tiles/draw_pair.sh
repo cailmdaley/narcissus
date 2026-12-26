@@ -25,6 +25,13 @@ mkdir -p "$S/truth" "$S/bright_stars" "$S/gaia/$P" "$W"
 run "$L/draw.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$K/results/residual_prior.npz" "$W" --delivered "$K/kit/cosmic_rays.npz" --bright-stars "$S/bright_stars/$P.npz" -j "$J"
 run "$L/draw_coadd.py" "$S/blocks/$P.json" "$S/truth/$P.npz" "$W" --bands "${bands[@]}" --donor "$DONOR" --real "$R" \
     --catalogue "$R/final_cat-$DONOR.hdf5" --bright-stars "$S/bright_stars/$P.npz" -j "$J"
+if [[ " ${bands[*]} " == *" g "* ]]; then
+  donor_g=("$R"/calexp-CFIS_*.fits)
+  drawn_g=("$W"/*/bands/calexp-CFIS_*.fits)
+  if [[ -f ${donor_g[0]} && -f ${drawn_g[0]} ]]; then
+    run "$D/hsc_psf.py" --in-place "${donor_g[0]}" "${drawn_g[@]}"
+  fi
+fi
 if [[ " ${bands[*]} " == *" z "* ]]; then
   run "$D/hsc_psf.py" --in-place "$R/WISHES.$DONOR.z.fits" "$W"/*/bands/WISHES.*.z.fits
 fi
