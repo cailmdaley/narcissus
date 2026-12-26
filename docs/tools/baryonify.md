@@ -51,9 +51,10 @@ v_maps = bfy.linear_velocity_shells(delta_shells, cl_dd, cl_vd, cl_vv, latents, 
 eta = jax.random.normal(key, theta.shape)
 v_los_lin = bfy.halo_velocities(v_maps[i], theta, phi, cosmo=cosmo, z=z, M=M, cl_vv=cl_vv[i, i], latents=eta)
 
-# What a disc-minus-ring stack of CMB maps on these galaxies measures, microkelvin arcmin^2
-signal = -bfy.T_CMB_UK * v_los / 299792.458 * bfy.aperture_photometry(
-    table.r, table.tau[iz, im, ic], chi, theta_arcmin, beam_fwhm_arcmin=1.4)
+# What a disc-minus-ring aperture on a CMB map measures for halo h, microkelvin arcmin^2;
+# iz, im, ic are its nodes in the table and chi_h its comoving distance in Mpc
+signal = -bfy.T_CMB_UK * v_los[h] / 299792.458 * bfy.aperture_photometry(
+    table.r, table.tau[iz, im, ic], chi_h, theta_arcmin, beam_fwhm_arcmin=1.4)
 ```
 
 `aperture_photometry` integrates a projected profile inside a disc and subtracts the ring of equal area around it, after a Gaussian beam.
@@ -83,7 +84,7 @@ We compared `baryonify` with BaryonForge (c0326f6) on the BaryonForge example pa
 
 We computed these Schneider et al. (2019) numbers with `validation/validate_baryonify.py`, `validation/baryonify_reference.py` for the BaryonForge side, and `validation/bench_baryonify.py`.
 
-`aperture_photometry` matches the closed form for a Gaussian profile to 0.01%, with and without a beam, and an independent Hankel-space kSZ prediction to 0.25% between 1 and 6 arcmin (`tests/test_baryonify.py`).
+`aperture_photometry` matches the closed form for a Gaussian profile to 0.01% on the default 1,024 radii, with and without a beam, and an independent Hankel-space kSZ prediction to 0.25% between 1 and 6 arcmin (`tests/test_baryonify.py`).
 
 We validated `model="s25"`, `paint_ksz`, and the linear-theory velocity field on the same `nside` 1024 shell and on a 6-shell Gaussian ensemble (`validation/validate_baryonify_s25_ksz.py` and `validation/baryonify_s25_reference.py`, 2 CPU threads):
 
