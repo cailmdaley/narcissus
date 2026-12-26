@@ -108,6 +108,7 @@ nav:
           - clustering: tools/clustering.md
           - population: tools/population.md
           - sources: tools/sources.md
+          - dust: tools/dust.md
           - halo_alignments: tools/halo_alignments.md
           - catalog: tools/catalog.md
       - Survey:

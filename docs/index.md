@@ -51,6 +51,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`clustering`](tools/clustering.md): clustered galaxy positions and redshifts from matter shells (exact sub-pixel positions, quadratic, tidal, and hybrid Lagrangian bias, HOD, RSD, and per-galaxy lensing).
 - [`population`](tools/population.md): differentiable multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection.
 - [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering, density-dependent shear bias).
+- [`dust`](tools/dust.md): dust around foreground galaxies that dims and reddens the sources behind it.
 - [`halo_alignments`](tools/halo_alignments.md): intrinsic alignments of central and satellite galaxies from their halos.
 - [`catalog`](tools/catalog.md): off-grid shear painting (`paint_catalog`, `paint_sources`) and weighted shear maps.
 

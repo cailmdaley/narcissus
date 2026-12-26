@@ -27,6 +27,7 @@ Subdirectories:
 | `validate_gen_lmax.py` | Band-limit aliasing of the lognormal transform and `gen_lmax` oversampling | [`lognormal`](../docs/tools/lognormal.md) |
 | `validate_cmb.py` | CMB-lensing plane, high-redshift tail and observation model against CAMB and GLASS | [`cmb`](../docs/tools/cmb.md), [`lensing`](../docs/tools/lensing.md) |
 | `validate_condition.py` | Harmonic and gradient-based conditioning against analytic posteriors and earlier codes | [`condition`](../docs/tools/condition.md) |
+| `forecast_halo_dust.py` | Dust around galaxies against magnification in 3x2pt, and its mean effect on supernova distances | [`dust`](../docs/tools/dust.md) |
 | `validate_catalog.py` | Off-grid shear painting against healpy, GLASS and `sp_validation` | [`catalog`](../docs/tools/catalog.md), [`sht`](../docs/tools/sht.md) |
 | `validate_galaxies.py`, `bench_galaxies.py`, `bench_galaxies.sh` | Clustered galaxy positions (exact sub-pixel vs uniform), quadratic/tidal bias, HOD, RSD, per-galaxy lensing magnification, and survey-scale CPU/GPU benchmarks against GLASS, FLASK and CoLoRe | [`clustering`](../docs/tools/clustering.md), [galaxy sampling](../docs/tools/clustering.md) |
 | `validate_closure_3x2pt.py`, `plot_closure_3x2pt.py` | End-to-end 3×2pt closure: mock lens and source catalogues, NaMaster bandpowers and analytic covariance, NUTS fits to `spectra`, scale cuts and two mis-specified controls | [3×2pt closure](../docs/studies/closure.md) |

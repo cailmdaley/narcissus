@@ -280,6 +280,7 @@ universes:
       galaxies_and_survey.galaxy_bias_model: linear_projected
       galaxies_and_survey.shear_composition: seitz_schneider_reduced
       galaxies_and_survey.galactic_extinction_law: schlafly_finkbeiner_f99
+      galaxies_and_survey.halo_dust_model: dust_traces_matter
       galaxies_and_survey.galaxy_population_morphology: bounded_sersic_ellipticity
       images_and_psf.injection_domain_and_noise: single_exposure_poisson_then_real_bg
       images_and_psf.psf_model: psfex_with_drawn_errors

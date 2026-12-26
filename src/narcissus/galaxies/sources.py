@@ -40,6 +40,7 @@ import numpy as np
 
 from ..cosmology.theory import RadialWindow
 from . import catalog, clustering, population
+from .dust import foreground_extinction
 
 __all__ = ["SourceShear", "source_shear_maps", "SourceCatalog", "sample_sources"]
 
@@ -69,6 +70,7 @@ def source_shear_maps(
     delta_shells: jax.Array | None = None,
     bias: float | jax.Array | None = None,
     mag_alpha: float | jax.Array | None = None,
+    extinction_shells: jax.Array | None = None,
     intrinsic_shells: jax.Array | None = None,
     shear_bias: float | jax.Array = 0.0,
 ) -> SourceShear:
@@ -94,6 +96,11 @@ def source_shear_maps(
         Number-count slope $\\alpha$ of each bin (scalar, `(B,)` or `(B, S)`); when
         given, sources are weighted by $\\max(1 + 2(\\alpha - 1)\\kappa, 0)$. $\\alpha = 1$
         is no magnification bias.
+    extinction_shells
+        Extinction in magnitudes, in the detection band, of sources on each shell plane by the
+        dust in front of them, `(S, *map)`. Needs `mag_alpha`: counts then also scale as
+        $1 - 0.4\\ln(10)\\,\\alpha A$. Dust hides sources but doesn't dilute them on the sky, so
+        its factor has $\\alpha$ where magnification has $2(\\alpha - 1)$.
     intrinsic_shells
         Optional intrinsic-alignment shear of each shell, `(S, 2, *map)`
         (from `alignments.intrinsic_shear_alm` synthesised per shell), added to
@@ -128,7 +135,10 @@ def source_shear_maps(
         alpha = jnp.asarray(mag_alpha, dtype=kappa.dtype)
         alpha = jnp.broadcast_to(alpha.reshape(alpha.shape + (1,) * (2 - alpha.ndim)), w.shape[:2])
         alpha = alpha.reshape(alpha.shape + extra)
-        number = number * jnp.maximum(1.0 + 2.0 * (alpha - 1.0) * kappa[None], 0.0)
+        change = 2.0 * (alpha - 1.0) * kappa[None]
+        if extinction_shells is not None:
+            change = change - 0.4 * jnp.log(10.0) * alpha * jnp.asarray(extinction_shells, dtype=kappa.dtype)[None]
+        number = number * jnp.maximum(1.0 + change, 0.0)
     total = jnp.sum(number, axis=1)  # (B, *map)
     mean = jnp.einsum("bs...,sc...->bc...", number * (1.0 + shear_bias), shape_s)
     safe_total = jnp.where(total > 0.0, total, 1.0)
@@ -266,6 +276,9 @@ def sample_sources(
     ia_alm: np.ndarray | jax.Array | None = None,
     density_scale: float = 1.0,
     max_magnification: float = 100.0,
+    dust_extinction: np.ndarray | jax.Array | None = None,
+    dust_wavelengths: Sequence[float] | None = None,
+    dust_slope: float = 1.25,
     n_iter: int = 3,
     nthreads: int = 1,
 ) -> SourceCatalog:
@@ -385,6 +398,12 @@ def sample_sources(
         (default `1.0`). Useful for fast scaled-density signal tests.
     max_magnification
         Upper safety cap on `mu` for rare near-caustic lognormal pixels.
+    dust_extinction, dust_wavelengths, dust_slope
+        Optional rest-frame V-band extinction of each shell, `(S, npix)` (from
+        `dust.shell_extinction`), the effective wavelength of each band of `tables.bands` in
+        microns, and the slope of the extinction curve. Sources are dimmed by the dust in
+        front of them, read at their observed positions, after magnification and before noise
+        and selection. `None` (default) is no dust.
     n_iter
         Fixed-point iterations for spherical deflection inversion.
     nthreads
@@ -510,6 +529,14 @@ def sample_sources(
     else:
         flux_mag = flux_true
         hlr_mag = hlr_true
+
+    if dust_extinction is not None:
+        if dust_wavelengths is None or len(dust_wavelengths) != n_bands:
+            raise ValueError("dust_extinction needs dust_wavelengths, one per band of tables.bands.")
+        a_band = foreground_extinction(
+            dust_extinction, shells, lensed.ra, lensed.dec, z_all, dust_wavelengths, dust_slope
+        )
+        flux_mag = flux_mag * 10.0 ** (-0.4 * a_band)
 
     if noise is not None:
         obs = population.observe(

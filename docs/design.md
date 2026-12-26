@@ -96,7 +96,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `contracts` | Convention tags, Parquet boundary validation, and pixel-path Arrow tables | `conditions`, `truth` |
 | `cosmology` | Cosmological parameters to matter and angular power spectra | `theory`, `spectra` |
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
-| `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
+| `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `dust`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | True PSFs, chip drawing, injection, coaddition, and exposures as delivered | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered` |
 | `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |

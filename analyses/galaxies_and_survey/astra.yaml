@@ -166,6 +166,21 @@ decisions:
       unscaled_sfd:
         label: Fitzpatrick-99 without 0.78 recalibration (normalization = 1.0)
 
+  halo_dust_model:
+    label: Dust around galaxies that follows matter at a fixed dust-to-mass ratio
+    rationale: >-
+      `galaxies.dust` sets the rest-frame V-band extinction of each shell to a
+      constant times its physical matter surface density, so extinction and
+      convergence share one mass column, and uses the power-law curve
+      `(0.55 um / lambda)^1.25`, close to the Small Magellanic Cloud between
+      0.3 and 1 micron. The ratio has no default because published and recent
+      amplitudes disagree. Values: extinction_curve::slope = 1.25.
+    options:
+      dust_traces_matter:
+        label: Extinction proportional to the matter column, SMC-like power-law curve
+      halo_profile_dust:
+        label: Dust painted on haloes with a mass-dependent profile
+
   galaxy_population_morphology:
     label: Synthetic galaxy population Sersic index and ellipticity bounds
     rationale: >-
