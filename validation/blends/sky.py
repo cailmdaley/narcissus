@@ -50,7 +50,7 @@ def pair_list(f):
 
 
 def seen(f, d):
-    """Whether each galaxy is the nearest one, among those Euclid sees above mag 25.5, to a detection within 1.2"."""
+    """Whether each galaxy is the nearest one, among those brighter than r = 25.5, to a detection within 1.2"."""
     k = np.flatnonzero(f.mag < 25.5)
     dist, near = cKDTree(np.column_stack([f.x, f.y])[k]).query(np.column_stack([d["x"], d["y"]]))
     out = np.zeros(len(f.x), bool)
@@ -73,7 +73,7 @@ def main(name, out):
     f, rng = Field(name), np.random.default_rng(7)
     psf, n_star = f.psf()
     seeing, power = fwhm(psf), sky_power(f)
-    print(name, f"{f.nx * f.ny / 36e4 / 3600 * 100 / 100:.4f} deg^2 x", "seeing %.3f from %d stars" % (seeing, n_star), len(f.x), "Euclid sources, sky rms", np.sqrt(power.mean()), flush=True)
+    print(name, f"{f.nx * f.ny / 36e3**2:.4f} deg^2, r measured for {f.measured_r[f.mag < 24.5].mean():.2f}", "seeing %.3f from %d stars" % (seeing, n_star), len(f.x), "Euclid sources, sky rms", np.sqrt(power.mean()), flush=True)
     primary, b, c, s = pair_list(f)
     image = draw(f, psf, power, rng)
     host = merge_unresolved(f.x / 36000, f.y / 36000, f.flux, f.hlr, seeing, rng)
@@ -110,10 +110,10 @@ def main(name, out):
     near_any[b] = True
     for q in ("sky", "drawn"):
         saw, row, d = got[q]
-        ref = np.where(f.flux_r > 0, f.flux_r, np.nan) if q == "sky" else f.flux
-        single = primary & ~near_any & (row >= 0)
+        ref = f.flux
+        single = primary & ~near_any & (row >= 0) & f.measured_r
         g0 = np.nanmedian(d["flux"][row[single]] / ref[single])
-        k = bright & ~(saw[b] & saw[c]) & (saw[b] | saw[c]) & (s < 1.2)
+        k = bright & ~(saw[b] & saw[c]) & (saw[b] | saw[c]) & (s < 1.2) & f.measured_r[b] & f.measured_r[c]
         r = np.where(row[b] >= 0, row[b], row[c])[k]
         print(q, "merged pairs within 1.2 arcsec: flux over the sum %.3f, over the brighter one %.3f (single = 1; n = %d)" % (
             np.nanmedian(d["flux"][r] / (ref[b] + ref[c])[k]) / g0, np.nanmedian(d["flux"][r] / ref[b][k]) / g0, k.sum()))

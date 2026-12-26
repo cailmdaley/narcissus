@@ -84,7 +84,20 @@ class Field:
         ok &= flux > 0
         col = lambda t, k: np.array(t[k], float)[ok]
         self.x, self.y, self.flux = x[ok], y[ok], flux[ok]
-        self.flux_r = col(c, "FLUX_R_EXT_MEGACAM_TEMPLFIT")
+        vis = self.flux
+        if name == "deep":  # DR1 has no UNIONS r there; Q1 has
+            import pyarrow.parquet as pq
+
+            q = pq.read_table(DATA / "q1/edfn_mer_morph.parquet", columns=["ra", "dec", "flux_r_ext_megacam_templfit"]).to_pandas()
+            to = lambda ra, dec: np.column_stack([(ra - 270.26) * np.cos(np.radians(66)), dec - 66]) * 3600
+            dist, j = cKDTree(to(q.ra.values, q.dec.values)).query(to(np.array(c["RIGHT_ASCENSION"], float)[ok], np.array(c["DECLINATION"], float)[ok]))
+            r = np.where(dist < 0.3, q.flux_r_ext_megacam_templfit.values[j], np.nan)
+        else:
+            r = col(c, "FLUX_R_EXT_MEGACAM_TEMPLFIT")
+        self.measured_r = r > 0
+        usual = np.median((r / vis)[self.measured_r & (vis > 1) & (vis < 20)])
+        self.flux = np.where(self.measured_r, np.clip(r / vis, 0.25, 1.3), usual) * vis  # r, with VIS's depth
+        self.vis = vis
         self.star = col(c, "POINT_LIKE_PROB") > 0.9
         self.sersic = {k: col(m, v) for k, v in dict(re="SERSIC_SERSIC_VIS_RADIUS", q="SERSIC_SERSIC_VIS_AXIS_RATIO", n="SERSIC_SERSIC_VIS_INDEX", angle="SERSIC_ANGLE").items()}
         s = self.sersic
@@ -102,7 +115,7 @@ class Field:
         tree = cKDTree(np.column_stack([self.x, self.y]))
         half, out = side // 2, []
         r = np.hypot(*np.mgrid[-half : half + 1, -half : half + 1])
-        for i in np.flatnonzero(self.star & (self.mag > 18) & (self.mag < 20.5)):
+        for i in np.flatnonzero(self.star & (self.mag > 18) & (self.mag < 20.5) & self.measured_r):
             near = [j for j in tree.query_ball_point([self.x[i], self.y[i]], 45) if j != i and self.flux[j] > 0.01 * self.flux[i]]
             ix, iy = int(round(self.x[i])), int(round(self.y[i]))
             if near or min(ix, iy) < half or ix + half >= self.nx or iy + half >= self.ny:

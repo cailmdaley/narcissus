@@ -109,6 +109,9 @@ def fit(r):
     for lo, hi in zip(edges, edges[1:]):
         k = (s >= lo) & (s < hi)
         print(f"{lo:.1f}-{hi:.1f} {f[k].mean():.3f} {p[k].mean():.3f} {k.sum()}")
+    for w in np.unique(seeing):
+        k = (seeing == w) & (s > 1.2) & (s < 2.0)
+        print(f"seeing {w:.2f}, 1.2-2.0 arcsec: drawn {f[k].mean():.3f} model {p[k].mean():.3f}")
     k = (dm < 0.4) & (abs(seeing - 0.7) < 0.1)
     print("half of pairs within 0.4 mag, seeing 0.65-0.75, split at", next(lo + 0.05 for lo in np.arange(0.4, 2.5, 0.1) if f[k & (s >= lo) & (s < lo + 0.1)].mean() > 0.5))
     return SplitModel(*best)

@@ -20,10 +20,14 @@ from scipy.spatial import cKDTree
 __all__ = ["SplitModel", "SEP_UNIONS", "split_probability", "merge_unresolved", "merged_sum", "merged_mean"]
 
 
+DETECTION_FILTER = 0.6
+"""FWHM [arcsec] of the Gaussian that UNIONS's detection smooths images with: 3 pixels. It blurs as the seeing does."""
+
+
 class SplitModel(NamedTuple):
     """Separation at which a companion is split off, over the blurred size of the brighter galaxy.
 
-    The blurred size is ``sqrt(psf_fwhm^2 + (size hlr)^2)``. Half of the companions ``dmag`` magnitudes fainter are split at
+    The blurred size is ``sqrt(psf_fwhm^2 + DETECTION_FILTER^2 + (size hlr)^2)``. Half of the companions ``dmag`` magnitudes fainter are split at
     ``half exp(slope dmag)`` blurred sizes, and ``width`` is the scale of the logistic rise around it in the log of separation.
     """
 
@@ -33,7 +37,7 @@ class SplitModel(NamedTuple):
     size: float
 
 
-SEP_UNIONS = SplitModel(half=1.965, slope=0.184, width=0.133, size=0.407)
+SEP_UNIONS = SplitModel(half=1.523, slope=0.175, width=0.115, size=0.440)
 """Fitted to 20,000 pairs of r = 20 to 24.5 drawn at UNIONS depth and found with SEP at UNIONS's settings (`validation/blends/pairs.py`)."""
 
 
@@ -41,7 +45,7 @@ def split_probability(separation, dmag, hlr, psf_fwhm, model: SplitModel = SEP_U
     """Probability that a companion ``dmag >= 0`` magnitudes fainter, at ``separation`` [arcsec], has its own detection.
 
     ``hlr`` is the half-light radius of the brighter galaxy and ``psf_fwhm`` the seeing, both in arcsec."""
-    blurred = np.sqrt(np.square(psf_fwhm) + np.square(model.size * np.asarray(hlr)))
+    blurred = np.sqrt(np.square(psf_fwhm) + DETECTION_FILTER**2 + np.square(model.size * np.asarray(hlr)))
     t = (np.log(np.maximum(separation, 1e-6) / blurred / model.half) - model.slope * np.asarray(dmag)) / model.width
     return 1 / (1 + np.exp(-np.clip(t, -60, 60)))
 
