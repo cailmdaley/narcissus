@@ -8,6 +8,7 @@ Quasars behind galaxies look redder in DESI Legacy Surveys photometry than in SD
 | `sky.py` | The share of faint light that a local sky estimate removes. Writes `../results/quasar_photometry_sky.json`. |
 | `fiber.py` | The neighbor light expected inside a DESI fiber, to compare with Tractor's `FIBERTOTFLUX - FIBERFLUX`. |
 | `lightcone.py` | Lenses, magnification, dust, and quasars on one lightcone, with a switch for every effect. |
+| `footprint_sky.py` | A whole sky in front of real quasar positions: matter, lens galaxies with a given footprint, density, redshifts and bias, and the magnification and dust along each line of sight. A module: call `simulate`. About 70 seconds a sky. |
 
 `quasar_magnitudes.npz` holds the magnitudes and redshifts of 20,000 random quasars per survey, all public: DESI DR1 with Legacy Surveys DR9 photometry, SDSS DR16Q, and Quaia (Gaia DR3). Run the scripts from the repository root with `PYTHONPATH=src:validation/quasar_photometry`.
 
