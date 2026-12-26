@@ -10,12 +10,9 @@ import sys
 from astropy.table import Table, vstack
 import numpy as np
 
-from tomography import NEFF, SIGMA, bins, r_mag, source, weight
+from tomography import bins, r_mag, source, weight
+from unions_numbers import AREA, E_RMS, MEASURED, NEFF, SIGMA, SURVEY
 
-AREA, RC2, SURVEY = 384.0, 308.0, 4582.0  # deg2: Euclid DR1 wide in UNIONS's tomographic footprint, the part v2.1.0-rc.2 has, and the footprint (overlap_area.py)
-# Scatter per component of UNIONS's PSF ellipticity at 12-83 arcmin: v2.0.1's alpha = 0.028 in bin 4 adds 3.38% of xi+, so rho_0 = 5.0e-4
-# (pando unions/psf/leakage/bin-4-leakage-is-alpha).
-E_RMS = 0.0158
 MIN2 = 3600.0
 NEAR = 5.0  # clip of the leftover, in robust sigma
 
@@ -103,7 +100,7 @@ if __name__ == "__main__":
     out.update(xi_s8_error=s8, bmode_s8=bmode, catalog_noise=cat.tolist(), rows=[])
     print(f"noise of catalog shapes per bin {cat.round(3)}; survey: S8 error {s8:.4f} from xi+, its B modes see a shift of {bmode:.4f} if the error is as strong in E as in B")
     for name, noise in (("pixels", left), ("catalog shapes", cat)):
-        for area in (AREA, RC2):
+        for area in (AREA, MEASURED):
             x, (g, s8g) = shear_shear(T, noise, area)[0], shear_lens(G, noise, area)
             alpha = noise / E_RMS / np.sqrt(2 * NEFF * area * MIN2)
             out["rows"].append(dict(noise=name, area=area, xi=x, lens=g, lens_error=s8g, alpha=alpha.tolist()))

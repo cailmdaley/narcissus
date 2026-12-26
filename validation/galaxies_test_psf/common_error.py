@@ -8,8 +8,9 @@ import sys
 from astropy.table import Table, vstack
 import numpy as np
 
-from forecast import AREA, MIN2, RC2, SIGMA, optimal, shear_shear
+from forecast import MIN2, optimal, shear_shear
 from tomography import r_mag, source
+from unions_numbers import AREA, MEASURED, SIGMA
 
 tiles, T = [Table.read(f) for f in sys.argv[1].split(",")], np.load(sys.argv[2])
 t = vstack(tiles, metadata_conflicts="silent")
@@ -25,5 +26,5 @@ for name, cut in (("r < 22", r < 22), ("r < 23", r < 23), ("all sources", r < 24
     catalog = (2.8 / np.asarray(t["snr"], float)[i]) ** 2 + vis[i] ** 2
     for kind, v in (("pixels", pixels), ("catalog shapes", catalog)):
         info = np.sum(1 / v) / tile_area  # per arcmin2
-        s = [np.sqrt(np.sum(per_scale**2 * 4 / (info**2 * ring * a * MIN2))) for a in (AREA, RC2)]
-        print(f"{name:12s} {kind:15s} {len(i)/tile_area:.1f} per arcmin2: S8 shift of a common error +-{s[0]:.5f} over {AREA:.0f} deg2, +-{s[1]:.5f} over {RC2:.0f}; survey error {s8:.4f}")
+        s = [np.sqrt(np.sum(per_scale**2 * 4 / (info**2 * ring * a * MIN2))) for a in (AREA, MEASURED)]
+        print(f"{name:12s} {kind:15s} {len(i)/tile_area:.1f} per arcmin2: S8 shift of a common error +-{s[0]:.5f} over {AREA:.0f} deg2, +-{s[1]:.5f} over {MEASURED:.0f}; survey error {s8:.4f}")

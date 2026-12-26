@@ -8,7 +8,6 @@ from astropy.table import Table, vstack
 import numpy as np
 
 EDGES = (0.10, 0.38, 0.55, 0.75, 1.20)
-NEFF, SIGMA = 1.62 * np.array([0.825, 0.866, 0.942, 1.446]), np.array([0.265, 0.262, 0.273, 0.277])  # v2.1.0-rc.2, per arcmin2 and per component
 TAP = "https://eas.esac.esa.int/tap-server/tap/sync"
 
 

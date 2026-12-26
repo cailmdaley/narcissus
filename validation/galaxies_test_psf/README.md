@@ -16,6 +16,8 @@ Run them from the repository root with the environment of `validation/euclid_tru
 5. `lens_theory.py` and `forecast.py` give the smallest shift of S8 that each test can see over the overlap. `common_error.py` does so for an error that all galaxies share.
 6. `overlap_mock.py` puts known errors on the real overlap and looks for them. It checks the formulas of `forecast.py`.
 7. `retire.py TILE TABLE...` keeps a measured tile's cutouts, checks them, and deletes its two mosaics.
-8. `overlap_area.py` and `units_overlap.py` give the area shared with UNIONS and the v2.1.0-rc.2 units that hold it.
+8. `overlap_area.py` and `units_overlap.py` give the area shared with UNIONS and the production units that hold it.
+
+Steps 5 and 6 need numbers of UNIONS that are not released. They read them from `logs/unions_numbers.json`, which is not in the repository; `unions_numbers.py` lists its keys.
 
 The pass lines were fixed in commit `cde1366`, before the pilot tiles were measured. Don't change them or the cuts to suit a result.
