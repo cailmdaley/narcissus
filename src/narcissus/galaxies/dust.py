@@ -11,7 +11,7 @@ $\\lambda$ a shell at redshift $z$ extinguishes by $A_V\\,(0.55\\,\\mu m\\,(1+z)
 because the light crosses the dust at a shorter wavelength.
 
 - `extinction_curve`: $A(\\lambda)/A_V$ at the dust, a power law.
-- `smc_extinction_curve`: the measured Small Magellanic Cloud curve, for use beyond 1 micron.
+- `smc_extinction_curve`: the Pei (1992) fit to the Small Magellanic Cloud curve, for infrared bands.
 - `shell_extinction`: $A_V$ of each shell, on maps.
 - `foreground_extinction`: magnitudes of extinction in each band for sources behind the shells.
 

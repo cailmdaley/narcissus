@@ -50,8 +50,8 @@ def test_sources_see_only_the_dust_in_front():
     assert 0 < out[1, 0] < out[2, 0] and out[2, 0] > out[2, 1]
 
 
-def test_smc_curve_matches_independent_implementation():
-    """Values of A / A_V computed from Pei (1992) by the code this curve was ported from."""
+def test_smc_curve_keeps_the_values_of_the_code_it_was_ported_from():
+    """Values of A / A_V; a regression check, since both use the same Pei (1992) table."""
     lam = np.array([0.2, 0.375, 0.55, 0.89, 1.35, 2.0, 3.5, 4.45])
     ref = [3.1976896812, 1.5944166354, 1.0, 0.4793344349, 0.2296922933, 0.1101788428, 0.0403855092, 0.0297678257]
     np.testing.assert_allclose(dust.smc_extinction_curve(lam), ref, rtol=1e-8)

@@ -27,9 +27,9 @@ To set `av_per_sigma`, divide the extinction measured at some radius around your
 Set `mean=False` when your redshift distribution and photometric calibration already contain the average extinction.
 Leave out `dust_extinction` for no dust.
 
-The default power law runs too high in the infrared: 1.4 times the measured Small Magellanic Cloud (SMC) curve at 1.35 microns and 2.4 times at 3.5 microns (rest frame).
-For near-infrared bands, such as those of SPHEREx, pass `dust_curve=dust.smc_extinction_curve`, the SMC fit of Pei (1992).
-For Milky Way dust, use [`survey.skymaps.fitzpatrick99`](skymaps.md).
+The default power law runs too high in the infrared: 1.4 times the fit of Pei (1992) to the Small Magellanic Cloud (SMC) curve at 1.35 microns and 2.4 times at 3.5 microns (rest frame).
+For near-infrared bands, such as those of SPHEREx, pass `dust_curve=dust.smc_extinction_curve`, which is that fit.
+A curve takes rest-frame microns and returns $A_\lambda/A_V$.
 
 For maps, pass `extinction_shells` to `sources.source_shear_maps` with `mag_alpha`.
 Counts then scale as $1 + 2(\alpha-1)\kappa - 0.4\ln(10)\,\alpha A$: dust hides sources but doesn't spread them out, so its factor is $\alpha$, not $\alpha - 1$.
@@ -39,7 +39,7 @@ Counts then scale as $1 + 2(\alpha-1)\kappa - 0.4\ln(10)\,\alpha A$: dust hides 
 - The mean column of each shell matches direct quadrature to 0.2%.
 - The ratio of extinction to convergence in one shell equals $\Gamma\,\Sigma_\mathrm{crit}$ to 0.2%, with $\Sigma_\mathrm{crit}$ computed separately.
 - Catalog fluxes match $10^{-0.4A}$ exactly, sources in front of a dusty shell are untouched, and zero dust reproduces the dust-free catalog.
-- `smc_extinction_curve` matches a separate implementation of Pei (1992) from 0.2 to 4.45 microns. The power law stays within 11% of it from 0.2 to 0.67 microns, and 14% at 0.89 microns.
+- `tests/test_dust.py` pins `smc_extinction_curve` to the code it was ported from, from 0.2 to 4.45 microns; we have not compared it with infrared data. The power law stays within 11% of it from 0.2 to 0.67 microns, and 14% at 0.89 microns.
 - `tests/test_dust.py` holds these checks.
 
 ## How much it matters
@@ -64,4 +64,4 @@ The last column assumes that all dust follows matter, including between galaxies
 - Dust follows matter linearly. Inside about 100 kpc, use a halo profile instead.
 - The dust-to-mass ratio doesn't evolve and doesn't depend on galaxy type.
 - Each source reads its nearest pixel, so separations below the pixel size aren't resolved.
-- The power-law curve has no 2175 Å bump; do not use it beyond 1 micron; `smc_extinction_curve` has no bump either, but holds in the infrared.
+- The power-law curve has no 2175 Å bump; beyond 0.7 microns it runs increasingly high against the SMC fit (14% at 0.89 microns, 21% at 1). `smc_extinction_curve` has no bump either.
