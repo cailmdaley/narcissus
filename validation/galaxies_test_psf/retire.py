@@ -12,7 +12,8 @@ from astropy.table import Table
 import numpy as np
 from scipy.spatial import cKDTree
 
-from leftover import CUT, DATA, FIT, one, open_tile
+from euclid import DATA, one, open_tile
+from narcissus.measure.leftover import CUT, FIT
 
 tile, tables = sys.argv[1], sys.argv[2:]
 assert tables and all(len(Table.read(t)) > 1000 and str(Table.read(t).meta["TILE"]) == tile for t in tables)
@@ -22,7 +23,7 @@ fetched = [line.split()[:2] for line in open("logs/fetch.log")]
 assert all([tile, f.name] in fetched for f in files), "not downloaded by this thread"
 
 V, U, c = open_tile(tile)
-xy = np.column_stack(U.pixel(np.array(c["RIGHT_ASCENSION"]), np.array(c["DECLINATION"])))
+xy = U.pixel(c)
 mag, p = 23.9 - 2.5 * np.log10(np.maximum(np.array(c["FLUX_DETECTION_TOTAL"], float), 1e-9)), np.array(c["POINT_LIKE_PROB"])
 real = np.array(c["SPURIOUS_FLAG"]) == 0
 near = np.full(len(c), 0.0)

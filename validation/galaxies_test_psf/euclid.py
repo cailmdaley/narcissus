@@ -54,7 +54,8 @@ class Mosaic:
 
 
 def one(folder, pattern):
-    (path,) = folder.glob(pattern)
+    """The file of this pattern as the archive names it, not a part cut from it."""
+    (path,) = (f for f in folder.glob(pattern) if not f.stem.endswith("_rows"))
     return path
 
 
