@@ -77,4 +77,5 @@ for seeing in ("0.6", "0.7", "0.9"):
         boot = [shift(changed(d, t["zbins"])) for d in t[f"{seeing} bootstrap"][:, j]]
         print(f"seeing {seeing}, {label}: {shift(s):+.3f} +- {np.std(boot):.3f} sigma, 16 to 84%", np.round(np.percentile(boot, [16, 84]), 3), "; by bin", np.round(each, 3), "mean z", np.round(s.mean_z - src.mean_z, 4))
         for other in ("same pairs, not merged", "chance pairs"):
-            print(f"    {other}: {shift(changed(t[f'{seeing} {other}'][j], t['zbins'])):+.3f} +- {np.std([shift(changed(d, t['zbins'])) for d in t[f'{seeing} {other} bootstrap'][:, j]]):.3f} sigma")
+            s2, boot2 = shift(changed(t[f"{seeing} {other}"][j], t["zbins"])), [shift(changed(d, t["zbins"])) for d in t[f"{seeing} {other} bootstrap"][:, j]]
+            print(f"    {other}: {s2:+.3f} +- {np.std(boot2):.3f} sigma; the first minus this {shift(s) - s2:+.3f} +- {np.std(np.subtract(boot, boot2)):.3f}")
