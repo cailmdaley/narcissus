@@ -29,6 +29,7 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 **Simulations**
 
 - `put_in.py TILE ARM OUT.fits` measures a tile whose PSF error is known, and is the same for stars and galaxies (`same`), larger for galaxies (`more`), or what color and brighter-fatter make (`ordinary`).
+- `read_put_in.py OUT.json SIM...` gives the share of that error that comes back, for stars and for each kind of galaxy.
 - `shape_leak.py TILE N OUT.json` separates a wrong PSF model from a leak of the shape measurement.
 
 **Forecast**

@@ -122,6 +122,7 @@ nav:
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
+          - leftover: tools/leftover.md
       - Observe:
           - observe: tools/observe.md
           - psf_leakage: tools/psf_leakage.md

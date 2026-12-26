@@ -71,6 +71,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 - [`measure`](tools/measure.md): ShapePipe on simulated tiles, SEP for quick tests, and the match back to the truth.
 - [`neighbours`](tools/neighbours.md): the true companions that a detection catalog didn't deblend.
+- [`leftover`](tools/leftover.md): what a sharper telescope's image of each star and galaxy leaves unexplained, as a test of the PSF.
 
 **Observe** (`narcissus.observe`): true catalog to measured catalog through pixels, an emulator, or an analytic model under one signature.
 
