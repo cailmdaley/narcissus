@@ -1,0 +1,50 @@
+# Architectural import boundaries for `narcissus` (`docs/design.md`).
+# Checked by `tests/test_decisions.py` and `check-imports`.
+# Note: patterns like `narcissus.contracts*` cover both the subpackage
+# `__init__.py` (`narcissus.contracts`) and every submodule (`narcissus.contracts.*`).
+
+@sc [label:boundary] contracts-zero-stage-deps
+`narcissus.contracts` defines boundary formats and metadata only; it never imports
+any other `narcissus` stage or heavy simulation/inference library.
+forbid: narcissus.contracts* -> narcissus.cosmology*
+forbid: narcissus.contracts* -> narcissus.fields*
+forbid: narcissus.contracts* -> narcissus.galaxies*
+forbid: narcissus.contracts* -> narcissus.survey*
+forbid: narcissus.contracts* -> narcissus.images*
+forbid: narcissus.contracts* -> narcissus.measure*
+forbid: narcissus.contracts* -> narcissus.observe*
+forbid: narcissus.contracts* -> narcissus.redshift*
+forbid: narcissus.contracts* -> narcissus.fullshape*
+forbid: narcissus.contracts* -> narcissus.recipes*
+forbid: narcissus.contracts* -> narcissus.inference*
+forbid: narcissus.contracts* -> ducc0*
+forbid: narcissus.contracts* -> galsim*
+forbid: narcissus.contracts* -> blackjax*
+forbid: narcissus.contracts* -> nautilus*
+
+@sc [label:boundary] cosmology-no-downstream-or-ducc0
+`narcissus.cosmology` runs without `ducc0`, pixel libraries, or downstream stages
+(`docs/design.md`: you can call `narcissus.cosmology.theory` without `ducc0`).
+forbid: narcissus.cosmology* -> ducc0*
+forbid: narcissus.cosmology* -> galsim*
+forbid: narcissus.cosmology* -> blackjax*
+forbid: narcissus.cosmology* -> narcissus.fields*
+forbid: narcissus.cosmology* -> narcissus.galaxies*
+forbid: narcissus.cosmology* -> narcissus.images*
+forbid: narcissus.cosmology* -> narcissus.measure*
+forbid: narcissus.cosmology* -> narcissus.observe*
+forbid: narcissus.cosmology* -> narcissus.recipes*
+forbid: narcissus.cosmology* -> narcissus.inference*
+
+@sc [label:boundary] recipes-distributions-only
+`narcissus.recipes` uses `numpyro.distributions` only — never `numpyro.handlers`,
+`numpyro.infer`, or the optional `inference` extra.
+forbid: narcissus.recipes* -> numpyro.handlers*
+forbid: narcissus.recipes* -> numpyro.infer*
+forbid: narcissus.recipes* -> narcissus.inference*
+forbid: narcissus.recipes* -> blackjax*
+forbid: narcissus.recipes* -> nautilus*
+
+@sc [label:boundary] inference-stays-optional
+`narcissus.inference` is an optional extra; no other stage may import it.
+only: narcissus.inference* may be imported by narcissus.inference*,narcissus
