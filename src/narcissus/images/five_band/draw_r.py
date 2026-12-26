@@ -24,7 +24,13 @@ from astropy.wcs import WCS
 
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
-from narcissus.images.delivered import CEILING, cosmic_rays, sky_level, sky_photon_noise
+from narcissus.images.delivered import (
+    CEILING,
+    cosmic_rays,
+    paired_sky_noise,
+    sky_level,
+    sky_photon_noise,
+)
 from narcissus.images.five_band.truth import tangent_plane
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.chromatic import (
@@ -294,8 +300,10 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     unit = rng.standard_normal(size=(NY, NX), dtype=np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0}
+    sky_flipped = None
     if any(sign == -1 for _, sign in ARMS.values()):
         signs[-1] = noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)
+        sky_flipped = np.where(signs[-1] < 0, paired_sky_noise(sky_noise, rms), sky_noise)
     use_bd = ("gal_BULGE_FRAC" in TRUTH) and not cfg.get("single_component", False)
     drawn, n_gal = {}, 0
     for name, (columns, part) in LAYERS.items():
@@ -337,9 +345,11 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
         if cfg["bright_stars"]:
             sky = level if cfg["rays"] else sky_level(rms)
             light = bleed(light + sky) - sky
-        noise = sky_noise + np.sqrt(np.maximum(light, np.float32(0.0)) / np.float32(GAIN)) * unit
-        if sign != 1:
-            noise = noise * signs[sign]
+        src_noise = np.sqrt(np.maximum(light, np.float32(0.0)) / np.float32(GAIN)) * unit
+        if sign == 1:
+            noise = sky_noise + src_noise
+        else:
+            noise = sky_flipped + src_noise * signs[sign]
         if cfg["rays"]:
             base = light + level + noise
             images = {

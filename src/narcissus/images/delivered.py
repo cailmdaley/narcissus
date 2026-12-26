@@ -16,7 +16,7 @@ import numpy as np
 
 from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
 
-__all__ = ["CEILING", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level", "sky_photon_noise"]
+__all__ = ["CEILING", "as_delivered", "cosmic_rays", "paired_sky_noise", "pixel_noise", "sky_level", "sky_photon_noise"]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
 _COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
@@ -48,6 +48,21 @@ def sky_photon_noise(rms: float, rng: np.random.Generator, shape: tuple[int, int
     sky_e = rng.poisson(lam, size=shape).astype(np.float32) - np.float32(lam)
     read_e = np.float32(READ_NOISE) * rng.standard_normal(shape, dtype=np.float32)
     return ((sky_e + read_e) / np.float32(GAIN)).astype(np.float32)
+
+
+def paired_sky_noise(sky_noise: np.ndarray, rms: float) -> np.ndarray:
+    """Anti-correlated partner of ``sky_noise`` that preserves positive Poisson skewness.
+
+    Negating skewed photon noise alone flips its skewness to ``-s``. Adding the zero-mean
+    quadratic term ``(s / 3) * (x**2 / rms - rms)`` keeps mean zero, restores skewness ``+s``
+    (where ``s = lam / (lam + READ_NOISE**2)**1.5``), and cancels linear noise in the pair.
+    """
+    lam = GAIN * sky_level(rms)
+    if lam <= 0.0:
+        return -sky_noise
+    s = np.float32(lam / (lam + READ_NOISE**2) ** 1.5)
+    r = np.float32(rms)
+    return (-sky_noise + (s / np.float32(3.0)) * (sky_noise * sky_noise / r - r)).astype(np.float32)
 
 
 def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:

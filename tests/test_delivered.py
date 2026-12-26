@@ -4,6 +4,7 @@ from narcissus.images.delivered import (
     CEILING,
     as_delivered,
     cosmic_rays,
+    paired_sky_noise,
     sky_level,
     sky_photon_noise,
 )
@@ -44,6 +45,13 @@ def test_sky_photon_noise_has_physical_rms_skewness_and_source_variance():
     lit = as_delivered(np.full(shape, 1000.0, np.float32), rms, sky_level(rms), normal, sky_noise=sn)
     assert abs(blank.std() / rms - 1.0) < 3e-3
     assert abs(lit.var() - blank.var() - 1000.0 / GAIN) < 10.0
+    # Anti-correlated partner preserves positive skewness and cancels linear noise in the pair
+    partner = paired_sky_noise(sn, rms)
+    assert abs(partner.mean()) < 0.05
+    assert abs(partner.std() / rms - 1.0) < 4e-3
+    partner_skew = float(((partner.astype(float) - partner.mean()) ** 3).mean() / partner.std() ** 3)
+    assert abs(partner_skew - expected_skew) < 5e-3
+    assert np.std(0.5 * (sn + partner)) < 0.05 * rms
     # Low-rms fallback when sky_level(rms) <= 0
     low = sky_photon_noise(2.0, np.random.default_rng(3), (500, 500))
     assert abs(low.std() / 2.0 - 1.0) < 0.02
