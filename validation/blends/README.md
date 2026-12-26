@@ -11,7 +11,7 @@ They use public data only: Euclid Q1 and DR1 from the [IRSA buckets](https://irs
 | 3 | `sky.py TILE logs/TILE.npz` | Compares one field's image, a drawn image of the same galaxies, and the rule |
 | 4 | `pool.py logs/A.npz logs/B.npz ...` | Pools fields |
 | 5 | `figure.py OUT.png logs/A.npz ...` | Draws the figure of the docs page |
-| 6 | `effects.py` | Merges Euclid Q1's galaxies at three seeings and finds each redshift bin's change of $n(z)$, the counts, and the magnification slope |
+| 6 | `effects.py` | Merges Euclid Q1's galaxies at three seeings and finds each redshift bin's change of $n(z)$, the counts, and the magnification slope. Two controls: the same pairs without merging their light, and chance pairs only |
 | 7 | `s8.py PATH_TO_CROSSCHECK` | Turns the changes of $n(z)$ into a shift of $S_8$, with the forecast code of `sp_validation` |
 
 The fields of the last test, chosen by a seeded draw before the test, are 102163917, 102160552, 102161096, and 102156639.

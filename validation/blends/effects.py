@@ -36,13 +36,14 @@ def colors(flux, noise):
     return np.column_stack([s[:, [0, 1, 3, 4]] - s[:, [2]], 0.5 * s[:, 2]])
 
 
-def run(seeing, seed=0, spread=0.0):
-    """``spread`` [arcsec] moves every galaxy at random, which leaves only chance pairs."""
+def run(seeing, seed=0, spread=0.0, light=True):
+    """``spread`` [arcsec] moves every galaxy at random, which leaves only chance pairs. Without ``light``, the same pairs are flagged
+    and nothing is merged: what remains belongs to the galaxies of close pairs, or to Euclid's photometry of them, not to blending."""
     rng = np.random.default_rng(seed)
     move = spread / 3600 * np.random.default_rng(100 + seed).standard_normal((2, len(ra)))
     host = merge_unresolved(ra + move[0] / np.cos(np.radians(dec)), dec + move[1], mag, hlr, seeing, rng)
     own = host == np.arange(len(host))
-    flux = merged_sum(host, F)
+    flux = merged_sum(host, F) if light else F
     members = merged_sum(host, np.ones(len(host)))
     z_light = np.where(own, np.nan_to_num(merged_mean(host, F[:, 2], zt)), np.nan)
     noise = rng.standard_normal(F.shape)
@@ -122,11 +123,11 @@ for seeing in (0.6, 0.7, 0.9):
     print(f"\nseeing {seeing}: bin, share hiding a companion, shift of mean z: light against brightest; blends against unblended of the same colors")
     for i in range(4):
         print("  %d  %.3f   %+.4f +- %.4f   %+.4f +- %.4f" % (i + 1, full[i, 0], full[i, 1], err[i, 1], full[i, 2], err[i, 2]))
-    changes[str(seeing)] = np.mean([nz_change(d) for d in runs], 0)
-    draws = np.random.default_rng(2).multinomial(patch.max() + 1, np.full(patch.max() + 1, 1 / (patch.max() + 1)), size=100)
-    changes[f"{seeing} bootstrap"] = np.array([np.mean([nz_change(d, w) for d in runs], 0) for w in draws])
-    apart = [run(seeing, k, 10.0) for k in range(4)]
-    changes[f"{seeing} chance pairs"] = np.mean([nz_change(d) for d in apart], 0)
+    apart = [run(seeing, k, spread=10.0) for k in range(4)]
+    draws = np.random.default_rng(2).multinomial(patch.max() + 1, np.full(patch.max() + 1, 1 / (patch.max() + 1)), size=40)
+    for name, R in ((str(seeing), runs), (f"{seeing} same pairs, not merged", [run(seeing, k, light=False) for k in range(4)]), (f"{seeing} chance pairs", apart)):
+        changes[name] = np.mean([nz_change(d) for d in R], 0)
+        changes[f"{name} bootstrap"] = np.array([np.mean([nz_change(d, w) for d in R], 0) for w in draws])
     share = lambda R: np.mean([[d["blend"][np.digitize(d["zp"], EDGES) - 1 == i].mean() for i in range(4)] for d in R], 0)
     print("  share hiding a companion by bin", share(runs).round(4), "; with chance pairs only", share(apart).round(4))
     d = runs[0]

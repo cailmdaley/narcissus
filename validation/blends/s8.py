@@ -62,7 +62,7 @@ assert abs(shift()) < 1e-6
 low = src.nz.copy()
 bump = np.exp(-0.5 * ((Z_GRID - 0.3) / 0.08) ** 2)
 low[3] = 0.99 * low[3] + 0.01 * bump / np.trapezoid(bump, Z_GRID)
-print("check: 1%% of bin 4 at z = 0.3: %+.3f sigma (full chains gave 0.25 in size)" % shift(replace(src, nz=low)))
+print("1%% of bin 4 at z = 0.3: %+.3f sigma" % shift(replace(src, nz=low)))
 print("m = +1e-3 in every bin: %+.3f sigma" % shift(m=[1e-3] * 4))
 for i in range(4):
     m = [0.0] * 4
@@ -76,5 +76,5 @@ for seeing in ("0.6", "0.7", "0.9"):
         s = changed(full, t["zbins"])
         boot = [shift(changed(d, t["zbins"])) for d in t[f"{seeing} bootstrap"][:, j]]
         print(f"seeing {seeing}, {label}: {shift(s):+.3f} +- {np.std(boot):.3f} sigma, 16 to 84%", np.round(np.percentile(boot, [16, 84]), 3), "; by bin", np.round(each, 3), "mean z", np.round(s.mean_z - src.mean_z, 4))
-        chance = shift(changed(t[f"{seeing} chance pairs"][j], t["zbins"]))
-        print(f"    with chance pairs only: {chance:+.3f} sigma")
+        for other in ("same pairs, not merged", "chance pairs"):
+            print(f"    {other}: {shift(changed(t[f'{seeing} {other}'][j], t['zbins'])):+.3f} +- {np.std([shift(changed(d, t['zbins'])) for d in t[f'{seeing} {other} bootstrap'][:, j]]):.3f} sigma")
