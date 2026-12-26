@@ -47,6 +47,9 @@ measure = [
     "pyyaml",
     "sep>=1.4.1",
 ]
+unions = [
+    "shapepipe @ git+https://github.com/CosmoStat/shapepipe.git@edge",
+]
 emulators = [
     "equinox>=0.13.8",
     "optax>=0.2.8",

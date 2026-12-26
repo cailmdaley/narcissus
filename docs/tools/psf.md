@@ -42,7 +42,7 @@ The star stamps are tuned so that a PSF fit leaves the same residuals on them as
 
 - You can't differentiate these functions: `PhysicalPsfField` shoots photons in GalSim, and the rest uses NumPy and SciPy.
 - `simulate_star_moments` uses unweighted second moments, not adaptive ones, so that the causes add up.
-- `pixel_sim` draws every chip aligned with the focal plane, but the camera reads its top half out turned by 180° (`is_megacam_top_ccd`). Turn those stamps and positions before you hand them to code that expects camera pixels.
+- `pixel_sim` draws every chip aligned with the focal plane, but the camera reads its top half out turned by 180° (`shapepipe.modules.psfex_reg_package.psfex_reg.is_top_ccd`). Turn those stamps and positions before you hand them to code that expects camera pixels.
 - The size of the PSF in `pixel_sim` changes with color by about two thirds of what real MegaCam stars show ([details](../studies/psf-simulators.md#shapepipes-psf-fit-against-the-truth)).
 - `PhysicalPsfField` with nothing but an exposure's airmass and the site's DIMM and MASS seeing is too small and too round: in five UNIONS exposures of one night its size $T$ is 0.40 to 0.53 of the stars' (`validation/validate_psf_site_metadata.py`). Add the dome with `j_dome` and guiding with `exposure_ellipticity` or `jitter`.
 
@@ -75,5 +75,5 @@ basis = psf.smooth_wings(basis)  # (B, 51, 51) -> (B, 65, 65)
 - **The wing is the real one.** Per unit of Gaia flux, the median light around real stars of r = 13 to 15 is 1.00 to 1.04 times the smooth wing from 10 to 40 pixels in two exposures (131 and 130 stars), and 0.93 to 1.11 times, with errors of 0.06 to 0.09, in a third. No wing was fitted to these stars.
 - **False detections go.** With the survey's single-exposure SExtractor thresholds, 400 drawn stars of r = 17.5 to 18 have 2.6 ± 0.2 detections each at 2″ to 4.5″ with the fitted model, and none with smooth wings.
 
-`validation/leakage_sims/draw.py --smooth-wings` draws a block this way.
+`validation/leakage_sims/draw.py` smooths wings by default (pass `--raw-wings` to keep the fitted model's pixel noise).
 For `observe` or `inject`, smooth the models you give to `PsfExField`: `dataclasses.replace(model, basis=psf.smooth_wings(model.basis))`.

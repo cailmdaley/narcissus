@@ -57,7 +57,7 @@ These are the main comparisons:
 
 | Component | Reference | Result |
 |---|---|---|
-| [Angular power spectra](tools/spectra.md) | LSST DESC N5K non-Limber challenge | $\Delta\chi^2 = 0.54$ (target: below 1) in 43 ms per data vector on one CPU core |
+| [Angular power spectra](tools/spectra.md) | LSST DESC N5K non-Limber challenge | $\Delta\chi^2 = 0.50$ (target: below 1) in 43 ms per data vector on one CPU core |
 | [Particle-mesh lightcones](tools/nbody.md) | `jax-fli`, `pmwd`, DISCO-DJ | A full-sky lightcone from $512^3$ particles in 24 s on one A100 GPU; 22 times faster than `jax-fli` where both run |
 | [Ray tracing](tools/raytrace.md) | Dorian | Convergence power within $10^{-4}$ of Dorian's exact mode, at 4.4 times its speed |
 | [Clustered galaxies](tools/clustering.md) | GLASS, FLASK, CoLoRe | $10^8$ galaxies at `nside` 4096 in 13.7 s on 32 CPU threads, against 81.1 s for GLASS |

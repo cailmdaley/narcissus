@@ -17,6 +17,7 @@ jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(m_nu=0.0)
 Z = np.linspace(0.0, 3.0, 301)
+Z_FINE = np.linspace(0.0, 1.0, 1001)
 NZ_LENS = np.exp(-0.5 * ((Z - 0.5) / 0.05) ** 2)[None]
 NZ_SRC = np.exp(-0.5 * ((Z - 1.0) / 0.2) ** 2)[None]
 
@@ -67,6 +68,28 @@ def test_nonlimber_matches_brute_force_projection():
         ref = (2.0 / np.pi) * np.trapezoid(k**2 * p0 * transfer[:, None] * transfer[None], k, axis=-1)
         scale = np.sqrt(np.outer(np.diag(ref), np.diag(ref)))
         assert np.all(np.abs(cl[:, :, il] - ref) <= 2e-3 * np.abs(ref) + 1e-3 * scale), (ell, cl[:, :, il] / ref - 1)
+
+
+def test_nonlinear_power_on_thin_shells_matches_brute_force_projection():
+    """Neighboring shells about 0.025 wide, with `sqrt(P(k, z1) P(k, z2))` integrated directly."""
+    ells = np.array([2, 20, 80])
+    centers, sigma = (0.3, 0.325), 0.01
+    nz = np.stack([np.exp(-0.5 * ((Z_FINE - c) / sigma) ** 2) for c in centers])
+    shells = [spectra.NumberCounts(Z_FINE, nz)]
+    cl = np.asarray(spectra.angular_cls(COSMO, shells, ells, _pk_nl, pk_lin_fn=_pk_lin, ell_limber=100))
+
+    bg = spectra._background(COSMO, spectra._z_grid(4.0, 801, None))
+    table = spectra._kernel_tables(shells, bg)["density"]
+    z = np.linspace(0.24, 0.385, 600)
+    chi = np.interp(z, bg.z, bg.chi)
+    f = np.stack([np.asarray(spectra._interp_cubic(chi, bg.chi, row)) for row in table]) * np.gradient(chi)
+    k = np.arange(2.5e-4, 1.5, 5e-4)
+    sqrt_p = np.sqrt(np.asarray(_pk_nl(COSMO, jnp.broadcast_to(jnp.asarray(k), (z.size, k.size)), jnp.asarray(z))))
+    for il, ell in enumerate(ells):
+        transfer = f @ (sqrt_p * spherical_jn(ell, np.outer(chi, k)))
+        ref = (2.0 / np.pi) * (transfer * k**2 * 5e-4) @ transfer.T
+        scale = np.sqrt(np.outer(np.diag(ref), np.diag(ref)))
+        assert np.all(np.abs(cl[:, :, il] - ref) <= 4e-3 * scale), (ell, (cl[:, :, il] - ref) / scale)
 
 
 def test_limber_converges_to_exact_at_high_ell():

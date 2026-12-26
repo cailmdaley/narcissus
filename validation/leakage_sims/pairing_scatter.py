@@ -10,20 +10,10 @@ import h5py
 import numpy as np
 from scipy.spatial import cKDTree
 
+from sp_validation import response
 from truth import ARMS, tangent_plane
 
-
-def snr_of(c):
-    """S/N as the survey's catalogs define and cut it: flux over its error.
-
-    ShapePipe scales the error by the chi2 of the fit, so this is about 1.4 to 1.6 times `NGMIX_SNR`, differently in each field."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return c["NGMIX_FLUX_NOSHEAR"] / c["NGMIX_FLUX_ERR_NOSHEAR"]
-
-
-def size_of(c):
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
+CUTS = response.Cuts(10, 500, 0.4, 9, size_corr_ell=False)
 
 
 def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
@@ -36,12 +26,13 @@ def read_arm(out, arm, truth, r_match=1.0, mag_match=25.5):
     xt, yt = truth[f"gal_X{angle}"][bright], truth[f"gal_Y{angle}"][bright]
     d, i = cKDTree(np.c_[xt, yt]).query(np.c_[x, y])
     star, _ = cKDTree(np.c_[truth["star_X"], truth["star_Y"]]).query(np.c_[x, y])
-    size, snr = size_of(c), snr_of(c)
-    ok = (c["FLAGS"] <= 2) & (c["NGMIX_MCAL_FLAGS"] == 0) & (snr > 10) & (snr < 500)
-    ok &= (size > 0.4) & (size < 9) & (d < r_match) & (star > 1.0)
+    ns = response.branch_columns(c, "ns")
+    ok = (c["FLAGS"] <= 2) & (c["NGMIX_MCAL_FLAGS"] == 0) & response.select(ns, CUTS) & (d < r_match) & (star > 1.0)
     c = {k: v[ok] for k, v in c.items()}
     c["row"] = np.flatnonzero(ok)
     c["id"] = bright[i[ok]]
+    c["snr"] = ns["snr"][ok]
+    c["size"] = ns["size"][ok]
     c["response"] = np.array([(c["NGMIX_G1_1P"] - c["NGMIX_G1_1M"]).mean(), (c["NGMIX_G2_2P"] - c["NGMIX_G2_2M"]).mean()]) / 0.02
     c["e"] = np.stack([c["NGMIX_G1_NOSHEAR"], c["NGMIX_G2_NOSHEAR"]], 1) / c["response"]
     c["psf_e"] = np.stack([c["NGMIX_G1_PSF_ORIG_NOSHEAR"], c["NGMIX_G2_PSF_ORIG_NOSHEAR"]], 1)
@@ -70,7 +61,7 @@ if __name__ == "__main__":
     show("noise pair (r0p, r0m), halved diff", (e["r0p"] - e["r0m"]) / 2)
     four = sum(e.values()) / 4
     show("all four", four)
-    mag, snr = truth["gal_MAG"][common], snr_of(arms["r0p"])[first["r0p"][1][np.searchsorted(first["r0p"][0], common)]]
+    mag, snr = truth["gal_MAG"][common], arms["r0p"]["snr"][first["r0p"][1][np.searchsorted(first["r0p"][0], common)]]
     for lo, hi in ((10, 15), (15, 25), (25, 50), (50, 500)):
         m = (snr >= lo) & (snr < hi)
         show(f"  all four, S/N {lo}-{hi} ({m.mean():.2f})", four[m])

@@ -4,6 +4,8 @@ import galsim
 import numpy as np
 from astropy.io import fits
 
+from shapepipe.modules.jax_psf_package import colour_term
+
 from narcissus.images.chip import ChipDrawer
 from narcissus.images.morphology import (
     BULGE_DISK_COLOR_OFFSETS,
@@ -12,11 +14,8 @@ from narcissus.images.morphology import (
     shear_ellipticity,
 )
 from narcissus.images.psf.chromatic import (
-    MEGACAM_CHROMATIC_PARAMS,
-    MEGACAM_MEAN_STAR_BLN,
-    MEGACAM_MEAN_STAR_VDCR,
+    chip_psf_moments,
     chip_psf_trace_arcsec2,
-    exposure_observing_geometry,
     megacam_chromatic_distortion,
     star_bp_rp_from_bln,
     star_spectral_moments,
@@ -63,14 +62,14 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
     _, _, t_pix = _hsm_pixel(psf)
     np.testing.assert_allclose(t_psf, t_pix * 0.187**2, rtol=1e-2)
 
-    b_vals = np.array([MEGACAM_MEAN_STAR_BLN, 0.015, -0.010])
-    v_vals = np.array([MEGACAM_MEAN_STAR_VDCR, 50.0e-4, 44.0e-4])
+    b_vals = np.array([colour_term.MEAN_STAR_BLN_644, 0.015, -0.010])
+    v_vals = np.array([colour_term.MEAN_STAR_VDCR, 50.0e-4, 44.0e-4])
     x = np.array([500.0, 1000.0, 1500.0])
     y = np.array([1500.0, 2300.0, 3100.0])
 
     for ccd, top in ((22, False), (4, True)):
         hdr = _megacam_header(top=top)
-        geom = exposure_observing_geometry(hdr)
+        geom = colour_term.exposure_geometry_from_header(hdr)
         assert geom["tan2_z"] > 0.5 and abs(geom["dcr_u1"]) + abs(geom["dcr_u2"]) > 0.5
         dist = megacam_chromatic_distortion(b_vals, v_vals, ccd, x, y, geom, t_psf)
         drawer = ChipDrawer(hdr, basis, frame)
@@ -97,6 +96,35 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
         assert dln_t[1] > 0.008 and dln_t[2] < -0.008
 
 
+def test_megacam_chromatic_distortion_seeing_dilution_g_psf():
+    """Passing achromatic chip g_psf applies -p_see * g_psf * db_ln seeing dilution."""
+    ellip_psf = (
+        galsim.Moffat(beta=3.5, fwhm=0.70)
+        .shear(g1=0.05, g2=-0.03)
+        .drawImage(nx=51, ny=51, scale=0.187, method="no_pixel", dtype=float)
+        .array
+    )
+    ellip_psf /= ellip_psf.sum()
+    g1, g2, t_psf = chip_psf_moments(ellip_psf, pixel_scale=0.187)
+    np.testing.assert_allclose([g1, g2], [0.05, -0.03], atol=1e-3)
+    np.testing.assert_allclose(t_psf, chip_psf_trace_arcsec2(ellip_psf, pixel_scale=0.187), rtol=1e-12)
+
+    hdr = _megacam_header(top=False)
+    geom = colour_term.exposure_geometry_from_header(hdr)
+    b_vals = np.array([colour_term.MEAN_STAR_BLN_644, 0.015, -0.010])
+    v_vals = np.full(3, colour_term.MEAN_STAR_VDCR)
+    x = np.array([500.0, 1000.0, 1500.0])
+    y = np.array([1500.0, 2300.0, 3100.0])
+
+    d0 = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf)
+    dg = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf, g_psf=np.array([g1, g2]))
+    db = b_vals - colour_term.MEAN_STAR_BLN_644
+    p_see = colour_term.MEGACAM_CALIBRATED.p_see
+    np.testing.assert_allclose(dg[:, 0] - d0[:, 0], -p_see * g1 * db, atol=1e-12)
+    np.testing.assert_allclose(dg[:, 1] - d0[:, 1], -p_see * g2 * db, atol=1e-12)
+    np.testing.assert_allclose(dg[:, 2], d0[:, 2], atol=1e-12)
+
+
 def test_star_spectral_moments_and_bp_rp_monotonic():
     gr = np.array([0.0, 0.5, 1.0, 1.4, 1.7])
     ri = np.array([-0.1, 0.15, 0.35, 0.80, 1.50])
@@ -105,6 +133,38 @@ def test_star_spectral_moments_and_bp_rp_monotonic():
     assert np.all(np.diff(b_ln) < 0)  # redder stars have lower b_ln
     assert np.all(np.diff(bp_rp) > 0)  # redder stars have larger BP - RP
     assert np.all((v_dcr > 40e-4) & (v_dcr < 52e-4))
+
+
+def test_star_bp_rp_from_bln_roundtrips_2d_desi_table():
+    """Inverting the 2D DESI (BP - RP, r) -> b_ln table recovers exact b_ln under bilinear forward lookup."""
+    assert colour_term.MEGACAM_CALIBRATED.p_see == 0.84
+    assert colour_term.MEAN_STAR_BLN_644 == 0.001000
+
+    rng = np.random.default_rng(11)
+    mag_r = rng.uniform(18.3, 20.75, 200)
+    b_in = rng.uniform(-0.011, 0.010, 200)
+    bp_rp = star_bp_rp_from_bln(b_in, mag_r=mag_r)
+    assert np.all((bp_rp >= 0.0) & (bp_rp <= 4.0))
+
+    # Exact ShapePipe bilinear forward lookup in (GAIA_BPRP_KNOTS, GAIA_MAG_KNOTS).
+    bprp_knots = colour_term.GAIA_BPRP_KNOTS
+    mag_knots = colour_term.GAIA_MAG_KNOTS
+    table = colour_term.GAIA_BPRP_MAG_BLN
+    r_idx = np.clip(np.interp(mag_r, mag_knots, np.arange(len(mag_knots))), 0.0, len(mag_knots) - 1.0)
+    r_lo = np.minimum(r_idx.astype(np.int64), len(mag_knots) - 2)
+    r_f = r_idx - r_lo
+    c_idx = np.clip(np.interp(bp_rp, bprp_knots, np.arange(len(bprp_knots))), 0.0, len(bprp_knots) - 1.0)
+    c_lo = np.minimum(c_idx.astype(np.int64), len(bprp_knots) - 2)
+    c_f = c_idx - c_lo
+    b_lo = (1.0 - c_f) * table[c_lo, r_lo] + c_f * table[c_lo + 1, r_lo]
+    b_hi = (1.0 - c_f) * table[c_lo, r_lo + 1] + c_f * table[c_lo + 1, r_lo + 1]
+    b_rec = (1.0 - r_f) * b_lo + r_f * b_hi
+    np.testing.assert_allclose(b_rec, b_in, atol=1e-12)
+
+    # On the faint Eddington-biased tail (r = 21.1), inversion stays on the monotonic physical branch (BP - RP <= 2.45).
+    bp_faint = star_bp_rp_from_bln(np.array([0.008, 0.0, -0.010, -0.015]), mag_r=np.full(4, 21.1118))
+    assert np.all(np.diff(bp_faint) >= 0.0)
+    assert bp_faint[-1] <= 2.45 + 1e-12
 
 
 def test_bulge_disk_conserves_flux_size_and_shear():
@@ -135,3 +195,141 @@ def test_bulge_disk_conserves_flux_size_and_shear():
     for i in range(10):
         ref = galsim.Shear(g1=g1_s, g2=g2_s) + galsim.Shear(g1=float(bd["bulge_e1"][i]), g2=float(bd["bulge_e2"][i]))
         np.testing.assert_allclose([e1_out[i], e2_out[i]], [ref.g1, ref.g2], atol=1e-12)
+
+
+def test_chromatic_gating_and_legacy_star_sampling(tmp_path):
+    """Star-only moments never trigger chromatic shifts, and uncolored truth keeps the legacy star RNG sequence."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import draw
+    import truth
+
+    star_only = {"star_B_LN": np.zeros(3), "star_V_DCR": np.zeros(3)}
+    gal_only = {"gal_B_LN": np.zeros(3), "gal_V_DCR": np.zeros(3)}
+    both = star_only | gal_only
+    assert not draw.should_apply_chromatic({})
+    assert not draw.should_apply_chromatic(star_only)
+    assert not draw.should_apply_chromatic(gal_only)
+    assert draw.should_apply_chromatic(both)
+    assert not draw.should_apply_chromatic(both, achromatic=True)
+
+    # Without color mode, sample_stars uses the exact rng.choice sequence and omits chromatic columns.
+    pops_path = tmp_path / "stars.npz"
+    mags = np.linspace(18.0, 25.5, 500, dtype=np.float32)
+    np.savez(pops_path, field_a=mags)
+    cfg = {"star_magnitudes": str(pops_path), "star_density": 50.0}
+    pop, cols = truth.sample_stars(cfg, 40, np.random.default_rng(123), with_colors=False)
+    expected = np.random.default_rng(123).choice(mags, 40).astype("f4")
+    assert pop == "field_a"
+    assert set(cols) == {"MAG"}
+    np.testing.assert_array_equal(cols["MAG"], expected)
+
+
+def test_milky_way_dust_agrees_with_shapepipe():
+    """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
+    import sys
+    from pathlib import Path
+
+    from shapepipe.modules.tractor_package.constants import EXT_COEFF
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    extinction, d_bln, d_vdcr = truth.milky_way_dust(0.15)
+    for band, a in extinction.items():
+        np.testing.assert_allclose(a / 0.15, EXT_COEFF[band], rtol=0.07)
+    assert abs(d_bln - 0.15 * colour_term.MW_DUST_DBLN_PER_EBV) < 1e-4
+    assert abs(d_vdcr - 0.15 * colour_term.MW_DUST_DVDCR_PER_EBV) < 4e-5
+
+
+def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
+    """With bulge+disk columns present, gal_G1/G2 keep exact catalog ellipticity while disk lives in gal_DISK_G*."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    rng = np.random.default_rng(42)
+    n = 30
+    x = rng.uniform(-100.0, 100.0, n)
+    y = rng.uniform(-100.0, 100.0, n)
+    mag = rng.uniform(20.0, 25.0, n)
+    z = rng.uniform(0.1, 1.5, n)
+    hlr = rng.uniform(0.3, 1.0, n)
+    sersic_n = np.full(n, 2.5)
+    q = np.full(n, 0.7)
+    pa = rng.uniform(0.0, 180.0, n)
+    e = (1.0 - q) / (1.0 + q)
+    e1_cat, e2_cat = e * np.cos(np.radians(2.0 * pa)), e * np.sin(np.radians(2.0 * pa))
+    bd = bulge_disk_parameters(hlr, sersic_n, q, pa)
+    # Confirm disk ellipticity genuinely differs from catalog ellipticity at q=0.7, n=2.5
+    assert np.all(np.hypot(bd["disk_e1"], bd["disk_e2"]) > np.hypot(e1_cat, e2_cat) + 0.05)
+
+    flux = 10.0 ** (-0.4 * (mag - 30.0))
+    for make_arms in (truth.quarter_turns, truth.slices, truth.shears):
+        _, cols, layers, arms = make_arms(
+            x, y, e1_cat, e2_cat, flux, mag, z,
+            disk=(bd["disk_e1"], bd["disk_e2"]), bulge=(bd["bulge_e1"], bd["bulge_e2"]),
+        )
+        truth_dict = dict(
+            gal_X0=x, gal_Y0=y, gal_MAG=mag, gal_G1=e1_cat, gal_G2=e2_cat,
+            gal_DISK_G1=bd["disk_e1"], gal_DISK_G2=bd["disk_e2"],
+            gal_BG1=bd["bulge_e1"], gal_BG2=bd["bulge_e2"],
+        ) | {f"gal_{k}": v for k, v in cols.items()}
+
+        if make_arms is truth.quarter_turns:
+            np.testing.assert_allclose(truth_dict["gal_G1_90"], -e1_cat)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_90"], -bd["disk_e1"])
+            np.testing.assert_allclose(truth_dict["gal_BG1_90"], -bd["bulge_e1"])
+        elif make_arms is truth.shears:
+            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, 0.0)
+            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, 0.0)
+            g1_b_p, g2_b_p = shear_ellipticity(bd["bulge_e1"], bd["bulge_e2"], truth.SHEAR, 0.0)
+            np.testing.assert_allclose(truth_dict["gal_G1_1p2z"], g1_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_G2_1p2z"], g2_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_1p2z"], g1_d_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G2_1p2z"], g2_d_p)
+            np.testing.assert_allclose(truth_dict["gal_BG1_1p2z"], g1_b_p)
+            np.testing.assert_allclose(truth_dict["gal_BG2_1p2z"], g2_b_p)
+        else:
+            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, truth.SHEAR)
+            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, truth.SHEAR)
+            np.testing.assert_allclose(truth_dict["gal_G1_p"], g1_cat_p)
+            np.testing.assert_allclose(truth_dict["gal_DISK_G1_p"], g1_d_p)
+
+
+def test_like_deep_colors_uses_faint_bin():
+    """Galaxies at r = 25.5 to 27 draw from the 25.5 to 30 color bin instead of clipping below 25.5."""
+    import sys
+    from pathlib import Path
+
+    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
+    if leakage_dir not in sys.path:
+        sys.path.insert(0, leakage_dir)
+    import truth
+
+    # Build a synthetic table with distinct colors in r < 25.5 vs r >= 25.5.
+    n_t = 40
+    table = dict(
+        col_r=np.concatenate([np.full(n_t, 25.0), np.full(n_t, 26.0)]),
+        col_z=np.full(2 * n_t, 0.9),
+        col_ur=np.concatenate([np.full(n_t, 1.0), np.full(n_t, 2.0)]),
+        col_gr=np.concatenate([np.full(n_t, 0.5), np.full(n_t, 1.5)]),
+        col_ri=np.concatenate([np.full(n_t, 0.3), np.full(n_t, 0.8)]),
+        col_rz=np.concatenate([np.full(n_t, 0.6), np.full(n_t, 1.2)]),
+        col_bln=np.zeros(2 * n_t),
+        col_vdcr=np.full(2 * n_t, 47e-4),
+    )
+    out = truth.like_deep_colors(
+        np.array([25.1, 26.2]), np.array([0.9, 0.9]), np.array([1.0, 1.0]), table, np.random.default_rng(0)
+    )
+    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)

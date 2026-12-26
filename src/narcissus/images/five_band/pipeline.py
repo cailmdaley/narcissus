@@ -1,0 +1,170 @@
+"""End-to-end five-band UNIONS block forward model composing truth, bright stars, r, coadds, HSC PSFs, and Gaia."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from astropy.io import fits
+
+from narcissus.images.five_band.bright_stars import build_bright_stars
+from narcissus.images.five_band.draw_coadd import draw_coadd_bands
+from narcissus.images.five_band.draw_r import draw_r_band
+from narcissus.images.five_band.hsc_psf import attach_hsc_psf_in_place
+from narcissus.images.five_band.truth import build_truth, resolve_counts_path
+from narcissus.survey.surveys.stars import write_gaia_from_truth
+
+
+def write_constant_dust_map(out_path: str | Path, ebv: float, *, nside: int = 8) -> Path:
+    """Write a constant-E(B-V) HEALPix FITS map readable by ShapePipe."""
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    npix = 12 * nside * nside
+    col = fits.Column(name="EBV", format="E", array=np.full(npix, float(ebv), dtype=np.float32))
+    hdu = fits.BinTableHDU.from_columns([col])
+    hdu.header["PIXTYPE"] = "HEALPIX"
+    hdu.header["ORDERING"] = "RING"
+    hdu.header["NSIDE"] = nside
+    hdu.header["COORDSYS"] = "C"
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(out, overwrite=True)
+    return out
+
+
+def draw_five_band_block(
+    block_path: str | Path,
+    set_dir: str | Path,
+    pair: str,
+    *,
+    prior_path: str | Path,
+    kit_dir: str | Path | None = None,
+    counts: str | Path | None = None,
+    no_counts: bool = False,
+    colors: str | Path | None = None,
+    bulge_disk: bool = True,
+    mode: str = "shears",
+    arms: Sequence[str] | None = None,
+    delivered: str | Path = "",
+    smooth_wings: bool = True,
+    gaia_cat: str | Path | None = None,
+    bright_stars: bool = True,
+    achromatic: bool = False,
+    single_component: bool = False,
+    bands: Sequence[str] = ("u", "g", "i", "z"),
+    donor: str | None = None,
+    real_dir: str | Path | None = None,
+    donor_catalogue: str | Path | None = None,
+    swarp: str = "",
+    workers: int | None = None,
+    work_dir: str | Path | None = None,
+    val_stars_path: str | Path | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Run the full UNIONS five-band forward model for one block pair into ``set_dir``.
+
+    Writes:
+    - ``<set_dir>/truth/<pair>.npz``
+    - ``<set_dir>/bright_stars/<pair>.npz`` (when ``bright_stars=True``)
+    - ``<set_dir>/images/<pair>/<arm>[-rays]/images/{SP_exp,SP_tiles}``
+    - ``<set_dir>/images/<pair>/<arm>/bands/`` with rotated donor HSC PSF archives for ``g`` and ``z``
+    - ``<set_dir>/gaia/<pair>/{gaia_stars,gaia_binaries}.npz``
+    - ``<set_dir>/dust/<pair>.fits``
+    """
+    set_root = Path(set_dir)
+    cfg = json.loads(Path(block_path).read_text())
+
+    truth_path = set_root / "truth" / f"{pair}.npz"
+    if overwrite or not truth_path.is_file():
+        counts_path = resolve_counts_path(cfg, counts=counts, no_counts=no_counts, kit_dir=kit_dir)
+        build_truth(
+            cfg,
+            truth_path,
+            mode=mode,
+            counts=counts_path,
+            colors=colors,
+            bulge_disk=bulge_disk,
+        )
+
+    bright_path: Path | str = ""
+    if bright_stars:
+        bright_path = set_root / "bright_stars" / f"{pair}.npz"
+        if overwrite or not bright_path.is_file():
+            build_bright_stars(cfg, bright_path, gaia=gaia_cat, kit_dir=kit_dir)
+
+    images_out = Path(work_dir) if work_dir is not None else (set_root / "images" / pair)
+    images_out.mkdir(parents=True, exist_ok=True)
+
+    drawn_arms = draw_r_band(
+        cfg,
+        truth_path,
+        prior_path,
+        images_out,
+        arms=arms,
+        delivered=delivered,
+        smooth_wings=smooth_wings,
+        bright_stars=bright_path,
+        achromatic=achromatic,
+        single_component=single_component,
+        swarp=swarp,
+        workers=workers,
+        kit_dir=kit_dir,
+        val_stars_path=val_stars_path,
+    )
+
+    coadd_bands = [b for b in bands if b != "r"]
+    donor_paths: dict[str, str] = {}
+    if coadd_bands:
+        if not donor or not real_dir or not donor_catalogue:
+            raise ValueError("donor, real_dir, and donor_catalogue are required when drawing u, g, i, or z coadds")
+        donor_paths = draw_coadd_bands(
+            cfg,
+            truth_path,
+            images_out,
+            donor=donor,
+            real_dir=real_dir,
+            catalogue=donor_catalogue,
+            bands=coadd_bands,
+            arms=arms,
+            bright_stars=bright_path,
+            single_component=single_component,
+            workers=workers,
+            kit_dir=kit_dir,
+            skills_glob=cfg.get("skills"),
+        )
+        clean_arms = [a for a in drawn_arms if not a.endswith("-rays")]
+        if "g" in donor_paths:
+            g_files = sorted(p for a in clean_arms for p in (images_out / a / "bands").glob("calexp-CFIS_*.fits"))
+            if g_files:
+                attach_hsc_psf_in_place(donor_paths["g"], g_files)
+        if "z" in donor_paths:
+            z_files = sorted(p for a in clean_arms for p in (images_out / a / "bands").glob("WISHES.*.z.fits"))
+            if z_files:
+                attach_hsc_psf_in_place(donor_paths["z"], z_files)
+
+    gaia_dir = set_root / "gaia" / pair
+    seed = int(pair) if pair.isdigit() else int(cfg.get("seed", 0))
+    star_cat, bin_cat = write_gaia_from_truth(
+        [truth_path],
+        gaia_dir,
+        seed=seed,
+        bright_stars_paths=[bright_path] if bright_path else None,
+    )
+
+    dust_path = set_root / "dust" / f"{pair}.fits"
+    if overwrite or not dust_path.is_file():
+        write_constant_dust_map(dust_path, float(cfg.get("ebv", 0.0)))
+
+    return {
+        "pair": pair,
+        "tiles": list(cfg["tiles"]),
+        "arms": drawn_arms,
+        "truth": truth_path,
+        "bright_stars": bright_path or None,
+        "images_dir": images_out,
+        "gaia_stars": star_cat,
+        "gaia_binaries": bin_cat,
+        "dust_map": dust_path,
+        "donor_paths": donor_paths,
+    }

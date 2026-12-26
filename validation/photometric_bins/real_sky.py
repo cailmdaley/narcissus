@@ -1,6 +1,6 @@
 """The shear bias of photometric bins on the real sky.
 
-    real_sky.py OBJECTS FROSTZ.py BUNDLE.npz OUT.json --real SAMPLE RUNDIR [--release PHOTOMETRY] [--cuts 10 0.707] [--edges 0.38 0.55 0.75] -j 16
+    real_sky.py OBJECTS BUNDLE.npz OUT.json --real SAMPLE RUNDIR [--release PHOTOMETRY] [--cuts 10 0.707] [--edges 0.38 0.55 0.75] -j 16
 
 Simulated galaxies are bluer than real ones, so their bins are others. But how fluxes and errors follow the shear depends on size and S/N, not
 on color. So this is measured on the simulated tiles, in a few numbers, and applied to the photometry of real galaxies. The bias has three parts:
@@ -28,9 +28,10 @@ from astropy.io import fits
 from scipy.spatial import cKDTree
 
 from bin_bias import NEAR_EDGE, PAIRS, RANGE, load, membership, nmad, quantile_edges, with_photoz
-from objects import BANDS, frostz, photoz
+from objects import BANDS, photoz
 from other_noise import predicted
 from score import CELLS, G
+from shapepipe.modules.frostz_package.frostz import load_bundle
 
 GROUPS = 10
 KNOTS = np.array([0.3, 0.5, 0.65, 0.9, 1.2])  # photo-z between which the slopes change linearly
@@ -162,7 +163,7 @@ def bias(m, d, like, bundle, edges, R, workers, flux, zname):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("objects", type=Path), p.add_argument("frostz"), p.add_argument("bundle"), p.add_argument("out", type=Path)
+    p.add_argument("objects", type=Path), p.add_argument("bundle"), p.add_argument("out", type=Path)
     p.add_argument("--real", type=Path, nargs=2, metavar=("SAMPLE", "RUNDIR"))
     p.add_argument("--release", type=Path, help="folder with the tiles of the UNIONS photometry release")
     p.add_argument("--cuts", type=float, nargs=2, default=(0, 0), help="lowest S/N and size of the real galaxies with it: 10 0.707 in v2.0.1")
@@ -172,7 +173,7 @@ if __name__ == "__main__":
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
     a = p.parse_args()
     flux, zname = ("FLUX_GAAP", "Z_GAAP") if a.release else ("FLUX_SW", "Z_PHOT")
-    bundle, tiles = frostz(a.frostz, a.bundle), sorted({f.stem.split("_")[0] for f in a.objects.glob("*.parquet")})
+    bundle, tiles = load_bundle(a.bundle), sorted({f.stem.split("_")[0] for f in a.objects.glob("*.parquet")})
     s = simulated(a.objects, tiles, flux, zname)
     group = s["cell"].to_numpy() * GROUPS // (len(tiles) * CELLS**2)
     drawn = lambda d, most=a.most: d.iloc[:: -(-len(d) // most)].reset_index(drop=True)

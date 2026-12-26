@@ -12,16 +12,13 @@ Use `run_sep` for quick tests of the machinery only: it's biased on blends, and 
 ```python
 from narcissus.measure import read_final_cat, run_shapepipe
 
-config = {                            # ShapePipe's run config, passed through unchanged
-    "machine": "candide", "psf_model": "psfex", "tile_detection": "sextractor",
-    "native_detection_cols": True, "ngmix_backend": "numba", "metacal_noise": "fusion",
-}
+config = {"machine": "candide", "psf_model": "fitted"}  # ShapePipe's run config, passed through unchanged
 cats = run_shapepipe("SP_tiles", "SP_exp", ["253.246"], config, "runs/plus", shapepipe="shapepipe")
 measured = read_final_cat(cats["253.246"])
 ```
 
 Call `run_shapepipe` on a compute node inside a Slurm allocation, from Python outside any container, with a ShapePipe checkout from `edge`.
-Set `SP_SNAKEMAKE_ENV`, and `SLURM_TMPDIR` if your cluster doesn't.
+ShapePipe manages its own Snakemake environment and container in `~/.cache/shapepipe`; run `sp container pull` once on a login node before offline compute jobs, and set `SLURM_TMPDIR` if your cluster doesn't.
 The function fills in only the run's paths, so new ShapePipe options need no change here.
 [`images.coadd`](images.md) writes the directories with `shapepipe_naming=True` and `exp_outdir`.
 To draw and measure in one call, pass `cond["measure"] = "shapepipe"` to [`observe.pixels.observe`](observe.md).

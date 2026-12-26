@@ -7,14 +7,19 @@ import argparse
 import glob
 import json
 import os
-import re
+from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from narcissus.survey.surveys.unions_conditions import CCD_NX as NX, CCD_NY as NY, trim_megacam_header
+from narcissus.survey.surveys.unions_conditions import (
+    CCD_NX as NX,
+    CCD_NY as NY,
+    parse_history_exposures,
+    trim_megacam_header,
+)
 
 K = os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims")
 FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise: undetected galaxies add to it
@@ -28,8 +33,23 @@ def chip_header(text):
 def tile_header(tile):
     """Header cards of a real tile (the kit keeps the header alone) and the exposures it coadds."""
     h = fits.Header.fromstring(open(f"{K}/kit/dark/inputs/tiles/CFIS.{tile}.r.fits", "rb").read().decode("latin1"))
-    exps = sorted({m.group(1) for line in h["HISTORY"] if (m := re.search(r"(\d{7})p\.fits", str(line)))})
+    exps = [str(e) for e in parse_history_exposures(h)]
     return h, exps
+
+
+def prepare_shapepipe(out):
+    """Create the empty Gaia star and binary catalogs shared by every arm in ``out``."""
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    for name, arrays in (
+        ("no_binaries.npz", dict(ra=np.empty(0), dec=np.empty(0))),
+        ("no_stars.npz", dict(ra=np.empty(0), dec=np.empty(0), phot_g_mean_mag=np.empty(0))),
+    ):
+        path = out / name
+        if not path.exists():
+            tmp = out / f".{name}.{os.getpid()}.npz"
+            np.savez(tmp, **arrays)
+            os.replace(tmp, path)
 
 
 def sky_noise():

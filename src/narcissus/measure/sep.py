@@ -60,6 +60,9 @@ class SepConfig:
     seed_manifest: Mapping[str, int] | None = None
     adapter_version: str = "sep-hsm-v1"
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "spin2", Spin2Convention.parse(self.spin2))
+
 
 def _pixel_scale(header: fits.Header) -> float:
     """Pixel scale [arcsec] from a FITS header's `CD` matrix, or from `CDELT` without one."""
@@ -220,8 +223,9 @@ def run_sep(
         cd_det = float(header.get("CD1_1", -1.0)) * float(header.get("CD2_2", 1.0)) - float(
             header.get("CD1_2", 0.0)
         ) * float(header.get("CD2_1", 0.0))
+        flip_e2 = (cd_det > 0.0) ^ (config.spin2 is Spin2Convention.HEALPIX)
         e1, e2 = _measure_hsm_shapes(
-            data, x, y, psf_stamp, pixel_scale=pixel_scale, flip_e2=(cd_det > 0.0), stamp_size=config.stamp_size
+            data, x, y, psf_stamp, pixel_scale=pixel_scale, flip_e2=flip_e2, stamp_size=config.stamp_size
         )
 
     return MeasuredCatalog.from_arrays(

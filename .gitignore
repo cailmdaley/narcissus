@@ -13,3 +13,4 @@ validation/results/healpy_data/
 build/
 dist/
 site/
+.nfs*

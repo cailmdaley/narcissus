@@ -1,7 +1,7 @@
 """Run ShapePipe, the UNIONS shape pipeline, on simulated tiles and read its catalogues.
 
 `run_shapepipe` hands a directory of tiles and exposures to ShapePipe's own workflow
-(`workflow/bin/sp run --in-allocation`) with the run config you give it. This module knows none of
+(`workflow/bin/sp run`) with the run config you give it. This module knows none of
 ShapePipe's settings: the config is ShapePipe's, passed through unchanged.
 
 `read_final_cat` reads a tile's `final_cat` as the five catalogues it holds, one per metacalibrated
@@ -16,20 +16,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
-import os
 from pathlib import Path
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
-from narcissus.contracts import (
-    CatalogMetadata,
-    EllipticityType,
-    MeasuredCatalog,
-    Reddening,
-    Spin2Convention,
-)
+    from narcissus.contracts import MeasuredCatalog
+
+from narcissus.contracts.truth import Spin2Convention
 
 __all__ = ["MdetStep", "read_final_cat", "run_shapepipe", "split_images"]
 
@@ -72,12 +68,13 @@ def run_shapepipe(
         Tiles to measure, such as `["253.246"]`.
     config
         ShapePipe run config, written to `<outdir>/run.yaml` as it is. Only the paths of this run
-        are filled in: `run`, `input_type`, `retrieve`, `tile_list`, `inputs.tiles`,
-        `inputs.exposures` and `outputs.products_dir`. `machine` selects ShapePipe's profile.
+        are filled in: `run`, `input_type`, `tile_list`, `inputs.tiles`, `inputs.exposures` and
+        `outputs.products_dir`. `machine` selects ShapePipe's profile.
     outdir
         Where ShapePipe publishes its products, on a disk that outlives the job.
     shapepipe
-        ShapePipe checkout to run. `SP_SNAKEMAKE_ENV` in the environment names its Snakemake.
+        ShapePipe checkout to run. ShapePipe manages its own Snakemake environment and container in
+        `~/.cache/shapepipe`; run `sp container pull` once on a login node before offline jobs.
     """
     import yaml
 
@@ -88,19 +85,17 @@ def run_shapepipe(
         **config,
         "run": out.name,
         "input_type": "image_sims",
-        "retrieve": "symlink",
         "tile_list": str(out / "tiles.txt"),
         "inputs": {
             **config.get("inputs", {}),
             "tiles": str(Path(tiles_dir).resolve()),
             "exposures": str(Path(exposures_dir).resolve()),
         },
-        "outputs": {"products_dir": str(out)},
+        "outputs": {**config.get("outputs", {}), "products_dir": str(out)},
     }
     (out / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
     done = subprocess.run(
-        [str(Path(shapepipe) / "workflow/bin/sp"), "run", "--in-allocation", "-c", str(out / "run.yaml")],
-        env={**os.environ, "SP_PROFILE": str(config["machine"])},
+        [str(Path(shapepipe) / "workflow/bin/sp"), "run", "-c", str(out / "run.yaml")],
         check=False,
     )
     # ShapePipe writes COMPLETE.json when every tile has its catalogue.
@@ -134,6 +129,7 @@ def read_final_cat(
     band: str = "cfis_megacam_r",
     zeropoint: float = 30.0,
     shape_noise_sigma: float = DEFAULT_SHAPE_NOISE_SIGMA,
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
     seed_manifest: Mapping[str, int] | None = None,
 ) -> MeasuredCatalog:
     """Read a tile's `final_cat-<tile>.hdf5` as five stacked catalogues.
@@ -141,11 +137,24 @@ def read_final_cat(
     `mdet_step` names the metacalibrated image (`noshear`, `1p`, `1m`, `2p`, `2m`) a row was
     measured on; select `noshear` for the galaxies themselves. Position, shape, size, flux, S/N,
     flag and weight are that image's own. `weight` is `1 / (shape_noise_sigma^2 + e_err^2)`, and
-    zero where the fit failed. ShapePipe's other one-dimensional columns follow in lower case,
-    those of the tile's detection repeated on every image and its `FLAGS` as `sex_flags`.
+    zero where the fit failed. When `spin2='HEALPix'`, `e2` and `psf_e2` are negated and the
+    `2p`/`2m` `mdet_step` labels are swapped so metacalibration shear responses transform
+    consistently; pass-through `ngmix_*` extra columns retain ShapePipe's native IAU sign.
+    ShapePipe's other one-dimensional columns follow in lower case, those of the tile's detection
+    repeated on every image and its `FLAGS` as `sex_flags`.
     """
     import h5py
+    import numpy as np
 
+    from narcissus.contracts import (
+        CatalogMetadata,
+        EllipticityType,
+        MeasuredCatalog,
+        Reddening,
+    )
+
+    conv = Spin2Convention.parse(spin2)
+    flip_e2 = conv is Spin2Convention.HEALPIX
     with h5py.File(path) as f:
         raw = {name: np.asarray(f[name]) for name in f}
     flux_scale = 10.0 ** (0.4 * (22.5 - zeropoint))
@@ -153,15 +162,16 @@ def read_final_cat(
     for step, cat in split_images(raw).items():
         per_image = "NGMIX_SLOT" in cat
         n = len(cat["NUMBER"])
+        step_out = {"2p": "2m", "2m": "2p"}.get(step, step) if flip_e2 else step
         e_err = np.sqrt(0.5 * (cat["NGMIX_G1_ERR"] ** 2 + cat["NGMIX_G2_ERR"] ** 2))
         good = cat["NGMIX_FLAGS"] == 0
         size = np.where(good, cat["NGMIX_T"], np.nan)
         cols = {
             "ra": cat["NGMIX_RA"] if per_image else cat["XWIN_WORLD"],
             "dec": cat["NGMIX_DEC"] if per_image else cat["YWIN_WORLD"],
-            "mdet_step": np.full(n, step, dtype=object),
+            "mdet_step": np.full(n, step_out, dtype=object),
             "e1": cat["NGMIX_G1"],
-            "e2": cat["NGMIX_G2"],
+            "e2": -cat["NGMIX_G2"] if flip_e2 else cat["NGMIX_G2"],
             "e_err": e_err,
             "weight": np.where(good, 1.0 / (shape_noise_sigma**2 + e_err**2), 0.0),
             "T": size,
@@ -169,7 +179,7 @@ def read_final_cat(
             "hlr_obs": np.sqrt(np.maximum(size, 0.0) * np.log(2.0)),
             "snr": cat["NGMIX_SNR"],
             "psf_e1": cat["NGMIX_G1_PSF_ORIG"],
-            "psf_e2": cat["NGMIX_G2_PSF_ORIG"],
+            "psf_e2": -cat["NGMIX_G2_PSF_ORIG"] if flip_e2 else cat["NGMIX_G2_PSF_ORIG"],
             "psf_T": cat["NGMIX_T_PSF_ORIG"],
             "flags": cat["NGMIX_FLAGS"].astype(np.int32),
             f"flux_{band}": cat["NGMIX_FLUX"] * flux_scale,
@@ -183,7 +193,7 @@ def read_final_cat(
     return MeasuredCatalog.from_arrays(
         columns,
         metadata=CatalogMetadata(
-            spin2=Spin2Convention.IAU,
+            spin2=conv,
             ellipticity_type=EllipticityType.SHEAR,
             reddening=Reddening.EXTINCTED,
             bands=(band,),

@@ -28,6 +28,7 @@ from measure import SHEARS, tasks
 from objects import catalogue, selected
 from score import CELLS, G, SELECTION, error, read
 from sp_validation import response
+from sp_validation.nz.calibration import quantile_edges as sp_quantile_edges
 
 RANGE, NEAR_EDGE = (0.1, 1.2), 0.05
 PAIRS = (("1p2z", "1m2z"), ("1z2p", "1z2m"))  # opposite shears, along component 1 and along component 2
@@ -66,10 +67,8 @@ def load(folder, tiles, z, also=()):
 
 
 def quantile_edges(z, w):
-    on = (z >= RANGE[0]) & (z < RANGE[1])
-    order = np.argsort(z[on])
-    c = np.cumsum(w[on][order])
-    return np.array([RANGE[0], *z[on][order][np.searchsorted(c, c[-1] * np.arange(1, 4) / 4)], RANGE[1]])
+    z_arr = np.asarray(z, float)
+    return sp_quantile_edges(np.full((len(z_arr), 5), 20.0), z_arr, np.asarray(w, float), range=RANGE, count=4, offset=0.0)
 
 
 def membership(z, edges, width):

@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 from block import K, describe, sky_noise
-from slice_blocks import STARS_PER_CHIP
+
+STARS_PER_CHIP = 1100  # stars per square degree for one held-out star per chip
 
 if __name__ == "__main__":
     out = Path(sys.argv[1]) / "blocks"

@@ -42,7 +42,8 @@ rebuilt = TruthCatalog.from_dict(cat_dict, band="cfis_megacam_r")
 plus = truth.with_added_shear(0.02, 0.0, shear_positions=True, tangent_center=(253.25, 24.85))
 ```
 
-Call `to_dict` and `from_dict` on `TruthCatalog` to cross between the pixel path and the dict-of-arrays catalog schema (packing `e_int`, `gamma`, and AB `mag`).
+Call `to_dict` and `from_dict` on `TruthCatalog` to cross between the pixel path and the dict-of-arrays catalog schema (packing `e_int`, `gamma`, and AB `mag`, and preserving `object_type`, `morph_type`, and Sérsic columns).
+`to_dict` refuses to strip `Spin2Convention.HEALPIX` into an unlabeled dict unless you pass `spin2="IAU"` or `spin2="HEALPix"`, and `TruthCatalog` validates `ObjectType`/`MorphType` codes and rejects stars carrying extended galaxy or lensing properties.
 Call `with_magnification` for the magnification counterpart of `with_added_shear`, and call `ExposureTable.query(ra, dec, band=...)` to find overlapping exposures.
 `MeasuredCatalog`, `MatchedTable`, and `ExposureTable` also expose `to_dict(columns=None)`.
 

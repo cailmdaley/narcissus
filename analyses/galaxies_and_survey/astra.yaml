@@ -157,7 +157,11 @@ decisions:
       `survey.skymaps.foregrounds` evaluates the Fitzpatrick (1999) curve at
       `r_v = 3.1` with Schlafly & Finkbeiner (2011) `normalization = 0.78`
       recalibration of SFD E(B-V), matching `dustmaps` to 7.0e-6 mag and
-      `extinction` to 4.7e-15. Values: fitzpatrick99::r_v = 3.1;
+      `extinction` to 4.7e-15. `truth.py:milky_way_dust` dims simulated
+      galaxies in `u, g, r, i, z` by the same law, for a spectrum flat in
+      `f_lambda`, and shifts their MegaCam `r` spectral moments by
+      `-0.0131 E(B-V)` in `b_ln` and `-2.6e-4 E(B-V)` arcsec^2 in `V_DCR`;
+      stars keep their observed colors. Values: fitzpatrick99::r_v = 3.1;
       extinction_coefficient::r_v = 3.1;
       extinction_coefficient::normalization = 0.78.
     options:

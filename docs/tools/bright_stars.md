@@ -18,6 +18,10 @@ chip = bleed(canvas + sky)                                 # charge above the fu
 `x, y` are 1-based pixels, and stars off the chip leave light on it. `center` is the field's center in the same pixels.
 Clip the chip at `delivered.CEILING` after you add noise; `as_delivered` does so.
 Nothing is flagged, as in most of a real chip's bled columns.
+In the `u`, `g`, `i`, and `z` coadds, [`draw_coadd.py --bright-stars`](bands.md) draws the same stars with the wing of the donor tile's own bright stars. Between 12 and 33 pixels from stars of G = 15 to 16, the drawn light is 0.98 to 1.05 of the real tile's in `g` and `i`. In `u` (1.35 to 1.9) and `z` (0.81 to 0.85), most of the offset is already there in the star's core, so it likely comes from the color each star is given.
+
+In `narcissus.observe.pixels.observe`, pass `cond["bright_stars"]` (a `bright_stars.py` `.npz` path or dict, or `True` to render bright stars already in the truth catalog) so `injection.inject` draws bright stars with smooth PSF wings and column bleeding and ShapePipe receives `G <= 17.5` stars in `gaia_star_cat` alongside separated Gaia binaries and certified single stars in `gaia_binary_cat`.
+`validation/leakage_sims/bright_stars.py` runs offline on compute nodes from any local HEALPix-indexed UNIONS Gaia HDF5 table (`gaia_dr3_unions.h5`, `gaia_dr3_colours_unions.h5`, or `gaia_dr4_unions.h5`), falling back to reproducible TRILEGAL bright stars when no local Gaia file covers the block.
 
 ## Model
 

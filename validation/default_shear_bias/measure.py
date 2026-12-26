@@ -28,7 +28,9 @@ import yaml
 HERE = Path(__file__).resolve().parent
 SHEARS = ("1p2z", "1m2z", "1z2p", "1z2m")
 CORES = 4  # small jobs fill the queue's gaps; one takes 2 to 3 hours
-SLURM = ["--partition=comp,pscomp", "--exclude=n08,n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
+# Slurm counts cores only, and masking an exposure in several jobs at once fills a node of 125 GB: n03, n08, n09, n17.
+SLURM = ["--partition=comp,pscomp", "--exclude=n03,n08,n09,n17", "--nodes=1", "--ntasks=1", "--chdir=/scratch"]
+DISK = "--tmp=1000000"  # a job fills up to 110 GB, which Slurm does not count: ten of them overflow a node of 894 GB, n29 to n35
 
 
 def tasks(run):
@@ -102,7 +104,7 @@ def submit(run, a):
     else:
         facts = json.loads((run / "run.json").read_text())
     (run / "run.json").write_text(json.dumps(facts | dict(tiles=a.tiles), indent=1))
-    names = subprocess.run(["squeue", "--me", "-h", "-r", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
+    names = subprocess.run(["squeue", "--me", "-h", "-r", "-t", "PD,CF,R,S", "-o", "%j"], text=True, capture_output=True, check=True).stdout.split()
     name = f"{run.parents[1].name}-{run.name}"
     if f"tiles-{name}" in names:
         sys.exit(f"{run.name} is still running; its jobs are called tiles-{name}")
@@ -115,18 +117,18 @@ def submit(run, a):
         return print(f"{len(tasks(run)) - len(missing(run))} of {len(tasks(run))} pairs of tiles are measured; scores in {run}/score.txt")
     todo, after = missing(run), []
     if todo:
-        job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00",
+        job = sbatch(run, f"tiles-{name}", [f"--array={','.join(map(str, todo))}", f"--cpus-per-task={CORES}", "--mem=30G", "--time=4:00:00", DISK,
                                                 f"--output={run}/logs/%a-%A.out", *shlex.split(a.sbatch)], HERE / "measure.py", a.set, run.name, "--job", "$SLURM_ARRAY_TASK_ID")
         after = [f"--dependency=afterany:{job}"]
         print(f"job {job}: {len(todo)} pairs of tiles")
-    job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=0:40:00", f"--output={run}/score.txt"],
+    job = sbatch(run, f"score-{name}", [*after, "--cpus-per-task=8", "--mem=40G", "--time=2:00:00", f"--output={run}/score.txt"],
                  HERE / "score.py", a.set, run.name, *against)
     print(f"job {job} writes {run}/score.txt")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("set", type=Path), p.add_argument("run")
+    p.add_argument("set", type=lambda s: Path(s).resolve(), help="its folder; jobs start in /scratch, so the path is made absolute"), p.add_argument("run")
     p.add_argument("--shapepipe", type=Path), p.add_argument("--config", type=Path)
     p.add_argument("--against", help="the run to compare with, usually the accepted default's")
     p.add_argument("--tiles", type=int)

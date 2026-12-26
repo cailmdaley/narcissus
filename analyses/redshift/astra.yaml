@@ -42,13 +42,14 @@ decisions:
   photo_z:
     label: Photometric redshifts of simulated galaxies
     rationale: >-
-      `redshift.frostz` fits redshifted templates to fluxes on the `make_zgrid`
-      grid and gives p(z) with derivatives with respect to fluxes, zero points
-      and priors; `tomographic_weights` then shares each galaxy between bins.
-      Its learnt prior is a single trained prior. ShapePipe's `FrostzBundle.fit`
-      evaluates the same likelihood with an equal mixture of two trained priors
-      and returns point estimates without derivatives, so its values differ.
-      Values: make_zgrid::zmax = 3.5; make_zgrid::step = 0.008.
+      `redshift.frostz` fits redshifted templates to fluxes on ShapePipe's
+      `frostz_package.train.redshift_grid` (and uses ShapePipe's `make_hat_basis`,
+      `igm_transmission`, and `colour_groups` to build the grid) and gives p(z)
+      with derivatives with respect to fluxes, zero points and priors;
+      `tomographic_weights` then shares each galaxy between bins. Its learnt
+      prior is a single trained prior. ShapePipe's `FrostzBundle.fit` evaluates
+      the same likelihood with an equal mixture of two trained priors and
+      returns point estimates without derivatives, so its values differ.
     options:
       frostz_single_prior:
         label: Differentiable `redshift.frostz` with one trained prior

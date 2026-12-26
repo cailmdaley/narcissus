@@ -21,12 +21,21 @@ MAG = np.arange(22.5, 26.51, 0.25)
 COSMOS_LIMIT = 24.5
 Z = np.array([0, 0.38, 0.55, 0.75, 1.2, 2.5, 99])
 FAR_PARENTS = (1.5, 2.5)
-R_EXTINCTION = 2.285  # HSC r, A / E(B-V)
-# Weaver+2022 Table 3 Milky Way A / E(B-V) for COSMOS2020 bands.
-COSMOS_EXTINCTION = {"CFHT_u": 4.660, "HSC_g": 3.186, "HSC_r": 2.140, "HSC_i": 1.569, "HSC_z": 1.196}
-# Log-lambda linear passband shift from HSC (r=617 nm, i=770 nm) to UNIONS (CFIS r=640 nm, PS1 i=752 nm).
-_CR_HSC_TO_CFIS = np.log(640.0 / 617.0) / np.log(770.0 / 617.0)
-_CI_HSC_TO_PS1 = np.log(770.0 / 752.0) / np.log(770.0 / 617.0)
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+# Official COSMOS2020 R1_v2.2 Milky Way A_lambda / EBV_MW (COSMOS2020_prepare_apertures.txt;
+# EBV_MW already carries the 0.86 Schlafly & Finkbeiner 2011 recalibration of SFD98).
+COSMOS_EXTINCTION = {"CFHT_u": 4.807, "HSC_g": 3.690, "HSC_r": 2.715, "HSC_i": 2.000, "HSC_z": 1.515}
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+# Effective wavelengths [nm] for log-lambda linear passband shifts from HSC to UNIONS.
+HSC_R_NM = 617.0
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+CFIS_R_NM = 640.0
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+HSC_I_NM = 770.0
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+PS1_I_NM = 752.0
+_CR_HSC_TO_CFIS = np.log(CFIS_R_NM / HSC_R_NM) / np.log(HSC_I_NM / HSC_R_NM)
+_CI_HSC_TO_PS1 = np.log(HSC_I_NM / PS1_I_NM) / np.log(HSC_I_NM / HSC_R_NM)
 
 
 def area(ra, dec, good, reach=20, n=2_000_000):
@@ -56,7 +65,7 @@ def read_cosmos(path):
     c = {k: np.array(d[k]) for k in ("ALPHA_J2000", "DELTA_J2000", "FLAG_COMBINED", "lp_type", "lp_zBEST", "EBV_MW", "HSC_r_MAG_AUTO")}
     clean = c["FLAG_COMBINED"] == 0
     gal = clean & (c["lp_type"] != 1)
-    r = c["HSC_r_MAG_AUTO"] - R_EXTINCTION * c["EBV_MW"]
+    r = c["HSC_r_MAG_AUTO"] - COSMOS_EXTINCTION["HSC_r"] * c["EBV_MW"]
     return r[gal], np.nan_to_num(c["lp_zBEST"][gal], nan=0.01), area(c["ALPHA_J2000"], c["DELTA_J2000"], clean)
 
 
@@ -112,9 +121,9 @@ def read_cosmos_colors(farmer_path, frostz_bundle=None, n_workers=4):
         b_ln = np.asarray(res["B_LN"], dtype=np.float32)
         v_dcr = np.asarray(res["V_DCR"], dtype=np.float32)
     else:
-        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_colours
+        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_powerlaw_gi
 
-        sm = spectral_moments_from_colours(r_i=ri, g_r=gr)
+        sm = spectral_moments_from_powerlaw_gi(gr + ri)
         b_ln = np.asarray(sm["b_ln"], dtype=np.float32)
         v_dcr = np.asarray(sm["v_dcr_45"], dtype=np.float32)
     return dict(

@@ -1,7 +1,7 @@
 """Head-to-head validation and benchmark of narcissus against GLASS at nside=256 and 1024.
 
 Produces JSON metrics (`validation/results/validation_metrics.json`) and diagnostic plots
-under `plots/`:
+under `docs/figures/`:
   - (a) Deterministic stage-by-stage map residuals (identical Gaussian alms)
   - (b) Ensemble C_ell auto/cross ratios and one-point skewness vs GLASS & theory
   - (c) Isolated-process wall time and peak RSS at identical core count

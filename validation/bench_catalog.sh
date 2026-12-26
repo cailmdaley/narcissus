@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wall time and peak memory of catalog.paint_sources, one fresh process per case.
 # Usage (from the repository root, inside validation/slurm/run.sh with 16 CPUs): bash validation/bench_catalog.sh
-# Writes validation/results/bench_catalog.jsonl; plot with validation/plot_catalog.py.
+# Writes validation/results/bench_catalog.jsonl.
 set -euo pipefail
 out=validation/results/bench_catalog.jsonl
 : > "$out"

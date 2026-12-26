@@ -16,6 +16,7 @@ import pytest
 from narcissus.contracts import (
     ExposureMetadata,
     ExposureTable,
+    ObjectType,
     Spin2Convention,
 )
 from narcissus.observe import closure, emulated, pixels, transfer
@@ -623,3 +624,73 @@ def test_closure_calibration_auc_ties_and_empty_arm():
     empty = {k: {"e": np.zeros((4, 2)), "weight": np.zeros(4)} for k in ("1p", "1m", "2p", "2m")}
     res = closure._paired_arm_response(empty, 0.01)
     assert math.isnan(res["R_gamma"]) and math.isnan(res["R_total"])
+
+
+def test_pixels_observe_lens_galaxies_gamma2_sign_and_object_type_guards():
+    """`lens_galaxies` -> `pixels.observe` preserves gamma2 sign in both IAU and HEALPix, and refuses swapped codes."""
+    from narcissus.cosmology import theory
+    from narcissus.fields import sht
+    from narcissus.galaxies import clustering
+
+    survey, wcs = _synthetic_tile_survey(nx=256, ny=256, dec0=35.0, noise_var=4.0)
+    gx, gy = np.meshgrid(np.linspace(48, 208, 4), np.linspace(48, 208, 4))
+    ra, dec = wcs.all_pix2world(gx.ravel(), gy.ravel(), 0)
+    n = len(ra)
+    z = np.full(n, 0.5)
+
+    # Pure l=2, m=1 harmonic mode producing strong, coherent gamma2 across the small tile.
+    lmax = 8
+    ell, m = sht.alm_ell_m(lmax)
+    kappa_alm = np.zeros(sht.nalm(lmax), dtype=np.complex128)
+    kappa_alm[(ell == 2) & (m == 1)] = 0.15 - 0.15j
+    shells = theory.linear_windows(np.array([0.0, 0.5, 1.0]))
+
+    lensed_iau = clustering.lens_galaxies(ra, dec, z, kappa_alm[None], shells)
+    lensed_hp = clustering.lens_galaxies(ra, dec, z, kappa_alm[None], shells, spin2=Spin2Convention.HEALPIX)
+    assert lensed_iau.spin2 is Spin2Convention.IAU
+    assert abs(float(np.mean(lensed_iau.gamma2))) > 0.02
+
+    # Round galaxies sheared by lens_galaxies: measured e2 must match gamma2 sign in BOTH conventions.
+    c_iau = dict(
+        ra=ra,
+        dec=dec,
+        mag=np.full(n, 20.5),
+        hlr=np.full(n, 0.55),
+        e_int=np.zeros((n, 2)),
+        gamma=np.column_stack([lensed_iau.gamma1, lensed_iau.gamma2]),
+        kappa=lensed_iau.kappa,
+        object_type=np.full(n, ObjectType.GALAXY, dtype=np.uint8),
+    )
+    c_hp = {
+        **c_iau,
+        "gamma": np.column_stack([lensed_hp.gamma1, lensed_hp.gamma2]),
+        "spin2": lensed_hp.spin2,
+    }
+    cond = {"survey": survey, "band": BAND_R, "coadd": "python", "measure": "sep"}
+    hat_iau = pixels.observe(c_iau, cond, seed=7)
+    hat_hp = pixels.observe(c_hp, cond, seed=7)
+
+    ok = (hat_iau["p_det"] > 0.5) & np.isfinite(hat_iau["e"][:, 1]) & np.isfinite(hat_hp["e"][:, 1])
+    assert ok.sum() >= 12
+    # Both conventions recover the exact same sky shapes, with opposite e2 sign matching their own gamma2.
+    np.testing.assert_allclose(hat_iau["e"][ok, 0], hat_hp["e"][ok, 0], atol=1e-5)
+    np.testing.assert_allclose(hat_iau["e"][ok, 1], -hat_hp["e"][ok, 1], atol=1e-5)
+    assert float(np.mean(hat_iau["e"][ok, 1]) * np.mean(lensed_iau.gamma2[ok])) > 0.0
+    assert float(np.mean(hat_hp["e"][ok, 1]) * np.mean(lensed_hp.gamma2[ok])) > 0.0
+
+    # Conflicting cond["spin2"] vs catalog spin2 fails loudly.
+    with pytest.raises(ValueError, match="Conflicting spin2"):
+        pixels.observe(c_hp, {**cond, "spin2": "IAU"}, seed=7)
+
+    # Swapping galaxy/star codes fails loudly before any pixels are drawn.
+    with pytest.raises(ValueError, match="object_type=STAR"):
+        pixels.observe({**c_iau, "object_type": np.full(n, ObjectType.STAR, dtype=np.uint8)}, cond, seed=7)
+    with pytest.raises(ValueError, match="finite hlr > 0"):
+        pixels.observe(
+            {**c_iau, "hlr": np.zeros(n), "object_type": np.full(n, ObjectType.GALAXY, dtype=np.uint8)},
+            cond,
+            seed=7,
+        )
+    with pytest.raises(ValueError, match="object_type"):
+        pixels.observe({**c_iau, "object_type": np.ones(n, dtype=bool)}, cond, seed=7)
+

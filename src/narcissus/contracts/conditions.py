@@ -103,6 +103,7 @@ class ExposureMetadata:
     survey: str | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "spin2", Spin2Convention.parse(self.spin2))
         object.__setattr__(self, "seed_manifest", _normalize_seed_manifest(self.seed_manifest))
 
     def to_json(self) -> bytes:

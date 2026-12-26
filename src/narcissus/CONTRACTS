@@ -48,3 +48,21 @@ forbid: narcissus.recipes* -> nautilus*
 @sc [label:boundary] inference-stays-optional
 `narcissus.inference` is an optional extra; no other stage may import it.
 only: narcissus.inference* may be imported by narcissus.inference*,narcissus
+
+@sc [label:boundary] core-never-imports-sp-validation
+Narcissus's core forward-modeling stages never import `sp_validation`;
+`sp_validation` sits above the core library and owns cuts, weights, response,
+and shear-bias scoring. Only an optional top-layer digital-twin submodule above
+`observe`/`measure` may call `sp_validation` lazily without an import cycle.
+forbid: narcissus.contracts* -> sp_validation*
+forbid: narcissus.cosmology* -> sp_validation*
+forbid: narcissus.fields* -> sp_validation*
+forbid: narcissus.galaxies* -> sp_validation*
+forbid: narcissus.survey* -> sp_validation*
+forbid: narcissus.images* -> sp_validation*
+forbid: narcissus.measure* -> sp_validation*
+forbid: narcissus.observe* -> sp_validation*
+forbid: narcissus.redshift* -> sp_validation*
+forbid: narcissus.fullshape* -> sp_validation*
+forbid: narcissus.recipes* -> sp_validation*
+forbid: narcissus.inference* -> sp_validation*

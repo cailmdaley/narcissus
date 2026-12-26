@@ -36,6 +36,7 @@ from collections.abc import Mapping
 import contextlib
 import dataclasses
 import os
+from pathlib import Path
 import tempfile
 from typing import Any
 
@@ -46,6 +47,8 @@ from narcissus.contracts import (
     BackgroundMode,
     ExposureTable,
     MeasuredCatalog,
+    ObjectType,
+    Spin2Convention,
     SurveyConditions,
     TruthCatalog,
 )
@@ -53,16 +56,31 @@ from narcissus.images import coaddition, injection
 from narcissus.images.fast_jax import galaxy_psf
 from narcissus.measure import sep, shapepipe
 from narcissus.measure.match import match
+from narcissus.survey.surveys.stars import write_gaia_catalogs
 
 __all__ = ["observe"]
 
 
 def _to_truth_catalog(
-    c: TruthCatalog | Mapping[str, Any], band: str, seed_manifest: dict[str, int]
+    c: TruthCatalog | Mapping[str, Any],
+    band: str,
+    seed_manifest: dict[str, int],
+    *,
+    spin2: Spin2Convention | str | None = None,
 ) -> tuple[TruthCatalog, np.dtype]:
     if isinstance(c, TruthCatalog):
+        if spin2 is not None:
+            expected = Spin2Convention.parse(spin2)
+            if c.metadata.spin2 is not expected:
+                raise ValueError(
+                    f"Conflicting spin2 conventions: truth.metadata.spin2={c.metadata.spin2.value!r} "
+                    f"vs cond['spin2']={expected.value!r}."
+                )
         return c, np.dtype(np.float32)
-    return TruthCatalog.from_dict(c, band=band, seed_manifest=seed_manifest), np.asarray(c["mag"]).dtype
+    return (
+        TruthCatalog.from_dict(c, band=band, spin2=spin2, seed_manifest=seed_manifest),
+        np.asarray(c["mag"]).dtype,
+    )
 
 
 def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
@@ -95,20 +113,93 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
     return coaddition.coadd_psf_stamps(stamps, np.asarray(weights, dtype=np.float64))
 
 
+def _load_bright_stars(val: Any) -> Mapping[str, Any] | bool:
+    if isinstance(val, (str, os.PathLike)):
+        with np.load(val) as z:
+            return {k: z[k] for k in z.files}
+    return val
+
+
+def _shapepipe_gaia_config(
+    cfg: Mapping[str, Any],
+    outdir: str | Path,
+    truth: TruthCatalog,
+    band: str,
+    bright_stars: Mapping[str, Any] | bool,
+    seed: int,
+) -> dict[str, Any]:
+    """Populate `gaia_star_cat` and `gaia_binary_cat` from simulated stars when not explicitly set."""
+    out = dict(cfg)
+    if "gaia_star_cat" in out and "gaia_binary_cat" in out:
+        return out
+    is_star = np.asarray(truth["object_type"]) == int(ObjectType.STAR)
+    has_ext = isinstance(bright_stars, Mapping)
+    if not (np.any(is_star) or has_ext):
+        return out
+    ra = np.asarray(truth["ra"], dtype=np.float64)[is_star]
+    dec = np.asarray(truth["dec"], dtype=np.float64)[is_star]
+    flux = np.asarray(truth[f"flux_{band}"], dtype=np.float64)[is_star]
+    with np.errstate(divide="ignore"):
+        mag = np.where(flux > 0.0, 22.5 - 2.5 * np.log10(flux), np.inf)
+    bp_rp = np.asarray(truth["bp_rp"], dtype=np.float64)[is_star] if "bp_rp" in truth.column_names else None
+    bra = bdec = bg = bcol = None
+    if has_ext:
+        bra = np.asarray(bright_stars["ra"] if "ra" in bright_stars else bright_stars["star_ra"], dtype=np.float64)
+        bdec = np.asarray(bright_stars["dec"] if "dec" in bright_stars else bright_stars["star_dec"], dtype=np.float64)
+        bg = np.asarray(
+            bright_stars["phot_g_mean_mag"] if "phot_g_mean_mag" in bright_stars else bright_stars["star_r"],
+            dtype=np.float64,
+        )
+        bcol = np.asarray(bright_stars["bp_rp"], dtype=np.float64) if "bp_rp" in bright_stars else None
+    star_path, bin_path = write_gaia_catalogs(
+        Path(outdir) / "gaia",
+        ra,
+        dec,
+        mag,
+        bp_rp=bp_rp,
+        bright_ra=bra,
+        bright_dec=bdec,
+        bright_g=bg,
+        bright_bp_rp=bcol,
+        seed=seed,
+    )
+    out.setdefault("gaia_star_cat", str(star_path))
+    out.setdefault("gaia_binary_cat", str(bin_path))
+    if bp_rp is not None:
+        out.setdefault("gaia_colour_cat", str(star_path))
+    return out
+
+
 def _measure(
-    cset: coaddition.CoaddSet, survey: SurveyConditions, cond: Mapping[str, Any], band: str, seed_manifest: dict[str, int]
+    cset: coaddition.CoaddSet,
+    survey: SurveyConditions,
+    cond: Mapping[str, Any],
+    band: str,
+    seed_manifest: dict[str, int],
+    *,
+    truth: TruthCatalog | None = None,
+    bright_stars: Mapping[str, Any] | bool = False,
+    seed: int = 0,
 ) -> MeasuredCatalog:
     method = str(cond["measure"]).lower()
     zp = float(cset.read_header().get("PHOTZP", 30.0))
+    spin2 = truth.metadata.spin2 if truth is not None else Spin2Convention.IAU
     if method == "shapepipe":
         sp = cond["shapepipe"]
         images = cset.science_path.parent
-        cats = shapepipe.run_shapepipe(
-            images, images / "exposures", [cset.tile_id], sp["config"], sp["outdir"], shapepipe=sp["repo"]
+        sp_cfg = (
+            _shapepipe_gaia_config(sp["config"], sp["outdir"], truth, band, bright_stars, seed)
+            if truth is not None
+            else sp["config"]
         )
-        return shapepipe.read_final_cat(cats[cset.tile_id], band=band, zeropoint=zp, seed_manifest=seed_manifest)
+        cats = shapepipe.run_shapepipe(
+            images, images / "exposures", [cset.tile_id], sp_cfg, sp["outdir"], shapepipe=sp["repo"]
+        )
+        return shapepipe.read_final_cat(
+            cats[cset.tile_id], band=band, zeropoint=zp, spin2=spin2, seed_manifest=seed_manifest
+        )
     if method == "sep":
-        cfg = sep.SepConfig(band=band, zeropoint=zp, seed_manifest=seed_manifest)
+        cfg = sep.SepConfig(band=band, zeropoint=zp, spin2=spin2, seed_manifest=seed_manifest)
         return sep.run_sep(cset.science_path, cset.weight_path, config=cfg, psf_stamp=_psf_stamp(survey, band))
     raise ValueError(f"cond['measure'] must be 'shapepipe' or 'sep'; got {method!r}.")
 
@@ -120,16 +211,17 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     band = str(cond["band"])
     rng = np.random.default_rng(int(seed))
     seed_manifest = {k: int(rng.integers(1, 2**31 - 1)) for k in ("shot_noise", "background")}
-    truth, phot_dtype = _to_truth_catalog(c, band, seed_manifest)
+    truth, phot_dtype = _to_truth_catalog(c, band, seed_manifest, spin2=cond.get("spin2"))
     exps = survey.exposures
     seeded_survey = dataclasses.replace(
         survey, exposures=ExposureTable(exps.table, dataclasses.replace(exps.metadata, seed_manifest=seed_manifest))
     )
 
     cores = int(cond.get("nthreads", 1))
+    bright_stars = _load_bright_stars(cond.get("bright_stars", False))
     image_set = injection.inject(
         truth, seeded_survey, bg=cond.get("bg", BackgroundMode.SYNTHETIC), band=band, nproc=cores,
-        renderer=cond.get("renderer", "batched"),
+        renderer=cond.get("renderer", "batched"), bright_stars=bright_stars,
     )
     for_shapepipe = str(cond["measure"]).lower() == "shapepipe"
     kept = cond.get("images_dir")
@@ -150,7 +242,10 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
             shapepipe_naming=for_shapepipe,
             exp_outdir=f"{tmp}/exposures" if for_shapepipe else None,
         )
-        measured = _measure(cset, seeded_survey, cond, band, seed_manifest)
+        measured = _measure(
+            cset, seeded_survey, cond, band, seed_manifest,
+            truth=truth, bright_stars=bright_stars, seed=int(seed),
+        )
 
     five_images = "mdet_step" in measured.column_names
     galaxies = (

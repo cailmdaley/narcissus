@@ -17,7 +17,7 @@ import h5py
 import numpy as np
 
 from narcissus.observe.psf_leakage import leakage_terms
-from pairing_scatter import read_arm, size_of, snr_of
+from pairing_scatter import read_arm
 from truth import ARMS, tangent_plane
 
 NAMES = ("alpha", "beta", "eta")
@@ -44,7 +44,7 @@ def exposure_terms(out, arm, c):
     index = np.full(max(o["row"].max(), c["row"].max()) + 1, -1)
     index[c["row"]] = np.arange(len(c["row"]))
     ok = np.isfinite(o["true"]).all(1) & np.isfinite(fit).all(1) & (index[o["row"]] >= 0)
-    return np.asarray(leakage_terms(fit[ok], o["true"][ok], o["weight"][ok], index[o["row"][ok]], size_of(c), snr_of(c)))
+    return np.asarray(leakage_terms(fit[ok], o["true"][ok], o["weight"][ok], index[o["row"][ok]], c["size"], c["snr"]))
 
 
 def predictors(true, fit):
@@ -66,7 +66,7 @@ def matched(truth, out):
     sky = tangent_plane(*truth["centre"]).all_world2pix(world, 0) * 10
     terms = np.mean([exposure_terms(out, a, arms[a])[pick[a]] for a in ARMS], 0)
     ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
-    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], e_draws=e_draws[ok], x=x[ok], x_draws=x_draws[ok], snr=np.mean([snr_of(arms[a])[pick[a]] for a in ARMS], 0)[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
+    return dict(terms=terms[ok], response=np.full(ok.sum(), np.mean([arms[a]["response"] for a in ARMS])), id=np.array(common)[ok], row=arms["r0p"]["row"][pick["r0p"]][ok], world=world[ok], e=e[ok], e_draws=e_draws[ok], x=x[ok], x_draws=x_draws[ok], snr=np.mean([arms[a]["snr"][pick[a]] for a in ARMS], 0)[ok], size=(mean("NGMIX_T_NOSHEAR") / mean("NGMIX_T_PSF_RECONV_NOSHEAR"))[ok],
                 cell=np.unique(np.floor(sky[ok]), axis=0, return_inverse=True)[1].ravel())
 
 
@@ -79,7 +79,7 @@ def selected(truth, out):
         world = np.stack([c["XWIN_WORLD"], c["YWIN_WORLD"]], 1)
         terms = exposure_terms(out, a, c)
         ok = np.isfinite(x).all((1, 2)) & np.isfinite(terms).all((1, 2))
-        parts.append(dict(terms=terms[ok], response=np.full(ok.sum(), c["response"].mean()), id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=snr_of(c)[ok], size=size_of(c)[ok]))
+        parts.append(dict(terms=terms[ok], response=np.full(ok.sum(), c["response"].mean()), id=c["id"][ok], world=world[ok], e=c["e"][ok], x=x[ok], snr=c["snr"][ok], size=c["size"][ok]))
     g = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     sky = tangent_plane(*truth["centre"]).all_world2pix(g["world"], 0) * 10
     return dict(g, cell=np.unique(np.floor(sky), axis=0, return_inverse=True)[1].ravel())
@@ -92,15 +92,20 @@ def concatenate(parts):
     return out
 
 
+def normal_equations(e, columns, group):
+    """Normal equations of each group for coefficients common to both components, plus a constant for each."""
+    n, m = len(e), group.max() + 1
+    design = np.concatenate([np.concatenate([columns[:, k], np.eye(2)[np.full(n, k)]], 1) for k in (0, 1)])
+    y, c = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([group, group])
+    k = design.shape[1]
+    ata = np.stack([np.stack([np.bincount(c, design[:, i] * design[:, j], m) for j in range(k)], 1) for i in range(k)], 1)
+    return ata, np.stack([np.bincount(c, design[:, i] * y, m) for i in range(k)], 1)
+
+
 def regress(e, x, cell, n_boot=500, seed=1):
     """Coefficients common to both components, each component with its own constant, and bootstrap errors."""
-    n = len(e)
-    design = np.concatenate([np.concatenate([x[:, k], np.eye(2)[np.full(n, k)]], 1) for k in (0, 1)])
-    y = np.concatenate([e[:, 0], e[:, 1]])
-    c = np.concatenate([cell, cell])
-    m = cell.max() + 1
-    ata = np.stack([np.stack([np.bincount(c, design[:, i] * design[:, j], m) for j in range(design.shape[1])], 1) for i in range(design.shape[1])], 1)
-    aty = np.stack([np.bincount(c, design[:, i] * y, m) for i in range(design.shape[1])], 1)
+    ata, aty = normal_equations(e, x, cell)
+    m = len(ata)
     draws = np.random.default_rng(seed).multinomial(m, np.full(m, 1 / m), n_boot)
     solve = lambda w: np.linalg.solve(np.tensordot(w, ata, 1), w @ aty)
     return solve(np.ones(m))[:3], np.std([solve(w) for w in draws], 0)[:3]

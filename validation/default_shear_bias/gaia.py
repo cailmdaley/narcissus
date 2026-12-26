@@ -1,35 +1,41 @@
-"""The simulated stars as the two Gaia files ShapePipe asks for: SET/gaia_stars.npz and an empty SET/gaia_binaries.npz.
+"""CLI wrapper for ``narcissus.survey.surveys.stars.write_gaia_from_truth``.
 
-    gaia.py SET        (after the set is drawn; one pair of files for all its tiles)
+    gaia.py SET [--seed 0] [--bright-stars DIR]
+"""
 
-A run config names them `gaia_star_cat` (and `gaia_colour_cat` when stars carry `bp_rp`) and `gaia_binary_cat`.
-Stars go down to 21, Gaia's limit; their r magnitude stands for G, and their places are the true ones."""
-import sys
+import argparse
 from pathlib import Path
 
 import numpy as np
-from astropy.wcs import WCS
+
+from narcissus.survey.surveys.stars import (
+    load_bright_stars,
+    write_gaia_from_truth,
+)
+from narcissus.survey.surveys.stars import truth_stars_radec as stars
+
+__all__ = ["load_bright_stars", "stars", "write_gaia_files"]
 
 
-def stars(path):
-    truth = np.load(path)
-    w = WCS(naxis=2)
-    w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], truth["centre"], [1, 1], [-1, 1]
-    bright = truth["star_MAG"] < 21
-    x, y = (truth[k][bright].astype(float) / 3600 for k in ("star_X", "star_Y"))
-    ra, dec = w.all_pix2world(np.stack([x, y], 1), 0).T
-    out = [ra, dec, truth["star_MAG"][bright]]
-    if "star_BP_RP" in truth.files:
-        out.append(truth["star_BP_RP"][bright])
-    return np.array(out)
+def write_gaia_files(root, *, seed=0, bright_stars_dir=None):
+    root = Path(root)
+    paths = sorted((root / "truth").glob("*.npz"))
+    bdir = Path(bright_stars_dir) if bright_stars_dir is not None else (root / "bright_stars")
+    bpaths = sorted(bdir.glob("*.npz")) if bdir.is_dir() else ([bdir] if bdir.is_file() else [])
+    star_path, bin_path = write_gaia_from_truth(paths, root, seed=seed, bright_stars_paths=bpaths)
+    return np.load(star_path), np.load(bin_path)
 
 
 if __name__ == "__main__":
-    root = Path(sys.argv[1])
-    rows = [stars(f) for f in sorted((root / "truth").glob("*.npz"))]
-    stacked = np.concatenate(rows, 1)
-    extra = dict(bp_rp=stacked[3]) if stacked.shape[0] > 3 else {}
-    np.savez(root / "gaia_stars.npz", ra=stacked[0], dec=stacked[1], phot_g_mean_mag=stacked[2], **extra)
-    np.savez(root / "gaia_binaries.npz", ra=np.zeros(0), dec=np.zeros(0))
-    has_col = f", with bp_rp [{extra['bp_rp'].min():.2f}, {extra['bp_rp'].max():.2f}]" if extra else ""
-    print(f"{stacked.shape[1]} stars brighter than 21, from {stacked[2].min():.1f}{has_col}")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("root", type=Path)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--bright-stars", type=Path, default=None, help="directory or file of bright_stars.py outputs (default: SET/bright_stars)")
+    a = p.parse_args()
+    gaia, binaries = write_gaia_files(a.root, seed=a.seed, bright_stars_dir=a.bright_stars)
+    g = gaia["phot_g_mean_mag"]
+    has_col = f", with bp_rp [{np.nanmin(gaia['bp_rp']):.2f}, {np.nanmax(gaia['bp_rp']):.2f}]" if "bp_rp" in gaia.files else ""
+    print(
+        f"{len(g)} stars brighter than 21 ({(g <= 17.5).sum()} with G <= 17.5, from {g.min():.1f}{has_col}); "
+        f"{len(binaries['ra'])} binaries and {len(binaries['single_ra'])} certified singles (<22.5)"
+    )

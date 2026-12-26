@@ -31,7 +31,7 @@ calculation from the matter model:
            built from the 30 published source planes to z = 2.94, Born against ray-traced,
            and the chi^2 shift of the full tomographic data vector under Gaussian errors.
 
-Usage (one stage per Slurm job; see docs/validation/raytrace.md):
+Usage (one stage per Slurm job; see docs/tools/raytrace.md):
     python validation/validate_raytrace.py born    --realisation 0
     python validation/validate_raytrace.py trace   --realisation 0
     python validation/validate_raytrace.py compare --realisation 0

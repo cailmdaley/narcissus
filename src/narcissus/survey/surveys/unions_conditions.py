@@ -80,31 +80,6 @@ class SkyConditions(Protocol):
     ) -> dict[str, np.ndarray | jax.Array]: ...
 
 
-@dataclass(frozen=True)
-class CmbLensingConditions:
-    """CMB lensing observation model inputs matching `narcissus.fields.cmb.observe_cmb`."""
-
-    footprint_mask: np.ndarray | jax.Array | None = None
-    noise_mask: np.ndarray | jax.Array | None = None
-    response_ell: np.ndarray | jax.Array | None = None
-    filter_ell: np.ndarray | jax.Array | None = None
-    noise_cl: np.ndarray | jax.Array | None = None
-    kappa_in_alm: np.ndarray | jax.Array | None = None
-    nside: int | None = None
-    lmax: int | None = None
-
-    def observe_kwargs(self) -> dict[str, Any]:
-        """Return keyword arguments accepted directly by `narcissus.fields.cmb.observe_cmb`."""
-        return {
-            "nside": self.nside,
-            "lmax": self.lmax,
-            "response_ell": self.response_ell,
-            "filter_ell": self.filter_ell,
-            "mask": self.footprint_mask,
-            "noise_cl": self.noise_cl,
-            "noise_mask": self.noise_mask,
-        }
-
 BAND_R = "cfis_megacam_r"
 N_CCD = 40
 CCD_NX = 2048
@@ -259,19 +234,6 @@ def _bboxes_overlap(
     return any(not (s1 < t0 or t1 < s0) for s0, s1 in a_segs for t0, t1 in b_segs)
 
 
-# @sc [decision:images_and_psf.drawn_psf_between_pixels]
-def _resample_psfex_to_native(stamps: np.ndarray, sampling: float, order: int = 3) -> np.ndarray:
-    """PSFEx model stamps sampled every ``sampling`` pixels, read at the pixels with PSFEx's Lanczos-3 kernel."""
-    if np.isclose(sampling, 1.0):
-        return stamps
-    n_model = stamps.shape[-1]
-    n_native = int(n_model * sampling) | 1
-    t = (np.arange(n_native) - n_native // 2)[:, None] / sampling - (np.arange(n_model) - n_model // 2)
-    kernel = np.sinc(t) * np.sinc(t / order) * (abs(t) < order)
-    kernel /= kernel.sum(1, keepdims=True)
-    return kernel @ stamps @ kernel.T
-
-
 def psfex_terms(frame: Sequence[float], x: np.ndarray, y: np.ndarray, n_basis: int) -> np.ndarray:
     """PSFEx's polynomial terms 1, x, x^2, ..., y, x y, ..., y^2, ... at pixels ``(x, y)``: ``(N, n_basis)``.
 
@@ -366,7 +328,9 @@ class PsfExModel:
             stamps = np.tensordot(coeffs, self.basis, axes=([1], [0]))
 
         if resample_to_native and not np.isclose(self.psf_samp, 1.0):
-            stamps = _resample_psfex_to_native(stamps, self.psf_samp)
+            from shapepipe.modules.psfex_interp_package.psfex_interp import native_psf_stamps
+
+            stamps = native_psf_stamps(stamps, self.psf_samp)
 
         sums = stamps.sum(axis=(1, 2), keepdims=True)
         return stamps / np.where(sums != 0.0, sums, 1.0)
@@ -623,7 +587,6 @@ class UnionsTileConditions:
     exposure_ids: tuple[int, ...]
     spin2: Spin2Convention = Spin2Convention.IAU
     sky: SkyConditions | None = None
-    cmb_lensing: CmbLensingConditions | None = None
     tile_path: Path | None = None
     tile_weight_path: Path | None = None
     mask_root: Path | None = None

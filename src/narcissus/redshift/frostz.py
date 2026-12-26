@@ -45,7 +45,6 @@ one, so its values differ from those of this module.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Sequence
 
 import jax
@@ -58,16 +57,6 @@ import numpy as np
 # ---------------------------------------------------------------------------
 
 
-# @sc [decision:redshift.photo_z]
-def make_zgrid(
-    zmax: float = 3.5,
-    step: float = 0.008,
-    zmin: float = 0.005,
-) -> np.ndarray:
-    """Log-spaced redshift grid ``exp(arange(ln(1+zmin), ln(1+zmax), step)) - 1``."""
-    return np.expm1(np.arange(np.log1p(zmin), np.log1p(zmax), step))
-
-
 def trap_weights(zg: np.ndarray | jax.Array) -> jax.Array:
     """Trapezoidal integration weights on a 1D redshift grid ``zg``."""
     z = jnp.asarray(zg)
@@ -75,67 +64,6 @@ def trap_weights(zg: np.ndarray | jax.Array) -> jax.Array:
     first = 0.5 * (z[1:2] - z[0:1])
     last = 0.5 * (z[-1:] - z[-2:-1])
     return jnp.concatenate([first, mid, last], axis=0)
-
-
-def madau_igm(lam_obs_um: np.ndarray, z: float) -> np.ndarray:
-    """Madau (1995) mean Lyman-series IGM transmission at observed wavelength (um)."""
-    lo = np.asarray(lam_obs_um, dtype=np.float64) * 1e4
-    tau = np.zeros_like(lo)
-    for lj, aj in (
-        (1216.0, 0.0036),
-        (1026.0, 0.0017),
-        (973.0, 0.0012),
-        (950.0, 0.00093),
-    ):
-        tau += np.where(lo < lj * (1.0 + z), aj * (lo / lj) ** 3.46, 0.0)
-    return np.exp(-tau)
-
-
-def hat_basis(
-    wave_um: np.ndarray,
-    lmin_um: float = 0.0912,
-    lmax_um: float = 1.2,
-    step: float = 0.05,
-    *,
-    dtype=np.float32,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Piecewise-linear hat basis ``H`` ``(nlam, n_knots)`` in ``ln(wave_um)``.
-
-    Returns
-    -------
-    H : (nlam, n_knots) ndarray
-        Basis evaluation matrix whose rows sum to 1 inside ``[lmin_um, lmax_um]``.
-    knots_um : (n_knots,) ndarray
-        Knot wavelengths in microns.
-    """
-    x = np.log(np.asarray(wave_um, dtype=np.float64))
-    knots = np.arange(np.log(lmin_um), np.log(lmax_um) + step, step)
-    H = np.zeros((len(x), len(knots)), dtype=dtype)
-    idx = np.clip(np.searchsorted(knots, x) - 1, 0, len(knots) - 2)
-    t = np.clip((x - knots[idx]) / step, 0.0, 1.0)
-    rows = np.arange(len(x))
-    H[rows, idx] = (1.0 - t).astype(dtype)
-    H[rows, idx + 1] = t.astype(dtype)
-    return H, np.exp(knots)
-
-
-def colour_groups(
-    wave_um: np.ndarray,
-    t0: np.ndarray,
-    n_groups: int = 6,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Partition templates into ``n_groups`` equal-size rest-frame colour groups.
-
-    Templates are ranked blue-to-red by ``-2.5 log10(F_nu(0.36 um) / F_nu(0.62 um))``.
-    """
-    w = np.asarray(wave_um, dtype=np.float64)
-    t = np.asarray(t0, dtype=np.float64)
-    blue = t[:, (w > 0.33) & (w < 0.39)].mean(axis=1)
-    red = t[:, (w > 0.56) & (w < 0.68)].mean(axis=1)
-    colour = -2.5 * np.log10(np.maximum(blue, 1e-30) / np.maximum(red, 1e-30))
-    rank = np.argsort(np.argsort(colour))
-    grp = (rank * n_groups // len(colour)).astype(np.int64)
-    return grp, colour
 
 
 def compute_band_response(
@@ -157,8 +85,11 @@ def compute_band_response(
     filters : sequence of (lam_um, transmission)
         One ``(wavelength_um, throughput)`` pair per photometric band.
     apply_igm : bool
-        Multiply by Madau (1995) Lyman-series IGM transmission (default ``True``).
+        Multiply by Madau (1995) Lyman-series IGM transmission via ShapePipe's
+        ``frostz_package.train.igm_transmission`` (default ``True``).
     """
+    if apply_igm:
+        from shapepipe.modules.frostz_package.train import igm_transmission
     w = np.asarray(wave_um, dtype=np.float64)
     z_arr = np.asarray(zg, dtype=np.float64)
     dln = float(np.log(w[1] / w[0]))
@@ -171,7 +102,7 @@ def compute_band_response(
             lo = w * (1.0 + z)
             trans = np.interp(lo, lam, s, left=0.0, right=0.0)
             if apply_igm:
-                trans = trans * madau_igm(lo, float(z))
+                trans = trans * igm_transmission(lo, float(z))
             R[i, b] = (trans * dln / norm).astype(dtype)
     return R
 
@@ -353,26 +284,6 @@ class FrostzParams:
             p_zk=jnp.full((n_groups,), 0.1, dtype=dtype),
             p_db=jnp.zeros((n_groups,), dtype=dtype),
         )
-
-    @classmethod
-    def from_npz(cls, path: str | Path, *, dtype=None) -> FrostzParams:
-        """Load trained parameters from a standalone ``frostz`` ``params.npz`` file."""
-        cast = (lambda x: jnp.asarray(x, dtype=dtype)) if dtype is not None else jnp.asarray
-        with np.load(path, allow_pickle=False) as z:
-            return cls(
-                a=cast(z["a"]),
-                a0=cast(z["a0"]),
-                g=cast(z["g"]),
-                ln_alpha=cast(z["lnalpha"]),
-                ln_sig=cast(z["lnsig"]),
-                ln_w=cast(z["lnw"]),
-                pc=cast(z["pc"]),
-                pd=cast(z["pd"]),
-                p_al=cast(z["pal"]),
-                p_z0=cast(z["pz0"]),
-                p_zk=cast(z["pzk"]),
-                p_db=cast(z["pdb"]),
-            )
 
 
 @jax.tree_util.register_pytree_node_class
@@ -806,6 +717,8 @@ def build_grid(
     dtype=jnp.float32,
 ) -> FrostzGrid:
     """Build a ``FrostzGrid`` from a rest-frame template library and filter curves."""
+    from shapepipe.modules.frostz_package import train
+
     w = np.asarray(wave_um, dtype=np.float64)
     keep = w <= lmax_um
     w = w[keep]
@@ -813,11 +726,11 @@ def build_grid(
     ref = np.median(t[:, (w > 0.4) & (w < 1.0)], axis=1, keepdims=True)
     t_norm = np.maximum(t / np.maximum(ref, 1e-30), 1e-8)
 
-    z_arr = make_zgrid() if zg is None else np.asarray(zg, dtype=np.float64)
+    z_arr = train.redshift_grid() if zg is None else np.asarray(zg, dtype=np.float64)
     np_dtype = np.float64 if dtype == jnp.float64 else np.float32
-    H, _ = hat_basis(w, lmin_um=lmin_um, lmax_um=lmax_um, step=knot_step, dtype=np_dtype)
+    _, H = train.make_hat_basis(w, lmin_um=lmin_um, lmax_um=lmax_um, step=knot_step, dtype=np_dtype)
     R = compute_band_response(w, z_arr, filters, apply_igm=apply_igm, dtype=np_dtype)
-    grp, _ = colour_groups(w, t_norm, n_groups=n_groups)
+    grp, _ = train.colour_groups(w, t_norm, n_groups=n_groups)
     z_j = jnp.asarray(z_arr, dtype=dtype)
     lntw = jnp.log(trap_weights(z_j))
     return FrostzGrid(
@@ -837,14 +750,10 @@ __all__ = [
     "FrostzParams",
     "GeometricVolumePrior",
     "build_grid",
-    "colour_groups",
     "compute_band_response",
-    "hat_basis",
     "log_likelihood_zk",
     "log_posterior_z",
     "log_prior_zk",
-    "madau_igm",
-    "make_zgrid",
     "posterior_summaries",
     "posterior_z",
     "prepare_photometry",

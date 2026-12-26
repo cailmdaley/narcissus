@@ -19,7 +19,7 @@ import jax.numpy as jnp
 from narcissus.redshift import frostz
 
 grid = frostz.build_grid(wave_um, t0_templates, filters, n_groups=6)
-params = frostz.FrostzParams.from_npz("params.npz")
+params = frostz.FrostzParams.zeros(grid.n_templates, grid.n_knots, grid.n_bands)
 ln_pz = frostz.log_posterior_z(grid, params, flux, err, ok, ref_mag, prior="learnt")  # (N, nz)
 z_mean = frostz.posterior_summaries(ln_pz, grid.zg)["zmean"]
 
