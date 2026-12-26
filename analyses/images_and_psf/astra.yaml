@@ -194,7 +194,10 @@ decisions:
       pixels and the ones above them (`unions_conditions.sky_stats`; neighbors
       along a row are anticorrelated, by 1% on some chips). The scatter of the
       pixels themselves is 3 to 10% higher in variance, because it contains the
-      galaxies too faint to detect, which a simulation draws itself.
+      galaxies too faint to detect, which a simulation draws itself. Blank-sky
+      noise on MegaCam r exposures is drawn as Poisson sky photoelectrons plus
+      Gaussian read noise (`images.delivered.sky_photon_noise`), preserving
+      both ``rms`` and the physical MegaCam skewness (~0.04–0.06).
       Values: GAIN = 1.53; READ_NOISE = 4.0.
     options:
       one_gain_white_noise:

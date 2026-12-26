@@ -24,7 +24,7 @@ from astropy.wcs import WCS
 
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
-from narcissus.images.delivered import CEILING, cosmic_rays, pixel_noise, sky_level
+from narcissus.images.delivered import CEILING, cosmic_rays, sky_level, sky_photon_noise
 from narcissus.images.five_band.truth import tangent_plane
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.chromatic import (
@@ -37,6 +37,7 @@ from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.unions_conditions import CCD_NX as NX
 from narcissus.survey.surveys.unions_conditions import CCD_NY as NY
 from narcissus.survey.surveys.unions_conditions import (
+    GAIN,
     OVERSCAN_X,
     PsfExModel,
     parse_history_exposures,
@@ -287,7 +288,10 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
                 tuple(center),
                 error(bx, by),
             )
-    unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
+    rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
+    rng = np.random.default_rng([cfg["seed"], int(exp), ccd])
+    sky_noise = sky_photon_noise(rms, rng, (NY, NX))
+    unit = rng.standard_normal(size=(NY, NX), dtype=np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0}
     if any(sign == -1 for _, sign in ARMS.values()):
@@ -326,23 +330,24 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
             hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
             drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), gal_dist)
         n_gal += len(i)
-    rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
     if cfg["rays"]:
         rays = rms * cosmic_rays(_load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
     for arm, (parts, sign) in ARMS.items():
         light = stars + sum(drawn[p] for p in parts)
-        normal = unit if sign == 1 else unit * signs[sign]
         if cfg["bright_stars"]:
             sky = level if cfg["rays"] else sky_level(rms)
             light = bleed(light + sky) - sky
+        noise = sky_noise + np.sqrt(np.maximum(light, np.float32(0.0)) / np.float32(GAIN)) * unit
+        if sign != 1:
+            noise = noise * signs[sign]
         if cfg["rays"]:
-            base = light + level + pixel_noise(light, rms) * normal
+            base = light + level + noise
             images = {
                 arm: np.clip(np.rint(base), 0, CEILING).astype(np.int16),
                 f"{arm}-rays": np.clip(np.rint(base + rays), 0, CEILING).astype(np.int16),
             }
         else:
-            images = {arm: (light + pixel_noise(light, rms) * normal).astype(np.float32)}
+            images = {arm: (light + noise).astype(np.float32)}
             if cfg["bright_stars"]:
                 images[arm] = np.minimum(images[arm], np.float32(CEILING - sky))
         for name, image in images.items():

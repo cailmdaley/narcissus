@@ -16,7 +16,7 @@ import numpy as np
 
 from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
 
-__all__ = ["CEILING", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level"]
+__all__ = ["CEILING", "as_delivered", "cosmic_rays", "pixel_noise", "sky_level", "sky_photon_noise"]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
 _COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
@@ -32,6 +32,22 @@ def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:
 
     ``rms`` is the white noise alone, as `unions_conditions.sky_stats` measures it."""
     return np.sqrt(rms**2 + np.maximum(light, 0) / GAIN)
+
+
+def sky_photon_noise(rms: float, rng: np.random.Generator, shape: tuple[int, int]) -> np.ndarray:
+    """Zero-mean blank-sky noise [ADU] from Poisson sky photoelectrons plus Gaussian read noise.
+
+    Produces blank-pixel standard deviation ``rms`` and physical MegaCam Poisson skewness
+    (``lam / (lam + READ_NOISE**2)**1.5``, about 0.04–0.06 on UNIONS ``r`` exposures), so sky
+    estimators like ``2.5 median - 1.5 mean`` experience the same skewness offset as real chips.
+    Falls back to Gaussian noise when ``sky_level(rms) <= 0``.
+    """
+    lam = GAIN * sky_level(rms)
+    if lam <= 0.0:
+        return (np.float32(rms) * rng.standard_normal(shape, dtype=np.float32)).astype(np.float32)
+    sky_e = rng.poisson(lam, size=shape).astype(np.float32) - np.float32(lam)
+    read_e = np.float32(READ_NOISE) * rng.standard_normal(shape, dtype=np.float32)
+    return ((sky_e + read_e) / np.float32(GAIN)).astype(np.float32)
 
 
 def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
@@ -76,7 +92,14 @@ def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, sha
     return out
 
 
-def as_delivered(light: np.ndarray, rms: float, sky: float, normal: np.ndarray, rays: np.ndarray | float = 0.0) -> np.ndarray:
+def as_delivered(
+    light: np.ndarray,
+    rms: float,
+    sky: float,
+    normal: np.ndarray,
+    rays: np.ndarray | float = 0.0,
+    sky_noise: np.ndarray | None = None,
+) -> np.ndarray:
     """The delivered chip, in integer ADU, of sources with the noise-free ``light`` [ADU].
 
     Parameters
@@ -88,8 +111,16 @@ def as_delivered(light: np.ndarray, rms: float, sky: float, normal: np.ndarray, 
     sky : float
         Sky level [ADU], for example `sky_level` of the exposure's median ``rms``.
     normal : (ny, nx) array
-        Unit normal deviates; reuse them to repeat the noise.
+        Unit normal deviates; reuse them to repeat the noise (used for source shot noise when
+        ``sky_noise`` is supplied, or for full pixel noise otherwise).
     rays : (ny, nx) array, optional
         Light of the cosmic rays [ADU]: `cosmic_rays` times ``rms``.
+    sky_noise : (ny, nx) array, optional
+        Zero-mean blank-sky noise [ADU] with standard deviation ``rms``, such as from
+        `sky_photon_noise`; reuse it across shear arms alongside ``normal`` for paired noise.
     """
-    return np.clip(np.rint(light + sky + pixel_noise(light, rms) * normal + rays), 0, CEILING).astype(np.int16)
+    if sky_noise is None:
+        noise = pixel_noise(light, rms) * normal
+    else:
+        noise = sky_noise + np.sqrt(np.maximum(light, 0) / GAIN) * normal
+    return np.clip(np.rint(light + sky + noise + rays), 0, CEILING).astype(np.int16)
