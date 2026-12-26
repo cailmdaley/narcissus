@@ -14,11 +14,11 @@ import numpy as np
 from scipy.stats import chi2
 import treecorr
 
-from read_asks import FLOOR, clipped, patches
+from narcissus.measure.shared_error import SEPARATIONS, clipped_mean, delete_one, slope
+from read_asks import FLOOR, patches
 from tomography import source, weight
 
 KEYS = ("g1", "g2", "dT")
-SEP = dict(min_sep=1.0, max_sep=20.0, nbins=5, sep_units="arcmin", bin_slop=0.1, num_threads=1)
 
 
 def pick(t, kind):
@@ -41,7 +41,7 @@ def ask(t, kind):
     s, part = pick(t, kind), patches(t)
     if s.sum() < 20:
         s = pick(t, "all")
-    return np.array([clipped(np.asarray(t[k], float)[s], np.asarray(t[k + "_err"], float)[s], FLOOR[k], part[s])[:2] for k in KEYS])
+    return np.array([clipped_mean(np.asarray(t[k], float)[s], np.asarray(t[k + "_err"], float)[s], FLOOR[k], part[s])[:2] for k in KEYS])
 
 
 def average(x):
@@ -76,14 +76,11 @@ def leakage(tiles):
         s, x = sources(t)
         w, p = weight(t)[s], np.column_stack([np.asarray(t["psf_e1"], float), np.asarray(t["psf_e2"], float)])[s]
         x, part = x[s], patches(t)[s]
-        p = p - np.average(p, axis=0, weights=w)
         c = np.average(x, axis=0, weights=w)
-        num += list(np.bincount(part, w * ((x - c) * p).sum(1), minlength=36))
-        den += list(np.bincount(part, w * (p**2).sum(1), minlength=36))
+        for total, one in zip((num, den), slope(x, p, w, part)):
+            total += list(one)
         mean.append(np.concatenate([c, np.sqrt(np.sum((w[:, None] * (x - c)) ** 2, 0)) / w.sum()]))
-    num, den = np.array(num), np.array(den)
-    d = (num.sum() - num) / (den.sum() - den)
-    return num.sum() / den.sum(), np.sqrt((len(d) - 1) / len(d) * ((d - d.mean()) ** 2).sum()), np.array(mean)
+    return *delete_one(num, den), np.array(mean)
 
 
 def two_point(tiles, stars_from, rng, turns=40):
@@ -92,7 +89,7 @@ def two_point(tiles, stars_from, rng, turns=40):
     for t, u in zip(tiles, stars_from):
         s, x = sources(t)
         cat = lambda g: treecorr.Catalog(ra=np.asarray(t["RIGHT_ASCENSION"], float)[s], dec=np.asarray(t["DECLINATION"], float)[s], ra_units="deg", dec_units="deg", g1=g.real, g2=g.imag, w=weight(t)[s])
-        run = lambda c: (lambda g: (g.process(c), g)[1])(treecorr.GGCorrelation(**SEP))
+        run = lambda c: (lambda g: (g.process(c), g)[1])(treecorr.GGCorrelation(**SEPARATIONS))
         g = x[s, 0] + 1j * x[s, 1]
         r = run(cat(g))
         X.append(r.xip), W.append(r.weight)
