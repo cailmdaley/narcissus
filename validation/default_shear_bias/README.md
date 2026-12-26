@@ -18,6 +18,7 @@ In its paths, `{pair}` and `{shear}` stand for the pair of tiles and the shear o
 
 `score.py` prints m, c, both responses (`response, across` = R_across / (1 + g²) used by m, and `response, 4-sim mean` used by `m, one response`), the number of galaxies, their mean S/N, the leakage on the PSF, and the shear information, for all galaxies, and m, c, responses, and number in four bins of true magnitude, or of true redshift with `--by redshift`, of each image's own r-band S/N with `--by snr` (`NGMIX_SNR_R` where z was fitted), or with `--by depth` in the shallower and deeper half of the tiles' area by r depth (1.25 log10 of the summed 1/rms² of the CCDs over each row), each half also by true redshift.
 Each table shows delete-one-pair jackknife errors beside delete-one-5'-cell jackknife errors in parentheses, and cuts every tile to its own 0.5° × 0.5° cell in RA and Dec.
+When comparing two runs (`--against`), survey-weighted tables also print `m (13 S/N cuts)` beside `m`: the mean over thirteen lower S/N cuts spaced by 1% from 0.94 to 1.06 times the survey cut (6.58 to 7.42), alongside its paired difference and jackknife errors.
 
 | Script | Does |
 |---|---|
