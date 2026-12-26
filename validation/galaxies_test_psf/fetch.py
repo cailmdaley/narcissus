@@ -46,13 +46,23 @@ def part(key, a, b):
     raise IOError(key)
 
 
+def newest(files):
+    """One file a product, the last made: a few tiles also hold earlier runs that stopped with an empty mosaic or catalog."""
+    last = {}
+    for key, size in files:
+        product, _, made = key.split("/")[-1].partition("_TILE")
+        last[product] = max(last.get(product, ("",)), (made.split("_")[1], key, size))
+    return [(key, size) for _, key, size in last.values()]
+
+
 def get(tile, wanted=WANTED):
     out = DATA / str(tile)
     out.mkdir(parents=True, exist_ok=True)
     for folder, names in wanted.items():
-        for key, size in listing("dr1/" + folder.format(tile)):
+        found = listing("dr1/" + folder.format(tile))
+        for key, size in newest([f for f in found if f[0].endswith(".fits") and any(f"EUC_MER_{n}_TILE" in f[0] for n in names)]):
             name = key.split("/")[-1]
-            if not (name.endswith(".fits") and any(f"EUC_MER_{n}_TILE" in name for n in names)) or (out / name).exists():
+            if (out / name).exists():
                 continue
             t0, tmp = time.time(), out / (name + ".part")
             with ThreadPoolExecutor(8) as ex, open(tmp, "wb") as f:
