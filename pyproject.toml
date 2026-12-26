@@ -46,6 +46,7 @@ measure = [
     "h5py>=3.16.0",
     "pyyaml",
     "sep>=1.4.1",
+    "treecorr",
 ]
 unions = [
     "shapepipe @ git+https://github.com/CosmoStat/shapepipe.git@edge",

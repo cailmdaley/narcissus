@@ -99,7 +99,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | True PSFs, chip drawing, injection, coaddition, and exposures as delivered | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered` |
-| `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
+| `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, undeblended companions, and what is left of real objects after a sharper telescope's prediction | `shapepipe`, `sep`, `match`, `neighbours`, `star_psf`, `leftover`, `shared_error` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `psf_leakage`, `selection`, `closure` |
 | `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
