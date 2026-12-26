@@ -38,6 +38,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ..contracts.truth import Spin2Convention
 from ..cosmology.theory import RadialWindow
 from . import catalog, clustering, population
 
@@ -175,7 +176,7 @@ class SourceCatalog:
     radius: np.ndarray
     weight: np.ndarray
     n_parent: int
-    spin2: catalog.Spin2Convention
+    spin2: Spin2Convention
     composition: catalog.Composition
     reduced_shear: bool
     source_clustering: bool
@@ -192,7 +193,7 @@ def _empty_source_catalog(
     n_bands: int,
     n_parent: int,
     *,
-    spin2: catalog.Spin2Convention,
+    spin2: Spin2Convention,
     composition: catalog.Composition,
     reduced_shear: bool,
     source_clustering: bool,
@@ -258,7 +259,7 @@ def sample_sources(
     magnify_size: bool = True,
     reduced_shear: bool = True,
     composition: catalog.Composition = "seitz_schneider",
-    spin2: catalog.Spin2Convention = "IAU",
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
     shape_noise: bool = True,
     visibility: np.ndarray | jax.Array | None = None,
     delta_alm: np.ndarray | jax.Array | None = None,
@@ -394,7 +395,8 @@ def sample_sources(
     -------
     SourceCatalog
     """
-    sign = catalog._spin2_sign(spin2)
+    conv = Spin2Convention.parse(spin2)
+    sign = -1.0 if conv is Spin2Convention.IAU else 1.0
     catalog._check_composition(composition)
     gal_params = population.default_params().galaxies if params is None else params
     det_idx = tables.bands.index(detection_band)
@@ -453,7 +455,7 @@ def sample_sources(
         return _empty_source_catalog(
             n_bands,
             0,
-            spin2=spin2,
+            spin2=conv,
             composition=composition,
             reduced_shear=reduced_shear,
             source_clustering=source_clustering,
@@ -493,6 +495,7 @@ def sample_sources(
         kappa_alm,
         shells,
         deflection_alm=deflection_alm,
+        spin2=conv,
         deflect=deflection,
         n_iter=n_iter,
         nthreads=nthreads,
@@ -562,7 +565,7 @@ def sample_sources(
         return _empty_source_catalog(
             n_bands,
             n_parent,
-            spin2=spin2,
+            spin2=conv,
             composition=composition,
             reduced_shear=reduced_shear,
             source_clustering=source_clustering,
@@ -576,7 +579,7 @@ def sample_sources(
     z_sel = z_all[keep]
     kap_sel = lensed.kappa[keep]
     g1_sel = lensed.gamma1[keep].copy()
-    g2_sel = (sign * lensed.gamma2[keep]).copy()
+    g2_sel = lensed.gamma2[keep].copy()
     if reduced_shear:
         inv_1mk = 1.0 / (1.0 - kap_sel)
         g1_sel = g1_sel * inv_1mk
@@ -635,7 +638,7 @@ def sample_sources(
         radius=radius_obs[keep],
         weight=weight_sel,
         n_parent=n_parent,
-        spin2=spin2,
+        spin2=conv,
         composition=composition,
         reduced_shear=reduced_shear,
         source_clustering=source_clustering,

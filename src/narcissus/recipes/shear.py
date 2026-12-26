@@ -58,17 +58,14 @@ def _source_fields(
     kappa_ia = alignments.intrinsic_convergence(delta, f_nla, weights=p_bs)
 
     kappa_alm = jnp.stack([lensing.kappa_to_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa], axis=0)
-    shear_alm = jnp.stack([lensing.kappa_alm_to_shear_alm(a, lmax=lmax) for a in kappa_alm], axis=0)
-    ia_alm = jnp.stack([lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa_ia], axis=0)
 
     source_bias = theta.get("source_bias", cond.get("source_bias"))
     source_mag_alpha = theta.get("source_mag_alpha", cond.get("source_mag_alpha"))
     if source_bias is not None or source_mag_alpha is not None:
-        w_lens = jnp.asarray([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells], dtype=rdtype)
-        d_h = theory.C_KMS / (100.0 * cosmo.h)
-        chi = theory.comoving_distance(cosmo, z_eff) / d_h
-        e_z = theory.hubble_e(cosmo, z_eff)
-        kappa_s = lensing.born_convergence(delta, z_eff, w_lens, chi, e_z, cosmo.omega_m)
+        z_eff_l, w_lens, chi, e_z = lensing.shell_lensing_geometry(cosmo, shells, dtype=rdtype)
+        kappa_s = lensing.born_lensing(
+            delta, z_eff_l, w_lens, chi, e_z, cosmo.omega_m, quadrature=True, return_shells=True,
+        ).kappa_shells
         gamma_s = jnp.stack(
             [
                 sht.alm2map(lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform"), nside, lmax=lmax, spin=2)
@@ -98,8 +95,10 @@ def _source_fields(
             "source_mean": src.mean,
             "source_number": src.number,
         }
-        return fields, kappa_alm, eff_shear_alm, jnp.zeros_like(ia_alm)
+        return fields, kappa_alm, eff_shear_alm, jnp.zeros_like(eff_shear_alm)
 
+    shear_alm = jnp.stack([lensing.kappa_alm_to_shear_alm(a, lmax=lmax) for a in kappa_alm], axis=0)
+    ia_alm = jnp.stack([lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa_ia], axis=0)
     fields = {"delta": delta, "kappa": kappa, "kappa_ia": kappa_ia, "shear_alm": shear_alm + ia_alm}
     return fields, kappa_alm, shear_alm, ia_alm
 
@@ -136,7 +135,7 @@ def _paint_and_observe(
     has_src_effects = source_number is not None
     gamma_ia = None if has_src_effects else alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
     weight = jnp.asarray(cond["weight"], dtype=e_mod.dtype)
-    if has_src_effects:
+    if has_src_effects and cond.get("modulate_source_weights", False):
         n_at_gal = selection.pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
         weight = weight * n_at_gal
     c = catalog.paint_catalog(
@@ -194,8 +193,13 @@ def _source_log_like(
 
     sigma_e = catalog.per_galaxy(cond["sigma_e"], cond["tomo_bin"], n_gal, rdtype)
     sigma_meas = catalog.per_galaxy(cond["sigma_meas"], cond["tomo_bin"], n_gal, rdtype)
+    gal_var = sigma_e * sigma_e + sigma_meas * sigma_meas
+    if source_number is not None and cond.get("modulate_source_weights", False):
+        tomo_bin = np.asarray(cond["tomo_bin"], dtype=np.int64)
+        n_at_gal = selection.pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
+        gal_var = gal_var / jnp.where(n_at_gal > 0.0, n_at_gal, 1.0)
     var_pix = catalog.weighted_shear_variance(
-        cond["ra"], cond["dec"], sigma_e * sigma_e + sigma_meas * sigma_meas,
+        cond["ra"], cond["dec"], gal_var,
         c_hat_sig["weight"], cond["tomo_bin"], int(cond["nside"]), int(np.asarray(cond["nz"]).shape[0]), norms,
     )
     observed = var_pix > 0.0
