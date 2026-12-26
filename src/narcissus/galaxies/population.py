@@ -159,6 +159,7 @@ def sed_tables(
     dz: float = 0.002,
     omega_m: float = 0.3,
     h: float = 0.7,
+    galaxy_templates: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> SedTables:
     """Tabulate the band fluxes of every template on a redshift grid.
 
@@ -171,6 +172,10 @@ def sed_tables(
         Redshift grid ``dz, 2 dz, ..., z_max``.
     omega_m, h
         Flat LambdaCDM matter density and Hubble parameter.
+    galaxy_templates
+        Galaxy spectra to use instead of the five shipped ones: rest-frame wavelength in Angstrom,
+        shape ``(L,)``, and ``f_lambda`` in any unit, shape ``(T, L)``. ``T`` must match the last
+        axis of ``GalaxyParams.sed_logits``.
 
     Returns
     -------
@@ -189,8 +194,10 @@ def sed_tables(
     curves = [_bandpass(b) for b in bands]
     names = tuple(b if isinstance(b, str) else f"custom-{i}" for i, b in enumerate(bands))
 
-    gal_wave = lib["galaxy_wavelength"].astype(np.float64)
-    gal_fnu = lib["galaxy_templates"].astype(np.float64) * gal_wave**2
+    if galaxy_templates is None:
+        galaxy_templates = lib["galaxy_wavelength"], lib["galaxy_templates"]
+    gal_wave, gal_flam = (np.asarray(a, dtype=np.float64) for a in galaxy_templates)
+    gal_fnu = gal_flam * gal_wave**2
     ref = _band_mean(gal_wave, gal_fnu, _bandpass(_GALAXY_REFERENCE_BAND), np.zeros(1), igm=False)[:, 0]
     galaxy = np.stack(
         [(1.0 + z) * _band_mean(gal_wave, gal_fnu, c, z) for c in curves], axis=-1

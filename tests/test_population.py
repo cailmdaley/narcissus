@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -319,3 +322,24 @@ def test_sersic_morphology():
     assert np.isclose(m_cut.concentration[0], 3.0)
     assert np.isnan(m_cut.hlr[3]) and np.isnan(m_cut.sersic_n[5])
 
+
+
+def test_custom_galaxy_templates():
+    lib = pop._library()
+    shipped = lib["galaxy_wavelength"], lib["galaxy_templates"]
+    bands = ("cfht_megacam-u", "cfht_megacam-r")
+    default = pop.sed_tables(bands, z_max=3.0, dz=0.05)
+    same = pop.sed_tables(bands, z_max=3.0, dz=0.05, galaxy_templates=shipped)
+    assert np.array_equal(default.galaxy, same.galaxy)
+
+    results = Path(__file__).parents[1] / "validation" / "results"
+    t = np.load(results / "population_uv_templates.npz")
+    tables = pop.sed_tables(bands, z_max=3.0, dz=0.05, galaxy_templates=(t["wavelength"], t["f_lambda"]))
+    assert tables.galaxy.shape == (6, 60, 2)
+    unchanged = np.array([0, 2, 3, 4])
+    assert np.allclose(tables.galaxy[unchanged], default.galaxy[unchanged], rtol=1e-3)
+
+    refit = json.loads((results / "population_uv_refit.json").read_text())
+    params = pop.default_params()._replace(galaxies=pop.GalaxyParams(**{k: jnp.asarray(v) for k, v in refit.items()}))
+    drawn = pop.sample_population(params, tables, 0.02, jax.random.key(0), mag_limit=23.0, band="cfht_megacam-r")
+    assert drawn.z.size > 0 and np.all(np.isfinite(drawn.flux))
