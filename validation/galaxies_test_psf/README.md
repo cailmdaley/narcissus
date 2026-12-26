@@ -24,6 +24,7 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 - `sampling.py N OUT.json REAL... --control WRONG...` repeats the two-point test on mocks with the real positions.
 - `galaxies_only.py N OUT.json REAL...` looks for an error in galaxies that stars don't have.
 - `by_kind.py OUT.json REAL...` compares galaxies of each brightness, size, color, concentration, and neighbor distance with stars.
+- `kind_mocks.py N OUT.json TABLE...` repeats `by_kind.py` on mocks in which stars and galaxies hold one patchy error. It gives the comparison's own offset and scatter, which the errors of `by_kind.py` miss.
 - `vis_psf_error.py THEORY.npz OUT.json TILE=REAL.fits,HALF0.fits,HALF1.fits ...` measures what Euclid's own PSF error adds.
 
 **Simulations**
