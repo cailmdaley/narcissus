@@ -50,6 +50,23 @@ def test_sources_see_only_the_dust_in_front():
     assert 0 < out[1, 0] < out[2, 0] and out[2, 0] > out[2, 1]
 
 
+def test_smc_curve_matches_independent_implementation():
+    """Values of A / A_V computed from Pei (1992) by the code this curve was ported from."""
+    lam = np.array([0.2, 0.375, 0.55, 0.89, 1.35, 2.0, 3.5, 4.45])
+    ref = [3.1976896812, 1.5944166354, 1.0, 0.4793344349, 0.2296922933, 0.1101788428, 0.0403855092, 0.0297678257]
+    np.testing.assert_allclose(dust.smc_extinction_curve(lam), ref, rtol=1e-8)
+
+
+def test_foreground_extinction_uses_the_given_curve():
+    a_v = np.zeros((len(SHELLS), NPIX))
+    a_v[4] = 0.01
+    lam = np.array([0.48, 3.5])
+    args = (a_v, SHELLS, np.zeros(1), np.zeros(1), np.array([1.0]), lam)
+    out = dust.foreground_extinction(*args, curve=dust.smc_extinction_curve)
+    np.testing.assert_allclose(out[0], 0.01 * dust.smc_extinction_curve(lam / (1 + float(SHELLS[4].zeff))), rtol=1e-12)
+    np.testing.assert_array_equal(dust.foreground_extinction(*args), dust.foreground_extinction(*args, curve=dust.extinction_curve))
+
+
 def test_sample_sources_dust_switch():
     rng = np.random.default_rng(3)
     deltas = np.expm1(rng.normal(0, 0.2, (len(SHELLS), NPIX)))
@@ -62,6 +79,9 @@ def test_sample_sources_dust_switch():
     ext = dust.foreground_extinction(a_v, SHELLS, dusty.ra, dusty.dec, dusty.z, [0.64])
     np.testing.assert_allclose(dusty.flux, dusty.flux_true * 10 ** (-0.4 * ext), rtol=1e-12)
     assert dusty.n_parent == clear.n_parent and 0 < dusty.size < clear.size
+    smc = sources.sample_sources(deltas, kappa_alm, SHELLS, jax.random.key(1), dust_extinction=a_v, dust_wavelengths=[0.64], dust_curve=dust.smc_extinction_curve, **kw)
+    ext = dust.foreground_extinction(a_v, SHELLS, smc.ra, smc.dec, smc.z, [0.64], curve=dust.smc_extinction_curve)
+    np.testing.assert_allclose(smc.flux, smc.flux_true * 10 ** (-0.4 * ext), rtol=1e-12)
     zero = sources.sample_sources(deltas, kappa_alm, SHELLS, jax.random.key(1), dust_extinction=0 * a_v, dust_wavelengths=[0.64], **kw)
     np.testing.assert_array_equal(zero.flux, clear.flux)
     with pytest.raises(ValueError, match="dust_wavelengths"):

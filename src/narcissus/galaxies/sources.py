@@ -279,6 +279,7 @@ def sample_sources(
     dust_extinction: np.ndarray | jax.Array | None = None,
     dust_wavelengths: Sequence[float] | None = None,
     dust_slope: float = 1.25,
+    dust_curve: Callable[[np.ndarray], jax.Array] | None = None,
     n_iter: int = 3,
     nthreads: int = 1,
 ) -> SourceCatalog:
@@ -398,10 +399,11 @@ def sample_sources(
         (default `1.0`). Useful for fast scaled-density signal tests.
     max_magnification
         Upper safety cap on `mu` for rare near-caustic lognormal pixels.
-    dust_extinction, dust_wavelengths, dust_slope
+    dust_extinction, dust_wavelengths, dust_slope, dust_curve
         Optional rest-frame V-band extinction of each shell, `(S, npix)` (from
         `dust.shell_extinction`), the effective wavelength of each band of `tables.bands` in
-        microns, and the slope of the extinction curve. Sources are dimmed by the dust in
+        microns, and the extinction curve: a power law of index `dust_slope`, or `dust_curve`
+        (such as `dust.smc_extinction_curve`) if given. Sources are dimmed by the dust in
         front of them, read at their observed positions, after magnification and before noise
         and selection. `None` (default) is no dust.
     n_iter
@@ -534,7 +536,7 @@ def sample_sources(
         if dust_wavelengths is None or len(dust_wavelengths) != n_bands:
             raise ValueError("dust_extinction needs dust_wavelengths, one per band of tables.bands.")
         a_band = foreground_extinction(
-            dust_extinction, shells, lensed.ra, lensed.dec, z_all, dust_wavelengths, dust_slope
+            dust_extinction, shells, lensed.ra, lensed.dec, z_all, dust_wavelengths, dust_slope, dust_curve
         )
         flux_mag = flux_mag * 10.0 ** (-0.4 * a_band)
 
