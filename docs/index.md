@@ -76,6 +76,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 - [`observe`](tools/observe.md): pixel oracle (`pixels`), differentiable transfer emulator (`emulated`), analytic model (`analytic`), and closure checks (`closure`).
 - [`transfer`](tools/transfer.md): pure-JAX emulator of survey detection, measured photometry, shapes, and shear response trained on synthetic-source injections.
+- [`blends`](tools/blends.md): galaxies too close for a ground-based image to separate, merged in a catalog.
 - [`psf_leakage`](tools/psf_leakage.md): galaxy shapes that follow the PSF model of their exposures and its error, used by the [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims).
 - [`selection`](tools/selection.md): observing-condition imprints on a galaxy sample, including template contamination, physically derived selection, expected spectra, and randoms.
 

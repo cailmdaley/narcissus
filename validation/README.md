@@ -32,6 +32,7 @@ Subdirectories:
 | `validate_closure_3x2pt.py`, `plot_closure_3x2pt.py` | End-to-end 3×2pt closure: mock lens and source catalogues, NaMaster bandpowers and analytic covariance, NUTS fits to `spectra`, scale cuts and two mis-specified controls | [3×2pt closure](../docs/studies/closure.md) |
 | `bench_catalog.py`, `bench_catalog.sh`, `bench_catalog_parity.py` | Painting wall time, memory up to $1.4 \times 10^8$ galaxies, and chunked-vs-single parity | [`catalog`](../docs/tools/catalog.md) |
 | `validate_neighbours.py` | Companion pairs against astropy, and the deblended fraction of simulated blends detected with SEP | [`neighbours`](../docs/tools/neighbours.md) |
+| [`blends/`](blends/README.md) | Pairs that UNIONS images split or merge against Euclid's view of the same sky, and what hidden blends do to redshift bins, counts, and S8 | [`blends`](../docs/tools/blends.md) |
 | `validate_bright_stars.py` | Light left around real bright stars after drawing them, along their rows and columns too, and rows of saturated pixels | [`bright_stars`](../docs/tools/bright_stars.md) |
 | `validate_som.py` | Self-organising maps, with the plain and the noise-aware distance, against `sp_validation` and DES's `sompz_y6` | [`som`](../docs/tools/som.md) |
 | `run_desy6_som.py` | DES Y6 deep-field and wide-field self-organising maps, and the cells of the Balrog detections, read by `validate_selection_optimise.py` | [Selection optimization](../docs/studies/selection-optimisation.md) |
