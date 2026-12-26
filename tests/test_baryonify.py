@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.interpolate import CubicSpline
 
 from narcissus.cosmology import theory
 from narcissus.fields import baryonify as bfy
@@ -452,3 +453,57 @@ def test_halo_velocities_full_linear_variance_and_grads():
     expected_m = float(np.sqrt(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_h, M=M_h)) ** 2)))
     assert abs(np.std(vf_m) / expected_m - 1.0) < 0.03
     assert expected_m < 0.92 * float(np.sqrt(expected_var))
+
+
+def test_aperture_photometry_gaussian_closed_form():
+    """A Gaussian profile under a Gaussian beam: flux inside theta is 2 pi s^2 (1 - exp(-theta^2 / 2 (s^2 + b^2)))."""
+    chi, s, theta = 1500.0, 1.7, np.array([0.5, 1.0, 2.0, 4.0, 8.0])
+    r = np.geomspace(1e-3, 50.0, 1024)
+    t = np.degrees(r / chi) * 60.0
+    profile = jnp.stack([jnp.exp(-0.5 * (t / s) ** 2), 3.0 * jnp.exp(-0.5 * (t / s) ** 2)])
+    for fwhm in (0.0, 1.4, 5.0):
+        v = s**2 + fwhm**2 / (8.0 * math.log(2.0))
+        inside = lambda th: 2.0 * math.pi * s**2 * (1.0 - np.exp(-0.5 * th**2 / v))
+        ref = 2.0 * inside(theta) - inside(math.sqrt(2.0) * theta)
+        out = np.asarray(bfy.aperture_photometry(r, profile, chi, theta, beam_fwhm_arcmin=fwhm))
+        np.testing.assert_allclose(out, np.stack([ref, 3.0 * ref]), rtol=1e-4)
+
+
+def test_aperture_photometry_cancels_a_constant():
+    r = np.geomspace(1e-3, 200.0, 1024)
+    out = np.asarray(bfy.aperture_photometry(r, jnp.ones(r.size), 1000.0, np.array([2.0, 5.0]), beam_fwhm_arcmin=1.4))
+    np.testing.assert_allclose(out, 0.0, atol=1e-4 * math.pi * 25.0)
+
+
+def test_aperture_photometry_matches_independent_ksz_prediction():
+    """Same kSZ aperture signal as an independent Hankel-space code, for its optical depth profile.
+
+    `tau` is the projected optical depth of a 2e13 Msun halo at z = 0.3 at 24 physical radii, and `ref` that code's
+    signal in microkelvin arcmin^2 for v/c = 1e-3, a 1.4 arcmin beam and an angular diameter distance of 900 Mpc.
+    """
+    R = np.geomspace(1e-2, 10.0, 24)
+    tau = np.array([
+        4.467424e-04, 4.310177e-04, 4.092482e-04, 3.811247e-04, 3.473103e-04, 3.070598e-04,
+        2.638946e-04, 2.199609e-04, 1.771677e-04, 1.386744e-04, 1.053113e-04, 7.774251e-05,
+        5.602136e-05, 3.934091e-05, 2.712363e-05, 1.852888e-05, 1.273693e-05, 8.841573e-06,
+        5.946614e-06, 3.413570e-06, 1.407949e-06, 2.741891e-07, 1.555867e-08, 3.485992e-10,
+    ])
+    ref = np.array([0.3052449384, 1.3013013189, 2.2264828275, 3.0330010773, 3.7623399291, 4.4649273276])
+    r = np.geomspace(1e-2, 10.0, 1024)
+    fine = np.exp(CubicSpline(np.log(R), np.log(tau))(np.log(r)))
+    z, theta = 0.3, np.arange(1.0, 7.0)
+    out = bfy.aperture_photometry(r * (1 + z), jnp.asarray(fine), 900.0 * (1 + z), theta, beam_fwhm_arcmin=1.4)
+    np.testing.assert_allclose(bfy.T_CMB_UK * 1e-3 * np.asarray(out), ref, rtol=2.5e-3)
+
+
+def test_aperture_photometry_of_a_halo_table_has_gradients():
+    r = np.geomspace(1e-2, 50.0, 256)
+
+    def signal(log_mc):
+        p = dict(bfy.S19_PARAMS, M_c=10.0**log_mc)
+        tab = bfy.halo_table(p, COSMO, jnp.array([0.5]), jnp.array([2e13]), jnp.array([5.0]), proj_cutoff=50.0, r=r, n_grid=1024)
+        return bfy.aperture_photometry(tab.r, tab.tau[0, 0, 0], 1900.0, np.array([2.0]), beam_fwhm_arcmin=1.4)[0]
+
+    x = 13.5
+    assert signal(x) > 0
+    np.testing.assert_allclose(jax.grad(signal)(x), (signal(x + 1e-3) - signal(x - 1e-3)) / 2e-3, rtol=1e-4)

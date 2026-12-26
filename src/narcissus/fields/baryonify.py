@@ -9,7 +9,8 @@ algorithm of BaryonForge's `BaryonifyShell`). `paint_shell` adds the projected
 profile of a gas observable around every halo (Compton-y from hydrostatic or
 Battaglia pressure, or the Thomson optical depth, with optional signed per-halo
 weights), and `paint_ksz` paints the kinetic Sunyaev-Zel'dovich temperature shift
-from optical depth times line-of-sight velocity. Both read their profiles from a
+from optical depth times line-of-sight velocity. `aperture_photometry` predicts what a
+disc-minus-ring stack on CMB maps measures from the same profiles. All read their profiles from a
 `HaloTable` that `halo_table` builds from Schneider et al. (2019) (`model="s19"`,
 `S19_PARAMS` or the Battaglia-calibrated tSZ preset `S19_TSZ_PARAMS`), Schneider
 et al. (2025, arXiv:2507.07892; `model="s25"`, `S25_PARAMS`), or Battaglia et al.
@@ -38,6 +39,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
+from scipy.special import chndtr
 
 from ..cosmology import theory
 from . import lognormal, sht
@@ -56,6 +58,7 @@ __all__ = [
     "baryonify_shell",
     "paint_shell",
     "paint_ksz",
+    "aperture_photometry",
     "linear_velocity_cls",
     "linear_velocity_rms",
     "linear_velocity_shells",
@@ -1175,6 +1178,73 @@ def paint_ksz(
         HEALPix RING map of `Delta T_kSZ`, shape `(12 * nside**2,)`.
     """
     return paint_shell(pairs, table, z, M, c, field="tau", weights=-T_cmb * (jnp.asarray(v_los) / theory.C_KMS))
+
+
+def aperture_photometry(
+    r: np.ndarray,
+    profile: jax.Array,
+    chi: float,
+    theta_arcmin: np.ndarray,
+    *,
+    beam_fwhm_arcmin: float = 0.0,
+    n_sub: int = 16,
+) -> jax.Array:
+    """Disc-minus-ring flux of a projected halo profile seen through a Gaussian beam.
+
+    The filter of CMB stacks on galaxies: the integral of the profile inside `theta` minus
+    that in the ring of equal area out to `sqrt(2) theta`, which cancels any constant
+    background. Multiplying the result for `tau` by `-T_cmb v_los / c` gives the kSZ signal
+    in microkelvin arcmin^2.
+
+    A ring of the unsmoothed profile at angle `t` puts the fraction `P(theta | t)` of its flux
+    inside the disc after smoothing, the non-central chi-squared distribution with two degrees
+    of freedom, so the beam enters exactly and no Fourier grid is needed. The sky is flat.
+
+    Parameters
+    ----------
+    r
+        Log-spaced projected radii in comoving Mpc, `(nr,)`, for example `HaloTable.r`. The
+        profile is held at its first value inside `r[0]`, which must lie well inside the discs,
+        and is zero beyond `r[-1]`.
+    profile
+        Projected profile on `r`, `(..., nr)`, for example `HaloTable.tau`.
+    chi
+        Comoving distance of the halo in Mpc.
+    theta_arcmin
+        Disc radii in arcmin, `(nt,)`.
+    beam_fwhm_arcmin
+        Full width at half maximum of the beam in arcmin; zero for none.
+    n_sub
+        Radii per interval of `r` on which the ring fractions are averaged.
+
+    Returns
+    -------
+    `(..., nt)` in the units of `profile` times arcmin^2; linear in `profile` and differentiable
+    with respect to it.
+    """
+    t_nodes = np.degrees(np.asarray(r, dtype=np.float64) / float(chi)) * 60.0
+    ln_t = np.log(t_nodes)
+    f = (np.arange(n_sub) + 0.5) / n_sub
+    t = np.exp(ln_t[:-1, None] + f * np.diff(ln_t)[:, None])  # (nr - 1, n_sub)
+    area = 2.0 * np.pi * t**2 * np.diff(ln_t)[:, None] / n_sub
+    half = np.exp(np.diff(ln_t)[:, None] / (2 * n_sub))  # sub-ring edges at t / half and t * half
+    sigma = beam_fwhm_arcmin / math.sqrt(8.0 * math.log(2.0))
+
+    def inside(theta, t):
+        if sigma == 0.0:  # share of each sub-ring's area, so that the disc edge is not rounded to a node
+            return np.clip(((theta / t) ** 2 - half**-2) / (half**2 - half**-2), 0.0, 1.0)
+        far = np.abs(t - theta) > 10.0 * sigma
+        p = chndtr((theta / sigma) ** 2, 2.0, np.where(far, 0.0, (t / sigma) ** 2))
+        return np.where(far, t < theta, p)
+
+    K = np.zeros((np.size(theta_arcmin), t_nodes.size))
+    for j, th in enumerate(np.atleast_1d(np.asarray(theta_arcmin, dtype=np.float64))):
+        w = area * (2.0 * inside(th, t) - inside(math.sqrt(2.0) * th, t))
+        K[j, :-1] += np.sum(w * (1.0 - f), axis=1)
+        K[j, 1:] += np.sum(w * f, axis=1)
+        core = 1.0 if sigma == 0.0 else 2.0 * inside(th, 0.0) - inside(math.sqrt(2.0) * th, 0.0)
+        K[j, 0] += math.pi * t_nodes[0] ** 2 * core
+    return jnp.asarray(profile) @ jnp.asarray(K).T
 
 
 def linear_velocity_rms(

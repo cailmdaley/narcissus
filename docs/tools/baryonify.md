@@ -50,7 +50,15 @@ cl_dd, cl_vd, cl_vv = bfy.linear_velocity_cls(cosmo, windows, lmax=192)
 v_maps = bfy.linear_velocity_shells(delta_shells, cl_dd, cl_vd, cl_vv, latents, lmax=192)
 eta = jax.random.normal(key, theta.shape)
 v_los_lin = bfy.halo_velocities(v_maps[i], theta, phi, cosmo=cosmo, z=z, M=M, cl_vv=cl_vv[i, i], latents=eta)
+
+# What a disc-minus-ring stack of CMB maps on these galaxies measures, microkelvin arcmin^2
+signal = -bfy.T_CMB_UK * v_los / 299792.458 * bfy.aperture_photometry(
+    table.r, table.tau[iz, im, ic], chi, theta_arcmin, beam_fwhm_arcmin=1.4)
 ```
+
+`aperture_photometry` integrates a projected profile inside a disc and subtracts the ring of equal area around it, after a Gaussian beam.
+It treats the beam exactly on a flat sky.
+Compare it with stacked kinetic or thermal Sunyaev-Zel'dovich (tSZ) measurements to constrain the gas parameters; it's linear in the profile and differentiable.
 
 Units are comoving Mpc and $M_\odot$ without $h$.
 `baryonify_shell` and `paint_shell` interpolate the table multilinearly and clamp at its edges, so choose nodes that cover the catalog.
@@ -74,6 +82,8 @@ We compared `baryonify` with BaryonForge (c0326f6) on the BaryonForge example pa
   Peak memory is 2.8 GB against 1.4 GB for BaryonForge, because `baryonify` stores every pair.
 
 We computed these Schneider et al. (2019) numbers with `validation/validate_baryonify.py`, `validation/baryonify_reference.py` for the BaryonForge side, and `validation/bench_baryonify.py`.
+
+`aperture_photometry` matches the closed form for a Gaussian profile to 0.01%, with and without a beam, and an independent Hankel-space kSZ prediction to 0.25% between 1 and 6 arcmin (`tests/test_baryonify.py`).
 
 We validated `model="s25"`, `paint_ksz`, and the linear-theory velocity field on the same `nside` 1024 shell and on a 6-shell Gaussian ensemble (`validation/validate_baryonify_s25_ksz.py` and `validation/baryonify_s25_reference.py`, 2 CPU threads):
 
@@ -143,6 +153,7 @@ Chunked pixel redistribution (`pix_chunk = 4_194_304`) and `int32` pixel indices
 
 ## Limitations
 
+- `aperture_photometry` predicts the signal of one centered halo. It leaves out neighboring halos, satellite galaxies, and centering errors, which change stacks on real galaxies.
 - We validated `baryonify` end-to-end against BaryonForge at `nside` 1024 on one shell at $z \approx 0.23$ with halos above $10^{14}\,M_\odot$, and benchmarked scaling on an NVIDIA H100 GPU to `nside = 4096` (807 M pairs, 26.4 GiB peak VRAM, 34.8 GiB host RSS for `halo_pairs`).
   `halo_pairs` still runs on the CPU host and dominates one-time setup (136 s at `nside = 4096`).
 - Both codes use the linear correlation function from `narcissus`, so the comparison doesn't check the two-halo term independently.
