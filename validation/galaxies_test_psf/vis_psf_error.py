@@ -5,7 +5,8 @@ An error of the VIS PSF reaches the leftover shear through the response ``RV`` o
            times the variance of the full stack's error.
   pattern  the stack is one PSF for the whole tile, while the true one varies. Its stars show how: their ellipticity about the tile's mean, correlated
            in pairs, times RV squared.
-`correct` takes the pattern off a table. Each part is given as xi+ and as a shift of S8, taking the value at the widest separations of a tile to hold out to 83 arcmin, which is pessimistic.
+`correct` takes the pattern off a table. Each part is given as xi+ and as a shift of S8. A tile doesn't reach the separations that S8 uses, so the value of its last bin is held out to 83 arcmin,
+and also to each shorter separation: the weights of S8 change sign, so 83 arcmin need not be the worst.
 """
 import json
 import sys
@@ -34,7 +35,8 @@ def star_shapes(tile):
     ra, dec = np.array(c["RIGHT_ASCENSION"]), np.array(c["DECLINATION"])
     flat = np.column_stack([-(ra - ra.mean()) * np.cos(np.radians(dec.mean())), dec - dec.mean()]) * 36000
     s = isolated(flat, s[np.isin(s, k["row"])], np.array(c["FLUX_VIS_PSF"]), np.array(c["FLUX_DETECTION_TOTAL"]), 60)
-    xy, images = np.array([k["xy"][where[r]] for r in s]), np.array([k["vis"][where[r]] for r in s], float)
+    i = [where[r] for r in s]
+    xy, images = k["xy"][i], k["vis"][i].astype(float)
     psf, _ = stack_stars(lambda x, y, side: (images[int(x)], None), np.column_stack([np.arange(len(s))] * 2), np.arange(len(s)))
     e = lambda p: np.array(moments(p, 2.0))
     e0 = e(psf[None])[:, 0]
@@ -66,7 +68,8 @@ def main():
     T = np.load(sys.argv[1], allow_pickle=True)
     left = np.full(4, 0.05)
     _, _, w, use = shear_shear(T, left, AREA)
-    per_xi = w.sum()  # S8 shift of an xi+ that is the same at every separation and in every pair of bins
+    reach = w.reshape(-1, use.sum()).sum(0).cumsum()  # S8 shift of an xi+ that is the same in every pair of bins, up to each separation
+    per_xi, worst = reach[-1], reach[np.abs(reach).argmax()]
     out, noise, pattern, weights, sizes = {}, [], [], [], []
     for arg in sys.argv[3:]:
         tile, files = arg.split("=")
@@ -96,12 +99,12 @@ def main():
     W = np.array(weights) / np.sum(weights, 0)
     xi = (W * pattern).sum(0)
     e = np.sum(weights, 0) ** -0.5
-    print("xi+ from the VIS PSF's pattern, 1e-7", (1e7 * xi).round(2), "+-", (1e7 * e).round(2), " S8 if the last bin held to 83'", per_xi * xi[-1], "+-", per_xi * e[-1])
-    out["pattern"] = dict(xi=xi.tolist(), error=e.tolist(), S8=per_xi * xi[-1], S8_error=per_xi * e[-1])
+    print("xi+ from the VIS PSF's pattern, 1e-7", (1e7 * xi).round(2), "+-", (1e7 * e).round(2), " S8 if the last bin held to 83'", per_xi * xi[-1], "+-", per_xi * e[-1], " at worst", worst * xi[-1])
+    out["pattern"] = dict(xi=xi.tolist(), error=e.tolist(), S8=per_xi * xi[-1], S8_error=per_xi * e[-1], S8_worst=worst * xi[-1])
     if noise:
         m = np.mean(noise, 0)
-        print("xi+ from the stack's noise, 1e-7", (1e7 * m).round(2), " S8", per_xi * m[-1])
-        out["noise"] = dict(xi=m.tolist(), S8=per_xi * m[-1])
+        print("xi+ from the stack's noise, 1e-7", (1e7 * m).round(2), " S8", per_xi * m[-1], " at worst", worst * m[-1])
+        out["noise"] = dict(xi=m.tolist(), S8=per_xi * m[-1], S8_worst=worst * m[-1])
     json.dump(out, open(sys.argv[2], "w"), indent=1)
 
 

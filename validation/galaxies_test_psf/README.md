@@ -25,6 +25,8 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 - `galaxies_only.py N OUT.json REAL...` looks for an error in galaxies that stars don't have.
 - `by_kind.py OUT.json REAL...` compares galaxies of each brightness, size, color, concentration, and neighbor distance with stars.
 - `kind_mocks.py N OUT.json TABLE...` repeats `by_kind.py` on mocks in which stars and galaxies hold one patchy error. It gives the comparison's own offset and scatter, which the errors of `by_kind.py` miss.
+  `--wide`, in both, clips by the objects' own spread as well. Without it the clip removes the stars that hold a large PSF error, and the comparison of shape errors is nearly blind.
+- `figure_by_kind.py OUT.png LABEL=OUT.json ...` and `figure_excess.py OUT.png LABEL=KINDS.json ...` draw the two.
 - `vis_psf_error.py THEORY.npz OUT.json TILE=REAL.fits,HALF0.fits,HALF1.fits ...` measures what Euclid's own PSF error adds.
 
 **Simulations**
