@@ -53,7 +53,7 @@ DEPTH_GRID = np.mgrid[-14.5:15, -14.5:15] / 60  # one arcminute, over a tile
 CELLS = 6  # jackknife cells along a tile's side
 ROOT = Path(response.__file__).parents[2]
 SELECTION = yaml.safe_load((ROOT / "config/calibration/mask_per_image_detection_im_sim.yaml").read_text())
-PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des")
+PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des", des_num_bins=1)
 
 
 SURVEY = "survey cuts and weights"
