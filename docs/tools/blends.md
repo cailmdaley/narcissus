@@ -36,13 +36,13 @@ To reproduce the figure, run `sky.py` for each field and then `figure.py`, as [`
 The five numbers come only from 20,000 pairs drawn with [`chip`](images.md) and detected with SEP at UNIONS's settings.
 The rule was then compared with real sky, for galaxies of r = 20 to 24 and companions 0.5 to 2 arcsec away with at least a tenth of their light.
 
-- **Four fields kept for the last test:** the rule gives 1.00 ± 0.05 times the observed share of detections that hide a companion brighter than r = 24.5 (4.6%). The worst field gives 0.88. The fraction of pairs split agrees within 0.04 at every separation.
+- **Four fields kept for the last test:** the rule gives 1.00 ± 0.05 times the observed share of detections that hide a companion brighter than r = 24.5 (4.6%). The worst field gives 0.88, and other ways of counting pairs on the sky give 0.92 to 1.07. The fraction of pairs split agrees within 0.04 at every separation.
 - **Light:** a merged detection holds 0.97 to 1.02 of the sum of its members' flux.
 - **Drawn images** of the same fields hide 0.99 times as many companions as the sky.
 
 ## Limitations
 
-- The rule merges; it doesn't know what noise hides. Including companions fainter than r = 24.5, it finds 0.89 of the hidden ones, and 0.79 in the worst field.
+- The rule merges; it doesn't follow what noise hides beyond r = 24.5. Including companions fainter than r = 24.5, it finds 0.89 of the hidden ones, and 0.79 in the worst field.
 - Euclid merges the closest pairs too, so the observed shares are lower limits.
 - SEP stands in for ShapePipe's detection, and the numbers hold for UNIONS's r-band depth and filter. For another survey, refit them with `validation/blends/pairs.py`.
 - [`clustering`](clustering.md) places galaxies at random inside a map pixel, so a lightcone lacks the physically associated pairs that Euclid sees at 1 arcsec.
