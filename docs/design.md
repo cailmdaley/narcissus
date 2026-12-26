@@ -100,7 +100,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
 | `images` | True PSFs, chip drawing, injection, coaddition, and exposures as delivered | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered` |
 | `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
-| `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `psf_leakage`, `selection`, `closure` |
+| `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `neighbor_light`, `psf_leakage`, `selection`, `closure` |
 | `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
 | `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
 | `inference` | Optional samplers (NUTS, MCLMC, Nautilus), box transforms, and NPE | `transforms`, `sample`, `posterior` |

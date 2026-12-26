@@ -125,6 +125,7 @@ nav:
           - neighbours: tools/neighbours.md
       - Observe:
           - observe: tools/observe.md
+          - neighbor_light: tools/neighbor_light.md
           - psf_leakage: tools/psf_leakage.md
           - transfer: tools/transfer.md
           - selection: tools/selection.md
