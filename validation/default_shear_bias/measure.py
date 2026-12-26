@@ -128,7 +128,7 @@ def submit(run, a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("set", type=Path), p.add_argument("run")
+    p.add_argument("set", type=lambda s: Path(s).resolve(), help="its folder; jobs start in /scratch, so the path is made absolute"), p.add_argument("run")
     p.add_argument("--shapepipe", type=Path), p.add_argument("--config", type=Path)
     p.add_argument("--against", help="the run to compare with, usually the accepted default's")
     p.add_argument("--tiles", type=int)
