@@ -1,9 +1,11 @@
-"""Seven public fields that Euclid's VIS and UNIONS r both saw, and detection on the UNIONS side.
+"""Public fields that Euclid's VIS and UNIONS r both saw, and detection on the UNIONS side.
 
-``python validation/blends/fields.py`` downloads the strips that are missing (6 x 0.4 GB)."""
+``python validation/blends/fields.py`` downloads the strips of `WIDE` that are missing (6 x 0.4 GB). Any other DR1 wide tile is read
+from the archive into memory (0.7 GB) and never stored."""
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
-import time, urllib.request, warnings
+import re, time, urllib.request, warnings
 
 from astropy.io import fits
 from astropy.table import Table
@@ -17,7 +19,8 @@ from narcissus.measure.sep import DETECTION_KERNEL
 
 warnings.filterwarnings("ignore")
 DATA = Path.home() / "data/public/euclid"
-DR1 = "https://nasa-irsa-euclid-dr1.s3.us-east-1.amazonaws.com/dr1/MER/"
+HOST = "https://nasa-irsa-euclid-dr1.s3.us-east-1.amazonaws.com/"
+DR1 = HOST + "dr1/MER/"
 WIDE = {
     "102164284": "102164284/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102164284-911D47_20250803T101641.460383Z_00.00.fits",
     "102158520": "102158520/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102158520-C94CF5_20250725T185746.582426Z_00.00.fits",
@@ -41,24 +44,44 @@ def _get(url, a, b):
     raise OSError(url)
 
 
-def fetch(tile):
-    url, (y0, y1) = DR1 + WIDE[tile], ROWS
-    out = DATA / "dr1/MER" / tile / (Path(url).stem + "_rows.fits")
-    if out.exists():
-        return
+def _strip(url):
+    """`ROWS` of a mosaic as a FITS file: the header, then an iterator over the bytes."""
+    y0, y1 = ROWS
     h = fits.Header.fromstring(_get(url, 0, 2880 * 40).decode("latin1"))
     end, row = len(h.tostring()), h["NAXIS1"] * abs(h["BITPIX"]) // 8
     h["NAXIS2"] = y1 - y0
     h["CRPIX2"] -= y0
     h["ROW0"] = (y0, "first row kept of the archive's mosaic")
-    a, b, step = end + y0 * row, end + y1 * row, 8 << 20
-    with ThreadPoolExecutor(6) as pool, open(out.with_suffix(".part"), "wb") as f:
-        f.write(h.tostring().encode("latin1"))
-        for r in pool.map(lambda s: _get(url, s, min(s + step, b)), range(a, b, step)):
-            f.write(r)
-        f.write(b"\0" * (-(b - a) % 2880))
+    yield h.tostring().encode("latin1")
+    yield from _chunks(url, end + y0 * row, end + y1 * row)
+    yield b"\0" * (-(y1 - y0) * row % 2880)
+
+
+def _chunks(url, a, b, step=8 << 20):
+    with ThreadPoolExecutor(6) as pool:
+        yield from pool.map(lambda s: _get(url, s, min(s + step, b)), range(a, b, step))
+
+
+def fetch(tile):
+    url = DR1 + WIDE[tile]
+    out = DATA / "dr1/MER" / tile / (Path(url).stem + "_rows.fits")
+    if out.exists():
+        return
+    with open(out.with_suffix(".part"), "wb") as f:
+        f.writelines(_strip(url))
     out.with_suffix(".part").rename(out)
     print("done", out, flush=True)
+
+
+def stream(tile):
+    """The strip of UNIONS r, and Euclid's final and morphology catalogues, of any DR1 wide tile, as open FITS files in memory."""
+    out = []
+    for folder, kind in (("MER/{}/MEGACAM/", "BGSUB-MOSAIC-CFIS-R"), ("catalogs/MER_FINAL_CATALOG/{}/", "FINAL-CAT"), ("catalogs/MER_FINAL_CATALOG/{}/", "FINAL-MORPH-CAT")):
+        page = urllib.request.urlopen(f"{HOST}?list-type=2&prefix=dr1/{folder.format(tile)}", timeout=60).read().decode()
+        key, size = next((k, int(s)) for k, s in re.findall(r"<Key>([^<]+)</Key>.*?<Size>(\d+)", page) if f"EUC_MER_{kind}_TILE" in k and k.endswith(".fits"))
+        print("read", HOST + key, flush=True)
+        out.append(fits.open(BytesIO(b"".join(_strip(HOST + key) if "MOSAIC" in kind else _chunks(HOST + key, 0, size)))))
+    return out
 
 
 class Field:
@@ -67,11 +90,14 @@ class Field:
     def __init__(self, name):
         self.name = name
         cat_dir = DATA / "dr1/MER" / ("101834045" if name == "deep" else name)
-        image = next((DATA / "q1/MER/102159192").glob("*BGSUB*rows.fits")) if name == "deep" else next(cat_dir.glob("*CFIS-R*_rows.fits"))
-        hdu = fits.open(image)[0]
+        if name != "deep" and name not in WIDE:
+            image, final, morph = stream(name)
+        else:
+            path = next((DATA / "q1/MER/102159192").glob("*BGSUB*rows.fits")) if name == "deep" else next(cat_dir.glob("*CFIS-R*_rows.fits"))
+            image, final, morph = (fits.open(p, memmap=True) for p in (path, next(cat_dir.glob("*FINAL-CAT*")), next(cat_dir.glob("*MORPH-CAT*"))))
+        hdu = image[0]
         self.header, self.wcs = hdu.header, WCS(hdu.header)
-        c = Table(fits.open(next(cat_dir.glob("*FINAL-CAT*")), memmap=True)[1].data)
-        m = Table(fits.open(next(cat_dir.glob("*MORPH-CAT*")), memmap=True)[1].data)
+        c, m = Table(final[1].data), Table(morph[1].data)
         assert (c["OBJECT_ID"] == m["OBJECT_ID"]).all()
         x, y = self.wcs.all_world2pix(c["RIGHT_ASCENSION"], c["DECLINATION"], 0)
         if name == "deep":  # the Q1 rows reach beyond the DR1 tile

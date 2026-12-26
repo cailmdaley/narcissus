@@ -210,6 +210,20 @@ decisions:
         label: Exact curved-sky Wigner-d Gauss-Legendre mode coupling
       flat_sky_approx:
         label: Flat-sky mode-coupling approximation
+  unresolved_blend_rule:
+    label: When two galaxies of a catalogue count as one detection
+    rationale: >-
+      `observe.blends` splits a companion off with a probability logistic in
+      the log of separation over blurred size, fitted to 20,000 pairs drawn
+      with `images.chip` at UNIONS depth and detected with SEP at UNIONS's
+      settings (`validation/blends/pairs.py`), and compared with UNIONS r
+      images of sky that Euclid resolves (`validation/blends/sky.py`).
+      Values: DETECTION_FILTER = 0.6.
+    options:
+      fitted_split_probability:
+        label: Split probability from separation, seeing, size, and magnitudes
+      fixed_radius:
+        label: Merge every pair closer than a fixed separation
 
 findings:
   desy6_balrog_transfer_fidelity:

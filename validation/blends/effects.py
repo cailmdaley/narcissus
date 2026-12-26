@@ -36,9 +36,11 @@ def colors(flux, noise):
     return np.column_stack([s[:, [0, 1, 3, 4]] - s[:, [2]], 0.5 * s[:, 2]])
 
 
-def run(seeing, seed=0):
+def run(seeing, seed=0, spread=0.0):
+    """``spread`` [arcsec] moves every galaxy at random, which leaves only chance pairs."""
     rng = np.random.default_rng(seed)
-    host = merge_unresolved(ra, dec, mag, hlr, seeing, rng)
+    move = spread / 3600 * np.random.default_rng(100 + seed).standard_normal((2, len(ra)))
+    host = merge_unresolved(ra + move[0] / np.cos(np.radians(dec)), dec + move[1], mag, hlr, seeing, rng)
     own = host == np.arange(len(host))
     flux = merged_sum(host, F)
     members = merged_sum(host, np.ones(len(host)))
@@ -65,10 +67,14 @@ def run(seeing, seed=0):
     return dict(rows=rows, zp=zp, zp0=zp0, same=same, z1=zt[rows], zl=z_light[rows], blend=members[rows] > 1, host=host, own=own, like=like)
 
 
-def nz_change(d):
-    """Change of each bin's n(z), as fractions of the bin per 0.1 in redshift: light against brightest, and blends against unblended."""
-    b, h = np.digitize(d["zp"], EDGES) - 1, lambda v, w=None: np.histogram(v, ZBINS, weights=w)[0].astype(float)
+def nz_change(d, times=None):
+    """Change of each bin's n(z), as fractions of the bin per 0.1 in redshift: light against brightest, and blends against unblended.
+
+    ``times`` is how often each patch of sky counts, for a bootstrap."""
     r, host = d["rows"], d["host"]
+    times = np.ones(patch.max() + 1) if times is None else times
+    W, Wall = times[patch[r]].astype(float), times[patch].astype(float)
+    b, h = np.digitize(d["zp"], EDGES) - 1, lambda v, w: np.histogram(v, ZBINS, weights=w)[0]
     f, tot = F[:, 2], merged_sum(d["host"], F[:, 2])
     which = np.full(len(host), -1)
     which[r] = b
@@ -76,9 +82,9 @@ def nz_change(d):
     for i in range(4):
         k = b == i
         held = which[host] == i
-        out[0, i] = (h(zt[held], f[held] / tot[host[held]]) - h(d["z1"][k])) / k.sum()
-        gap = lambda q: (h(d["z1"][q]) - h(zt[d["like"][q]].ravel()) / 25) / q.sum()
-        out[1, i] = (k & d["blend"]).sum() / k.sum() * (gap(k & d["blend"]) - gap(k & ~d["blend"]))
+        out[0, i] = (h(zt[held], Wall[host[held]] * f[held] / tot[host[held]]) - h(d["z1"][k], W[k])) / W[k].sum()
+        gap = lambda q: (h(d["z1"][q], W[q]) - h(zt[d["like"][q]].ravel(), np.repeat(W[q], 25)) / 25) / W[q].sum()
+        out[1, i] = W[k & d["blend"]].sum() / W[k].sum() * (gap(k & d["blend"]) - gap(k & ~d["blend"]))
     return out
 
 
@@ -117,6 +123,12 @@ for seeing in (0.6, 0.7, 0.9):
     for i in range(4):
         print("  %d  %.3f   %+.4f +- %.4f   %+.4f +- %.4f" % (i + 1, full[i, 0], full[i, 1], err[i, 1], full[i, 2], err[i, 2]))
     changes[str(seeing)] = np.mean([nz_change(d) for d in runs], 0)
+    draws = np.random.default_rng(2).multinomial(patch.max() + 1, np.full(patch.max() + 1, 1 / (patch.max() + 1)), size=100)
+    changes[f"{seeing} bootstrap"] = np.array([np.mean([nz_change(d, w) for d in runs], 0) for w in draws])
+    apart = [run(seeing, k, 10.0) for k in range(4)]
+    changes[f"{seeing} chance pairs"] = np.mean([nz_change(d) for d in apart], 0)
+    share = lambda R: np.mean([[d["blend"][np.digitize(d["zp"], EDGES) - 1 == i].mean() for i in range(4)] for d in R], 0)
+    print("  share hiding a companion by bin", share(runs).round(4), "; with chance pairs only", share(apart).round(4))
     d = runs[0]
     moved = np.digitize(d["zp"], EDGES) != np.digitize(d["zp0"], EDGES)
     print("  blends that change bin because of the hidden light: %.2f (noise is the same)" % moved[d["blend"]].mean())

@@ -25,7 +25,7 @@ def shares(t, faint):
     n = len(t["primary"])
     for q in ("sky", "drawn"):
         saw, hid = t[q], np.zeros(n, bool)
-        hid[t["b"][keep & ~(saw[t["b"]] & saw[t["c"]])]] = True
+        hid[t["b"][keep & (saw[t["b"]] != saw[t["c"]])]] = True  # with no detection of either, nothing is hidden in one
         use = t["primary"] & (saw | hid)
         out += [hid[use].sum(), use.sum()]
     own, hid = t["primary"] & (t["host"] == np.arange(n)), np.zeros(n, bool)

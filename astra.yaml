@@ -301,6 +301,7 @@ universes:
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape
       observe_and_transfer.variable_depth_mode_coupling: exact_wigner_gl
+      observe_and_transfer.unresolved_blend_rule: fitted_split_probability
       redshift.photo_z: frostz_single_prior
       redshift.som_distance: euclidean_standardised
       fullshape_clustering.eft_loop_and_ir_resummation: fftlog_1loop_baldauf_ir

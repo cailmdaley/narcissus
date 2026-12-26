@@ -7,7 +7,8 @@ brighter one's detection, takes away its own row, and leaves its light, its colo
 - `merge_unresolved`: for every galaxy, the row of the detection that holds it.
 - `merged_sum`, `merged_mean`: what each detection holds, summed or weighted by light.
 
-Not differentiable: which galaxies merge is discrete.
+Not differentiable: which galaxies merge is discrete. The rule merges; it does not decide which companions noise hides, so cut
+the catalog at the survey's depth before or after.
 """
 
 from __future__ import annotations
@@ -17,9 +18,10 @@ from typing import NamedTuple
 import numpy as np
 from scipy.spatial import cKDTree
 
-__all__ = ["SplitModel", "SEP_UNIONS", "split_probability", "merge_unresolved", "merged_sum", "merged_mean"]
+__all__ = ["DETECTION_FILTER", "SplitModel", "SEP_UNIONS", "split_probability", "merge_unresolved", "merged_sum", "merged_mean"]
 
 
+# @sc [decision:observe_and_transfer.unresolved_blend_rule]
 DETECTION_FILTER = 0.6
 """FWHM [arcsec] of the Gaussian that UNIONS's detection smooths images with: 3 pixels. It blurs as the seeing does."""
 
@@ -27,8 +29,9 @@ DETECTION_FILTER = 0.6
 class SplitModel(NamedTuple):
     """Separation at which a companion is split off, over the blurred size of the brighter galaxy.
 
-    The blurred size is ``sqrt(psf_fwhm^2 + DETECTION_FILTER^2 + (size hlr)^2)``. Half of the companions ``dmag`` magnitudes fainter are split at
-    ``half exp(slope dmag + faint (mag - 23))`` blurred sizes, with ``mag`` the companion's, and ``width`` is the scale of the logistic rise around it in the log of separation.
+    The blurred size is ``sqrt(psf_fwhm^2 + DETECTION_FILTER^2 + (size hlr)^2)``. Half of the companions ``dmag`` magnitudes
+    fainter are split at ``half exp(slope dmag + faint (mag - 23))`` blurred sizes, with ``mag`` the companion's, and ``width``
+    is the scale of the logistic rise around it in the log of separation.
     """
 
     half: float
@@ -38,6 +41,7 @@ class SplitModel(NamedTuple):
     faint: float
 
 
+# @sc [decision:observe_and_transfer.unresolved_blend_rule]
 SEP_UNIONS = SplitModel(half=1.511, slope=0.227, width=0.104, size=0.108, faint=-0.085)
 """Fitted to 20,000 pairs of r = 20 to 24.5 drawn at UNIONS depth and found with SEP at UNIONS's settings (`validation/blends/pairs.py`)."""
 
@@ -50,7 +54,7 @@ def split_probability(separation, mag, dmag, hlr, psf_fwhm, model: SplitModel = 
     blurred = np.sqrt(np.square(psf_fwhm) + DETECTION_FILTER**2 + np.square(model.size * np.asarray(hlr)))
     shift = model.slope * np.asarray(dmag) + model.faint * (np.asarray(mag) - 23)
     t = (np.log(np.maximum(separation, 1e-6) / blurred / model.half) - shift) / model.width
-    return 1 / (1 + np.exp(-np.clip(t, -60, 60)))
+    return np.asarray(1 / (1 + np.exp(-np.clip(t, -60, 60))))
 
 
 def _unit(ra, dec) -> np.ndarray:

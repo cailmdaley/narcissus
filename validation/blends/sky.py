@@ -98,7 +98,7 @@ def main(name, out):
         line = []
         for q in ("sky", "drawn"):
             saw = got[q][0]
-            hid = share_hidden(primary, b, c, ~(saw[b] & saw[c]), keep)
+            hid = share_hidden(primary, b, c, saw[b] != saw[c], keep)
             use = primary & (saw | hid)
             line.append("%s %.4f +- %.4f" % (q, hid[use].mean(), (hid[use].mean() / use.sum()) ** 0.5))
         own = primary & (host == np.arange(len(host)))

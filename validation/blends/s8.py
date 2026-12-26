@@ -74,4 +74,7 @@ for seeing in ("0.6", "0.7", "0.9"):
         full = t[seeing][j]
         each = [shift(changed(np.where(np.arange(4)[:, None] == i, full, 0), t["zbins"])) for i in range(4)]
         s = changed(full, t["zbins"])
-        print(f"seeing {seeing}, {label}: {shift(s):+.3f} sigma; by bin", np.round(each, 3), "mean z", np.round(s.mean_z - src.mean_z, 4))
+        boot = [shift(changed(d, t["zbins"])) for d in t[f"{seeing} bootstrap"][:, j]]
+        print(f"seeing {seeing}, {label}: {shift(s):+.3f} +- {np.std(boot):.3f} sigma, 16 to 84%", np.round(np.percentile(boot, [16, 84]), 3), "; by bin", np.round(each, 3), "mean z", np.round(s.mean_z - src.mean_z, 4))
+        chance = shift(changed(t[f"{seeing} chance pairs"][j], t["zbins"]))
+        print(f"    with chance pairs only: {chance:+.3f} sigma")
