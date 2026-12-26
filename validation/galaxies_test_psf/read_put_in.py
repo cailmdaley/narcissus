@@ -15,6 +15,8 @@ tables, result = [Table.read(f) for f in sys.argv[2:]], {}
 for t in tables:
     t["psf_e1"], t["psf_e2"], t["psf_T"] = t["put_g1"], t["put_g2"], 1 + t["put_dT"]
 for number in ("shape", "size"):
+    if not any(np.any(t["put_g1" if number == "shape" else "put_dT"]) for t in tables):
+        continue
     names, v, C, m, count = measure(tables, "leak " + number)
     print(f"== {number}: comes back")
     r = {n: dict(slope=v[i], error=C[i, i] ** 0.5, minus_stars=v[i] - v[0], minus_stars_error=(C[i, i] + C[0, 0] - 2 * C[i, 0]) ** 0.5, count=int(count[i])) for i, n in enumerate(names)}
