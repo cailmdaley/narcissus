@@ -107,6 +107,41 @@ def test_importance_weights_reproduce_direct_sampling(tables, params):
     assert np.all(np.abs(reweighted - direct) < 5 * sigma + 3)
 
 
+def _with_knots(g, slope):
+    """``g`` with its SED mix re-expressed on four redshift knots, plus a luminosity slope."""
+    knots = jnp.array([0.0, 0.5, 1.2, 3.0])
+    w = (knots / 3.0)[None, :]
+    mix = lambda a: a[:, :1] * (1.0 - w.reshape(w.shape + (1,) * (a.ndim - 2))) + a[:, 1:] * w.reshape(w.shape + (1,) * (a.ndim - 2))  # noqa: E731
+    return g._replace(sed_redshifts=knots, sed_logits=mix(g.sed_logits),
+                      log_sed_concentration=mix(g.log_sed_concentration), sed_logits_slope=slope)
+
+
+def test_sed_knots_on_the_line_change_nothing(tables, params):
+    z, m = jnp.linspace(0.01, 3.9, 500), jnp.linspace(-24.0, -14.0, 500)
+    two = pop._log_dirichlet_alpha(params.galaxies, z, m)
+    four = pop._log_dirichlet_alpha(_with_knots(params.galaxies, 0.0), z, m)
+    assert np.allclose(two, four, atol=1e-10)
+
+
+def test_luminosity_dependent_mix_is_sampled_as_its_density_says(tables, params):
+    slope = jnp.zeros((2, 5)).at[0, 3].set(-0.3)
+    shifted = params._replace(galaxies=_with_knots(params.galaxies, slope))
+    kw = dict(mag_limit=21.0, band="cfht_megacam-r")
+    q = pop.sample_population(params, tables, 4.0, jax.random.key(6), **kw)
+    p = pop.sample_population(shifted, tables, 4.0, jax.random.key(7), **kw)
+    gq, gp = (q.object_type == 0) & (q.population == 0), (p.object_type == 0) & (p.population == 0)
+    args = [jnp.asarray(a[gq]) for a in (q.z, q.abs_mag, q.log_sed, q.log_r50, q.population.astype(int))]
+    w = np.exp(np.asarray(pop.galaxy_log_density(shifted.galaxies, tables, *args)
+                          - pop.galaxy_log_density(params.galaxies, tables, *args)))
+    edges = np.linspace(0.0, 1.0, 11)
+    direct = np.histogram(np.exp(p.log_sed[gp, 3]), edges)[0]
+    reweighted = np.histogram(np.exp(q.log_sed[gq, 3]), edges, weights=w)[0]
+    unweighted = np.histogram(np.exp(q.log_sed[gq, 3]), edges)[0]
+    sigma = np.sqrt(direct + np.histogram(np.exp(q.log_sed[gq, 3]), edges, weights=w**2)[0])
+    assert np.all(np.abs(reweighted - direct) < 5 * sigma + 3)
+    assert np.any(np.abs(unweighted - direct) > 5 * sigma)
+
+
 def test_galaxy_log_density_gradient_matches_finite_differences(tables, params):
     p = pop.sample_population(params, tables, 0.02, jax.random.key(5), mag_limit=22.0, band="cfht_megacam-r")
     g = p.object_type == 0

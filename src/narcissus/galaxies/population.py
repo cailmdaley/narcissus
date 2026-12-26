@@ -80,7 +80,8 @@ _N_QUANTILES = 256
 _GALAXY_ABS_MAG_RANGE = (-26.0, -12.0)
 _QUASAR_ABS_MAG_RANGE = (-30.0, -20.0)
 _STAR_MAG_BRIGHT = 14.0
-_SED_PIVOT_REDSHIFT = 3.0
+_SED_REDSHIFTS = (0.0, 3.0)
+_SED_PIVOT_ABS_MAG = -20.0
 _QUASAR_PIVOT_REDSHIFT = 2.2
 # @sc [decision:galaxies_and_survey.galaxy_population_morphology]
 _ELLIPTICITY_MAX = 0.98
@@ -234,9 +235,10 @@ class GalaxyParams(NamedTuple):
     ``phi*(z) = 10**log10_phi_star exp(phi_star_exp z)`` in Mpc^-3 mag^-1.
 
     SED: light fractions ``f`` of the five templates in the rest-frame B band follow a
-    Dirichlet distribution with mean ``softmax(sed_logits)`` and total concentration
-    ``exp(log_sed_concentration)``; both are interpolated linearly between ``z = 0`` (column 0)
-    and ``z = 3`` (column 1) and held fixed beyond.
+    Dirichlet distribution with mean ``softmax(sed_logits + sed_logits_slope (M + 20))`` and total
+    concentration ``exp(log_sed_concentration)``. ``sed_logits`` and ``log_sed_concentration`` are
+    interpolated linearly between their columns at the redshifts ``sed_redshifts`` (increasing, any
+    number ``K >= 2``) and held fixed beyond.
 
     Size: ``ln r50 = log_r50 + r50_slope (M + 20) + r50_evolution ln(1 + z)`` with Gaussian
     scatter ``r50_scatter``, ``r50`` the physical half-light radius in kpc.
@@ -252,8 +254,8 @@ class GalaxyParams(NamedTuple):
     log10_phi_star: jax.Array
     phi_star_exp: jax.Array
     alpha: jax.Array
-    sed_logits: jax.Array  # (2, 2, T): population, pivot redshift, template
-    log_sed_concentration: jax.Array  # (2, 2)
+    sed_logits: jax.Array  # (2, K, T): population, redshift, template
+    log_sed_concentration: jax.Array  # (2, K)
     log_r50: jax.Array
     r50_slope: jax.Array
     r50_evolution: jax.Array
@@ -262,6 +264,8 @@ class GalaxyParams(NamedTuple):
     sersic_scatter: jax.Array
     ellipticity_mode: jax.Array
     ellipticity_concentration: jax.Array
+    sed_redshifts: jax.Array | tuple[float, ...] = _SED_REDSHIFTS  # (K,)
+    sed_logits_slope: jax.Array | float = 0.0  # (2, T), per magnitude
 
 
 class StarParams(NamedTuple):
@@ -441,7 +445,7 @@ def _sample_galaxy_properties(params, tables, z, population, key, mag_limit, ban
     iz, frac = _grid_position(tables, z)
     abs_mag = _draw_from_quantiles(quantiles, population, jnp.rint(iz + frac).astype(int), k_m)
 
-    log_alpha = _log_dirichlet_alpha(params, z)[population, jnp.arange(z.shape[0])]
+    log_alpha = _log_dirichlet_alpha(params, z, abs_mag)[population, jnp.arange(z.shape[0])]
     log_gamma = jax.random.loggamma(k_sed, jnp.exp(log_alpha))
     log_sed = log_gamma - jax.scipy.special.logsumexp(log_gamma, axis=-1, keepdims=True)
 
@@ -741,7 +745,7 @@ def galaxy_log_density(
     iz, frac = _grid_position(tables, z)
     log_dvdz = jnp.log(_interp_grid(tables.dvdz, iz, frac))
     log_phi = _schechter_log_phi(params, z, abs_mag)[population, jnp.arange(z.shape[0])]
-    log_alpha = _log_dirichlet_alpha(params, z)[population, jnp.arange(z.shape[0])]
+    log_alpha = _log_dirichlet_alpha(params, z, abs_mag)[population, jnp.arange(z.shape[0])]
     alpha = jnp.exp(log_alpha)
     log_dir = gammaln(jnp.sum(alpha, -1)) - jnp.sum(gammaln(alpha), -1) + jnp.sum((alpha - 1.0) * log_sed, -1)
     mu, sigma = _log_r50_moments(params, z, abs_mag, population)
@@ -1189,11 +1193,15 @@ def _draw_from_quantiles(quantiles, population, iz, key):
     return quantiles[population, iz, k] * (1.0 - f) + quantiles[population, iz, k + 1] * f
 
 
-def _log_dirichlet_alpha(params: GalaxyParams, z: jax.Array) -> jax.Array:
+def _log_dirichlet_alpha(params: GalaxyParams, z: jax.Array, abs_mag: jax.Array) -> jax.Array:
     """``ln alpha`` of the light-fraction Dirichlet for both populations, ``(2, N, T)``."""
-    w = jnp.clip(z / _SED_PIVOT_REDSHIFT, 0.0, 1.0)[None, :, None]
-    logits = params.sed_logits[:, None, 0] * (1.0 - w) + params.sed_logits[:, None, 1] * w
-    log_conc = params.log_sed_concentration[:, None, 0:1] * (1.0 - w) + params.log_sed_concentration[:, None, 1:2] * w
+    knots = jnp.asarray(params.sed_redshifts)
+    k = jnp.clip(jnp.searchsorted(knots, z, side="right") - 1, 0, knots.shape[0] - 2)
+    w = jnp.clip((z - knots[k]) / (knots[k + 1] - knots[k]), 0.0, 1.0)[None, :, None]
+    logits = params.sed_logits[:, k] * (1.0 - w) + params.sed_logits[:, k + 1] * w
+    slope = jnp.broadcast_to(jnp.asarray(params.sed_logits_slope), logits.shape[::2])
+    logits = logits + slope[:, None] * (abs_mag - _SED_PIVOT_ABS_MAG)[None, :, None]
+    log_conc = params.log_sed_concentration[:, k, None] * (1.0 - w) + params.log_sed_concentration[:, k + 1, None] * w
     return jax.nn.log_softmax(logits, axis=-1) + log_conc
 
 

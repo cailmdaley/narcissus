@@ -32,6 +32,7 @@ obs = pop.observe(field.flux, field.hlr, jax.random.key(2), noise, detection_ban
 `sed_tables` accepts any of the 41 filter curves that ship with `narcissus` (CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell) or custom `(wavelength, response)` pairs.
 For clustered positions, pass the output of `galaxy_nz` to [`clustering.sample_galaxies`](clustering.md).
 `observe` simulates Gaussian-aperture flux recovery, adds sky and Poisson noise, and measures PSF-convolved radii.
+The template mix can change with redshift at any number of knots (`sed_redshifts`) and with luminosity (`sed_logits_slope`). The defaults use two knots, at $z=0$ and $z=3$, and no luminosity dependence.
 `galaxy_log_density` and `star_log_density` return exact log densities for gradient-based tuning with `fit`.
 `sersic_morphology` converts external Sérsic-fit catalogs into the package's size and ellipticity conventions.
 Magnitudes are AB, and fluxes are in nanomaggies.
@@ -52,6 +53,9 @@ Magnitudes are AB, and fluxes are in nanomaggies.
 
 ## Limitations
 
+- The default template mix varies linearly from $z=0$ to $z=3$, which is too rigid. At $22.5<r<23.5$, 25% of default galaxies get a photo-z wrong by more than $0.15(1+z)$, against 18% in COSMOS2020. `validation/results/population_cosmos_refit.json` holds `GalaxyParams` refit to COSMOS2020 colors at fixed redshift, with five knots and a luminosity slope; it gives 22%, and 7% instead of 12% at $20<r<22.5$ (COSMOS: 5%). It isn't the default, because it hasn't been compared with UNIONS photometry and it puts too many $z>1.6$ galaxies in the photo-z range 0.55 to 0.76.
+- Beyond $z\approx1.6$, the best template mix still misses COSMOS2020 galaxies by about 0.1 mag in $u$ and $g$.
+- When you tune with `fit`, don't start a template near zero weight: a logit about 7 or more below the largest has almost no gradient, so the template never comes back.
 - The SEDs are five empirical templates, with no explicit emission lines, dust curves, or star-formation histories. The reddest $g - r$ peak of $z \approx 0.5$ luminous red galaxies is $\sim 0.2$ mag short.
 - The model extrapolates $\phi^*(z)$ at high redshift. Integrating to $z = 6$ oversamples faint blue galaxies $6.8\times$, which makes 10 deg² on 4 CPUs slower than `skypy` (49.6 s vs 31.8 s). Set `z_max` to the range you need.
 - `sample_population` draws unclustered positions. For clustered catalogs, use `galaxy_nz` with [`clustering`](clustering.md).
