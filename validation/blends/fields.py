@@ -1,6 +1,6 @@
-"""Three public fields that Euclid's VIS and UNIONS r both saw, and detection on the UNIONS side.
+"""Seven public fields that Euclid's VIS and UNIONS r both saw, and detection on the UNIONS side.
 
-``python validation/blends/fields.py`` downloads the strips that are missing (2 x 0.4 GB)."""
+``python validation/blends/fields.py`` downloads the strips that are missing (6 x 0.4 GB)."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import time, urllib.request, warnings
@@ -21,6 +21,10 @@ DR1 = "https://nasa-irsa-euclid-dr1.s3.us-east-1.amazonaws.com/dr1/MER/"
 WIDE = {
     "102164284": "102164284/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102164284-911D47_20250803T101641.460383Z_00.00.fits",
     "102158520": "102158520/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102158520-C94CF5_20250725T185746.582426Z_00.00.fits",
+    "102152918": "102152918/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102152918-9FF2E_20250804T001419.923683Z_00.00.fits",
+    "102163952": "102163952/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102163952-D31883_20250806T080253.798511Z_00.00.fits",
+    "102162351": "102162351/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102162351-83F9DA_20250809T110746.209905Z_00.00.fits",
+    "102164437": "102164437/MEGACAM/EUC_MER_BGSUB-MOSAIC-CFIS-R_TILE102164437-397956_20250730T000054.360940Z_00.00.fits",
 }
 ROWS = (7000, 12000)  # of 19200
 

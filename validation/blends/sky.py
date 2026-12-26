@@ -76,7 +76,7 @@ def main(name, out):
     print(name, f"{f.nx * f.ny / 36e3**2:.4f} deg^2, r measured for {f.measured_r[f.mag < 24.5].mean():.2f}", "seeing %.3f from %d stars" % (seeing, n_star), len(f.x), "Euclid sources, sky rms", np.sqrt(power.mean()), flush=True)
     primary, b, c, s = pair_list(f)
     image = draw(f, psf, power, rng)
-    host = merge_unresolved(f.x / 36000, f.y / 36000, f.flux, f.hlr, seeing, rng)
+    host = merge_unresolved(f.x / 36000, f.y / 36000, f.mag, f.hlr, seeing, rng)
     got = {}
     for k, im in (("sky", f.image), ("drawn", image)):
         d = detect(im)
@@ -87,7 +87,7 @@ def main(name, out):
     bright = f.mag[c] < FAINT
     edges = np.array([0.5, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0])
     print("split fraction:  sep     sky          drawn        model   n")
-    p = split_probability(s, f.mag[c] - f.mag[b], f.hlr[b], seeing)
+    p = split_probability(s, f.mag[c], f.mag[c] - f.mag[b], f.hlr[b], seeing)
     for lo, hi in zip(edges, edges[1:]):
         k = bright & (s >= lo) & (s < hi)
         v = {q: got[q][0][c] & got[q][0][b] for q in got}

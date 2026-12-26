@@ -1,6 +1,6 @@
 """How far apart two galaxies must be to be detected as two: pairs drawn with Narcissus, found with SEP.
 
-Fits the four numbers of `observe.blends.SplitModel`. ``python validation/blends/pairs.py OUT.npz``"""
+Fits the numbers of `observe.blends.SplitModel`. ``python validation/blends/pairs.py OUT.npz``"""
 import sys
 
 import galsim
@@ -92,23 +92,26 @@ def main(out):
 
 
 def fit(r):
-    s, dm, hlr, seeing, b, f = r[r[:, 4] > 0][:, :6].T
-    s, dm, hlr, seeing, f = s, dm, hlr, seeing, f
+    s, dm, hlr, seeing, _, f, mag = r[r[:, 4] > 0].T
+    mag = mag + dm
 
     def loss(t, k=slice(None)):
-        p = np.clip(split_probability(s[k], dm[k], hlr[k], seeing[k], SplitModel(*t)), 1e-3, 1 - 1e-3)
+        p = np.clip(split_probability(s[k], mag[k], dm[k], hlr[k], seeing[k], SplitModel(*t)), 1e-3, 1 - 1e-3)
         return -np.mean(np.where(f[k] > 0, np.log(p), np.log(1 - p)))
 
-    find = lambda k=slice(None): minimize(loss, [1.8, 0.2, 0.15, 0.4], args=(k,), method="Nelder-Mead", options=dict(maxiter=4000, xatol=1e-4, fatol=1e-7)).x
+    find = lambda k=slice(None): minimize(loss, [1.5, 0.2, 0.12, 0.4, -0.05], args=(k,), method="Nelder-Mead", options=dict(maxiter=6000, maxfev=6000, xatol=1e-4, fatol=1e-7)).x
     best, rng = find(), np.random.default_rng(0)
     boot = np.array([find(rng.integers(0, len(s), len(s))) for _ in range(12)])
-    print("SplitModel(half, slope, width, size) =", np.round(best, 3), "+-", np.round(boot.std(0), 3))
-    p = split_probability(s, dm, hlr, seeing, SplitModel(*best))
+    print("SplitModel(half, slope, width, size, faint) =", np.round(best, 3), "+-", np.round(boot.std(0), 3))
+    p = split_probability(s, mag, dm, hlr, seeing, SplitModel(*best))
     edges = np.arange(0.3, 2.61, 0.2)
     print("sep   drawn  model   n")
     for lo, hi in zip(edges, edges[1:]):
         k = (s >= lo) & (s < hi)
         print(f"{lo:.1f}-{hi:.1f} {f[k].mean():.3f} {p[k].mean():.3f} {k.sum()}")
+    for lo, hi in ((20, 22.5), (22.5, 23.5), (23.5, 24.6)):
+        k = (mag >= lo) & (mag < hi) & (s > 1.4) & (s < 2.0)
+        print(f"companion r {lo}-{hi}, 1.4-2.0 arcsec: drawn {f[k].mean():.3f} model {p[k].mean():.3f}")
     for w in np.unique(seeing):
         k = (seeing == w) & (s > 1.2) & (s < 2.0)
         print(f"seeing {w:.2f}, 1.2-2.0 arcsec: drawn {f[k].mean():.3f} model {p[k].mean():.3f}")
