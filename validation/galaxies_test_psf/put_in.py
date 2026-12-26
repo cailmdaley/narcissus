@@ -36,8 +36,10 @@ def errors(tile, arm):
     xy, model = U.pixel(c), ground_stars(U, c)
     star = np.array(c["POINT_LIKE_PROB"]) > 0.9
     if arm == "ordinary":
-        flux = {k: magnitude(c[k]) for k in ("FLUX_G_EXT_HSC_TEMPLFIT", "FLUX_I_EXT_PANSTARRS_TEMPLFIT")}
-        gi = np.clip(flux["FLUX_G_EXT_HSC_TEMPLFIT"] - flux["FLUX_I_EXT_PANSTARRS_TEMPLFIT"], -0.5, 4)
+        g, i = (np.ma.filled(np.ma.asarray(c[k], float), np.nan) for k in ("FLUX_G_EXT_HSC_TEMPLFIT", "FLUX_I_EXT_PANSTARRS_TEMPLFIT"))
+        gi = np.where((g > 0) & (i > 0), np.clip(magnitude(g) - magnitude(i), -0.5, 4), np.nan)
+        for kind in (star, ~star):  # one object without a color would leave the mean below undefined
+            gi[kind & np.isnan(gi)] = np.nanmedian(gi[kind])
         size = chromatic_size_factor(gi, np.zeros(len(gi)), np.zeros(len(gi)), config=ChromaticConfig())
         # Signal-to-noise of a star in the UNIONS r coadd, whose depth is 24.9 (10 sigma, point source).
         snr = 10 * 10 ** (0.4 * (24.9 - magnitude(c["FLUX_VIS_PSF"])))

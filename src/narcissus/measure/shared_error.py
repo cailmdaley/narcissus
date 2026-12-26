@@ -88,7 +88,6 @@ class Field:
         self.L = np.linalg.cholesky(C + 1e-6 * np.eye(len(px)))
         self.A = psfex_terms((px.mean(), np.ptp(px) / 2, py.mean(), np.ptp(py) / 2), px, py, 6)
         self.stars_xi = correlate(self.sx, self.sy, self.z).xip[:3]
-        self.z = self.z - self.z.mean()
         rng = np.random.default_rng(4)
         self.noise = np.var([correlate(self.gx, self.gy, self.turned(rng), self.w).xip for _ in range(40)], 0)  # shape noise in xi+ of the galaxies
 
@@ -106,7 +105,7 @@ class Field:
     def calibrate(self, rng, n=30):
         m = np.mean([correlate(self.sx, self.sy, self.error(rng)[0]).xip[:3] for _ in range(n)], 0)
         self.power = max((self.stars_xi * m).sum() / (m**2).sum(), 0)
-        left = np.mean(np.abs(self.z) ** 2) - self.power * np.mean([np.mean(np.abs(self.error(rng)[0]) ** 2) for _ in range(5)])
+        left = np.var(self.z) - self.power * np.mean([np.mean(np.abs(self.error(rng)[0]) ** 2) for _ in range(5)])
         self.sd = np.sqrt(max(left, 1e-8) / 2)
 
     def mock(self, rng):

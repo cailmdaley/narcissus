@@ -78,3 +78,14 @@ def test_galaxies_only_is_zero_for_a_shared_error_and_not_otherwise():
     fields = [Field(gx, gy, 0.8 * wave(gx, gy) * b + noise(ng), np.ones(ng), 0.8, sx, sy, z, np.ones(ns, bool)) for b in (1.0, 2.0)]
     one, two = (f.galaxies_only(f.g, f.z)[0] for f in fields)
     assert abs(one) < 0.15 * 0.8**2 * 4e-4 and two > 0.6 * 0.8**2 * 4e-4
+
+
+def test_the_stars_prediction_keeps_their_mean():
+    """Galaxies keep their mean shear, so the stars' prediction must keep theirs."""
+    rng = np.random.default_rng(3)
+    x, y = rng.uniform(0, 32, (2, 200))
+    z = 0.02 + 0.01j + 1e-3 * (rng.normal(size=(200, 2)) @ [1, 1j])
+    f = Field(x, y, 0.8 * z, np.ones(200), 0.8, x, y, z, np.ones(200, bool))
+    galaxies, _, stars, _ = f.against_stars(f.g, f.z)
+    np.testing.assert_allclose(stars, 0.64 * abs(z.mean()) ** 2, rtol=0.05)
+    np.testing.assert_allclose(galaxies, stars, rtol=1e-6)
