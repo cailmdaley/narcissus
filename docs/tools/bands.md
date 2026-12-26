@@ -1,7 +1,7 @@
 # `draw_coadd.py`: a simulated tile in u, g, i, and z
 
-`validation/leakage_sims/draw_coadd.py` draws the tiles of a block again in another band, so that a simulated tile can go through ShapePipe's five-band photometry, photometric redshifts, and joint $r + z$ shape fits.
-[`draw.py`](https://github.com/cailmdaley/narcissus/blob/main/validation/leakage_sims/README.md) draws the `r` exposures from the same truth file; every galaxy and star keeps its place and shear, carries realistic five-band magnitudes and chromatic point-spread function (PSF) moments, and can split galaxies into a redder, rounder bulge and a bluer, flatter disk.
+`narcissus.images.five_band` (with thin CLI wrappers under `validation/leakage_sims/` and `validation/default_shear_bias/`) draws a UNIONS block's `r` exposures and `u`, `g`, `i`, and `z` coadds from one truth file, so that a simulated tile goes through ShapePipe's five-band photometry, photometric redshifts, and joint $r + z$ shape fits (`sp_validation.image_sims.generate` calls `draw_five_band_block`).
+Every galaxy and star keeps its place and shear, carries realistic five-band magnitudes and chromatic point-spread function (PSF) moments, and can split galaxies into a redder, rounder bulge and a bluer, flatter disk.
 
 ## Usage
 

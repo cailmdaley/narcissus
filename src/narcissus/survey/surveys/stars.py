@@ -10,11 +10,11 @@ fallback when no local Gaia file covers the sky.
 from __future__ import annotations
 
 import io
-from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
@@ -214,9 +214,12 @@ def synthetic_bright_stars(
     over ``[ra_min, ra_max] x [dec_min, dec_max]`` together with Gaia ``G``, ``BP − RP``, and
     five-band magnitudes.
     """
-    import pyarrow.feather as feather
+    from pyarrow import feather
 
-    from narcissus.images.psf.chromatic import star_bp_rp_from_bln, star_spectral_moments
+    from narcissus.images.psf.chromatic import (
+        star_bp_rp_from_bln,
+        star_spectral_moments,
+    )
 
     t = feather.read_table(trilegal_feather, columns=["u", "g", "r", "i", "Z"])
     r_all = t["r"].to_numpy().astype(np.float64)
@@ -339,3 +342,71 @@ def write_gaia_catalogs(
         single_dec=p_dec[is_single],
     )
     return star_path, bin_path
+
+
+def truth_stars_radec(path: str | Path, mag_limit: float = 21.0) -> np.ndarray:
+    """Return ``(ra, dec, mag[, bp_rp])`` for stars brighter than ``mag_limit`` in a truth ``.npz``."""
+    from astropy.wcs import WCS
+
+    truth = np.load(path)
+    w = WCS(naxis=2)
+    w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], truth["centre"], [1, 1], [-1, 1]
+    bright = truth["star_MAG"] < mag_limit
+    x, y = (truth[k][bright].astype(float) / 3600 for k in ("star_X", "star_Y"))
+    ra, dec = w.all_pix2world(np.stack([x, y], 1), 0).T
+    out = [ra, dec, truth["star_MAG"][bright]]
+    if "star_BP_RP" in truth.files:
+        out.append(truth["star_BP_RP"][bright])
+    return np.array(out)
+
+
+def load_bright_stars(
+    paths: list[str | Path] | tuple[str | Path, ...],
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    """Concatenate bright-star ``.npz`` files into ``(ra, dec, g, bp_rp)`` arrays, deduplicating exact sky coords."""
+    ras, decs, gs, cols = [], [], [], []
+    for p in paths:
+        with np.load(p) as z:
+            ra = np.asarray(z["ra"] if "ra" in z.files else z["star_ra"], dtype=np.float64)
+            dec = np.asarray(z["dec"] if "dec" in z.files else z["star_dec"], dtype=np.float64)
+            g = np.asarray(z["phot_g_mean_mag"], dtype=np.float64)
+            col = np.asarray(z["bp_rp"], dtype=np.float64) if "bp_rp" in z.files else np.full(len(ra), np.nan)
+            ras.append(ra)
+            decs.append(dec)
+            gs.append(g)
+            cols.append(col)
+    if not ras:
+        return None, None, None, None
+    ra, dec, g, col = map(np.concatenate, (ras, decs, gs, cols))
+    keys = np.round(ra, 6) * 1e9 + np.round(dec + 90.0, 6)
+    _, unique = np.unique(keys, return_index=True)
+    return ra[unique], dec[unique], g[unique], col[unique]
+
+
+def write_gaia_from_truth(
+    truth_paths: list[str | Path] | tuple[str | Path, ...],
+    out_dir: str | Path,
+    *,
+    seed: int = 0,
+    bright_stars_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    star_mag_limit: float = 21.0,
+    binary_mag_limit: float = 22.5,
+) -> tuple[Path, Path]:
+    """Write ShapePipe ``gaia_stars.npz`` and ``gaia_binaries.npz`` directly from truth and bright-star ``.npz`` files."""
+    all_stars = np.concatenate([truth_stars_radec(f, mag_limit=binary_mag_limit) for f in truth_paths], 1)
+    bp_rp = all_stars[3] if all_stars.shape[0] > 3 else None
+    bra, bdec, bg, bcol = load_bright_stars(list(bright_stars_paths)) if bright_stars_paths else (None, None, None, None)
+    return write_gaia_catalogs(
+        out_dir,
+        all_stars[0],
+        all_stars[1],
+        all_stars[2],
+        bp_rp=bp_rp,
+        bright_ra=bra,
+        bright_dec=bdec,
+        bright_g=bg,
+        bright_bp_rp=bcol,
+        seed=seed,
+        star_mag_limit=star_mag_limit,
+        binary_mag_limit=binary_mag_limit,
+    )

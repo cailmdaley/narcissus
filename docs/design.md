@@ -98,7 +98,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
 | `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
-| `images` | True PSFs, chip drawing, injection, coaddition, and exposures as delivered | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered` |
+| `images` | True PSFs, chip drawing, injection, coaddition, exposures as delivered, and five-band UNIONS forward modeling | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered`, `morphology`, `five_band` |
 | `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `psf_leakage`, `selection`, `closure` |
 | `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |

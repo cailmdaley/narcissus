@@ -160,12 +160,13 @@ def run_micro(args) -> dict:
     from astropy.wcs import WCS
 
     import block as blk
-    import draw as draw_mod
-    import draw_coadd as coadd_mod
     from fit_residual_prior import load as load_val
     from narcissus.images.chip import ChipDrawer, stamp_index
     from narcissus.images.delivered import as_delivered, cosmic_rays
     from narcissus.images.fast_jax import psf_basis_kspace
+    from narcissus.images.five_band import draw_coadd as coadd_mod
+    from narcissus.images.five_band import draw_r as draw_mod
+    from narcissus.images.five_band import truth as truth_mod
     from narcissus.images.morphology import bulge_disk_parameters
     from narcissus.images.pairing import noise_sign
     from narcissus.images.psf.chromatic import (
@@ -182,7 +183,6 @@ def run_micro(args) -> dict:
     from narcissus.images.psf.star_residuals import interp_grid
     from narcissus.images.psf.wings import smooth_wings
     from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
-    import truth as truth_mod
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

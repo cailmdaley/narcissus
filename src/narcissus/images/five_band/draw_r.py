@@ -1,0 +1,542 @@
+"""Draw MegaCam `r` exposures and SWarp tile coadds for one simulated UNIONS block.
+
+Draws every arm of a block's truth file in ShapePipe's `image_sims` layout, using the batched JAX
+`ChipDrawer` with chromatic MegaCam PSF (`g_psf` dilution), smooth PSF wings, delivered CFIS
+exposures with cosmic rays and `1/rms^2` weights, and optional offline bright stars.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from astropy.io import fits
+from astropy.wcs import WCS
+
+from narcissus.images.bright_stars import add_stars, bleed
+from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
+from narcissus.images.delivered import CEILING, cosmic_rays, pixel_noise, sky_level
+from narcissus.images.five_band.truth import tangent_plane
+from narcissus.images.pairing import noise_sign
+from narcissus.images.psf.chromatic import (
+    chip_psf_moments,
+    megacam_chromatic_distortion,
+)
+from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
+from narcissus.images.psf.star_residuals import interp_grid
+from narcissus.images.psf.wings import smooth_wings
+from narcissus.survey.surveys.unions_conditions import CCD_NX as NX
+from narcissus.survey.surveys.unions_conditions import CCD_NY as NY
+from narcissus.survey.surveys.unions_conditions import (
+    OVERSCAN_X,
+    PsfExModel,
+    parse_history_exposures,
+    trim_megacam_header,
+    usable_chips,
+)
+
+FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise
+STAR_MAG, STAR_RADIUS = 22.5, 26
+BRIGHT_MARGIN = 3000  # pixels off the chip from which a bright star's light still counts
+
+
+def _kit_root(kit_dir: str | Path | None = None) -> Path:
+    if kit_dir is not None:
+        return Path(kit_dir)
+    return Path(os.environ.get("K", "/n17data/cdaley/scratch/psf-leakage-sims"))
+
+
+def chip_header(text: str) -> fits.Header:
+    """A real chip's header, moved to the trimmed 2048 x 4612 pixels."""
+    return trim_megacam_header(fits.Header.fromstring(str(text)))
+
+
+def tile_header(tile: str, *, kit_dir: str | Path | None = None) -> tuple[fits.Header, list[str]]:
+    """Header cards of a real tile (the kit keeps the header alone) and the exposures it coadds."""
+    path = _kit_root(kit_dir) / f"kit/dark/inputs/tiles/CFIS.{tile}.r.fits"
+    h = fits.Header.fromstring(path.read_bytes().decode("latin1"))
+    exps = [str(e) for e in parse_history_exposures(h)]
+    return h, exps
+
+
+def load_held_out_stars(path: str | Path) -> dict[str, np.ndarray]:
+    """Usable held-out stars with residuals ``d = (de1, de2, dT/T)``, pixels on the trimmed chip."""
+    c = dict(np.load(path))
+    d = np.stack(
+        [
+            c["HSM_G1_STAR"] - c["HSM_G1_PSF"],
+            c["HSM_G2_STAR"] - c["HSM_G2_PSF"],
+            c["HSM_T_STAR"] / c["HSM_T_PSF"] - 1.0,
+        ],
+        1,
+    ).astype(float)
+    ok = (c["HSM_FLAG_PSF"] == 0) & (c["HSM_FLAG_STAR"] == 0) & (c["ACCEPTED"] == 1)
+    ok &= (np.abs(d[:, :2]) < 0.05).all(1) & (np.abs(d[:, 2]) < 0.15)
+    s = {
+        "exposure": c["EXPOSURE"],
+        "ccd": c["CCD"],
+        "x1": c["X"].astype(float) - OVERSCAN_X,
+        "y1": c["Y"].astype(float),
+        "ra": c["RA"],
+        "dec": c["DEC"],
+        "snr": c["SNR"].astype(float),
+        "d": d,
+    }
+    print(f"{len(ok)} stars, {ok.mean():.3f} kept; x {s['x1'][ok].min():.0f}..{s['x1'][ok].max():.0f}")
+    return {k: v[ok] for k, v in s.items()}
+
+
+def exposure_sky(cfg: dict[str, Any], exp: str) -> float:
+    """Sky level [ADU] of an exposure, zero for images without one."""
+    return sky_level(np.median(cfg["rms"][exp])) if cfg["rays"] else 0.0
+
+
+def zoom(basis: np.ndarray, s: float) -> np.ndarray:
+    """PSF basis images of the same exposure in seeing ``s`` times wider, restoring the single-pixel response."""
+    from scipy.ndimage import affine_transform
+
+    c = (basis.shape[-1] - 1) / 2
+    zoomed = np.stack([affine_transform(b, np.eye(2) / s, offset=c - c / s, order=3) / s**2 for b in basis])
+    k = np.fft.fftfreq(basis.shape[-1])
+    pixel = np.sinc(k) / np.sinc(s * k)
+    return np.fft.ifft2(np.fft.fft2(zoomed) * np.outer(pixel, pixel)).real
+
+
+def exposure_psf(
+    exp: str,
+    cfg: dict[str, Any],
+    prior: dict[str, Any],
+    stars: dict[str, np.ndarray],
+    smooth: bool = False,
+    *,
+    kit_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Real PSFEx models of an exposure and one conditional draw of their spatial residual error."""
+    kit_root = _kit_root(kit_dir if kit_dir is not None else cfg.get("_kit_dir"))
+    kit = np.load(kit_root / f"kit/exp/{exp}.npz")
+    heads = [chip_header(t) for t in kit["heads"][1:]]
+    wcs = [WCS(h) for h in heads]
+    models = {
+        c: PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{c}"].tobytes()))
+        for c in range(40)
+        if f"psf{c}" in kit.files and kit[f"psf{c}"].size
+    }
+    good = usable_chips(models)
+    common = max({models[c].basis.shape for c in good}, key=[models[c].basis.shape for c in good].count)
+    good = [c for c in good if models[c].basis.shape == common]
+    centre = np.array([w.all_pix2world([[NX / 2, NY / 2]], 1)[0] for w in wcs])
+    plane = tangent_plane(*centre.mean(0))
+    at = plane.all_world2pix(centre, 0)
+    source = np.array([good[int(np.argmin(np.hypot(*(at[good] - at[c]).T)))] for c in range(40)])
+
+    def focal(w):
+        return lambda x, y: plane.all_world2pix(w.all_pix2world(np.stack([x, y], 1), 1), 0) * 60.0
+
+    m = (stars["exposure"] == int(exp)) & np.isin(stars["ccd"], good)
+    grids = draw_residual_grids(
+        {k: stars[k][m] for k in ("x1", "y1", "ccd", "snr", "d")},
+        {c: focal(w) for c, w in enumerate(wcs)},
+        tuple(ResidualPrior(**json.loads(str(prior[f"prior_{k}"]))) for k in "et"),
+        static=dict(enumerate(prior["static"])),
+        seed=[cfg["seed"], int(exp), 7],
+    )
+    basis = [smooth_wings(models[c].basis) if smooth else models[c].basis for c in source]
+    if s := cfg.get("psf_zoom", {}).get(exp):
+        basis = [zoom(b, s) for b in basis]
+    return {
+        "basis": np.stack(basis).astype("f4"),
+        "frame": np.array([models[c].frame for c in source]),
+        "grids": np.stack([grids[c] for c in range(40)]).astype("f4"),
+        "source": source,
+        "n_stars": m.sum(),
+    }
+
+
+def on_chip(wcs: WCS, plane: WCS, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Objects near one chip, from tangent-plane arcsec: their indices and 1-based pixels."""
+    edge = plane.all_world2pix(wcs.all_pix2world([[1, 1], [NX, 1], [1, NY], [NX, NY]], 1), 0) * 3600
+    lo, hi = edge.min(0) - 30, edge.max(0) + 30
+    i = np.flatnonzero((x > lo[0]) & (x < hi[0]) & (y > lo[1]) & (y < hi[1]))
+    px, py = wcs.all_world2pix(plane.all_pix2world(np.stack([x[i], y[i]], 1).astype(float) / 3600, 0), 1).T
+    ok = (px > 1 - MARGIN) & (px < NX + MARGIN) & (py > 1 - MARGIN) & (py < NY + MARGIN)
+    return i[ok], px[ok], py[ok]
+
+
+TRUTH: dict[str, Any] = {}
+LAYERS: dict[str, Any] = {}
+ARMS: dict[str, Any] = {}
+_EXP_CACHE = None
+_RAYS_CACHE = None
+_BRIGHT_CACHE = None
+PLANE = None
+
+
+def arms_of(truth: Any, wanted: Sequence[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The arms of a truth file (or those ``wanted``) and the layers they need."""
+    d = json.loads(str(truth["arms"]))
+    arms = {arm: d["arms"][arm] for arm in wanted or d["arms"]}
+    used = {name for names, _ in arms.values() for name in names}
+    return {name: layer for name, layer in d["layers"].items() if name in used}, arms
+
+
+def should_apply_chromatic(truth: Any, achromatic: bool = False) -> bool:
+    """Apply chromatic PSF distortions only when both stars and galaxies carry spectral moments."""
+    if achromatic:
+        return False
+    return all(k in truth for k in ("star_B_LN", "star_V_DCR", "gal_B_LN", "gal_V_DCR"))
+
+
+def start_worker(path: str | Path, wanted: Sequence[str] | None, rays_path: str = "", bright_path: str = "") -> None:
+    """Pin a worker to one core and load the input catalogue."""
+    global TRUTH, LAYERS, ARMS, PLANE, _RAYS_CACHE, _BRIGHT_CACHE
+    pin_worker()
+    TRUTH = dict(np.load(path))
+    LAYERS, ARMS = arms_of(TRUTH, wanted)
+    centre_key = tuple(float(v) for v in TRUTH["centre"])
+    PLANE = (centre_key, tangent_plane(*centre_key))
+    if rays_path:
+        _RAYS_CACHE = (str(rays_path), dict(np.load(rays_path)))
+    if bright_path:
+        _BRIGHT_CACHE = (str(bright_path), dict(np.load(bright_path)))
+
+
+def _load_exposure_cache(exp: str, out: Path, kit_dir: str | Path | None = None):
+    global _EXP_CACHE
+    kit_root = _kit_root(kit_dir)
+    key = (exp, str(out), str(kit_root))
+    if _EXP_CACHE is None or _EXP_CACHE[0] != key:
+        psf = dict(np.load(out / f"truepsf/{exp}.npz"))
+        heads = np.load(kit_root / f"kit/exp/{exp}.npz")["heads"]
+        _EXP_CACHE = (key, psf, heads)
+    return _EXP_CACHE[1], _EXP_CACHE[2]
+
+
+def _load_rays(path: str | Path):
+    global _RAYS_CACHE
+    key = str(path)
+    if _RAYS_CACHE is None or _RAYS_CACHE[0] != key:
+        _RAYS_CACHE = (key, dict(np.load(path)))
+    return _RAYS_CACHE[1]
+
+
+def _load_bright(path: str | Path):
+    global _BRIGHT_CACHE
+    key = str(path)
+    if _BRIGHT_CACHE is None or _BRIGHT_CACHE[0] != key:
+        _BRIGHT_CACHE = (key, dict(np.load(path)))
+    return _BRIGHT_CACHE[1]
+
+
+def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, int, int]:
+    """Render one CCD of one exposure across all arms and write temporary ``.npy`` files."""
+    from shapepipe.modules.jax_psf_package.colour_term import (
+        exposure_geometry_from_header,
+    )
+
+    exp, ccd, cfg, out = task
+    psf, heads = _load_exposure_cache(exp, out, cfg.get("_kit_dir"))
+    header = chip_header(heads[ccd + 1])
+    wcs = WCS(header)
+    centre_key = tuple(float(v) for v in TRUTH["centre"])
+    plane = PLANE[1] if (PLANE is not None and PLANE[0] == centre_key) else tangent_plane(*centre_key)
+    zp = header["PHOTZP"]
+    drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
+    error = lambda x, y: interp_grid(psf["grids"][ccd], x, y)
+    flux = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
+
+    use_chromatic = should_apply_chromatic(TRUTH, cfg.get("achromatic", False))
+    obs_geom = exposure_geometry_from_header(header) if use_chromatic else None
+    g1_psf, g2_psf, t_psf = chip_psf_moments(psf["basis"][ccd, 0]) if use_chromatic else (0.0, 0.0, 0.18)
+    g_psf = np.array([g1_psf, g2_psf], dtype=np.float64)
+
+    def chrom_shift(x, y, b_ln, v_dcr):
+        if not use_chromatic:
+            return 0.0
+        return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf, g_psf=g_psf)
+
+    i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
+    mag = TRUTH["star_MAG"][i]
+    star_dist = error(sx, sy) + (
+        chrom_shift(sx, sy, TRUTH["star_B_LN"][i], TRUTH["star_V_DCR"][i]) if use_chromatic else 0.0
+    )
+    stars = np.zeros((NY, NX), np.float32)
+    drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=star_dist)
+    if cfg["bright_stars"]:
+        b = _load_bright(cfg["bright_stars"])
+        bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
+        near = (bx > -BRIGHT_MARGIN) & (bx < NX + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < NY + BRIGHT_MARGIN)
+        if near.any():
+            bx, by = bx[near], by[near]
+            center = wcs.all_world2pix([[header["CRVAL1"], header["CRVAL2"]]], 1)[0]
+            add_stars(
+                stars,
+                drawer,
+                bx,
+                by,
+                flux(b["star_r"][near]),
+                *b["light"][list(b["exposure"]).index(exp)],
+                tuple(center),
+                error(bx, by),
+            )
+    unit = np.random.default_rng([cfg["seed"], int(exp), ccd]).normal(size=(NY, NX)).astype(np.float32)
+    bright = mag < STAR_MAG
+    signs = {1: 1.0}
+    if any(sign == -1 for _, sign in ARMS.values()):
+        signs[-1] = noise_sign((NY, NX), sx[bright] - 1, sy[bright] - 1, STAR_RADIUS)
+    use_bd = ("gal_BULGE_FRAC" in TRUTH) and not cfg.get("single_component", False)
+    drawn, n_gal = {}, 0
+    for name, (columns, part) in LAYERS.items():
+        x, y, g1, g2 = (TRUTH[f"gal_{c}"] for c in columns)
+        i, px, py = on_chip(wcs, plane, x, y)
+        if part is not None:
+            mine = TRUTH["gal_SLICE"][i] == part
+            i, px, py = i[mine], px[mine], py[mine]
+        mag = TRUTH["gal_MAG"][i]
+        gal_dist = error(px, py) + (
+            chrom_shift(px, py, TRUTH["gal_B_LN"][i], TRUTH["gal_V_DCR"][i]) if use_chromatic else 0.0
+        )
+        drawn[name] = np.zeros((NY, NX), np.float32)
+        if use_bd:
+            bf = TRUTH["gal_BULGE_FRAC"][i]
+            d_hlr, b_hlr = TRUTH["gal_DISK_HLR"][i], TRUTH["gal_BULGE_HLR"][i]
+            d_n, b_n = TRUTH["gal_DISK_N"][i], TRUTH["gal_BULGE_N"][i]
+            dg1, dg2 = TRUTH[f"gal_DISK_{columns[2]}"][i], TRUTH[f"gal_DISK_{columns[3]}"][i]
+            bg1, bg2 = TRUTH[f"gal_B{columns[2]}"][i], TRUTH[f"gal_B{columns[3]}"][i]
+            f_tot = flux(mag)
+            size_idx = stamp_index(mag, np.maximum(d_hlr, b_hlr))
+            drawer.add(
+                drawn[name],
+                px,
+                py,
+                f_tot,
+                size_idx,
+                ((1.0 - bf, d_hlr, d_n, dg1, dg2), (bf, b_hlr, b_n, bg1, bg2)),
+                gal_dist,
+            )
+        else:
+            hlr, n = TRUTH["gal_HLR"][i], TRUTH["gal_N"][i]
+            drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), gal_dist)
+        n_gal += len(i)
+    rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
+    if cfg["rays"]:
+        rays = rms * cosmic_rays(_load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
+    for arm, (parts, sign) in ARMS.items():
+        light = stars + sum(drawn[p] for p in parts)
+        normal = unit if sign == 1 else unit * signs[sign]
+        if cfg["bright_stars"]:
+            sky = level if cfg["rays"] else sky_level(rms)
+            light = bleed(light + sky) - sky
+        if cfg["rays"]:
+            base = light + level + pixel_noise(light, rms) * normal
+            images = {
+                arm: np.clip(np.rint(base), 0, CEILING).astype(np.int16),
+                f"{arm}-rays": np.clip(np.rint(base + rays), 0, CEILING).astype(np.int16),
+            }
+        else:
+            images = {arm: (light + pixel_noise(light, rms) * normal).astype(np.float32)}
+            if cfg["bright_stars"]:
+                images[arm] = np.minimum(images[arm], np.float32(CEILING - sky))
+        for name, image in images.items():
+            np.save(out / f"tmp/{exp}-{ccd:02d}-{name}.npy", image)
+    return exp, ccd, n_gal, int(bright.sum())
+
+
+def replace(hdus: list[fits.PrimaryHDU | fits.ImageHDU], path: Path) -> None:
+    """Atomically write an HDUList to ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fits.HDUList(hdus).writeto(tmp, overwrite=True)
+    os.replace(tmp, path)
+
+
+def assemble(task: tuple) -> None:
+    """Exposure files in ShapePipe's layout: one image per arm, one 1/rms^2 weight and flag map for all."""
+    exp, part, arms, out, rms, kit_dir = task
+    kit = np.load(_kit_root(kit_dir) / f"kit/exp/{exp}.npz")
+    heads = [chip_header(t) for t in kit["heads"][1:]]
+    if part in arms:
+        files = [out / f"tmp/{exp}-{c:02d}-{part}.npy" for c in range(40)]
+        data, path = map(np.load, files), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
+    else:
+        flag = kit["flag"]
+        if part == "flag":
+            data = flag.astype(np.int16)
+        else:
+            inv_var = (1.0 / np.square(np.asarray(rms, dtype=np.float32)))[:, None, None]
+            data = np.where(flag == 0, inv_var, np.float32(0.0)).astype(np.float32)
+        files, path = [], out / f"shared/simu_{part}-{exp}.fits"
+    replace(
+        [fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))]
+        + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)],
+        path,
+    )
+    for f in files:
+        f.unlink()
+    if part not in arms:
+        for arm in arms:
+            link = out / f"{arm}/images/SP_exp/{path.name}"
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            os.link(path, link)
+
+
+def swarp_command(cfg: dict[str, Any], *, kit_dir: str | Path | None = None) -> tuple[str, dict[str, str]]:
+    """SWarp binary and environment: explicit ``cfg['swarp']`` / ``$SWARP``, then PATH, then Candide's path."""
+    exe = cfg.get("swarp") or os.environ.get("SWARP") or shutil.which("swarp") or "/softs/astromatic/bin/swarp"
+    env = dict(os.environ)
+    lib_dir = _kit_root(kit_dir if kit_dir is not None else cfg.get("_kit_dir")) / "lib"
+    if lib_dir.is_dir():
+        prev = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else str(lib_dir)
+    return exe, env
+
+
+def coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
+    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, sky removed."""
+    tile, arm, out, threads, cfg = task
+    header, exps = tile_header(tile, kit_dir=cfg.get("_kit_dir"))
+    name = tile.replace(".", "-")
+    tmp, sp = out / f"tmp/swarp-{name}-{arm}", out / f"{arm}/images"
+    tmp.mkdir(parents=True, exist_ok=True)
+    (sp / "SP_tiles").mkdir(parents=True, exist_ok=True)
+    image, weight = tmp / f"CFIS_simu_image-{name}.fits", tmp / f"CFIS_simu_weight-{name}.fits"
+    keys = ["NAXIS", "NAXIS1", "NAXIS2", "EQUINOX", "RADESYS", "CTYPE1", "CUNIT1", "CRVAL1", "CRPIX1", "CD1_1", "CD1_2", "CTYPE2", "CUNIT2", "CRVAL2", "CRPIX2", "CD2_1", "CD2_2"]
+    image.with_suffix(".head").write_text(fits.Header([(k, header[k]) for k in keys]).tostring(sep="\n", endcard=True) + "\n")
+    files = lambda kind: ",".join(str(sp / f"SP_exp/simu_{kind}-{e}.fits") for e in exps)
+    skies = [exposure_sky(cfg, e) for e in exps]
+    options = {
+        "IMAGEOUT_NAME": image,
+        "WEIGHTOUT_NAME": weight,
+        "WEIGHT_TYPE": "MAP_WEIGHT",
+        "WEIGHT_IMAGE": files("weight"),
+        "COMBINE_TYPE": "WEIGHTED",
+        "RESAMPLING_TYPE": "LANCZOS3",
+        "SUBTRACT_BACK": "Y",
+        "BACK_TYPE": "MANUAL",
+        "BACK_DEFAULT": ",".join(map(str, skies)),
+        "FSCALE_KEYWORD": "FSCALE",
+        "GAIN_KEYWORD": "GAIN",
+        "COPY_KEYWORDS": "OBJECT,FILTER",
+        "RESAMPLE_DIR": tmp,
+        "VMEM_DIR": tmp,
+        "MEM_MAX": 4096,
+        "COMBINE_BUFSIZE": 4096,
+        "NTHREADS": threads,
+        "WRITE_XML": "N",
+        "VERBOSE_TYPE": "QUIET",
+    }
+    swarp_exe, swarp_env = swarp_command(cfg)
+    subprocess.run(
+        [swarp_exe, files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
+        check=True,
+        cwd=tmp,
+        env=swarp_env,
+    )
+    with fits.open(image, mode="update") as f:
+        h = f[0].header
+        h.remove("HISTORY", ignore_missing=True, remove_all=True)
+        for line in header["HISTORY"]:
+            h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", str(line).strip()))
+    for f in (weight, image):
+        shutil.move(f, sp / "SP_tiles" / f.name)
+        if cfg["rays"]:
+            (out / f"{arm}-rays/images/SP_tiles").mkdir(parents=True, exist_ok=True)
+            os.link(sp / "SP_tiles" / f.name, out / f"{arm}-rays/images/SP_tiles" / f.name)
+    shutil.rmtree(tmp)
+
+
+def make_psf(task: tuple) -> None:
+    """Worker computing and saving ``truepsf/<exp>.npz`` for one exposure."""
+    exp, cfg, prior, stars, smooth, out = task
+    np.savez(out / f"truepsf/{exp}.npz", **exposure_psf(exp, cfg, prior, stars, smooth))
+
+
+def draw_r_band(
+    cfg: dict[str, Any],
+    truth_path: str | Path,
+    prior_path: str | Path,
+    out: str | Path,
+    *,
+    arms: Sequence[str] | None = None,
+    exposures: Sequence[str] | None = None,
+    delivered: str | Path = "",
+    smooth_wings: bool = True,
+    bright_stars: str | Path = "",
+    achromatic: bool = False,
+    single_component: bool = False,
+    swarp: str = "",
+    workers: int | None = None,
+    kit_dir: str | Path | None = None,
+    val_stars_path: str | Path | None = None,
+) -> list[str]:
+    """Draw MegaCam ``r`` exposures and SWarp tile coadds for one block into ``out``.
+
+    Returns the list of drawn arm names (including ``<arm>-rays`` when ``delivered`` is set).
+    """
+    if bright_stars and not smooth_wings:
+        raise ValueError("bright_stars cannot be combined with smooth_wings=False")
+    out_dir = Path(out)
+    kit_root = _kit_root(kit_dir)
+    n_workers = int(workers) if workers is not None else (os.cpu_count() or 1)
+    run_cfg = dict(cfg) | {
+        "rays": str(delivered) if delivered else "",
+        "bright_stars": str(bright_stars) if bright_stars else "",
+        "achromatic": bool(achromatic),
+        "single_component": bool(single_component),
+        "swarp": str(swarp),
+        "_kit_dir": str(kit_root),
+    }
+    run_cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
+    exps = list(exposures) if exposures else list(run_cfg["rms"])
+    for d in ("truepsf", "tmp", "shared"):
+        (out_dir / d).mkdir(parents=True, exist_ok=True)
+    clean = list(arms_of(np.load(truth_path), arms)[1])
+    drawn_arms = clean + [f"{arm}-rays" for arm in clean if delivered]
+    (out_dir / "arms.txt").write_text("".join(f"{arm}\n" for arm in drawn_arms))
+
+    val_path = Path(val_stars_path) if val_stars_path is not None else (kit_root / "kit/trial/val.npz")
+    stars, prior = load_held_out_stars(val_path), dict(np.load(prior_path))
+    stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
+
+    mp_ctx = get_context("spawn")
+    with ProcessPoolExecutor(max(1, min(n_workers, len(exps))), mp_context=mp_ctx) as pool:
+        list(pool.map(make_psf, [(e, run_cfg, prior, stars, smooth_wings, out_dir) for e in exps]))
+    print("true PSFs drawn", flush=True)
+    with ProcessPoolExecutor(
+        max(1, min(n_workers, len(exps) * 40)),
+        mp_context=mp_ctx,
+        initializer=start_worker,
+        initargs=(str(truth_path), arms, run_cfg["rays"], run_cfg["bright_stars"]),
+    ) as pool:
+        for r in pool.map(draw_chip, [(e, c, run_cfg, out_dir) for e in exps for c in range(40)]):
+            if r[1] == 39:
+                print(
+                    f"exposure {r[0]} drawn (last chip: {r[2]} galaxies in all layers, {r[3]} stars with r < 22.5)",
+                    flush=True,
+                )
+    assemble_tasks = [
+        (e, part, drawn_arms, out_dir, run_cfg["rms"][e], str(kit_root))
+        for e in exps
+        for part in ("weight", "flag", *drawn_arms)
+    ]
+    with ProcessPoolExecutor(max(1, min(n_workers, len(assemble_tasks))), mp_context=mp_ctx) as pool:
+        list(pool.map(assemble, assemble_tasks))
+    if not exposures:
+        coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in clean]
+        if coadd_pairs:
+            swarp_threads = max(1, min(8, max(1, n_workers // len(coadd_pairs))))
+            coadd_workers = max(1, min(len(coadd_pairs), max(1, n_workers // swarp_threads)))
+            with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
+                list(pool.map(coadd, [(t, arm, out_dir, swarp_threads, run_cfg) for t, arm in coadd_pairs]))
+    shutil.rmtree(out_dir / "tmp")
+    print("done", flush=True)
+    return drawn_arms

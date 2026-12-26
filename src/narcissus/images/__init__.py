@@ -10,6 +10,7 @@
 - `coaddition`: injected exposures coadded with SWarp.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
 - `morphology`: two-component bulge-plus-disk galaxy decomposition with band-dependent bulge fractions.
+- `five_band`: five-band UNIONS forward model (truth, bright stars, `r` exposures, `u, g, i, z` coadds, rotated HSC PSFs).
 
 The functions of `chip`, `injection` and `coaddition` are also available from the package itself.
 """
@@ -18,7 +19,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered", "morphology"],
+    ["psf", "sampling", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered", "morphology", "five_band"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
