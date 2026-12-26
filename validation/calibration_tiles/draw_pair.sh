@@ -1,7 +1,8 @@
 #!/bin/bash
 # Draw one pair of calibration tiles in four shears and five bands, on a node's memory disk, then keep what ShapePipe reads.
 #   draw_pair.sh SET PAIR CORES          (inside a Slurm job; K, SIF and SWARP from the environment, see run_draw.sh; SP_SRC names
-#   the src directory of a ShapePipe edge checkout, $K/shapepipe/src by default)
+#   the src directory of the ShapePipe checkout whose Subaru PSF model and colour terms the images take, $K/shapepipe/src by default:
+#   take the checkout that will measure them)
 # SET/blocks/PAIR.json and SET/pairs.csv come from pairs.py. Writes SET/truth/PAIR.npz (unless there), SET/gaia/PAIR/*.npz and
 # SET/images/PAIR/<shear>-rays/images/{SP_tiles,SP_exp} (exposures with cosmic rays, which ShapePipe's weightmask masks),
 # SET/images/PAIR/<shear>/bands (u, g, i and, if the pair has Subaru z, z with the donor's PSF model) and
@@ -11,7 +12,8 @@ set -eo pipefail
 S=${1:?set}; P=${2:?pair}; J=${3:?cores}
 N=${N:-$(cd "$(dirname "$0")/../.." && pwd)}; L=$N/validation/leakage_sims; D=$N/validation/default_shear_bias
 W=/dev/shm/$USER-draw-$P
-export APPTAINERENV_PYTHONPATH=$N/src:$L:$D:${SP_SRC:-$K/shapepipe/src} APPTAINERENV_K=$K APPTAINERENV_JAX_PLATFORMS=cpu APPTAINERENV_MPLCONFIGDIR=/dev/shm/mpl-$USER
+SP_SRC=${SP_SRC:-$K/shapepipe/src}
+export APPTAINERENV_PYTHONPATH=$N/src:$L:$D:$SP_SRC APPTAINERENV_K=$K APPTAINERENV_JAX_PLATFORMS=cpu APPTAINERENV_MPLCONFIGDIR=/dev/shm/mpl-$USER
 export APPTAINERENV_SWARP=$SWARP APPTAINERENV_SKILLS="$K/kit/skills/skills_v07Ds_input_part*.feather"
 for v in OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS; do export APPTAINERENV_$v=1; done
 run() { /usr/bin/time -f "%e s, %M kB peak of one process: $*" apptainer exec --cleanenv --bind /scratch/cdaley/unions/narcissus,/dev/shm "$SIF" python -W ignore "$@"; }
@@ -42,4 +44,4 @@ rsync -aH "$W"/*-rays "$S/images/$P/"  # one call, so the weights and flags all 
 for arm in 1p2z 1m2z 1z2p 1z2m; do rsync -a "$W/$arm/bands" "$S/images/$P/$arm/"; done
 rsync -a "$W/truepsf" "$W/arms.txt" "$S/images/$P/"
 rm -rf "/dev/shm/$USER-draw-${P:?}"
-echo "$P $(git -C "$N" rev-parse HEAD) ${bands[*]} donor $DONOR" >> "$S/commits.txt"
+echo "$P $(git -C "$N" rev-parse HEAD) ${bands[*]} donor $DONOR shapepipe $(git -C "$SP_SRC" rev-parse --short=9 HEAD)" >> "$S/commits.txt"

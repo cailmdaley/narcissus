@@ -1,7 +1,8 @@
 #!/bin/bash
 #SBATCH --nodes=1 --ntasks=1 --cpus-per-task=192 --time=6:00:00 --account=def-waerbeke
 # Draw pairs of calibration tiles on one whole Trillium node, AT_ONCE pairs at a time, each on 192/AT_ONCE cores.
-#   CLUSTER=trillium sbatch --output=SET/logs/draw-%j.out run_draw.sh SET AT_ONCE PAIR [PAIR ...]
+#   CLUSTER=trillium sbatch [--export=SP_SRC=CHECKOUT/src] --output=SET/logs/draw-%j.out run_draw.sh SET AT_ONCE PAIR [PAIR ...]
+# SP_SRC (draw_pair.sh) is the ShapePipe whose Subaru PSF model and colour terms the images take; Trillium's sbatch passes no other variable.
 # A pair already in SET/commits.txt is skipped. SET/logs/memory-JOB.txt samples the node's memory every 30 s.
 set -o pipefail
 S=${1:?set}; AT=${2:?pairs at once}; shift 2
