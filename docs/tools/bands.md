@@ -22,8 +22,7 @@ python draw_coadd.py block.json truth.npz OUT --arms 1p2z 1m2z --bands u g i z \
 
 ```python
 config["gaia_colour_cat"] = "SET/gaia_stars.npz"
-config["tractor"] = {"band_dirs": ["OUT/1p2z/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "dust_scale": 0.0}
-config["frostz"] = {"bundle": BUNDLE}
+config["photometry"] = {"band_dirs": ["OUT/1p2z/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "photoz_weights": BUNDLE}
 run_shapepipe("OUT/1p2z/images/SP_tiles", "OUT/1p2z/images/SP_exp", ["182.277"], config, "RUNS/1p2z", shapepipe=SHAPEPIPE)
 ```
 

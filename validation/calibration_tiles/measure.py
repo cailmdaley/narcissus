@@ -43,7 +43,9 @@ def config_for(run, pair, shear, with_z):
     text = (run / "config.yaml").read_text().replace("{pair}", pair).replace("{shear}", shear)
     config = yaml.safe_load(text)
     if not with_z:
-        config["tractor"]["bands"] = ",".join(b for b in config["tractor"]["bands"].split(",") if b != "z")
+        for key in ("photometry", "tractor"):
+            if key in config and "bands" in config[key]:
+                config[key]["bands"] = ",".join(b for b in config[key]["bands"].split(",") if b != "z")
         config.pop("hsc_z_dir", None)
     return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}, "container": str(image(run)[0])} | config
 
