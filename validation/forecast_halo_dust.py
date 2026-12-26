@@ -30,8 +30,10 @@ N_LENS = 0.15  # arcmin^-2 per bin
 SOURCE_Z = [(0.35, 0.12), (0.55, 0.14), (0.8, 0.16), (1.1, 0.25)]
 ELL = np.unique(np.geomspace(20, 2000, 25).astype(int))
 LMAX_G = 500
-AMPLITUDES = {  # assumed A_V at 1 Mpc from massive galaxies [mmag]; the last is Menard et al. (2010) for h = 0.68
-    "low": 0.23, "middle": 0.55, "Menard et al. 2010": 0.85,
+AMPLITUDES = {  # assumed rest-frame A_V at 1 Mpc from massive galaxies [mmag]
+    # Menard et al. (2010): 4.4 (1.1) mmag at 100 kpc / h and slope -0.86 (0.19), as quoted by McCleary et al.
+    # (arXiv:2503.04098). It is observer-frame A_V; (1 + z)^-1.25 at their mean z = 0.36 moves it to the lens frame.
+    "low": 0.2, "Menard et al. 2010": 0.58, "Menard et al. 2010 plus 1 sigma": 0.83,
 }
 COLUMN_1MPC = 3.6  # assumed matter column at that radius, Msun / pc^2
 

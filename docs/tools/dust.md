@@ -44,10 +44,13 @@ We assumed $\alpha = 2$ and a matter column of 3.6 M☉ pc⁻² at 1 Mpc.
 
 | $A_V$ at 1 Mpc | Dust over magnification in the lens counts | Shift of $S_8$ | Distance modulus at $z = 1$ after color correction |
 |---|---|---|---|
-| 0.23 mmag | −0.16 to −0.28 | +0.0009 | +4 mmag |
-| 0.55 mmag | −0.39 to −0.66 | +0.0022 | +11 mmag |
-| 0.85 mmag (Ménard et al. 2010) | −0.60 to −1.02 | +0.0033 | +17 mmag |
+| 0.20 mmag | −0.14 to −0.24 | +0.0008 | +4 mmag |
+| 0.58 mmag (Ménard et al. 2010) | −0.41 to −0.70 | +0.0023 | +11 mmag |
+| 0.83 mmag (Ménard et al. 2010, +1σ) | −0.58 to −1.00 | +0.0032 | +16 mmag |
 
+These are rest-frame extinctions.
+Ménard et al. quote $A_V$ in the observer's frame, so we multiplied theirs by $1.36^{-1.25}$ for their mean lens redshift of 0.36.
+Their galaxies are fainter on average than the massive ones assumed here, so read the row as a scale, not a measurement for this sample.
 The statistical error on $S_8$ in this forecast is 0.0023, with $h$, $n_s$, calibration and redshifts fixed and clustering used to $\ell = 500$; a real analysis has a larger error.
 The last column assumes that all dust follows matter, including between galaxies, and a color coefficient of 3.1.
 
