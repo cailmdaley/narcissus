@@ -343,3 +343,19 @@ def test_custom_galaxy_templates():
     params = pop.default_params()._replace(galaxies=pop.GalaxyParams(**{k: jnp.asarray(v) for k, v in refit.items()}))
     drawn = pop.sample_population(params, tables, 0.02, jax.random.key(0), mag_limit=23.0, band="cfht_megacam-r")
     assert drawn.z.size > 0 and np.all(np.isfinite(drawn.flux))
+
+
+def test_red_refit_uses_mixes_of_the_ultraviolet_corrected_spectra():
+    results = Path(__file__).parents[1] / "validation" / "results"
+    six = np.load(results / "population_uv_templates.npz")
+    t = np.load(results / "population_red_templates.npz")
+    assert np.array_equal(t["f_lambda"][:6], six["f_lambda"])
+
+    refit = json.loads((results / "population_red_refit.json").read_text())
+    galaxies = pop.GalaxyParams(**{k: jnp.asarray(v) for k, v in refit.items()})
+    assert galaxies.sed_logits.shape == (2, 9, 11)
+    band = "cfht_megacam-r"
+    tables = pop.sed_tables((band,), z_max=3.0, dz=0.05, galaxy_templates=(t["wavelength"], t["f_lambda"]))
+    params = pop.default_params()._replace(galaxies=galaxies)
+    drawn = pop.sample_population(params, tables, 0.02, jax.random.key(0), mag_limit=23.0, band=band)
+    assert drawn.z.size > 0 and np.all(np.isfinite(drawn.flux))
