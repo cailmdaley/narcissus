@@ -44,8 +44,13 @@ if __name__ == "__main__":
         seed=seed,
     )
     gaia, binaries = np.load(star_path), np.load(bin_path)
+    in_range = (every[2] >= 17.5) & (every[2] < 22.5)
+    ra, dec = every[0][in_range], every[1][in_range]
+    single = np.isin(ra, binaries["single_ra"]) & np.isin(dec, binaries["single_dec"])
+    np.savez(a.out / "gaia_binaries_survey1.npz", ra=ra[~single], dec=dec[~single])
     g = gaia["phot_g_mean_mag"]
     print(
         f"{len(g)} stars brighter than 21 ({(g <= 17.5).sum()} with G <= 17.5); "
-        f"{len(binaries['ra'])} binaries and {len(binaries['single_ra'])} certified singles of {every.shape[1]} below 22.5"
+        f"{len(binaries['ra'])} binaries and {len(binaries['single_ra'])} certified singles of {every.shape[1]} below 22.5; "
+        f"{(~single).sum()} not single for survey-1"
     )
