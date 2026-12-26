@@ -1,4 +1,4 @@
-"""Does the PSF reach galaxies of every kind as it reaches stars? usage: by_kind.py OUT.json TABLE ... [--pattern FULL ...]   (tables of leftover.py)
+"""Does the PSF reach galaxies of every kind as it reaches stars? usage: by_kind.py OUT.json TABLE ... [--wide] [--pattern FULL ...]   (tables of leftover.py)
 
 Four numbers, each a slope of what objects ask of the PSF model (g1 and g2 together, or the area dT/T), so that stars and galaxies share one unit:
   leak shape   on the model PSF's ellipticity: a leakage alpha
@@ -31,8 +31,10 @@ NUMBERS = ("leak shape", "leak size", "error shape", "error size")
 DIFFERENT, HINT = 0.01 / 24, 0.01
 
 
-def prepare(t, number):
-    """Objects of one tile, stars first: what they ask for, what it is compared with, weights, patches, and the columns that define the kinds."""
+def prepare(t, number, wide=False):
+    """Objects of one tile, stars first: what they ask for, what it is compared with, weights, patches, and the columns that define the kinds.
+
+    The frozen clip, 5 sigma of the measurement, also removes stars where the PSF error itself is large. ``wide`` adds the objects' real spread to it."""
     a = lambda k: np.asarray(t[k], float)
     c = dict(mag=a("mag"), size=a("SERSIC_SERSIC_VIS_RADIUS"), n=a("SERSIC_SERSIC_VIS_INDEX"), neighbour=a("neighbour"), color=mag(a("FLUX_DETECTION_TOTAL")) - mag(a("FLUX_H_TEMPLFIT")), point=a("POINT_LIKE_PROB"))
     star = (c["point"] > 0.9) & (c["mag"] > 18.5) & (c["mag"] < 22) & (c["neighbour"] > 2.5)
@@ -42,7 +44,9 @@ def prepare(t, number):
     e = np.sqrt(np.mean([a(k + "_err") ** 2 + a(k + "_vis") ** 2 for k in keys], 0) + FLOOR[keys[0]] ** 2)
     keep = (star | galaxy) & np.isfinite(x).all(1) & np.isfinite(e)
     for s in (star, galaxy):
-        keep &= ~s | (np.abs(x - np.median(x[s & keep], 0)).max(1) < 5 * e)
+        off = np.abs(x - np.median(x[s & keep], 0))
+        spread = 1.4826 * np.median(off[s & keep], 0) if wide else 0
+        keep &= ~s | (off < 5 * np.hypot(e[:, None], spread)).all(1)
     if number.startswith("leak"):
         T = a("psf_T")
         p = np.column_stack([a("psf_e1"), a("psf_e2")]) if len(keys) == 2 else (T / T[keep].mean() - 1)[:, None]
@@ -67,10 +71,10 @@ def kinds(d):
             yield f"{name} {lo} to {hi}", (g if key == "neighbour" else alone) & (d[key] > lo) & (d[key] < hi)
 
 
-def measure(tables, number):
+def measure(tables, number, wide=False):
     names, X, P, W, part, groups = None, [], [], [], [], []
     for i, t in enumerate(tables):
-        d = prepare(t, number)
+        d = prepare(t, number, wide)
         k = dict(kinds(d))
         names = list(k)
         x, p = np.full((len(k), *d["x"].shape), np.nan), np.full((len(k), *d["p"].shape), np.nan)
@@ -108,13 +112,14 @@ def borrow(flat, full):
 
 
 def main(out, *files):
+    wide, files = "--wide" in files, [f for f in files if f != "--wide"]
     k = files.index("--pattern") if "--pattern" in files else len(files)
     tables = [Table.read(f) for f in files[:k]]
     if k < len(files):
         tables = [borrow(t, Table.read(f)) for t, f in zip(tables, files[k + 1 :])]
     result = {}
     for number in NUMBERS:
-        names, v, C, m, count = measure(tables, number)
+        names, v, C, m, count = measure(tables, number, wide)
         relative = number.startswith("error")
         print(f"== {number}: stars {v[0]:+.3f} +- {C[0, 0]**0.5:.3f} ({count[0]}); galaxies minus stars" + (", over the stars' slope" if relative else ""))
         r = dict(stars=[v[0], C[0, 0] ** 0.5], tests={}, kinds={})

@@ -1,4 +1,4 @@
-"""Mocks for by_kind.py in which every star and galaxy holds one patchy PSF error. usage: kind_mocks.py N OUT.json TABLE ... [--length ARCMIN]
+"""Mocks for by_kind.py in which every star and galaxy holds one patchy PSF error. usage: kind_mocks.py N OUT.json TABLE ... [--wide] [--length ARCMIN]
 
 by_kind.py takes its errors from leaving out patches. That misses that a few hundred stars and the galaxies sample a patchy error at different places.
 Here the objects keep their places, weights, and kinds. Each tile's error is a random field with correlations exp(-r / 4') less the quadratic that the
@@ -19,16 +19,16 @@ SIDE = np.linspace(0, 19200, 33)
 robust = lambda x: 1.4826 * np.median(np.abs(x - np.median(x)))
 
 
-def shared(t, number):
+def shared(t, number, wide):
     """Covariance of what each star asks for with what the stars around it ask for."""
-    d = prepare(t, number)
+    d = prepare(t, number, wide)
     s, w = d["star"], d["w"][d["star"]]
     about = lambda v: v[s] - np.average(v[s], axis=0, weights=w)
     return np.average((about(d["x"]) * about(d["p"])).sum(1), weights=w)
 
 
 class Tile:
-    def __init__(self, t, root, rng):
+    def __init__(self, t, root, rng, wide=False):
         self.t, self.root = t.copy(), root
         self.xy = np.column_stack([np.asarray(t["x"], float), np.asarray(t["y"], float)])
         p, m = np.asarray(t["POINT_LIKE_PROB"]), np.asarray(t["mag"])
@@ -43,8 +43,8 @@ class Tile:
                 f = 0.01 * self.field(rng)  # small, so that nothing is clipped
                 for i, k in enumerate(keys):
                     made[k] = f[:, i]
-                unit.append(shared(made, number) / 0.01**2)
-            power = max(shared(t, number) / np.mean(unit), 0)
+                unit.append(shared(made, number, wide) / 0.01**2)
+            power = max(shared(t, number, wide) / np.mean(unit), 0)
             for i, k in enumerate(keys):
                 self.strength[k] = np.sqrt(power)
                 e = np.hypot(np.asarray(t[k + "_err"], float), np.asarray(t[k + "_vis"], float))
@@ -67,8 +67,8 @@ class Tile:
         return self.t
 
 
-def differences(tables, number):
-    names, v, C, m, _ = measure(tables, number)
+def differences(tables, number, wide):
+    names, v, C, m, _ = measure(tables, number, wide)
     use = np.arange(1, len(v))
     d, e, _, _ = against_stars(v, C, m, use, number.startswith("error"))
     tests = {"all galaxies": [1], **{s: [2 + 3 * i + q for q in range(3)] for i, s in enumerate(SPLITS)}}
@@ -77,6 +77,7 @@ def differences(tables, number):
 
 def main(n, out, *files):
     length = 4.0
+    wide, files = "--wide" in files, [f for f in files if f != "--wide"]
     if "--length" in files:
         k = files.index("--length")
         length, files = float(files[k + 1]), files[:k]
@@ -84,18 +85,18 @@ def main(n, out, *files):
     gx, gy = (v.ravel() / 600 for v in np.meshgrid(SIDE, SIDE))
     root = np.linalg.cholesky(np.exp(-np.hypot(gx[:, None] - gx, gy[:, None] - gy) / length) + 1e-6 * np.eye(gx.size))
     tables = [Table.read(f) for f in files]
-    tiles = [Tile(t, root, rng) for t in tables]
+    tiles = [Tile(t, root, rng, wide) for t in tables]
     print("strength of the shared error per tile:", [{k: round(float(v), 4) for k, v in t.strength.items()} for t in tiles], flush=True)
     draws = {q: [] for q in NUMBERS}
     for i in range(int(n)):
         made = [t.mock(rng) for t in tiles]
         for q in NUMBERS:
-            draws[q].append(differences(made, q))
+            draws[q].append(differences(made, q, wide))
         if i % 50 == 49:
             print(i + 1, flush=True)
     result = dict(length=length, strength=[t.strength for t in tiles])
     for q in NUMBERS:
-        names, d, e, p, tests = differences(tables, q)
+        names, d, e, p, tests = differences(tables, q, wide)
         D, E = (np.array([r[k] for r in draws[q]]) for k in (1, 2))
         mean, C = D.mean(0), np.cov(D.T)
         print(f"== {q}: galaxies minus stars; the mocks' scatter is {np.median(D.std(0) / np.median(E, 0)):.2f} times the errors from patches")
