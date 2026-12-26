@@ -117,6 +117,7 @@ nav:
           - psf: tools/psf.md
           - drawing, injection & coaddition: tools/images.md
           - bright stars: tools/bright_stars.md
+          - transients: tools/transients.md
           - fast_jax stamp engine: tools/fast_jax.md
           - a simulated tile in u, g, i and z: tools/bands.md
       - Measure:

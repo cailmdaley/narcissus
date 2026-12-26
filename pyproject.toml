@@ -40,6 +40,11 @@ pixel = [
     "healsparse>=1.16.0",
     "hpgeom>=1.7.1",
 ]
+transients = [
+    "astropy>=7.2.0",
+    "galsim>=2.8.5",
+    "sncosmo>=2.13",
+]
 measure = [
     "astropy>=7.2.0",
     "galsim>=2.8.5",
