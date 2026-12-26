@@ -1,4 +1,4 @@
-"""Area of Euclid DR1's wide survey inside UNIONS: the whole tomographic footprint, and the tiles that v2.1.0-rc.2 has.
+"""Area of Euclid DR1's wide survey inside UNIONS: the whole tomographic footprint, and the tiles that have shapes.
 
 usage: overlap_area.py FOOTPRINT.npz TILES.fits PANDO_FOOTPRINT_DIR"""
 import csv

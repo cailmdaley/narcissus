@@ -36,5 +36,6 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 - `tomography.py` adds Euclid's redshifts to a table and defines the source cut and the four bins.
 - `lens_theory.py`, `forecast.py`, and `common_error.py` give the smallest shift of S8 that each test can see over the overlap. `overlap_mock.py` checks them with known errors.
 - `overlap_area.py` and `units_overlap.py` give the area shared with UNIONS.
+- The forecasts and `vis_psf_error.py` need numbers of UNIONS that are not released. They read them from `logs/unions_numbers.json`, which is not in the repository; `unions_numbers.py` lists its keys.
 
 The pass lines were fixed in commit `cde1366` for the five pilot tiles and in `07ae218` for the next five, each before the tiles were measured. Don't change them or the cuts to suit a result.

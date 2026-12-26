@@ -5,19 +5,21 @@
 """Tangential shear around LSx lens galaxies in five bins: theory, its change with S8 at fixed galaxy bias, and a Gaussian covariance.
 
 usage: uv run lens_theory.py nz_tomo.txt LENS_DIR OUT.npz
-Same cosmology and source densities as shear_theory.py on Pando; lens numbers from pando unions/inference/first-3x2pt-chain-run-the."""
+The densities, shape noise, and lens numbers come from logs/unions_numbers.json."""
+import json
 import sys
 
 import numpy as np
 import pyccl as ccl
 from scipy.special import jv
 
+N = json.load(open("logs/unions_numbers.json"))
 z, *nz = np.loadtxt(sys.argv[1]).T
 lens = [np.load(f"{sys.argv[2]}/nz_lens_L{i}.npz") for i in range(1, 6)]
-BIAS, AREA = [1.05, 1.19, 1.37, 1.35, 1.53], 4099.0
+BIAS, AREA = N["lens_bias"], N["lens_area"]
 am = np.pi / 180 / 60
-NEFF, SIG = 1.62 * np.array([0.825, 0.866, 0.942, 1.446]), np.array([0.265, 0.262, 0.273, 0.277])
-NL = np.full(5, 8.53e6 / 5 / (AREA * 3600))
+NEFF, SIG = np.array(N["neff"]), np.array(N["sigma_e"])
+NL = np.full(5, N["lens_number"] / 5 / (AREA * 3600))
 cosmo = lambda s8: ccl.Cosmology(Omega_c=0.26, Omega_b=0.049, h=0.67, n_s=0.965, sigma8=s8 * np.sqrt(0.3 / 0.309), transfer_function="boltzmann_camb",
                                  matter_power_spectrum="camb", extra_parameters=dict(camb=dict(halofit_version="mead2020")))
 ell, L = np.unique(np.round(np.geomspace(2, 30000, 300))), np.arange(2, 30001)

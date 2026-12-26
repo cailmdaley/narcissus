@@ -1,4 +1,4 @@
-"""How much of the Euclid overlap each production unit of v2.1.0-rc.2 holds, largest first.
+"""How much of the Euclid overlap each production unit holds, largest first.
 
 usage: units_overlap.py FOOTPRINT.npz TILES.fits PANDO_FOOTPRINT_DIR"""
 import csv

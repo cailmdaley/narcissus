@@ -22,6 +22,7 @@ from narcissus.survey.surveys.unions_conditions import psfex_terms
 from scipy.ndimage import shift
 from tests import sources
 from tomography import weight
+from unions_numbers import AREA
 
 
 def star_shapes(tile):
@@ -64,7 +65,7 @@ def correct(t):
 def main():
     T = np.load(sys.argv[1], allow_pickle=True)
     left = np.full(4, 0.05)
-    _, _, w, use = shear_shear(T, left, 384.0)
+    _, _, w, use = shear_shear(T, left, AREA)
     per_xi = w.sum()  # S8 shift of an xi+ that is the same at every separation and in every pair of bins
     out, noise, pattern, weights, sizes = {}, [], [], [], []
     for arg in sys.argv[3:]:

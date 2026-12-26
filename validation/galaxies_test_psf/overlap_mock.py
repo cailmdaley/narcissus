@@ -13,8 +13,8 @@ import healpy as hp
 import numpy as np
 import treecorr
 
-from forecast import E_RMS, shear_shear
-from tomography import NEFF, SIGMA
+from forecast import shear_shear
+from unions_numbers import E_RMS, NEFF
 
 NSIDE = 2048
 F, T = json.load(open(sys.argv[1])), np.load(sys.argv[2])
