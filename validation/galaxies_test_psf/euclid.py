@@ -1,4 +1,5 @@
 """One tile of Euclid's public archive: the VIS mosaic, a ground-based mosaic on the same pixels, and the catalog."""
+from functools import cached_property
 from pathlib import Path
 import warnings
 
@@ -36,7 +37,7 @@ class Mosaic:
 
     def __init__(self, folder, image, psf):
         hdu = fits.open(one(folder, image), memmap=True)[0]
-        self.wcs, self.image, self.stamps = WCS(hdu.header), hdu.data, Stamps(one(folder, psf))
+        self.wcs, self.image, self.folder, self.pattern = WCS(hdu.header), hdu.data, folder, psf
         self.unit = 10 ** (-0.4 * (hdu.header["MAGZERO"] - 23.9))
 
     def pixel(self, c):
@@ -48,6 +49,10 @@ class Mosaic:
         if ix < h or iy < h or ix + h >= self.image.shape[1] or iy + h >= self.image.shape[0]:
             return None, None
         return np.asarray(self.image[iy - h : iy + h + 1, ix - h : ix + h + 1], float) * self.unit, (x - ix, y - iy)
+
+    @cached_property
+    def stamps(self):  # another 0.5 GB a tile, and only the comparison with the archive's PSF needs them
+        return Stamps(one(self.folder, self.pattern))
 
     def psf(self, x, y):
         return self.stamps.psf(x, y)

@@ -4,7 +4,7 @@ import galsim
 import numpy as np
 import pytest
 
-from narcissus.measure.leftover import CUT, DISC, FIT, distort, shift_only, solve, templates, transform
+from narcissus.measure.leftover import CUT, DISC, FIT, distort, no_edge, shift_only, solve, templates, transform
 from narcissus.measure.shared_error import Field, compare_slopes, neighborhood
 from narcissus.measure.star_psf import StarPSF
 
@@ -89,3 +89,12 @@ def test_the_stars_prediction_keeps_their_mean():
     galaxies, _, stars, _ = f.against_stars(f.g, f.z)
     np.testing.assert_allclose(stars, 0.64 * abs(z.mean()) ** 2, rtol=0.05)
     np.testing.assert_allclose(galaxies, stars, rtol=1e-6)
+
+
+def test_a_pedestal_under_the_psf_does_not_hide_an_error():
+    psf = galsim.Moffat(beta=3, fwhm=0.7).drawImage(nx=49, ny=49, scale=0.1).array
+    psf = psf / psf.sum()
+    raised = no_edge((psf + 0.15 / psf.size)[None])
+    clean = no_edge(psf[None])
+    np.testing.assert_allclose(raised, clean, atol=1e-7)
+    assert np.abs(raised[0, 0]).max() < 1e-5 and abs(clean.sum() - 1) < 0.1

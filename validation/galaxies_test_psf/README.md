@@ -11,6 +11,8 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 
 - `fetch.py list` finds Euclid DR1's wide tiles that carry the UNIONS r mosaic and draws some with a fixed seed. `fetch.py get TILE ...` downloads them, 3.7 GB each.
 - `euclid.py` opens a tile and builds both PSFs from its stars.
+- `fetch.py more N SEED TILE ...` draws `N` further tiles without the ones you name, and `fetch.py lean TILE ...` downloads a tile without its PSF stamps, 3.2 GB.
+- `refit.py TILE OLD.fits OUT.fits` fits a retired tile again from its cutouts, in about a minute.
 - `retire.py TILE TABLE...` keeps a measured tile's cutouts, checks them, and deletes its two mosaics.
 
 **Measurement**
@@ -26,6 +28,9 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 - `by_kind.py OUT.json REAL...` compares galaxies of each brightness, size, color, concentration, and neighbor distance with stars.
 - `kind_mocks.py N OUT.json TABLE...` repeats `by_kind.py` on mocks in which stars and galaxies hold one patchy error. It gives the comparison's own offset and scatter, which the errors of `by_kind.py` miss.
   `--wide`, in both, clips by the objects' own spread as well. Without it the clip removes the stars that hold a large PSF error, and the comparison of shape errors is nearly blind.
+- `one_number.py N OUT.json REAL...` gives the share of the PSF model's shape error that galaxies take beyond stars, with weights from the real scatter and an offset from `N` mocks.
+- `blurred_error.py tile TILE REAL OUT.npz`, then `blurred_error.py read ONE.json OUT.json TILE.npz ...`, predicts that number from stars alone.
+  The PSF model's error isn't a pure shear, and a galaxy blurs its detail, so galaxies ask for less of it than stars do.
 - `figure_by_kind.py OUT.png LABEL=OUT.json ...` and `figure_excess.py OUT.png LABEL=KINDS.json ...` draw the two.
 - `vis_psf_error.py THEORY.npz OUT.json TILE=REAL.fits,HALF0.fits,HALF1.fits ...` measures what Euclid's own PSF error adds.
 

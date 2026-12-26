@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 
 from narcissus.images.fast_jax import psf_basis_kspace
 
-__all__ = ["GroundPSF", "distort", "leftovers", "moments", "noise_stamps", "solve", "templates", "transform"]
+__all__ = ["GroundPSF", "distort", "leftovers", "moments", "no_edge", "noise_stamps", "solve", "templates", "transform"]
 
 SCALE, N, CUT, FIT = 0.1, 160, 101, 65
 RADIUS = 28  # pixels of the fit
@@ -52,12 +52,23 @@ def distort(p, g1, g2, dT):
     return np.array([affine_transform(q, inv, c - inv @ c, order=5) for q in p]) * np.linalg.det(inv)
 
 
+def no_edge(p, inner=18.5):
+    """PSF images less the level at their rim, faded to zero between ``inner`` pixels and the edge.
+
+    Sky left under the stars gives the model a pedestal. Its square edge enters the shear templates, no real error looks like that, and the fit then
+    returns too little of an error: down to 0.3 of it where the pedestal holds 17% of the flux, and not the same share for stars and galaxies."""
+    h = p.shape[-1] // 2
+    r = np.hypot(*np.mgrid[-h : h + 1, -h : h + 1])
+    fade = np.cos(np.pi / 2 * np.clip((r - inner) / (h + 0.5 - inner), 0, 1)) ** 2
+    return (p - p[..., (r > h - 3) & (r <= h + 0.5)].mean(-1)[..., None, None]) * fade
+
+
 class GroundPSF:
-    """A `star_psf.StarPSF` in Fourier space. ``wrong = (g1, g2, dT/T)`` spoils it on purpose."""
+    """A `star_psf.StarPSF` in Fourier space, without its stamps' edge. ``wrong = (g1, g2, dT/T)`` spoils it on purpose."""
 
     def __init__(self, stars, wrong=None):
         self.stars = stars
-        bases = np.array([stars.full, *stars.folds])
+        bases = no_edge(np.array([stars.full, *stars.folds]))
         if wrong is not None:
             bases = np.array([distort(b, *wrong) for b in bases])
         self.k = transform(bases)  # (1 + folds, terms, 4, ky, kx)
