@@ -382,7 +382,8 @@ def light_beyond_psf(path: str | Path, cat: dict[str, np.ndarray], size: float) 
     from shapepipe.utilities.hsc import MISSING_LIGHT_RINGS, HscCoadd, missing_light, with_missing_light
 
     star = (cat["FLAGS"] == 0) & (cat["SNR_WIN"] > 500) & (np.abs(cat["FLUX_RADIUS"] / size - 1) < 0.1)
-    missing = missing_light(HscCoadd(path), cat["XWIN_WORLD"][star], cat["YWIN_WORLD"][star])
+    ra, dec = cat["XWIN_WORLD"], cat["YWIN_WORLD"]
+    missing = missing_light(HscCoadd(path), ra[star], dec[star], ra, dec)
     middle = int(MISSING_LIGHT_RINGS[-1]) + 1
     light = with_missing_light(np.ones((1, 1)), missing, 2 * middle + 1)  # a point and the light, of unit sum together
     light /= light[middle, middle]
