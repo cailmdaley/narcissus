@@ -24,7 +24,8 @@ import numpy as np
 from astropy.wcs import WCS
 from scipy.special import ndtr, ndtri
 
-from narcissus.images.morphology import bulge_disk_parameters, shear_ellipticity
+from narcissus.galaxies.shapes import compose_ellipticity
+from narcissus.images.morphology import bulge_disk_parameters
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 from narcissus.images.psf.chromatic import (
     SUBARU_LAM_REF_NM,
@@ -341,10 +342,10 @@ def slices(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
         if disk is not None:
-            dg1, dg2 = shear_ellipticity(disk[0], disk[1], g, g)
+            dg1, dg2 = compose_ellipticity(disk[0], disk[1], g, g)
             columns |= {f"DISK_G1_{name}": dg1, f"DISK_G2_{name}": dg2}
         if bulge is not None:
-            bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], g, g)
+            bg1, bg2 = compose_ellipticity(bulge[0], bulge[1], g, g)
             columns |= {f"BG1_{name}": bg1, f"BG2_{name}": bg2}
         layers |= {f"{s}{name}": ([f"X_{name}", f"Y_{name}", f"G1_{name}", f"G2_{name}"], s) for s in n}
     layers |= {f"{s}0": (["X0", "Y0", "G1", "G2"], s) for s in n}
@@ -360,10 +361,10 @@ def shears(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
         names = [f"{k}_{arm}" for k in ("X", "Y", "G1", "G2")]
         columns |= dict(zip(names, shear_in_groups(x, y, e1, e2, flux, group, *g)))
         if disk is not None:
-            dg1, dg2 = shear_ellipticity(disk[0], disk[1], *g)
+            dg1, dg2 = compose_ellipticity(disk[0], disk[1], *g)
             columns |= {f"DISK_G1_{arm}": dg1, f"DISK_G2_{arm}": dg2}
         if bulge is not None:
-            bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], *g)
+            bg1, bg2 = compose_ellipticity(bulge[0], bulge[1], *g)
             columns |= {f"BG1_{arm}": bg1, f"BG2_{arm}": bg2}
         layers[arm] = (names, None)
     return group, columns, layers, {arm: ([arm], 1) for arm in layers}

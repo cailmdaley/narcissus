@@ -24,7 +24,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
         "bright_stars": ["add_stars", "bleed", "star_light"],
-        "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters", "shear_ellipticity"],
+        "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters"],
         "injection": [
             "ImageSet",
             "InjectedExposure",

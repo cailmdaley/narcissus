@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Literal
 
 import ducc0
 import jax
@@ -22,20 +21,11 @@ import numpy as np
 
 from ..contracts import Spin2Convention
 from ..fields import _gpu_sht, lensing, sht
-
-Composition = Literal["seitz_schneider", "linear"]
-
+from .shapes import Composition, compose_ellipticity
 
 def _spin2_sign(spin2: Spin2Convention | str) -> float:
     """Sign of the second component relative to HEALPix."""
     return -1.0 if Spin2Convention.parse(spin2) is Spin2Convention.IAU else 1.0
-
-
-def _check_composition(composition: Composition) -> None:
-    if not isinstance(composition, str) or composition not in ("seitz_schneider", "linear"):
-        raise ValueError(
-            f"composition must be 'seitz_schneider' or 'linear', got {composition!r}"
-        )
 
 
 @jax.tree_util.register_pytree_node_class
@@ -112,36 +102,6 @@ class PaintedCatalog:
 _COLUMNS = ("e1", "e2", "e1_noise", "e2_noise", "g1_true", "g2_true")
 
 
-def _compose(e1, e2, g1, g2, composition: Composition):
-    """`compose_ellipticity` in real arithmetic, for NumPy or JAX arrays."""
-    if composition == "linear":
-        return e1 + g1, e2 + g2
-    # (e + g) / (1 + conj(g) e)
-    re_num, im_num = e1 + g1, e2 + g2
-    re_den, im_den = 1.0 + g1 * e1 + g2 * e2, g1 * e2 - g2 * e1
-    norm = 1.0 / (re_den * re_den + im_den * im_den)
-    return (re_num * re_den + im_num * im_den) * norm, (im_num * re_den - re_num * im_den) * norm
-
-
-def compose_ellipticity(
-    e1_int: ArrayLike,
-    e2_int: ArrayLike,
-    g1: ArrayLike,
-    g2: ArrayLike,
-    *,
-    composition: Composition = "seitz_schneider",
-) -> tuple[jax.Array, jax.Array]:
-    """Compose intrinsic ellipticity `(e1_int, e2_int)` with lensing shear `(g1, g2)`.
-
-    With `composition="seitz_schneider"`, returns
-    `(e_int + g) / (1 + conj(g) * e_int)`.
-    With `composition="linear"`, returns `e_int + g`.
-    """
-    _check_composition(composition)
-    dtype = jnp.result_type(e1_int, e2_int, g1, g2)
-    return _compose(*(jnp.asarray(x, dtype=dtype) for x in (e1_int, e2_int, g1, g2)), composition)
-
-
 def _shapes(xp, kappa, gamma1, gamma2, e_mod, angle, intrinsic, reduced_shear: bool, composition: Composition, sign: float):
     """The `_COLUMNS` of a catalogue from HEALPix `gamma` at the galaxies, on arrays of the module `xp`."""
     g1, g2 = gamma1, sign * gamma2
@@ -151,7 +111,7 @@ def _shapes(xp, kappa, gamma1, gamma2, e_mod, angle, intrinsic, reduced_shear: b
     e1, e2 = n1, n2
     if intrinsic is not None:
         e1, e2 = n1 + intrinsic[0], n2 + sign * intrinsic[1]
-    return (*_compose(e1, e2, g1, g2, composition), n1, n2, g1, g2)
+    return (*compose_ellipticity(e1, e2, g1, g2, composition=composition), n1, n2, g1, g2)
 
 
 _shapes_jit = jax.jit(_shapes, static_argnames=("xp", "reduced_shear", "composition", "sign"))
@@ -354,7 +314,7 @@ def paint_sources(
         If `True` (default), compute `g = gamma / (1 - kappa)`; if `False`, use
         `g = gamma`.
     composition
-        `"seitz_schneider"` (default) or `"linear"` (`compose_ellipticity`).
+        `"seitz_schneider"` (default) or `"linear"` (`shapes.compose_ellipticity`).
     spin2
         Typed spin-2 sign convention: `"IAU"` (default, `e2 = -gamma2_HEALPix`)
         or `"HEALPix"` (`e2 = +gamma2_HEALPix`).
@@ -380,7 +340,6 @@ def paint_sources(
         fields at `epsilon >= 1e-5`; everything else runs on the CPU.
     """
     spin2 = Spin2Convention.parse(spin2)
-    _check_composition(composition)
     if (key is None) == (rotation_angle is None):
         raise ValueError("Provide exactly one of `key` or `rotation_angle`")
     if block_size is not None and block_size <= 0:

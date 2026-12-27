@@ -130,12 +130,12 @@ def _measure_noiseless_response(
     """Noiseless galaxy shear response R11 via HSM adaptive moments on real chip PSF."""
     import galsim
     from narcissus.images.chip import stamp_index
-    from narcissus.images.morphology import shear_ellipticity
+    from narcissus.galaxies.shapes import compose_ellipticity
 
     size = stamp_index(25.0 - 2.5 * np.log10(np.maximum(flux, 1e-12)), hlr)
     g1_means = []
     for g_step in (+shear_step, -shear_step):
-        g1, g2 = shear_ellipticity(e1, e2, g_step, 0.0)
+        g1, g2 = compose_ellipticity(e1, e2, g_step, 0.0)
         meas = []
         for idx, _pixels, light in drawer.stamps(
             x, y, flux, size, (hlr, n_ser, g1, g2), distortion=dist

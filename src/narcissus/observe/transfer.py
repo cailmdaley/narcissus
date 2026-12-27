@@ -53,6 +53,8 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike, Float
 import numpy as np
 
+from ..galaxies.shapes import compose_ellipticity
+
 __all__ = [
     "Detection",
     "Measurement",
@@ -727,12 +729,7 @@ def lensed_ellipticity(
     """
     e = jnp.asarray(e_int)
     g = reduced_shear(jnp.asarray(gamma, dtype=e.dtype), kappa)
-    e1, e2 = e[:, 0], e[:, 1]
-    g1, g2 = g[:, 0], g[:, 1]
-    nr, ni = e1 + g1, e2 + g2
-    dr, di = 1.0 + g1 * e1 + g2 * e2, g1 * e2 - g2 * e1
-    d2 = dr * dr + di * di
-    return jnp.stack([(nr * dr + ni * di) / d2, (ni * dr - nr * di) / d2], axis=-1)
+    return jnp.stack(compose_ellipticity(*e.T, *g.T), axis=-1)
 
 
 # @sc [decision:observe_and_transfer.transfer_emulator_architecture,label:invariant] transfer-response-pair-weighting

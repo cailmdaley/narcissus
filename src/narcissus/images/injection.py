@@ -124,6 +124,7 @@ class NoiseMetadata:
             raise ValueError(
                 f"blank_sky_var_ratio must be finite and > 0, got {self.blank_sky_var_ratio!r}"
             )
+from narcissus.galaxies.shapes import compose_ellipticity
 from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     PsfExField,
@@ -209,10 +210,10 @@ def _batched_columns(c: Mapping[str, Any], flux_scale: float, apply_lensing_mu: 
     kappa = np.where(star, 0.0, c["kappa"].astype(float))
     mu = 1.0 / ((1.0 - kappa) ** 2 - np.abs(gamma) ** 2) if apply_lensing_mu else np.ones(len(e))
     g = gamma / (1.0 - kappa)
-    shape = (e + g) / (1.0 + np.conj(g) * e)
+    g1, g2 = compose_ellipticity(e.real, e.imag, g.real, g.imag)
     return dict(
         flux=c["flux"] * flux_scale * mu, hlr=c["hlr"] * np.sqrt(mu), n=np.clip(c["sersic_n"], 0.3, 6.2),
-        g1=shape.real, g2=shape.imag, point=star | point,
+        g1=g1, g2=g2, point=star | point,
     )
 
 

@@ -8,7 +8,7 @@ import numpy as np
 
 from narcissus.cosmology import theory
 from narcissus.fields import alignments, lensing, sht
-from narcissus.galaxies import catalog
+from narcissus.galaxies import catalog, shapes
 import pytest
 
 pytestmark = pytest.mark.decision("astrophysics_and_cmb.ia_field_model")
@@ -176,7 +176,7 @@ def test_paint_sources_adds_intrinsic_shear_before_lensing():
     with_ia = catalog.paint_sources(ra, dec, e_mod, intrinsic_shear=ia, **kw)
     e1_int = base.e1_noise + ia[0]
     e2_int = base.e2_noise - ia[1]
-    e1, e2 = catalog.compose_ellipticity(e1_int, e2_int, base.g1_true, base.g2_true)
+    e1, e2 = shapes.compose_ellipticity(e1_int, e2_int, base.g1_true, base.g2_true)
     np.testing.assert_allclose(with_ia.e1, e1, atol=1e-15)
     np.testing.assert_allclose(with_ia.e2, e2, atol=1e-15)
     chunked = catalog.paint_sources(ra, dec, e_mod, intrinsic_shear=ia, block_size=64, **kw)

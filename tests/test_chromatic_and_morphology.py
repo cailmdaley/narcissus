@@ -8,13 +8,13 @@ from scipy.stats import ks_2samp
 
 from shapepipe.modules.jax_psf_package import colour_term
 
+from narcissus.galaxies.shapes import compose_ellipticity
 from narcissus.images.chip import ChipDrawer
 from narcissus.images.five_band import draw_coadd, draw_r, truth
 from narcissus.images.morphology import (
     BULGE_DISK_COLOR_OFFSETS,
     band_bulge_fraction,
     bulge_disk_parameters,
-    shear_ellipticity,
 )
 from narcissus.images.psf.chromatic import (
     chip_psf_moments,
@@ -190,7 +190,7 @@ def test_bulge_disk_conserves_flux_size_and_shear():
 
     # Möbius shear matches GalSim Shear composition
     g1_s, g2_s = 0.025, -0.015
-    e1_out, e2_out = shear_ellipticity(bd["bulge_e1"][:10], bd["bulge_e2"][:10], g1_s, g2_s)
+    e1_out, e2_out = compose_ellipticity(bd["bulge_e1"][:10], bd["bulge_e2"][:10], g1_s, g2_s)
     for i in range(10):
         ref = galsim.Shear(g1=g1_s, g2=g2_s) + galsim.Shear(g1=float(bd["bulge_e1"][i]), g2=float(bd["bulge_e2"][i]))
         np.testing.assert_allclose([e1_out[i], e2_out[i]], [ref.g1, ref.g2], atol=1e-12)
@@ -301,9 +301,9 @@ def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
             np.testing.assert_allclose(truth_dict["gal_DISK_G1_90"], -bd["disk_e1"])
             np.testing.assert_allclose(truth_dict["gal_BG1_90"], -bd["bulge_e1"])
         elif make_arms is truth.shears:
-            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, 0.0)
-            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, 0.0)
-            g1_b_p, g2_b_p = shear_ellipticity(bd["bulge_e1"], bd["bulge_e2"], truth.SHEAR, 0.0)
+            g1_cat_p, g2_cat_p = compose_ellipticity(e1_cat, e2_cat, truth.SHEAR, 0.0)
+            g1_d_p, g2_d_p = compose_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, 0.0)
+            g1_b_p, g2_b_p = compose_ellipticity(bd["bulge_e1"], bd["bulge_e2"], truth.SHEAR, 0.0)
             np.testing.assert_allclose(truth_dict["gal_G1_1p2z"], g1_cat_p)
             np.testing.assert_allclose(truth_dict["gal_G2_1p2z"], g2_cat_p)
             np.testing.assert_allclose(truth_dict["gal_DISK_G1_1p2z"], g1_d_p)
@@ -311,8 +311,8 @@ def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
             np.testing.assert_allclose(truth_dict["gal_BG1_1p2z"], g1_b_p)
             np.testing.assert_allclose(truth_dict["gal_BG2_1p2z"], g2_b_p)
         else:
-            g1_cat_p, g2_cat_p = shear_ellipticity(e1_cat, e2_cat, truth.SHEAR, truth.SHEAR)
-            g1_d_p, g2_d_p = shear_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, truth.SHEAR)
+            g1_cat_p, g2_cat_p = compose_ellipticity(e1_cat, e2_cat, truth.SHEAR, truth.SHEAR)
+            g1_d_p, g2_d_p = compose_ellipticity(bd["disk_e1"], bd["disk_e2"], truth.SHEAR, truth.SHEAR)
             np.testing.assert_allclose(truth_dict["gal_G1_p"], g1_cat_p)
             np.testing.assert_allclose(truth_dict["gal_DISK_G1_p"], g1_d_p)
 

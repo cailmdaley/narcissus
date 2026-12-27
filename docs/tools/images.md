@@ -27,7 +27,7 @@ The truth is a [`TruthCatalog`](contracts.md); each source is drawn with the PSF
 - **Renderer.** GalSim is the default. `renderer="batched"` is about 250 times faster, but draws only point sources and untruncated Sérsic galaxies with a PSFEx model, and ignores `gsparams`.
 - **Cores.** `inject`, for one catalog, takes `nproc`; `inject_arms` doesn't.
 - **Flags.** Objects that can't be drawn are flagged, never dropped.
-- **Coadds.** `coadd` runs SWarp, or with `backend="python"` a bilinear inverse-variance stack, without Lanczos-3 resampling. `coadd_psf_stamps` returns the coadd's PSF.
+- **Coadds.** `coadd` runs SWarp: the binary you pass as `swarp`, `$SWARP`, the one on your `PATH`, or the one in the image you pass as `container`. With `backend="python"` it makes a bilinear inverse-variance stack instead, without Lanczos-3 resampling. `coadd_psf_stamps` returns the coadd's PSF.
 
 ## Draw many objects on one chip
 

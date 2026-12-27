@@ -34,7 +34,7 @@ import pytest
 
 from narcissus.cosmology import theory
 from narcissus.fields import cmb, condition, lensing, lognormal, sht
-from narcissus.galaxies import catalog
+from narcissus.galaxies import catalog, shapes
 from narcissus.observe import transfer
 
 pytestmark = pytest.mark.decision("spin2_convention")
@@ -1099,7 +1099,7 @@ def _build_case(name: str) -> GradCase:
     # -----------------------------------------------------------------------
     # 6. catalog primitives
     # -----------------------------------------------------------------------
-    if name == "catalog.compose_ellipticity":
+    if name == "shapes.compose_ellipticity":
         n_pts = 64
         em0 = jnp.asarray(rng.uniform(0.05, 0.45, n_pts))
         ang0 = jnp.asarray(rng.uniform(0.0, 2.0 * math.pi, n_pts))
@@ -1109,8 +1109,8 @@ def _build_case(name: str) -> GradCase:
         dp = (_unit_dir(rng, (n_pts,), 0.05), _unit_dir(rng, (n_pts,), 0.1), _unit_dir(rng, (n_pts,), 0.02), _unit_dir(rng, (n_pts,), 0.02))
         def fn(p):
             e1n, e2n = p[0] * jnp.cos(p[1]), p[0] * jnp.sin(p[1])
-            ss1, ss2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="seitz_schneider")
-            ln1, ln2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="linear")
+            ss1, ss2 = shapes.compose_ellipticity(e1n, e2n, p[2], p[3], composition="seitz_schneider")
+            ln1, ln2 = shapes.compose_ellipticity(e1n, e2n, p[2], p[3], composition="linear")
             return (ss1, ss2, ln1, ln2)
         return GradCase(fn, p0, dp, step=1e-4)
 
@@ -1437,7 +1437,7 @@ ALL_PRIMITIVES = [
     "cmb.observe_cmb[shared_mask]",
     "cmb.observe_cmb[alm_separate_noise_mask]",
     # catalog
-    "catalog.compose_ellipticity",
+    "shapes.compose_ellipticity",
     "catalog.paint_sources[seitz_schneider,IAU]",
     "catalog.paint_sources[linear,HEALPix,shear_alm]",
     "catalog.inject_systematics",
