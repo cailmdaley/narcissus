@@ -131,7 +131,7 @@ def _param_stats(draws: np.ndarray, truth: float, prior_std: float) -> dict[str,
 
 def aggregate_trials(trials: list[dict[str, Any]], config: dict[str, Any]) -> dict[str, Any]:
     """Compute ensemble calibration metrics across all completed trials."""
-    trials = sorted(trials, key=lambda t: int(t["trial"]))
+    trials = sorted(trials, key=lambda t: (t.get("seed", 0), int(t["trial"])))
     n = len(trials)
     if n == 0:
         raise ValueError("No trials to aggregate.")
@@ -249,9 +249,10 @@ def main() -> None:
             blob = json.loads(p.read_text())
             if cfg is None:
                 cfg = blob["config"]
-            merged_trials.extend(blob["trials"])
-        # Deduplicate by trial id if overlapping shards exist.
-        by_id = {int(t["trial"]): t for t in merged_trials}
+            merged_trials.extend({"seed": blob["config"]["seed"], **t} for t in blob["trials"])
+        # A seed and a trial number name one sky; overlapping shards count once.
+        by_id = {(t["seed"], int(t["trial"])): t for t in merged_trials}
+        cfg["seed"] = sorted({seed for seed, _ in by_id})
         report = aggregate_trials(list(by_id.values()), cfg)
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(report, indent=2) + "\n")

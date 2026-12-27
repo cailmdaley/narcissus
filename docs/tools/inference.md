@@ -58,17 +58,18 @@ Against analytic answers (`tests/test_inference.py`):
 | NPE, 3D linear Gaussian, 6,000 simulations | | KL divergence 0.033 nats, coverage error at most 0.050 |
 
 **Field level.**
-We ran MCLMC on 100 simulated skies of [`recipes.shear`](../recipes.md), with $\Omega_m$, $\sigma_8$, and 4,356 matter latents each, at `desired_energy_var = 2e-7` (`validation/validate_field_coverage.py`):
+We ran MCLMC on 300 simulated skies of [`recipes.shear`](../recipes.md), with $\Omega_m$, $\sigma_8$, and 4,356 matter latents each, at `desired_energy_var = 2e-7` (`validation/validate_field_coverage.py`):
 
-![100-trial nside=32 field-level coverage calibration for recipes.shear](../figures/field_coverage_nside32.png)
+![Field-level coverage of recipes.shear at nside=32 on 300 skies](../figures/field_coverage_nside32.png)
 
 | Parameter | Truth in the 68% interval | In the 95% interval | Mean bias |
 |---|---:|---:|---:|
-| $\Omega_m$ | 59 of 100 | 87 of 100 | −0.0042 ± 0.0049 |
-| $\sigma_8$ | 65 of 100 | 98 of 100 | −0.0014 ± 0.0030 |
-| $S_8$ | 56 of 100 | 93 of 100 | −0.0066 ± 0.0066 |
+| $\Omega_m$ | 203 of 300 | 277 of 300 | −0.0022 ± 0.0024 |
+| $\sigma_8$ | 201 of 300 | 289 of 300 | −0.0036 ± 0.0018 |
+| $S_8$ | 190 of 300 | 287 of 300 | −0.0066 ± 0.0036 |
 
-The means are consistent with no bias and the ranks with a uniform distribution, but the intervals of $\Omega_m$ and $S_8$ hold the truth less often than they should.
+The intervals have the right width: the truths scatter by 1.06 ± 0.04 posterior standard deviations in $\Omega_m$, 0.99 ± 0.04 in $\sigma_8$, and 1.00 ± 0.04 in $S_8$.
+$\sigma_8$ and $S_8$ may come out low by a tenth of a standard deviation (1.8σ and 1.7σ).
 At `desired_energy_var = 1e-4`, $\sigma_8$ came out low by 0.0180 ± 0.0034.
 On one sky, reducing it to `3e-7` brought the shift relative to NUTS, which has no such bias, from −0.0177 to −0.0025.
 
