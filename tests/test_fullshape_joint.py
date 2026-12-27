@@ -9,6 +9,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.cosmology import spectra, theory
 from narcissus.cosmology.theory import Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
 from narcissus.fullshape import joint
 
@@ -368,3 +369,19 @@ def test_map_recovery_noiseless():
     assert res["success"]
     assert res["chi2"] < 1e-6
     np.testing.assert_allclose(res["theta"], theta_true, rtol=1e-3)
+
+
+def test_joint_3x2pt_alignments_match_the_tomographic_spectra():
+    """The same `A_IA` gives the shear spectra of `cosmology.spectra`, with and without alignments."""
+    cosmo = _fiducial_cosmo()
+    z = np.linspace(0.02, 2.0, 400)
+    lens, src = _gaussian_nz(z, 0.5, 0.05), _gaussian_nz(z, 0.6, 0.15)
+    ell = np.array([200, 600, 1000])
+    effect = []
+    for a_ia in (0.0, 3.0):
+        params = joint.JointParams(cosmo=cosmo, ia=joint.IntrinsicAlignmentParams(A_IA=a_ia))
+        ours = joint.cl_3x2pt(params, ell, jnp.asarray(z), jnp.asarray(lens), jnp.asarray(src))["kk"]
+        ref = spectra.angular_cls(cosmo, [spectra.WeakLensing(z, src[None], a1=a_ia)], ell, theory.nonlinear_matter_power, ell_limber=-1)
+        effect.append((np.asarray(ours), np.asarray(ref[0, 0])))
+    (k0, r0), (k3, r3) = effect
+    np.testing.assert_allclose((k3 - k0) / k0, (r3 - r0) / r0, rtol=1e-2)

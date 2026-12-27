@@ -7,7 +7,7 @@ single pure-JAX differentiable parameterization:
 
 - Shared flat w0CDM cosmology (`narcissus.cosmology.theory.Cosmology`)
 - Shared Eulerian nonlinear galaxy bias (`b1`, `b2`, `bs2`, `b3nl`)
-- Shared intrinsic alignment parameters (`A_IA`, `eta_IA`, optional TATT `A_2`, `b_ta`)
+- Shared intrinsic alignment parameters (`A_IA`, `eta_IA`)
 - Optional radial photo-z / spectrophotometric smearing (`sigma_z0`, `f_out`,
   Lorentzian/Gaussian kernel) for SPHEREx x Legacy Surveys (LSx) and high-z
   `sigma_NMAD ~ 0.01` samples, alongside `sigma_z = 0` spectroscopic surveys
@@ -34,6 +34,7 @@ from scipy.special import jv
 
 from narcissus.cosmology.spectra import _interp_cubic, coevolution_bias, one_loop_pk
 from narcissus.cosmology.theory import (
+    C1_RHO_CRIT,
     C_KMS,
     Cosmology,
     _leggauss_cached,
@@ -51,8 +52,6 @@ RHO_CRIT_0_H2 = 2.77536627e11
 RHO_CRIT_0_H2_PC2 = RHO_CRIT_0_H2 * 1e-12
 # 4 pi G / c^2 in Mpc / Msun
 FOUR_PI_G_OVER_C2_MPC_PER_MSUN = 6.0135376e-19
-# Standard NLA normalization C_1 * rho_crit (Bridle & King 2007; Krause+2017)
-C1_RHO_CRIT_NLA = 0.0134
 
 
 # ---------------------------------------------------------------------------
@@ -135,17 +134,15 @@ class IntrinsicAlignmentParams:
     """NLA (and optional TATT-like) intrinsic alignment parameters.
 
     Follows the Bridle & King (2007) / DES / Euclid NLA convention:
-        `A(z) = -A_IA * C1_RHO_CRIT_NLA * (Omega_m / D(z)) * ((1 + z) / (1 + z0_IA))^eta_IA`
+        `A(z) = -A_IA * C1_RHO_CRIT * (Omega_m / D(z)) * ((1 + z) / (1 + z0_IA))^eta_IA`
     """
 
     A_IA: float | jax.Array = 0.5
     eta_IA: float | jax.Array = 0.0
-    A_2: float | jax.Array = 0.0
-    b_ta: float | jax.Array = 0.0
     z0_IA: float = 0.62
 
     def tree_flatten(self):
-        return (self.A_IA, self.eta_IA, self.A_2, self.b_ta), (self.z0_IA,)
+        return (self.A_IA, self.eta_IA), (self.z0_IA,)
 
     @classmethod
     def tree_unflatten(cls, aux, children):
@@ -765,7 +762,7 @@ def nla_ia_amplitude(
     om = jnp.asarray(cosmo.omega_m, dtype=dtype)
     d_z = linear_growth(cosmo, z, normalized=True).astype(dtype)
     z_fac = ((1.0 + z) / (1.0 + ia.z0_IA)) ** jnp.asarray(ia.eta_IA, dtype=dtype)
-    return -jnp.asarray(ia.A_IA, dtype=dtype) * jnp.asarray(C1_RHO_CRIT_NLA, dtype=dtype) * (om / d_z) * z_fac
+    return -jnp.asarray(ia.A_IA, dtype=dtype) * jnp.asarray(C1_RHO_CRIT, dtype=dtype) * (om / d_z) * z_fac
 
 
 def lensing_efficiency_kernel(
