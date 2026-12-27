@@ -31,16 +31,16 @@ For gradients, pass `power_spectrum_multipoles` continuous weights from `lagrang
 ## Validation
 
 - **Growth-rate closure.** We fit a linear Kaiser model on $k \in [0.015, 0.065]\,\mathrm{Mpc}^{-1}$ to 12 realizations, averaged over three lines of sight, at $z = 0.8$ with $\sigma_{\rm NMAD} = 0.01$ and 2% outliers.
-  From particle-mesh mocks we recover $f\sigma_8 = 0.4414 \pm 0.0059$ against a true 0.4518 ($-2.3\%$, $-1.75\sigma$), and $b_1\sigma_8$ to $+0.56\%$.
-- **Spectroscopic case.** At $z = 0.5$ with exact redshifts, the same fit gives $f\sigma_8$ low by 4.00% for particle-mesh mocks, within the shift we expect of a linear model at these scales (see [Limitations](#limitations)).
-- **Lightcone.** `fullshape.mocks` generates a lightcone over $0.15 < z < 0.35$ with 83,384 galaxies, including mask, $n(z)$, photometric-redshift scatter, and fiber collisions, in 5.1 s.
+  From particle-mesh mocks we recover $f\sigma_8 = 0.4397 \pm 0.0053$ against a true 0.4518 ($-2.7\%$, $-2.3\sigma$), and $b_1\sigma_8$ to $+0.58\%$.
+- **Spectroscopic case.** At $z = 0.5$ with exact redshifts, the same fit gives $f\sigma_8$ low by 3.9% for particle-mesh mocks, within the shift we expect of a linear model at these scales (see [Limitations](#limitations)).
+- **Lightcone.** `fullshape.mocks` generates a lightcone over $0.15 < z < 0.35$ with 83,384 galaxies, including mask, $n(z)$, photometric-redshift scatter, and fiber collisions, in 15 s.
   We measure $\sigma_{\rm NMAD} = 0.01017$ for an input of 0.01.
-- **Gradients.** Reverse-mode gradients through boxes, lightcones, and survey effects match finite differences; a forward and gradient pass at $32^3$ takes 13 ms (2LPT) and 205 ms (5-step particle mesh) on 8 CPUs.
+- **Gradients.** Reverse-mode gradients through boxes, lightcones, and survey effects match finite differences; a forward and gradient pass at $32^3$ takes 47 ms (2LPT) and 165 ms (5-step particle mesh) on 16 CPUs.
 
 `validation/validate_fullshape_mocks.py` and `tests/test_fullshape_mocks.py` produce these numbers.
 
 ## Limitations
 
-- Linear Kaiser fits to these nonlinear mocks are biased by 3% to 10% in $f\sigma_8$ for $k \gtrsim 0.05\,\mathrm{Mpc}^{-1}$; for full-shape inference, pair the mocks with [`fullshape.eft`](fullshape_eft.md).
+- Linear Kaiser fits to these nonlinear mocks are biased by 3% to 11% in $f\sigma_8$ for $k \gtrsim 0.05\,\mathrm{Mpc}^{-1}$; for full-shape inference, pair the mocks with [`fullshape.eft`](fullshape_eft.md).
 - For lightcones with `model="pm"`, `fullshape.mocks` evolves the box to the middle of the lightcone and drifts particles along linear growth; for $\Delta z \gtrsim 1$, use [`nbody`](nbody.md) shells instead.
 - Poisson sampling and exact fiber collisions (`differentiable=False`) aren't differentiable.

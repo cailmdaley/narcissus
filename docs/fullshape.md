@@ -38,7 +38,7 @@ Each sub-page lists its own checks; these are the headlines:
 
 - `eft` matches the public `FOLPS-nu` code to 0.022% without and 0.091% with Alcock–Paczynski distortions, across $P_0$, $P_2$, and $P_4$.
 - `estimators` matches `pypower` on periodic boxes to $4.7 \times 10^{-14}$, and `Corrfunc` on $\xi_\ell$ to about $2 \times 10^{-15}$.
-- On `mocks` catalogs, we recover $f\sigma_8$ to $-2.3\%$ at $\sigma_{\rm NMAD} = 0.01$ with 2% catastrophic outliers.
+- On `mocks` catalogs, we recover $f\sigma_8$ to $-2.7\%$ at $\sigma_{\rm NMAD} = 0.01$ with 2% catastrophic outliers.
 - `lensing` agrees with the curved-sky tangential shear of `cosmology.spectra` to 0.5% at 4–60 Mpc/$h$ for every bias term, and its covariances match the scatter of 4,000 realizations of Gaussian random fields to better than 9% of the variances, the precision of that check.
 
 ## Limitations
