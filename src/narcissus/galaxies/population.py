@@ -304,7 +304,7 @@ class PopulationParams(NamedTuple):
 
 
 def default_params() -> PopulationParams:
-    """Parameters tuned to UNIONS DR6 photometry and its spectroscopic subsample.
+    """Parameters tuned to UNIONS DR6 photometry and its spectroscopic subsample; sizes to Euclid Q1.
 
     See ``docs/tools/population.md`` for how they were obtained and how well they reproduce
     the data. Luminosity-function evolution beyond the data's reach (``z_const``) follows the
@@ -1363,10 +1363,10 @@ _DEFAULTS = {
             [[-1.7675, -7.8900, 0.6642, -1.6893, -1.9620], [-0.6315, -3.2967, -10.6866, 1.2924, -1.2383]],
         ],
         "log_sed_concentration": [[1.0053, 3.5909], [-0.4014, 0.6077]],
-        "log_r50": [1.5535, 0.2348],
-        "r50_slope": [-0.2589, 0.1079],
-        "r50_evolution": [-0.6733, 1.7659],
-        "r50_scatter": [0.3629, 0.4041],
+        "log_r50": [1.8572, 1.2806],
+        "r50_slope": [-0.3840, -0.3790],
+        "r50_evolution": [-1.7074, -0.9598],
+        "r50_scatter": [0.5759, 0.5329],
         "sersic_median": [1.40, 3.13],
         "sersic_scatter": [0.4, 0.4],
         "ellipticity_mode": [0.3, 0.2],

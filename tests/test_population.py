@@ -81,6 +81,17 @@ def test_sample_is_complete_to_its_magnitude_limit(tables, params, limit):
     assert np.all(brighter[0][~is_galaxy[0]])
 
 
+def test_sizes_match_euclid(tables, params):
+    # Euclid Q1 (EDF-N): median circularised Sersic half-light radius in arcsec, and the share below 0.24, by r magnitude.
+    euclid = {(22.0, 23.0): (0.422, 0.180), (23.0, 23.5): (0.345, 0.278), (23.5, 24.0): (0.287, 0.391), (24.0, 24.5): (0.241, 0.499)}
+    p = pop.sample_population(params, tables, 0.1, jax.random.key(11), mag_limit=24.5, band="cfht_megacam-r")
+    r = 22.5 - 2.5 * np.log10(np.asarray(p.flux)[:, tables.bands.index("cfht_megacam-r")])
+    for (lo, hi), (median, small) in euclid.items():
+        hlr = np.asarray(p.hlr)[(p.object_type == 0) & (r > lo) & (r < hi)]
+        assert abs(np.median(hlr) / median - 1.0) < 0.15
+        assert abs(np.mean(hlr < 0.24) - small) < 0.08
+
+
 def test_absolute_magnitudes_follow_schechter(tables, params):
     z = jnp.full(200_000, 0.5)
     props = pop.sample_galaxy_properties(
