@@ -14,7 +14,7 @@ from narcissus.images.five_band.truth import like_deep_counts, resolve_counts_pa
 def test_resolve_counts_path_defaults_to_kit_table(tmp_path, monkeypatch):
     kit = tmp_path / "kit"
     kit.mkdir()
-    table = kit / "cosmos2020_candels_colors.npz"
+    table = kit / "deep_counts_and_colors.npz"
     table.write_bytes(b"")
     monkeypatch.setenv("K", str(tmp_path))
 

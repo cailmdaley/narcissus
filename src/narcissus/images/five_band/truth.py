@@ -62,7 +62,7 @@ PAIR_MAX_DMAG = 3.0
 
 DUST_BANDS = {"u": "cfht_megacam-u", "g": "hsc2017-g", "r": "cfht_megacam-r", "i": "panstarrs-i", "z": "hsc2017-z"}
 MAUNAKEA_AIR = {"pressure_kpa": 61.5, "temp_k": 275.0, "h2o_pressure_kpa": 0.25}
-DEFAULT_COUNTS_NAMES = ("deep_counts_and_colors.npz", "cosmos2020_candels_colors.npz", "cosmos2020_candels_shift.npz")
+DEFAULT_COUNTS_NAME = "deep_counts_and_colors.npz"
 
 
 def tangent_plane(ra: float, dec: float) -> WCS:
@@ -420,14 +420,10 @@ def resolve_counts_path(
     if cfg.get("counts"):
         p = Path(cfg["counts"])
         return str(p if p.is_absolute() else kit / p)
-    for name in DEFAULT_COUNTS_NAMES:
-        cand = kit / name
-        if cand.is_file():
-            return str(cand)
-    raise FileNotFoundError(
-        f"Default deep-counts table not found in {kit} (tried {', '.join(DEFAULT_COUNTS_NAMES)}); "
-        "pass counts=TABLE or no_counts=True."
-    )
+    table = kit / DEFAULT_COUNTS_NAME
+    if table.is_file():
+        return str(table)
+    raise FileNotFoundError(f"No table of deep counts and colors at {table}; pass counts=TABLE or no_counts=True.")
 
 
 def build_truth(
