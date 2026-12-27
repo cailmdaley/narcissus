@@ -338,6 +338,26 @@ decisions:
       one_psf_for_all_colors:
         label: The coadd's PSF model for every object
 
+  position_errors:
+    label: Position errors of the simulated exposures and coadds
+    rationale: >-
+      `images.five_band.draw_r.displaced_wcs` shifts the light of each r chip,
+      and of each coadd in u, g, i, and z, off the WCS that its header states, by
+      a normal draw per axis. The headers don't change, so the measurement cannot
+      know. In r the rms is what ShapePipe's fit to Gaia DR4 leaves on held-out
+      stars (5.8 mas per exposure), because that fit doesn't run on simulations.
+      In the other bands it is the full offset from the r coadd, measured on
+      21,000 isolated galaxies of r = 19.5 to 21.5 on 35 real tiles from the
+      covariance of random halves; ShapePipe measures it on each tile and takes
+      it out of g and z. Within a tile the real offsets vary by a further 6 mas
+      in g and 9 mas in z, which is left out.
+      Values: POSITION_ERRORS_UGRIZ = (14.0, 9.0, 6.0, 27.0, 28.0).
+    options:
+      as_measured_on_the_sky:
+        label: One random shift per r chip and per coadd, with the rms measured in each band
+      exact_positions:
+        label: Every image drawn with the WCS of its header
+
   sheared_groups:
     label: Which neighboring galaxies are sheared as a group
     rationale: >-

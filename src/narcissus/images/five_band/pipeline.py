@@ -17,6 +17,11 @@ from narcissus.images.five_band.hsc_psf import attach_hsc_psf_in_place
 from narcissus.images.five_band.truth import build_truth, resolve_counts_path
 from narcissus.survey.surveys.stars import write_gaia_from_truth
 
+# mas, rms per axis, in u, g, r, i, z: a chip of an r exposure, a whole coadd in the other bands
+# @sc [decision:images_and_psf.position_errors]
+POSITION_ERRORS_UGRIZ = (14.0, 9.0, 6.0, 27.0, 28.0)
+POSITION_ERRORS = dict(zip("ugriz", POSITION_ERRORS_UGRIZ))
+
 
 def write_constant_dust_map(out_path: str | Path, ebv: float, *, nside: int = 8) -> Path:
     """Write a constant-E(B-V) HEALPix FITS map readable by ShapePipe."""
@@ -52,6 +57,7 @@ def draw_five_band_block(
     bright_stars: bool = True,
     achromatic: bool = False,
     single_component: bool = False,
+    position_errors: dict[str, float] = POSITION_ERRORS,
     bands: Sequence[str] = ("u", "g", "i", "z"),
     donor: str | None = None,
     real_dir: str | Path | None = None,
@@ -71,6 +77,9 @@ def draw_five_band_block(
     - ``<set_dir>/images/<pair>/<arm>/bands/`` with rotated donor HSC PSF archives for ``g`` and ``z``
     - ``<set_dir>/gaia/<pair>/{gaia_stars,gaia_binaries}.npz``
     - ``<set_dir>/dust/<pair>.fits``
+
+    ``position_errors`` [mas, rms per axis] by band displaces the light from where the headers put it:
+    each chip of each exposure in ``r``, each coadd in the other bands. ``{}`` turns it off.
     """
     set_root = Path(set_dir)
     cfg = json.loads(Path(block_path).read_text())
@@ -107,6 +116,7 @@ def draw_five_band_block(
         bright_stars=bright_path,
         achromatic=achromatic,
         single_component=single_component,
+        position_errors=position_errors.get("r", 0.0),
         swarp=swarp,
         workers=workers,
         kit_dir=kit_dir,
@@ -130,6 +140,7 @@ def draw_five_band_block(
             bright_stars=bright_path,
             single_component=single_component,
             achromatic=achromatic,
+            position_errors=position_errors,
             workers=workers,
             kit_dir=kit_dir,
             skills_glob=cfg.get("skills"),

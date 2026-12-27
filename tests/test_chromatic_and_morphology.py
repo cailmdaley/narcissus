@@ -3,6 +3,7 @@
 import galsim
 import numpy as np
 from astropy.io import fits
+from astropy.wcs import WCS
 from scipy.stats import ks_2samp
 
 from shapepipe.modules.jax_psf_package import colour_term
@@ -206,6 +207,18 @@ def test_shapes_follow_color_only_where_stars_and_galaxies_have_one():
     assert not draw_r.should_apply_chromatic(gal_only)
     assert draw_r.should_apply_chromatic(both)
     assert not draw_r.should_apply_chromatic(both, achromatic=True)
+
+
+def test_displaced_wcs_moves_the_whole_image_by_the_asked_rms():
+    header = fits.Header([
+        ("NAXIS", 2), ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"), ("CRVAL1", 180.0), ("CRVAL2", 40.0), ("CRPIX1", 500.5), ("CRPIX2", 500.5),
+        ("CD1_1", -0.187 / 3600), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 0.187 / 3600),
+    ])
+    sky = WCS(header).all_pix2world([[10.0, 20.0], [900.0, 700.0]], 0)
+    moved = np.array([draw_r.displaced_wcs(header, 30.0, [1, k]).all_world2pix(sky, 0) for k in range(2000)]) - [[10.0, 20.0], [900.0, 700.0]]
+    np.testing.assert_allclose(moved[:, 0], moved[:, 1], atol=1e-6)
+    np.testing.assert_allclose(187.0 * moved[:, 0].std(0), 30.0, rtol=0.05)
+    np.testing.assert_allclose(draw_r.displaced_wcs(header, 0.0, [1]).all_world2pix(sky, 0), [[10.0, 20.0], [900.0, 700.0]], atol=1e-6)
 
 
 def test_stars_without_colors_follow_the_field_of_their_density(tmp_path):

@@ -63,6 +63,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "STAR_RADIUS",
             "arms_of",
             "chip_header",
+            "displaced_wcs",
             "draw_r_band",
             "exposure_psf",
             "exposure_sky",
@@ -107,6 +108,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "rotated",
         ],
         "pipeline": [
+            "POSITION_ERRORS",
             "draw_five_band_block",
             "write_constant_dust_map",
         ],

@@ -178,6 +178,17 @@ def on_chip(wcs: WCS, plane: WCS, x: np.ndarray, y: np.ndarray) -> tuple[np.ndar
     return i[ok], px[ok], py[ok]
 
 
+def displaced_wcs(header: fits.Header, mas: float, seed: Sequence[int]) -> WCS:
+    """The header's WCS with a random shift of the whole image, ``mas`` rms per axis.
+
+    Objects drawn through it sit off the positions that the header, which is written unchanged, gives them.
+    """
+    wcs = WCS(header)
+    pixel = 3600e3 * abs(np.linalg.det(wcs.pixel_scale_matrix)) ** 0.5
+    wcs.wcs.crpix += np.random.default_rng(seed).normal(0, mas / pixel, 2)
+    return wcs
+
+
 TRUTH: dict[str, Any] = {}
 LAYERS: dict[str, Any] = {}
 ARMS: dict[str, Any] = {}
@@ -252,7 +263,7 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     exp, ccd, cfg, out = task
     psf, heads = _load_exposure_cache(exp, out, cfg.get("_kit_dir"))
     header = chip_header(heads[ccd + 1])
-    wcs = WCS(header)
+    wcs = displaced_wcs(header, cfg.get("position_errors", 0.0), [cfg["seed"], int(exp), ccd, 2])
     centre_key = tuple(float(v) for v in TRUTH["centre"])
     plane = PLANE[1] if (PLANE is not None and PLANE[0] == centre_key) else tangent_plane(*centre_key)
     zp = header["PHOTZP"]
@@ -488,6 +499,7 @@ def draw_r_band(
     bright_stars: str | Path = "",
     achromatic: bool = False,
     single_component: bool = False,
+    position_errors: float = 0.0,
     swarp: str = "",
     workers: int | None = None,
     kit_dir: str | Path | None = None,
@@ -495,6 +507,7 @@ def draw_r_band(
 ) -> list[str]:
     """Draw MegaCam ``r`` exposures and SWarp tile coadds for one block into ``out``.
 
+    ``position_errors`` [mas, rms per axis] shifts each chip of each exposure off its header's WCS.
     Returns the list of drawn arm names (including ``<arm>-rays`` when ``delivered`` is set).
     """
     if bright_stars and not smooth_wings:
@@ -507,6 +520,7 @@ def draw_r_band(
         "bright_stars": str(bright_stars) if bright_stars else "",
         "achromatic": bool(achromatic),
         "single_component": bool(single_component),
+        "position_errors": float(position_errors),
         "swarp": str(swarp),
         "_kit_dir": str(kit_root),
     }

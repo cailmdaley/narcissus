@@ -274,6 +274,7 @@ universes:
       images_and_psf.bulge_disk_morphology: two_component_bulge_disk
       images_and_psf.megacam_chromatic_psf: megacam_spectral_moments
       images_and_psf.subaru_chromatic_psf: fitted_on_stars
+      images_and_psf.position_errors: as_measured_on_the_sky
       images_and_psf.sheared_groups: anchors_brighter_than_26
       images_and_psf.measurement_matching_and_response: hungarian_metacal_response
       observe_and_transfer.observation_layer: neural_transfer_emulated

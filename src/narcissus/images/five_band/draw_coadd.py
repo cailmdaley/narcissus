@@ -39,7 +39,7 @@ from scipy.spatial import cKDTree
 
 from narcissus.images.chip import MARGIN as REACH
 from narcissus.images.chip import STAMPS, pin_worker, stamp_index
-from narcissus.images.five_band.draw_r import arms_of, tile_header
+from narcissus.images.five_band.draw_r import arms_of, displaced_wcs, tile_header
 from narcissus.images.five_band.truth import tangent_plane
 from narcissus.images.morphology import band_bulge_fraction
 from narcissus.images.psf.chromatic import (
@@ -859,12 +859,14 @@ def draw_light(
     wing: tuple[np.ndarray, np.ndarray, int] | None = None,
     *,
     achromatic: bool = False,
+    position_errors: float = 0.0,
     kit_dir: str | Path | None = None,
 ) -> tuple[fits.Header, dict[str, np.ndarray], int]:
     """Noiseless image of tile ``k`` in every arm."""
     band_zp = _band_zp()
     header = tile_header(cfg["tiles"][k], kit_dir=kit_dir)[0]
-    wcs, plane = WCS(header), tangent_plane(*truth["centre"])
+    wcs = displaced_wcs(header, position_errors, [cfg["seed"], k, ord(band), 2])
+    plane = tangent_plane(*truth["centre"])
     pixel = lambda x, y: wcs.all_world2pix(plane.all_pix2world(np.stack([x, y], 1).astype(float) / 3600, 0), 0).T
     centre = plane.all_world2pix([cfg["tile_centres"][k]], 0)[0] * 3600
     near = lambda x, y: np.flatnonzero((np.abs(x - centre[0]) < 960) & (np.abs(y - centre[1]) < 960))
@@ -984,6 +986,7 @@ def draw_coadd_bands(
     bright_stars: str | Path = "",
     single_component: bool = False,
     achromatic: bool = False,
+    position_errors: dict[str, float] | None = None,
     workers: int | None = None,
     kit_dir: str | Path | None = None,
     skills_glob: str | None = None,
@@ -991,6 +994,7 @@ def draw_coadd_bands(
     """Draw ``bands`` coadds for every tile and arm of ``cfg`` into ``out/<arm>/bands/``.
 
     ``achromatic`` draws ``g`` and ``z`` with the donor's PSF model as it is, one for every color.
+    ``position_errors`` [mas, rms per axis] by band shifts each coadd off its header's WCS.
     Returns ``{band: donor_file_path}`` so callers can attach rotated HSC PSF archives for ``g`` and ``z``.
     """
     out_dir = Path(out)
@@ -1057,6 +1061,7 @@ def draw_coadd_bands(
                     bright_mag=bright_mag.get(band),
                     wing=donor_info["wing"],
                     achromatic=achromatic,
+                    position_errors=(position_errors or {}).get(band, 0.0),
                     kit_dir=kit_dir,
                 )
                 rng = np.random.default_rng([cfg["seed"], k, ord(band)])

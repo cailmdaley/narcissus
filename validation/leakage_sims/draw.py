@@ -63,6 +63,7 @@ if __name__ == "__main__":
     p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add the stars of bright_stars.py")
     p.add_argument("--achromatic", action="store_true", help="disable chromatic PSF distortion even if truth carries B_LN/V_DCR")
     p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
+    p.add_argument("--position-errors", type=float, default=0.0, metavar="MAS", help="shift each chip off its WCS at random, this rms per axis")
     p.add_argument("--swarp", default="", help="SWarp binary (defaults to $SWARP, PATH, or /softs/astromatic/bin/swarp)")
     a = p.parse_args()
     if a.bright_stars and not a.smooth_wings:
@@ -81,6 +82,7 @@ if __name__ == "__main__":
         bright_stars=a.bright_stars,
         achromatic=a.achromatic,
         single_component=a.single_component,
+        position_errors=a.position_errors,
         swarp=a.swarp,
         workers=a.j,
         kit_dir=K,
