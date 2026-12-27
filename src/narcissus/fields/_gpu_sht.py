@@ -42,9 +42,17 @@ def _find_libnvrtc() -> str | None:
     return None
 
 
-@functools.lru_cache(maxsize=1)
 def gpu_available() -> bool:
-    """Return True when JAX has a CUDA GPU device and `libcuda`/`libnvrtc` can load."""
+    """Whether the CUDA kernels can run: JAX puts its arrays on a CUDA GPU, and `libcuda`/`libnvrtc` load.
+
+    Under `jax.default_device(cpu)` the arrays are in host memory, which the kernels cannot read.
+    """
+    default = jax.config.jax_default_device
+    return getattr(default, "platform", default) != "cpu" and _cuda_loads()
+
+
+@functools.lru_cache(maxsize=1)
+def _cuda_loads() -> bool:
     try:
         devs = jax.devices()
     except (RuntimeError, ValueError, OSError):
