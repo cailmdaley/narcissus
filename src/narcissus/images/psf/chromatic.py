@@ -33,6 +33,9 @@ __all__ = [
     "chip_psf_moments",
     "chip_psf_trace_arcsec2",
     "megacam_chromatic_distortion",
+    "SUBARU_LAM_REF_NM",
+    "subaru_growth",
+    "subaru_star_moments",
 ]
 
 
@@ -417,6 +420,68 @@ def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np
     t = np.where(b0 > b1, (b0 - b_c) / np.maximum(b0 - b1, 1e-15), 0.0)
     bp_rp = knots[c_lo] + t * (knots[c_lo + 1] - knots[c_lo])
     return float(bp_rp[0]) if scalar else bp_rp.reshape(b.shape)
+
+
+# Subaru's PSF and color -----------------------------------------------------------------------------------------------
+
+# Reference wavelengths of ``b_ln = -<ln(lam / lam_ref)>`` [nm] in Subaru g (as ShapePipe's LAM_REF_HSC_G_NM) and z.
+SUBARU_LAM_REF_NM = {"g": 480.0, "z": 890.0}
+# Mean ``b_ln`` of 4,701 DESI star spectra by Gaia BP - RP.
+_STAR_BP_RP = np.array(
+    [
+        0.658, 0.734, 0.839, 0.946, 1.051, 1.144, 1.267, 1.433,
+        1.593, 1.786, 1.997, 2.207, 2.385, 2.598, 2.930,
+    ],
+    dtype=np.float64,
+)
+_STAR_BLN_SUBARU = {
+    "g": np.array(
+        [
+            -0.00146, -0.00342, -0.00687, -0.00976, -0.01239, -0.01470, -0.01743, -0.02070,
+            -0.02435, -0.02851, -0.03156, -0.03405, -0.03599, -0.03841, -0.04256,
+        ],
+        dtype=np.float64,
+    ),
+    "z": np.array(
+        [
+            -0.00029, -0.00037, -0.00054, -0.00066, -0.00081, -0.00089, -0.00103, -0.00120,
+            -0.00130, -0.00150, -0.00174, -0.00202, -0.00233, -0.00272, -0.00335,
+        ],
+        dtype=np.float64,
+    ),
+}
+# The color term of Subaru z: 87,429 single stars of G = 18 to 19.5 in 624 coadds against ShapePipe's `HscCoaddPsf`.
+# Its slope near 1 is 2.5 times the atmosphere's and falls with seeing, so it belongs to the optics or the detector.
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_P_SEE = 0.158
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_DT_OPT_ARCSEC2 = 0.136
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_BLN_REF = -0.00158
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_OFFSET = 0.00084
+
+
+def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
+    """``b_ln`` in Subaru ``band`` of stars with Gaia ``bp_rp``, from DESI star spectra; NaN where the color is."""
+    return np.interp(np.asarray(bp_rp, dtype=np.float64), _STAR_BP_RP, _STAR_BLN_SUBARU[band])
+
+
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray) -> np.ndarray:
+    """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
+
+    In `g` it is what ShapePipe stretches the model by (``colour_term.hsc_g_dlnT``). In `z` it is the same form,
+    fitted on single stars; ShapePipe has no such term. An object without a color takes that of the reference stars.
+    """
+    from shapepipe.modules.jax_psf_package import colour_term
+
+    b = np.asarray(b_ln, dtype=np.float64)
+    t = np.asarray(t_psf_arcsec2, dtype=np.float64)
+    if band == "g":
+        return np.expm1(colour_term.hsc_g_dlnT(np.where(np.isfinite(b), b, colour_term.HSC_G_BLN_REF), t))
+    slope = HSC_Z_P_SEE + HSC_Z_DT_OPT_ARCSEC2 / t
+    return np.expm1(HSC_Z_OFFSET + slope * np.where(np.isfinite(b), b - HSC_Z_BLN_REF, 0.0))
 
 
 def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> tuple[float, float, float]:

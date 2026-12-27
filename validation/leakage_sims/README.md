@@ -10,7 +10,7 @@ A slice's galaxies are sheared in shape and in position about the center of thei
 
 SKiLLS has fewer faint galaxies than deep fields do: 0.78 of COSMOS2020's count at r = 24 to 25, too few beyond z = 1.2, none beyond 2.5, and twice too many at z = 0.38 to 0.55.
 By default `truth.py` shifts magnitudes to the deep-field counts in each redshift slice (`$K/kit/cosmos2020_candels_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral moments) and adds galaxies beyond z = 2.5; pass `--counts TABLE` for another table or `--no-counts` for raw SKiLLS counts.
-`deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond.
+`deep_counts.py` makes the table from COSMOS2020 down to r = 24.5 and the CANDELS fields beyond, and `subaru_moments.py` adds each galaxy's color inside Subaru g and z, which the PSF of those coadds follows.
 
 Run every step in a Slurm allocation on Candide through `candide.sh`, which adds this checkout and JAX to ShapePipe's container.
 Step 9 also needs `sp_validation` and `shear_psf_leakage`: unpack a wheel of each one's `edge` branch into `$K/site`.

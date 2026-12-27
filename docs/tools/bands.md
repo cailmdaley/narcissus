@@ -6,7 +6,7 @@ The tiles go through ShapePipe's five-band photometry, photometric redshifts, an
 
 ## Usage
 
-Run it in a Slurm allocation inside ShapePipe's container:
+Run it in a Slurm allocation inside `sp_validation`'s container, with the ShapePipe checkout first on `PYTHONPATH`:
 
 ```python
 from narcissus.images.five_band import draw_five_band_block
@@ -37,6 +37,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 - **Galaxies** are those of SKiLLS, shifted to the counts of COSMOS2020 and CANDELS in each redshift slice, with COSMOS2020 colors. Concentrated galaxies get the redder ones. Each is a redder, rounder bulge and a bluer, flatter disk with a common center (`images.morphology`); `single_component=True` draws one profile that is the same in every band.
 - **Stars** follow TRILEGAL, with colors on the stellar locus. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
 - **The `r` PSF** follows each object's color through seeing, optics, and refraction ([`psf`](psf.md)).
+- **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
 - **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`.
 - **Dust.** If the block has `"ebv"`, galaxies are dimmed and reddened by it. Stars keep the colors that Gaia observes.
 
@@ -57,7 +58,7 @@ What photometric bins do to the shear on such tiles is in `validation/photometri
 
 ## Limitations
 
-- Coadds have one PSF for all colors, and bright Gaia stars are achromatic in `r`.
+- The PSF in `u` and `i` is the same for all colors, and bright Gaia stars are achromatic in `r`. A galaxy's bulge and disk share one PSF.
 - In `u` and `i` the PSF varies smoothly over the tile, while a real one jumps where a visit ends.
 - Bulge and disk share their center in all bands, and galaxies have no clumps.
 - The donor's unusable pixels keep their places, so they don't follow the simulated bright stars.

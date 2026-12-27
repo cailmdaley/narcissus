@@ -8,7 +8,7 @@ from scipy.stats import ks_2samp
 from shapepipe.modules.jax_psf_package import colour_term
 
 from narcissus.images.chip import ChipDrawer
-from narcissus.images.five_band import draw_r, truth
+from narcissus.images.five_band import draw_coadd, draw_r, truth
 from narcissus.images.morphology import (
     BULGE_DISK_COLOR_OFFSETS,
     band_bulge_fraction,
@@ -21,6 +21,7 @@ from narcissus.images.psf.chromatic import (
     megacam_chromatic_distortion,
     star_bp_rp_from_bln,
     star_spectral_moments,
+    subaru_growth,
 )
 
 
@@ -222,11 +223,12 @@ def test_milky_way_dust_agrees_with_shapepipe():
     """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
     from shapepipe.modules.tractor_package.constants import EXT_COEFF
 
-    extinction, d_bln, d_vdcr = truth.milky_way_dust(0.15)
+    extinction, shifts = truth.milky_way_dust(0.15)
     for band, a in extinction.items():
         np.testing.assert_allclose(a / 0.15, EXT_COEFF[band], rtol=0.07)
-    assert abs(d_bln - 0.15 * colour_term.MW_DUST_DBLN_PER_EBV) < 1e-4
-    assert abs(d_vdcr - 0.15 * colour_term.MW_DUST_DVDCR_PER_EBV) < 4e-5
+    assert abs(shifts["B_LN"] - 0.15 * colour_term.MW_DUST_DBLN_PER_EBV) < 1e-4
+    assert abs(shifts["V_DCR"] - 0.15 * colour_term.MW_DUST_DVDCR_PER_EBV) < 4e-5
+    assert abs(shifts["B_LN_HSC_G"] - 0.15 * colour_term.MW_DUST_DBLN_HSC_G_PER_EBV) < 3e-4
 
 
 def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
@@ -298,3 +300,42 @@ def test_like_deep_colors_uses_faint_bin():
         np.array([25.1, 26.2]), np.array([0.9, 0.9]), np.array([1.0, 1.0]), table, np.random.default_rng(0)
     )
     np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)
+
+
+class _OnePsf:
+    """A coadd PSF model that is the same everywhere, as `HscPsf` hands it to the drawer."""
+
+    def __init__(self, stamp):
+        self.stamp = stamp
+
+    def evaluate(self, x, y):
+        return self.stamp
+
+
+def test_coadd_psf_follows_color_as_shapepipe_stretches_it():
+    """A drawn star of any color has the PSF that ShapePipe assigns to that color, in size and pixel by pixel."""
+    from shapepipe.modules.ngmix_package.ngmix import hsc_g_psf
+
+    scale = 0.1858
+    model = galsim.Moffat(beta=3.0, fwhm=0.75).shear(g1=0.03, g2=-0.02).drawImage(nx=51, ny=51, scale=scale, method="no_pixel", dtype=float).array
+    model /= model.sum()
+    header = fits.Header([
+        ("NAXIS", 2), ("NAXIS1", 10000), ("NAXIS2", 10000), ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"),
+        ("CRVAL1", 180.0), ("CRVAL2", 40.0), ("CRPIX1", 5000.5), ("CRPIX2", 5000.5),
+        ("CD1_1", -scale / 3600), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", scale / 3600),
+    ])
+    b_ln = {"g": np.array([-0.06, -0.024, 0.02]), "z": np.array([-0.004, -0.0016, 0.004])}
+    x, y = np.array([200.0, 500.0, 800.0]), np.full(3, 600.0)
+    psf = _OnePsf(model.astype(np.float32))
+    empty = {"flux": np.empty(0)}
+    for band, b in b_ln.items():
+        stars = np.stack([x, y, np.full(3, 1e4), np.zeros(3)])
+        canvas = draw_coadd.patch((header, 0, 0, stars, empty, ["a"], psf, band, b))[2]["a"]
+        m = draw_coadd.MARGIN
+        cuts = [canvas[600 + m - 25 : 600 + m + 26, int(v) + m - 25 : int(v) + m + 26] / 1e4 for v in x]
+        area = chip_psf_trace_arcsec2(model, pixel_scale=scale)
+        size = np.array([chip_psf_trace_arcsec2(c, pixel_scale=scale) for c in cuts])
+        np.testing.assert_allclose(size / area - 1, subaru_growth(band, b, area), rtol=0.02, atol=2e-5)
+        if band == "g":
+            for c, color in zip(cuts, b):
+                np.testing.assert_allclose(c, hsc_g_psf(model, (0, 0), scale, color), atol=2e-3 * model.max())

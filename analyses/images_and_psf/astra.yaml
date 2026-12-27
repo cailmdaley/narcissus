@@ -317,6 +317,45 @@ decisions:
       achromatic_psf:
         label: Achromatic exposure PSF without per-object chromatic shifts
 
+  subaru_chromatic_psf:
+    label: Color dependence of the Subaru g and z PSF in simulated coadds
+    rationale: >-
+      The PSF model in a Subaru coadd is one for every object. Real stars follow
+      their color: from BP - RP = 0.6 to 2.9 the area changes by 1.2% in g and
+      0.19% in z. `images.psf.chromatic.subaru_growth` grows each object's PSF
+      by ln(T / T_model) = offset + (p + k / T)(b_ln - ref), with
+      b_ln = -<ln(wavelength / reference)> over the band. In g the constants are
+      ShapePipe's (`colour_term.hsc_g_dlnT`), which corrects the model by them.
+      In z they come from 87,429 single stars in 624 coadds, and ShapePipe has no
+      such term; the slope is 2.5 times the atmosphere's. Galaxies take b_ln
+      from the frostz templates that fit their COSMOS2020 colors, one value for
+      bulge and disk. Refraction is left out: Subaru's corrector removes 97% of it.
+      Values: HSC_Z_P_SEE = 0.158; HSC_Z_DT_OPT_ARCSEC2 = 0.136;
+      HSC_Z_BLN_REF = -0.00158; HSC_Z_OFFSET = 0.00084.
+    options:
+      fitted_on_stars:
+        label: Growth with the object's color, as fitted on single stars
+      one_psf_for_all_colors:
+        label: The coadd's PSF model for every object
+
+  sheared_groups:
+    label: Which neighboring galaxies are sheared as a group
+    rationale: >-
+      Galaxies within 4 arcsec of each other move together about their common
+      center, so that the shear changes separations in blends while the scene
+      stays on the same noise. Only links with a galaxy brighter than R_ANCHOR
+      count, or faint galaxies would chain into large groups. At 26.0 every pair
+      that detection can see is sheared, and 99% of the galaxies lie within 31
+      arcsec of their group's center, so they move by less than 0.8 arcsec. At
+      24.5, 23% of the pairs whose brighter member has r < 25 kept their
+      separation, which metacalibration shears.
+      Values: R_ANCHOR = 26.0.
+    options:
+      anchors_brighter_than_26:
+        label: Links within 4 arcsec that include a galaxy of r < 26
+      anchors_brighter_than_24_5:
+        label: Links within 4 arcsec that include a galaxy of r < 24.5
+
   measurement_matching_and_response:
     label: Hungarian truth matching and shear response from metacalibrated images
     rationale: >-

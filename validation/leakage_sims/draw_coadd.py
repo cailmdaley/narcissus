@@ -76,6 +76,7 @@ if __name__ == "__main__":
     p.add_argument("--catalogue", required=True, help="the donor's final_cat from ShapePipe, for its stars")
     p.add_argument("--bright-stars", default="", metavar="STARS.npz", help="add bright stars (r = 7 to 17.5) from bright_stars.py")
     p.add_argument("--single-component", action="store_true", help="draw single-Sérsic galaxies even if truth carries bulge+disk columns")
+    p.add_argument("--achromatic", action="store_true", help="one PSF for every color in g and z, even if truth carries B_LN_HSC_G and B_LN_HSC_Z")
     p.add_argument("-j", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", "1")))
     a = p.parse_args()
     with open(a.block) as fh:
@@ -91,6 +92,7 @@ if __name__ == "__main__":
         arms=a.arms,
         bright_stars=a.bright_stars,
         single_component=a.single_component,
+        achromatic=a.achromatic,
         workers=a.j,
         kit_dir=K,
         skills_glob=os.environ.get("SKILLS"),

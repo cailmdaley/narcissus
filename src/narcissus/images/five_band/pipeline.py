@@ -129,6 +129,7 @@ def draw_five_band_block(
             arms=arms,
             bright_stars=bright_path,
             single_component=single_component,
+            achromatic=achromatic,
             workers=workers,
             kit_dir=kit_dir,
             skills_glob=cfg.get("skills"),

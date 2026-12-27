@@ -261,6 +261,19 @@ def _psf_kspace_numpy(psf_images: np.ndarray, fft_size: int) -> np.ndarray:
     return sp_fft(col_pad, axis=-2, workers=1)
 
 
+def growth_kspace(psf_images: np.ndarray, fft_size: int) -> np.ndarray:
+    """Derivative of each stamp's transform with respect to a fractional growth ``dT/T`` of its area.
+
+    ``psf_images`` is ``(B, P, P)``, P odd, centred on the middle pixel. It is the growth term of
+    `psf_basis_kspace`, which does not depend on the WCS."""
+    c = np.arange(psf_images.shape[-1], dtype=psf_images.dtype) - psf_images.shape[-1] // 2
+    kx = (2 * np.pi * np.fft.rfftfreq(fft_size)).astype(psf_images.dtype)
+    ky = (2 * np.pi * np.fft.fftfreq(fft_size)).astype(psf_images.dtype)
+    fx = _psf_kspace_numpy(psf_images * c, fft_size)
+    fy = _psf_kspace_numpy(psf_images * c[:, None], fft_size)
+    return np.complex64(-0.5j) * (kx * fx + ky[:, None] * fy)
+
+
 def _stamp_center(nx: int, ny: int, fft_size: int) -> tuple[float, float]:
     """Position of a stamp's true center relative to the FFT origin at ``fft_size // 2``."""
     x_start, y_start = (fft_size - nx) // 2, (fft_size - ny) // 2
