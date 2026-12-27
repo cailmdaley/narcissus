@@ -24,14 +24,15 @@ psf = camera.with_wings(images)                 # 81 x 81 pixels of 0.1", unit s
 
 ## What it was checked against
 
-1,380 stars from 29 tiles that entered no fit, star minus model. Ellipticities are in shear units (half of the usual ellipticity):
+1,380 stars from 29 tiles that entered no fit, star minus model. Ellipticities are in shear units (half of the usual ellipticity). Errors on the correlation come from leaving out patches of sky; the error on the area is mostly that of the faint wing under the core:
 
 | | one PSF per tile | this model |
 |---|---|---|
 | scatter in g1, g2 | 0.0102, 0.0072 | 0.0039, 0.0035 |
 | scatter in area | 4.5% | 0.95% |
-| correlation xi+ at 12 to 40' | (-3.9 ± 0.4) × 10⁻⁶ | (0.15 ± 0.08) × 10⁻⁶ |
-| mean area | | (0.00 ± 0.03)% |
+| correlation xi+ at 12 to 40' | (-3.9 ± 1.0) × 10⁻⁶ | (0.15 ± 0.22) × 10⁻⁶ |
+| the same at 2 to 4' | 67 × 10⁻⁶ | 4 × 10⁻⁶ |
+| mean area | | (0.0 ± 0.2)% |
 
 ## Limits
 
