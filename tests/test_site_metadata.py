@@ -78,13 +78,11 @@ def test_loaders_and_attach_site_metadata(tmp_path: Path):
             "blank_sky_var_ratio": np.array([1.0, 1.0], dtype=np.float32),
             "saturation_adu": np.array([32600.0, 32600.0], dtype=np.float32),
             "airmass": np.array([1.019, 1.2], dtype=np.float32),
-            "zenith_pa": np.array([0.0, 0.0], dtype=np.float32),
             "mjd": np.array([57780.54, 58000.0], dtype=np.float64),
             "mask_flags": np.array([0, 0], dtype=np.int32),
             "image_path": ["a.fits", "b.fits"],
             "weight_path": ["a.w.fits", "b.w.fits"],
             "mask_path": ["a.m.fits", "b.m.fits"],
-            "noise_corr_path": ["", ""],
         },
         metadata=ExposureMetadata(survey="unions"),
     )

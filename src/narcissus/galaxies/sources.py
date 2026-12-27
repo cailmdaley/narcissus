@@ -78,7 +78,7 @@ def source_shear_maps(
         HEALPix spin-2 convention.
     weights
         Fraction of each bin's sources in each shell, `(B, S)`
-        (`alignments.shell_nz_weights`).
+        (`theory.partition_nz(..., normalize=True).T`).
     reduced_shear
         Use $g = \\gamma/(1-\\kappa)$ (default) or $\\gamma$.
     delta_shells, bias

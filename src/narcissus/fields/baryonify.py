@@ -48,7 +48,6 @@ __all__ = [
     "S19_TSZ_PARAMS",
     "S25_PARAMS",
     "BATTAGLIA_PARAMS",
-    "T_CMB_UK",
     "HaloTable",
     "HaloPairs",
     "halo_table",
@@ -68,7 +67,6 @@ __all__ = [
 _G_SI = 6.6743e-11
 _MSUN_KG = 1.988409871e30
 _MPC_M = 3.085677581491367e22
-_RHO_CRIT0_H2 = 277536627203.6856  # h^2 Msun Mpc^-3
 _G = _G_SI / _MPC_M**3 * _MSUN_KG  # Mpc^3 Msun^-1 s^-2
 _SIGMA_T = 6.652458e-29  # m^2
 _M_E = 9.10938e-31  # kg
@@ -77,7 +75,6 @@ _C = 2.99792458e8  # m s^-1
 _Y_HE = 0.24
 _PTH_TO_PE = (4 - 2 * _Y_HE) / (8 - 5 * _Y_HE)  # electron share of the thermal pressure
 _MU_E = 1.0 / (1.0 - _Y_HE / 2)  # mass per electron in proton masses
-T_CMB_UK = 2.7255e6  # CMB monopole temperature in microkelvin
 
 _DELTA_C = 1.686
 _CUTOFF = 1000.0  # Mpc, BaryonForge's soft cutoff of every 3D profile
@@ -316,7 +313,7 @@ class HaloPairs:
 
 def r200c(cosmo: theory.Cosmology, M: jax.Array, z: jax.Array) -> jax.Array:
     """Comoving radius in Mpc enclosing 200 times the critical density, for `M_200c` in solar masses."""
-    rho_c = _RHO_CRIT0_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
+    rho_c = theory.RHO_CRIT_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
     return (3.0 * M / (800.0 * math.pi * rho_c)) ** (1.0 / 3.0) * (1.0 + z)
 
 
@@ -392,7 +389,7 @@ def _sigma_m(cosmo, M, z, n_k=2048):
     """RMS linear density in a top hat of mass `M`, shape `(nz, nM)`."""
     k = jnp.geomspace(1e-5, 1e2, n_k)
     pk = theory.linear_matter_power(cosmo, k, z)
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3 * M / (4 * math.pi * rho_m)) ** (1.0 / 3.0)
     return jnp.sqrt(jax.vmap(lambda p: jax.vmap(lambda rr: theory._sigma_r_sq(k, p, rr))(R))(pk))
 
@@ -456,7 +453,7 @@ def _profiles_s19(p, cosmo, z, M, c, r, xi, sigma):
     factor = _interp_uniform(at_100, x0, dx, m_dm)[0] / m_dmb_100[0]
     m_1h = factor * (m_clm + m_cga + m_gas)
 
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     nu = _DELTA_C / sigma
     qnu2 = p["q"] * nu**2
     bias = 1 + (qnu2 - 1) / _DELTA_C + 2 * p["p"] / _DELTA_C / (1 + qnu2 ** p["p"])
@@ -560,7 +557,7 @@ def _profiles_s25(p, cosmo, z, M, c, r, xi, sigma):
     factor = _interp_uniform(at_100, x0, dx, m_dm)[0] / m_dmb_100[0]
     m_1h = factor * (m_clm + m_cga + m_gas)
 
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     qnu2 = p["q"] * nu**2
     bias = 1.0 + (qnu2 - 1.0) / _DELTA_C + 2.0 * p["p"] / _DELTA_C / (1.0 + qnu2 ** p["p"])
     f_excl = 1.0 - jnp.exp(-p["alpha_excl"] * jnp.clip(r / R, 0.0, 30.0))
@@ -617,7 +614,7 @@ def _profiles_battaglia(p, cosmo, z, M, r):
     f_bar = cosmo.omega_b / cosmo.omega_m
     R_com = r200c(cosmo, M, z)
     R_phys = R_com / (1.0 + z)
-    rho_c = _RHO_CRIT0_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
+    rho_c = theory.RHO_CRIT_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
     x = r / R_com
     m14 = M / 1e14
     zp = 1.0 + z
@@ -746,9 +743,9 @@ def halo_table(
         lnr = jnp.log(r3j)
         dP = _G * m_1h * rho_gas / r3j
         P = jnp.concatenate([jnp.cumsum((0.5 * (dP[1:] + dP[:-1]) * (lnr[1] - lnr[0]))[::-1])[::-1], jnp.zeros(1)])
-        f_max = 6.0 ** -params["gamma_nt"] / params["alpha_nt"]
-        f_z = jnp.minimum((1 + zi) ** params["nu_nt"], (f_max - 1) * jnp.tanh(params["nu_nt"] * zi) + 1)
-        f_nt = jnp.clip(params["alpha_nt"] * f_z * (r3j / R) ** params["gamma_nt"], 0, 1)
+        alpha, gamma, nu = params["alpha_nt"], params["gamma_nt"], params["nu_nt"]
+        alpha_z = jnp.minimum(alpha * (1 + zi) ** nu, (6.0**-gamma - alpha) * jnp.tanh(nu * zi) + alpha)
+        f_nt = jnp.clip(alpha_z * (r3j / R) ** gamma, 0, 1)
         a3 = (1 + zi) ** 3
         y = (_SIGMA_T / (_M_E * _C**2) * _MSUN_KG * _PTH_TO_PE) * a3 * (K @ (P * (1 - f_nt)))
         tau = (_SIGMA_T / _MPC_M**2 / (_MU_E * _M_P / _MSUN_KG)) * (1 + zi) ** 2 * (K @ rho_gas)
@@ -840,8 +837,8 @@ def _query_discs(nside, theta, phi, radius, batch=1 << 22):
 def halo_pairs(
     cosmo: theory.Cosmology,
     nside: int,
-    theta: np.ndarray,
-    phi: np.ndarray,
+    ra: np.ndarray,
+    dec: np.ndarray,
     z: np.ndarray,
     M: np.ndarray,
     *,
@@ -862,8 +859,8 @@ def halo_pairs(
         Cosmology for distances and `R_200c`.
     nside
         HEALPix resolution of the shells (RING ordering).
-    theta, phi
-        Halo colatitude and longitude, radians.
+    ra, dec
+        Halo positions in degrees.
     z, M
         Halo redshift and `M_200c` (solar masses).
     epsilon_max
@@ -877,7 +874,7 @@ def halo_pairs(
     -------
     HaloPairs
     """
-    theta, phi = np.asarray(theta, np.float64), np.mod(np.asarray(phi, np.float64), 2 * np.pi)
+    theta, phi = np.radians(90.0 - np.asarray(dec, np.float64)), np.radians(np.asarray(ra, np.float64) % 360.0)
     z, M = np.asarray(z, np.float64), np.asarray(M, np.float64)
     chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)))
     R = np.asarray(r200c(cosmo, jnp.asarray(M), jnp.asarray(z)))
@@ -1145,7 +1142,7 @@ def paint_ksz(
     c: jax.Array,
     v_los: jax.Array,
     *,
-    T_cmb: float = T_CMB_UK,
+    T_cmb: float = theory.T_CMB,
 ) -> jax.Array:
     """Paint the kinetic Sunyaev-Zel'dovich temperature decrement from optical depth and velocity.
 
@@ -1166,13 +1163,12 @@ def paint_ksz(
     v_los
         Halo line-of-sight peculiar velocity in km/s (positive receding).
     T_cmb
-        CMB monopole temperature (default `T_CMB_UK = 2.7255e6` for output in microkelvin;
-        pass `1.0` for dimensionless `Delta T / T_cmb`).
+        CMB monopole temperature in kelvin, which sets the unit of the map (`1.0` gives `Delta T / T_cmb`).
 
     Returns
     -------
     jax.Array
-        HEALPix RING map of `Delta T_kSZ`, shape `(12 * nside**2,)`.
+        HEALPix RING map of `Delta T_kSZ` in kelvin, as `extragalactic`'s maps; shape `(12 * nside**2,)`.
     """
     return paint_shell(pairs, table, z, M, c, field="tau", weights=-T_cmb * (jnp.asarray(v_los) / theory.C_KMS))
 
@@ -1208,7 +1204,7 @@ def linear_velocity_rms(
         disp_rms = jnp.sqrt(jnp.trapezoid(k * pk0, lnk) / (6.0 * math.pi**2))
     else:
         M_arr = jnp.asarray(M, dtype=dtype)
-        rho_m0 = jnp.asarray(cosmo.omega_m, dtype=dtype) * _RHO_CRIT0_H2 * jnp.asarray(cosmo.h, dtype=dtype) ** 2
+        rho_m0 = jnp.asarray(cosmo.omega_m, dtype=dtype) * theory.RHO_CRIT_H2 * jnp.asarray(cosmo.h, dtype=dtype) ** 2
         R_L = (3.0 * M_arr / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
         # Tabulate disp_rms(R) on a 128-node log grid spanning 1e-2..100 Mpc (M ~ 1e8..1e17 Msun)
         # so memory stays O(1) for millions of haloes while keeping exact smoothness in M.
@@ -1231,8 +1227,8 @@ def linear_velocity_rms(
 
 def halo_velocities(
     vel_map: ArrayLike,
-    theta: ArrayLike,
-    phi: ArrayLike,
+    ra: ArrayLike,
+    dec: ArrayLike,
     *,
     cosmo: theory.Cosmology | None = None,
     z: ArrayLike | None = None,
@@ -1240,9 +1236,9 @@ def halo_velocities(
     cl_vv: ArrayLike | None = None,
     latents: ArrayLike | None = None,
 ) -> jax.Array:
-    """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation.
+    """Sample a HEALPix RING velocity map at halo positions `(ra, dec)` in degrees by bilinear interpolation.
 
-    When `latents` (standard-normal draws per halo, shape matching `theta`) is passed
+    When `latents` (standard-normal draws per halo, shape matching `ra`) is passed
     together with `cosmo`, `z`, and the shell's auto-spectrum `cl_vv` (1D array of
     length `lmax + 1`, matching the constrained realization `vel_map`), adds an
     independent per-halo residual with variance
@@ -1252,7 +1248,7 @@ def halo_velocities(
     omitting `M` restores the unfiltered 3D linear RMS.
     """
     nside = sht.npix2nside(vel_map.shape[-1])
-    p4, w4 = healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), nside)
+    p4, w4 = healpix_interp_weights(jnp.radians(90.0 - jnp.asarray(dec)), jnp.radians(jnp.mod(jnp.asarray(ra), 360.0)), nside)
     v = jnp.sum(vel_map[p4] * w4, axis=-1)
     if latents is not None:
         if cosmo is None or z is None or cl_vv is None:

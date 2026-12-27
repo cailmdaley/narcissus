@@ -56,10 +56,8 @@ from ..cosmology import theory
 from . import lensing, sht
 
 __all__ = [
-    "C1_RHO_CRIT",
     "nla_amplitude",
     "tatt_amplitudes",
-    "shell_nz_weights",
     "intrinsic_convergence",
     "intrinsic_shear_alm",
     "tatt_basis_pk",
@@ -69,9 +67,6 @@ __all__ = [
     "intrinsic_shear_at",
     "infusion_intrinsic_shear",
 ]
-
-# 5e-14 h^-2 Msun^-1 Mpc^3 times rho_crit,0 = 2.77536627e11 h^2 Msun Mpc^-3 (CCL's constant).
-C1_RHO_CRIT = 5e-14 * 2.77536627e11
 
 
 def _redshift_scaling(z: jax.Array, eta: float | jax.Array, z_pivot: float) -> jax.Array:
@@ -114,7 +109,7 @@ def nla_amplitude(
     z = jnp.asarray(z, dtype=jnp.float64)
     growth = theory.linear_growth(cosmo, z)
     scale = _redshift_scaling(z, eta, z_pivot)
-    return -jnp.asarray(a_ia) * scale * C1_RHO_CRIT * jnp.asarray(cosmo.omega_m) / growth
+    return -jnp.asarray(a_ia) * scale * theory.C1_RHO_CRIT * jnp.asarray(cosmo.omega_m) / growth
 
 
 # @sc [decision:astrophysics_and_cmb.ia_field_model]
@@ -145,7 +140,7 @@ def tatt_amplitudes(
     """
     z = jnp.asarray(z, dtype=jnp.float64)
     growth = theory.linear_growth(cosmo, z)
-    base = C1_RHO_CRIT * jnp.asarray(cosmo.omega_m)
+    base = theory.C1_RHO_CRIT * jnp.asarray(cosmo.omega_m)
     scale1 = _redshift_scaling(z, eta1, z_pivot)
     a1 = jnp.asarray(a1)
     a1d = bias_ta * a1 if a1delta is None else jnp.asarray(a1delta)
@@ -153,48 +148,6 @@ def tatt_amplitudes(
     c1delta = -a1d * scale1 * base / growth
     c2 = 5.0 * jnp.asarray(a2) * _redshift_scaling(z, eta2, z_pivot) * base / growth**2
     return c1, c1delta, c2
-
-
-def shell_nz_weights(
-    shells: Sequence[theory.RadialWindow],
-    z: np.ndarray,
-    nz: jax.Array,
-) -> jax.Array:
-    """Fraction of each source bin's galaxies that sits in each shell.
-
-    $p_{bs} = \\int W_s(z)\\, n_b(z)\\, dz \\,/\\, \\sum_{s'} \\int W_{s'}(z)\\, n_b(z)\\, dz$,
-    integrated by the trapezoid rule on the union of `z` and the window nodes.
-    For triangular windows, which sum to one, this is the partition of `n_b(z)`
-    onto the shells. Differentiable with respect to `nz`.
-
-    Parameters
-    ----------
-    shells
-        Radial windows (`theory.RadialWindow` or `glass.RadialWindow`).
-    z
-        Redshift grid of `nz`, shape `(Nz,)`, increasing.
-    nz
-        Source redshift distributions, shape `(Nz,)` or `(B, Nz)`; need not be normalised.
-
-    Returns
-    -------
-    Weights of shape `(S,)` or `(B, S)`, summing to one along the last axis.
-    """
-    z = np.asarray(z, dtype=np.float64)
-    nodes = np.concatenate([z] + [np.asarray(s.za, dtype=np.float64) for s in shells])
-    z_u = np.unique(nodes[(nodes >= z[0]) & (nodes <= z[-1])])
-    nz = jnp.asarray(nz)
-    nz_u = jax.vmap(lambda f: jnp.interp(z_u, z, f))(jnp.atleast_2d(nz))  # (B, Nu)
-    win = np.stack(
-        [np.interp(z_u, np.asarray(s.za), np.asarray(s.wa), left=0.0, right=0.0) for s in shells]
-    )  # (S, Nu)
-    dz = np.diff(z_u)
-    trap = np.zeros_like(z_u)
-    trap[:-1] += 0.5 * dz
-    trap[1:] += 0.5 * dz
-    mass = nz_u @ jnp.asarray((win * trap).T)  # (B, S)
-    weights = mass / jnp.sum(mass, axis=-1, keepdims=True)
-    return weights[0] if jnp.ndim(nz) == 1 else weights
 
 
 def intrinsic_convergence(
@@ -222,7 +175,7 @@ def intrinsic_convergence(
     amplitude
         Per-shell NLA coefficient $F_s$ from `nla_amplitude`, shape `(S,)`.
     weights
-        Optional `(B, S)` source weights from `shell_nz_weights`.
+        Optional `(B, S)` source weights from `theory.partition_nz`.
 
     Returns
     -------
@@ -259,7 +212,7 @@ def intrinsic_shear_alm(
     amplitude
         Per-shell NLA coefficient $F_s$ from `nla_amplitude`, shape `(S,)`.
     weights
-        Optional `(B, S)` source weights from `shell_nz_weights`; with them the
+        Optional `(B, S)` source weights from `theory.partition_nz`; with them the
         output is one field per source bin instead of one per shell.
     lmax
         Band limit of `delta_alm` (inferred when omitted).
@@ -290,19 +243,12 @@ _TATT_BASIS = (
 def tatt_basis_pk(
     k: np.ndarray,
     pk_lin: jax.Array | np.ndarray,
-    *,
-    low_extrap: float = -5.0,
-    high_extrap: float = 3.0,
-    c_window: float = 0.75,
 ) -> dict[str, jax.Array]:
     """One-loop TATT basis power spectra at $z = 0$.
 
-    With the default CCL `EulerianPTCalculator` settings
-    (`low_extrap=-5.0`, `high_extrap=3.0`, `c_window=0.75`), delegates to the
-    pure-JAX FAST-PT implementation in `narcissus.cosmology.spectra.one_loop_pk`, so the
-    basis is differentiable with respect to `pk_lin` with no optional `fastpt`
-    dependency. Non-default extrapolation or window settings fall back to the
-    optional `fastpt` package. At redshift $z$ each spectrum is multiplied by
+    `narcissus.cosmology.spectra.one_loop_pk` for the eight TATT terms: FAST-PT in JAX with
+    the settings of CCL's `EulerianPTCalculator`, differentiable with respect to `pk_lin`.
+    At redshift $z$ each spectrum is multiplied by
     $D(z)^4$.
 
     Parameters
@@ -311,8 +257,6 @@ def tatt_basis_pk(
         Logarithmically spaced wavenumbers in Mpc^-1, shape `(Nk,)`.
     pk_lin
         Linear matter power spectrum at $z = 0$ in Mpc^3, shape `(Nk,)`.
-    low_extrap, high_extrap, c_window
-        FAST-PT extrapolation range ($\\log_{10} k$) and window, as in CCL.
 
     Returns
     -------
@@ -321,23 +265,9 @@ def tatt_basis_pk(
     `cdelta_cdelta` ($A_{0E0E}$), `c2_c2` ($A_{E2E2}$), `cdelta_c2` ($D_{0E|E2}$),
     and the B-mode counterparts `cdelta_cdelta_bb`, `c2_c2_bb`, `cdelta_c2_bb`.
     """
-    if (low_extrap, high_extrap, c_window) == (-5.0, 3.0, 0.75):
-        from ..cosmology import spectra
+    from ..cosmology import spectra
 
-        return spectra.one_loop_pk(np.asarray(k, dtype=np.float64), jnp.asarray(pk_lin), names=_TATT_BASIS)
-
-    import fastpt
-
-    k = np.asarray(k, dtype=np.float64)
-    pt = fastpt.FASTPT(
-        k, to_do=["IA"], low_extrap=low_extrap, high_extrap=high_extrap, n_pad=len(k)
-    )
-    kw = {"P": np.asarray(pk_lin, dtype=np.float64), "P_window": None, "C_window": c_window}
-    a00e, c00e, a0e0e, a0b0b = pt.IA_ta(**kw)
-    ae2e2, ab2b2 = pt.IA_tt(**kw)
-    a0e2, b0e2, d0ee2, d0bb2 = pt.IA_mix(**kw)
-    terms = (a00e + c00e, a0e2 + b0e2, a0e0e, ae2e2, d0ee2, a0b0b, ab2b2, d0bb2)
-    return {name: jnp.asarray(t, dtype=jnp.float64) for name, t in zip(_TATT_BASIS, terms)}
+    return spectra.one_loop_pk(np.asarray(k, dtype=np.float64), jnp.asarray(pk_lin), names=_TATT_BASIS)
 
 
 def tatt_shell_spectra(
@@ -490,7 +420,7 @@ def tatt_intrinsic_shear_alm(
         Standard-normal white-noise harmonic latents for the E and B residuals,
         shape `(2, S, (lmax + 1)**2)`, in the packing of `lognormal.white_noise_latents`.
     weights
-        Optional `(B, S)` source weights from `shell_nz_weights`.
+        Optional `(B, S)` source weights from `theory.partition_nz`.
 
     Returns
     -------
@@ -569,7 +499,7 @@ def lagrangian_intrinsic_shear_alm(
     lmax
         Band limit of the output.
     weights
-        Optional `(B, S)` source weights from `shell_nz_weights`, for one field per
+        Optional `(B, S)` source weights from `theory.partition_nz`, for one field per
         source bin instead of one per shell.
     nthreads
         Threads of the spherical harmonic transform.
@@ -684,7 +614,7 @@ def infusion_intrinsic_shear(
     c1, c1delta, c2
         Per-shell coefficients from `tatt_amplitudes`, each `(S,)`.
     weights
-        Optional `(B, S)` source weights from `shell_nz_weights`, summing the
+        Optional `(B, S)` source weights from `theory.partition_nz`, summing the
         shells into source bins (for maps, uniform source weighting).
 
     Returns

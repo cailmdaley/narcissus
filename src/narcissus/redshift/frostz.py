@@ -66,7 +66,7 @@ def trap_weights(zg: np.ndarray | jax.Array) -> jax.Array:
     return jnp.concatenate([first, mid, last], axis=0)
 
 
-def compute_band_response(
+def _compute_band_response(
     wave_um: np.ndarray,
     zg: np.ndarray,
     filters: Sequence[tuple[np.ndarray, np.ndarray]],
@@ -322,14 +322,14 @@ class GeometricVolumePrior:
 # ---------------------------------------------------------------------------
 
 
-def template_spectra(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
+def _template_spectra(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
     """Eq. 1: Corrected rest-frame template spectra ``T`` of shape ``(K, nlam)``."""
     return jnp.exp(grid.ln_t0 + (params.a + params.a0[None, :]) @ grid.H.T)
 
 
 def template_fluxes(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
     """Eq. 2: Redshifted band-averaged template fluxes ``Phi`` of shape ``(nz, K, B)``."""
-    T = template_spectra(grid, params)
+    T = _template_spectra(grid, params)
     # R: (nz, B, nlam), T: (K, nlam) -> (nz, K, B)
     phi = jnp.einsum("zbl,kl->zkb", grid.R, T)
     return phi * jnp.exp(params.g)[None, None, :]
@@ -337,7 +337,7 @@ def template_fluxes(grid: FrostzGrid, params: FrostzParams) -> jax.Array:
 
 # @sc [decision:redshift.photo_z,label:adjoint] frostz-masked-ad-guard
 # A jnp.where before and after the arithmetic keeps NaN and inf in masked bands out of the reverse-mode gradients.
-def prepare_photometry(
+def _prepare_photometry(
     flux: jax.Array,
     err: jax.Array,
     ok: jax.Array,
@@ -371,7 +371,7 @@ def prepare_photometry(
     return wf, w, q
 
 
-def log_likelihood_zk(
+def _log_likelihood_zk(
     phi: jax.Array,
     wf: jax.Array,
     w: jax.Array,
@@ -396,7 +396,7 @@ def log_likelihood_zk(
     return -0.5 * chi2 + jnp.log(ratio)
 
 
-def log_prior_zk(
+def _log_prior_zk(
     grid: FrostzGrid,
     params: FrostzParams,
     ref_mag: jax.Array | None = None,
@@ -473,9 +473,9 @@ def log_posterior_z(
     """
     if phi is None:
         phi = template_fluxes(grid, params)
-    wf, w, q = prepare_photometry(flux, err, ok, params)
-    lnl = log_likelihood_zk(phi, wf, w, q)
-    lnp_zk = lnl + log_prior_zk(grid, params, ref_mag, prior=prior, volume_prior=volume_prior)
+    wf, w, q = _prepare_photometry(flux, err, ok, params)
+    lnl = _log_likelihood_zk(phi, wf, w, q)
+    lnp_zk = lnl + _log_prior_zk(grid, params, ref_mag, prior=prior, volume_prior=volume_prior)
     ln_unnorm = jax.scipy.special.logsumexp(lnp_zk, axis=2)  # (N, nz)
     ln_norm = jax.scipy.special.logsumexp(ln_unnorm + grid.lntw[None, :], axis=1, keepdims=True)
     ln_pz = ln_unnorm - ln_norm
@@ -729,7 +729,7 @@ def build_grid(
     z_arr = train.redshift_grid() if zg is None else np.asarray(zg, dtype=np.float64)
     np_dtype = np.float64 if dtype == jnp.float64 else np.float32
     _, H = train.make_hat_basis(w, lmin_um=lmin_um, lmax_um=lmax_um, step=knot_step, dtype=np_dtype)
-    R = compute_band_response(w, z_arr, filters, apply_igm=apply_igm, dtype=np_dtype)
+    R = _compute_band_response(w, z_arr, filters, apply_igm=apply_igm, dtype=np_dtype)
     grp, _ = train.colour_groups(w, t_norm, n_groups=n_groups)
     z_j = jnp.asarray(z_arr, dtype=dtype)
     lntw = jnp.log(trap_weights(z_j))
@@ -750,17 +750,12 @@ __all__ = [
     "FrostzParams",
     "GeometricVolumePrior",
     "build_grid",
-    "compute_band_response",
-    "log_likelihood_zk",
     "log_posterior_z",
-    "log_prior_zk",
     "posterior_summaries",
     "posterior_z",
-    "prepare_photometry",
     "reference_magnitude",
     "shot_noise_matrix",
     "template_fluxes",
-    "template_spectra",
     "tomographic_nz",
     "tomographic_weights",
     "trap_weights",

@@ -75,17 +75,19 @@ def test_measurement_recovers_bimodal_distribution(fitted):
     assert abs(float(jnp.mean(y < 0)) - 0.3) < 0.02
     assert abs(float(jnp.median(y[y > 0])) - 1.0) < 0.03
     assert abs(float(jnp.std(y[y > 0])) - 0.2) < 0.03
-    # Density integrates to one along y on a grid.
-    grid = jnp.linspace(-3, 3, 2001)
-    one = {k: jnp.zeros_like(grid) for k in test}
-    lp = transfer.measurement_log_prob(fitted["meas"], one, {"y": grid, "y2": 0.3 * grid})
-    assert lp.shape == grid.shape and bool(jnp.all(jnp.isfinite(lp)))
+    # The density integrates to one, and its integral over y < 0 is the fraction of samples there.
+    y, y2 = jnp.linspace(-4, 4, 401), jnp.linspace(-2, 2, 201)
+    grid = {"y": jnp.repeat(y, y2.size), "y2": jnp.tile(y2, y.size)}
+    lp = transfer.measurement_log_prob(fitted["meas"], {k: jnp.zeros_like(grid["y"]) for k in test}, grid)
+    p_y = jnp.trapezoid(jnp.exp(lp).reshape(y.size, y2.size), y2, axis=1)
+    assert abs(float(jnp.trapezoid(p_y, y)) - 1.0) < 1e-3
+    assert abs(float(jnp.trapezoid(p_y[y <= 0], y[y <= 0])) - 0.3) < 0.02
 
 
 def test_shapes_recover_coefficients(fitted):
     a, alpha, log_sigma = transfer._evaluate(fitted["shapes"], fitted["inp"]).T
     assert float(jnp.mean(jnp.abs(a - fitted["a_true"]))) < 0.02
-    assert abs(float(jnp.median(alpha)) - 0.05) < 0.05
+    assert abs(float(jnp.median(alpha)) - 0.05) < 0.02
     assert float(jnp.mean(jnp.abs(jnp.sqrt(transfer._noise_variance(log_sigma)) / fitted["sigma_true"] - 1))) < 0.05
 
 
@@ -189,62 +191,14 @@ def test_apply_chunking(fitted):
     assert parts["y"].shape == (1001,) and bool(jnp.all(jnp.isfinite(parts["y"])))
 
 
-def test_lensed_ellipticity_and_fit_shear_selection(fitted, tmp_path):
-    # Mobius composition identities and gradient check.
+def test_lensed_ellipticity_composes_shears():
+    """No shear returns the shape, a round galaxy takes the shear, and the gradient is right."""
     e_int = jnp.array([[0.2, -0.3], [-0.1, 0.4]], dtype=jnp.float64)
     gamma = jnp.array([[0.03, -0.02], [-0.01, 0.02]], dtype=jnp.float64)
     np.testing.assert_allclose(transfer.lensed_ellipticity(e_int, jnp.zeros_like(gamma)), e_int, atol=1e-12)
     np.testing.assert_allclose(transfer.lensed_ellipticity(jnp.zeros_like(e_int), gamma), gamma, atol=1e-12)
     _fd_check(lambda g: jnp.sum(transfer.lensed_ellipticity(e_int, g.reshape(2, 2)) ** 2), gamma.ravel())
 
-    # Synthetic paired-arm selection governed by a known ellipticity_slope beta = -3.0.
-    n = 8_000
-    k = jax.random.split(jax.random.key(33), 6)
-    inp = {name: val[:n] for name, val in fitted["inp"].items()}
-    e_half = 0.25 * jax.random.normal(k[0], (n // 2, 2))
-    e_int_p = jnp.concatenate([e_half, -e_half], axis=0)
-    e_psf_p = jnp.zeros((n, 2))
-    z_s = jax.random.normal(k[1], (n, 2))
-    step = 0.03
-
-    base_det = fitted["det"]
-    true_det = transfer.Detection(
-        params=base_det.params, mean=base_det.mean, scale=base_det.scale,
-        calibration=base_det.calibration, input_names=base_det.input_names,
-        ellipticity_slope=jnp.array([-3.0, 0.12, 0.0], dtype=jnp.float32),
-    )
-    e_arms, sel_arms = {}, {}
-    u_crn = jax.random.uniform(k[2], (n,))
-    for name, gvec in (("1p", [step, 0.0]), ("1m", [-step, 0.0]), ("2p", [0.0, step]), ("2m", [0.0, -step])):
-        g = jnp.broadcast_to(jnp.asarray(gvec, dtype=jnp.float32), (n, 2))
-        ea = transfer.sample_shapes(fitted["shapes"], inp, e_int_p, e_psf_p, z_s, response=fitted["resp"], gamma=g)
-        pa = transfer.detection_probability(true_det, inp, e=ea)
-        e_arms[name] = ea
-        sel_arms[name] = u_crn < pa
-
-    sel_p = jnp.stack([sel_arms["1p"], sel_arms["2p"]], axis=-1)
-    sel_m = jnp.stack([sel_arms["1m"], sel_arms["2m"]], axis=-1)
-    ep = jnp.stack([e_arms["1p"][:, 0], e_arms["2p"][:, 1]], axis=-1)
-    em = jnp.stack([e_arms["1m"][:, 0], e_arms["2m"][:, 1]], axis=-1)
-
-    cal_det = transfer.fit_shear_selection(
-        base_det, fitted["shapes"], fitted["resp"], inp, e_int_p, e_psf_p,
-        sel_p, sel_m, ep, em, step=step, key=k[3], n_mc=16,
-    )
-    assert cal_det.ellipticity_slope is not None and cal_det.ellipticity_slope.shape == (3,)
-    # Recovers negative beta close to -3.0 and round-trips cleanly through save/load.
-    assert -4.5 < float(cal_det.ellipticity_slope[0]) < -1.5
-    model = transfer.TransferModel(cal_det, fitted["meas"], fitted["shapes"], fitted["resp"])
-    path = tmp_path / "model_sel.npz"
-    transfer.save(model, path)
-    loaded = transfer.load(path)
-    np.testing.assert_allclose(loaded.detection.ellipticity_slope, cal_det.ellipticity_slope, rtol=1e-6)
-    # Without e, detection_probability matches base_det exactly.
-    np.testing.assert_allclose(
-        transfer.detection_probability(loaded.detection, inp),
-        transfer.detection_probability(base_det, inp),
-        rtol=1e-6,
-    )
 
 
 def test_weighted_response(fitted):

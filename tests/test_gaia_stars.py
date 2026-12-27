@@ -13,6 +13,7 @@ from narcissus.survey.surveys.stars import (
     BINARY_VETO_RATE,
     SINGLE_STAR_KEEP,
     classify_gaia_stars,
+    stars_as_gaia_lists_them,
     gaia_g_from_r,
     gaia_r_mag,
     read_gaia_hdf5,
@@ -39,6 +40,38 @@ def test_classify_gaia_stars_is_disjoint_and_matches_rates():
         assert abs(is_single[sl].mean() - es) < 0.025
 
 
+def test_the_veto_falls_on_unresolved_pairs_first_at_the_same_rate():
+    rng = np.random.default_rng(1)
+    mags = np.repeat([18.5, 20.75], 100_000)
+    pair = rng.random(len(mags)) < 0.02
+    is_bin, _ = classify_gaia_stars(mags, rng, pair)
+    bright = mags < 19
+    assert is_bin[bright & pair].all() and not is_bin[~bright & ~pair].any()
+    np.testing.assert_allclose([is_bin[bright].mean(), is_bin[~bright].mean()], [0.030, 0.005], rtol=0.15)
+
+
+def test_gaia_lists_a_close_pair_once_and_two_near_stars_as_not_single(tmp_path: Path):
+    # An isolated star, a pair of 0.2 arcsec, a pair of 1 arcsec, and one of 3 arcsec.
+    np.savez(
+        tmp_path / "truth.npz",
+        centre=[180.0, 45.0],
+        star_X=np.array([0, 100, 200, 300, 100.2, 201, 303], "f4"),
+        star_Y=np.zeros(7, "f4"),
+        star_MAG=np.array([18.8, 18.8, 18.8, 18.8, 18.8, 19, 19], "f4"),
+        star_PAIR=np.array([-1, 4, 5, 6, 1, 2, 3]),
+    )
+    got = stars_as_gaia_lists_them(tmp_path / "truth.npz")
+    np.testing.assert_allclose(got["mag"], [18.8, 18.8 - 2.5 * np.log10(2), 18.8, 18.8, 19, 19], atol=1e-6)
+    np.testing.assert_array_equal(got["unresolved"], [0, 1, 0, 0, 0, 0])
+    np.testing.assert_allclose((180 - got["ra"][1]) * np.cos(np.radians(45)) * 3600, 100.1, atol=1e-3)
+    singles = np.zeros(6)
+    for seed in range(20):
+        bins = np.load(write_gaia_catalogs(tmp_path, **got, seed=seed)[1])
+        assert set(got["ra"][[2, 4]]) <= set(bins["ra"])
+        singles += np.isin(got["ra"], bins["single_ra"])
+    assert singles[0] > 10 and not singles[2:].any()
+
+
 def test_write_gaia_catalogs_merges_bright_stars_and_separates_singles(tmp_path: Path):
     rng = np.random.default_rng(7)
     n = 400
@@ -59,9 +92,10 @@ def test_write_gaia_catalogs_merges_bright_stars_and_separates_singles(tmp_path:
     bins = np.load(bin_path)
     assert set(stars.files) == {"ra", "dec", "phot_g_mean_mag", "bp_rp"}
     assert set(bins.files) == {"ra", "dec", "single_ra", "single_dec"}
-    assert (stars["phot_g_mean_mag"] <= 17.5).sum() == 2
+    assert (stars["phot_g_mean_mag"] <= 17.5).sum() == 2 + (gaia_g_from_r(mag, bp_rp) <= 17.5).sum()
     assert (stars["phot_g_mean_mag"] <= 10.8).sum() == 1
-    assert len(stars["ra"]) == 2 + int((mag < 21.0).sum())
+    assert len(stars["ra"]) == 2 + int((gaia_g_from_r(mag, bp_rp) < 21.0).sum())
+    np.testing.assert_allclose(gaia_r_mag(stars["phot_g_mean_mag"][2:], stars["bp_rp"][2:]), mag[gaia_g_from_r(mag, bp_rp) < 21.0])
     # Binaries should be a tiny fraction (~1%), singles much larger (~50-70% over 17.5-22.4)
     assert len(bins["ra"]) < 0.05 * n
     assert len(bins["single_ra"]) > 0.30 * n

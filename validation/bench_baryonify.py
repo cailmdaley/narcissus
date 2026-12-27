@@ -36,7 +36,7 @@ work, what = sys.argv[1], sys.argv[2]
 cosmo = theory.Cosmology(omega_m=0.3175, omega_b=0.049, h=0.6711, n_s=0.9649, sigma_8=0.834, A_s=None, m_nu=0.0)
 S, halos = np.load(f"{work}/setup.npz"), np.load(f"{work}/halos.npy")
 hz, hM, hc = halos["z"].astype(np.float64), halos["M"].astype(np.float64), S["halo_c"]
-theta, phi = np.radians(90.0 - halos["dec"].astype(np.float64)), np.radians(halos["ra"].astype(np.float64))
+ra, dec = halos["ra"].astype(np.float64), halos["dec"].astype(np.float64)
 counts = fits.open(f"{work}/shell.fits.fz")[1].data.astype(np.float64)
 nside = int(sys.argv[3]) if len(sys.argv) > 3 else hp.npix2nside(counts.size)
 counts = hp.ud_grade(counts, nside, power=-2)
@@ -45,7 +45,7 @@ out = dict(op=what, nside=nside, n_halos=int(hM.size), devices=str(jax.devices()
            omp_threads=os.environ["OMP_NUM_THREADS"], rss_start_gb=peak())
 
 t = time.time()
-pairs = bfy.halo_pairs(cosmo, nside, theta, phi, hz, hM, min_pixels=4 if what == "baryonify" else 0)
+pairs = bfy.halo_pairs(cosmo, nside, ra, dec, hz, hM, min_pixels=4 if what == "baryonify" else 0)
 out.update(t_pairs_s=time.time() - t, n_pairs=int(np.asarray(pairs.valid).sum()), rss_after_pairs_gb=peak())
 make = jax.jit(lambda p: bfy.halo_table(p, cosmo, jnp.asarray(S["z"]), jnp.asarray(S["M"]), jnp.asarray(S["c"]),
                                         proj_cutoff=float(S["proj_cutoff"]), r=S["r"]))

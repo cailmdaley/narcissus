@@ -34,7 +34,7 @@ import pytest
 
 from narcissus.cosmology import theory
 from narcissus.fields import cmb, condition, lensing, lognormal, sht
-from narcissus.galaxies import catalog
+from narcissus.galaxies import catalog, shapes
 from narcissus.observe import transfer
 
 pytestmark = pytest.mark.decision("spin2_convention")
@@ -202,46 +202,6 @@ def _build_case(name: str) -> GradCase:
         fn = lambda m: sht.complex_alm_to_real(sht.map2alm(m, lmax, spin=2, niter=1, weights=w), lmax)
         return GradCase(fn, m0, dm, step=1e-2)
 
-    if name == "sht.adjoint_map2alm[spin=0]":
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        w = jnp.asarray((4.0 * math.pi / npix) * (1.0 + 0.05 * rng.standard_normal(npix)))
-        fn = lambda x: sht.adjoint_map2alm(sht.real_to_complex_alm(x, lmax), nside, lmax=lmax, spin=0, niter=2, weights=w)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_map2alm[spin=2]":
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.adjoint_map2alm(sht.real_to_complex_alm(x, lmax), nside, lmax=lmax, spin=2, niter=2)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.alm2map_rings[spin=0]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 2.0)
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        fn = lambda x: sht.alm2map_rings(
-            sht.real_to_complex_alm(x, lmax), sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=0
-        )
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.alm2map_rings[spin=2]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.2, theta_max=2.4)
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.alm2map_rings(
-            sht.real_to_complex_alm(x, lmax), sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=2
-        )
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_alm2map_rings[spin=2]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.2, theta_max=2.4)
-        m0 = jnp.asarray(rng.standard_normal((2, sub["npix"])))
-        dm = _unit_dir(rng, (2, sub["npix"]))
-        fn = lambda m: sht.complex_alm_to_real(
-            sht.adjoint_alm2map_rings(m, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax, spin=2), lmax
-        )
-        return GradCase(fn, m0, dm, step=1e-2)
-
     if name == "sht.alm2map_gl[spin=0]":
         x0 = jnp.asarray(rng.standard_normal(n_real))
         dx = _unit_dir(rng, (n_real,))
@@ -254,18 +214,6 @@ def _build_case(name: str) -> GradCase:
         fn = lambda x: sht.alm2map_gl(sht.real_to_complex_alm(x, lmax), lmax=lmax, spin=2, oversample=1.25)
         return GradCase(fn, x0, dx, step=1e-2)
 
-    if name == "sht.adjoint_alm2map_gl[spin=0]":
-        m0 = jnp.asarray(rng.standard_normal((ntheta, nphi)))
-        dm = _unit_dir(rng, (ntheta, nphi))
-        fn = lambda m: sht.complex_alm_to_real(sht.adjoint_alm2map_gl(m, lmax, spin=0), lmax)
-        return GradCase(fn, m0, dm, step=1e-2)
-
-    if name == "sht.adjoint_alm2map_gl[spin=2]":
-        m0 = jnp.asarray(rng.standard_normal((2, ntheta, nphi)))
-        dm = _unit_dir(rng, (2, ntheta, nphi))
-        fn = lambda m: sht.complex_alm_to_real(sht.adjoint_alm2map_gl(m, lmax, spin=2), lmax)
-        return GradCase(fn, m0, dm, step=1e-2)
-
     if name == "sht.map2alm_gl[spin=0]":
         m0 = jnp.asarray(rng.standard_normal((ntheta, nphi)))
         dm = _unit_dir(rng, (ntheta, nphi))
@@ -277,18 +225,6 @@ def _build_case(name: str) -> GradCase:
         dm = _unit_dir(rng, (2, ntheta, nphi))
         fn = lambda m: sht.complex_alm_to_real(sht.map2alm_gl(m, lmax, spin=2), lmax)
         return GradCase(fn, m0, dm, step=1e-2)
-
-    if name == "sht.adjoint_map2alm_gl[spin=0]":
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        fn = lambda x: sht.adjoint_map2alm_gl(sht.real_to_complex_alm(x, lmax), ntheta, nphi, lmax=lmax, spin=0)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_map2alm_gl[spin=2]":
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.adjoint_map2alm_gl(sht.real_to_complex_alm(x, lmax), ntheta, nphi, lmax=lmax, spin=2)
-        return GradCase(fn, x0, dx, step=1e-2)
 
     if name == "sht.synthesis_points[spin=0]":
         n_pts = 80
@@ -362,23 +298,13 @@ def _build_case(name: str) -> GradCase:
         fn = lambda c: (lognormal.cl2corr(c), lognormal.corr2cl(lognormal.cl2corr(c)), lognormal.cl2var(c))
         return GradCase(fn, cl0, dcl, step=1e-2)
 
-    if name == "lognormal.gaussian_to_lognormal_spectrum":
+    if name == "lognormal.gaussian_to_lognormal_spectra":
         ell = np.arange(lmax + 1, dtype=np.float64)
         gl0 = jnp.asarray(np.where(ell >= 1, 3e-4 / (ell + 10.0) ** 1.3, 0.0))
         s1_0, s2_0 = jnp.asarray(0.95), jnp.asarray(1.15)
         dgl = _unit_dir(rng, (lmax + 1,), scale=1e-4)
-        fn = lambda p: lognormal.gaussian_to_lognormal_spectrum(p[0], p[1], p[2])
+        fn = lambda p: lognormal.gaussian_to_lognormal_spectra(jnp.broadcast_to(p[0], (2, 2, lmax + 1)), jnp.stack([p[1], p[2]]))
         return GradCase(fn, (gl0, s1_0, s2_0), (dgl, jnp.asarray(0.2), jnp.asarray(-0.15)), step=1e-5)
-
-    if name == "lognormal.solve_gaussian_spectrum":
-        lmax_s = 24
-        ell = np.arange(lmax_s + 1, dtype=np.float64)
-        cl0 = jnp.asarray(np.where(ell >= 1, 3e-4 / (ell + 10.0) ** 1.3, 0.0))
-        s1_0, s2_0 = jnp.asarray(1.1), jnp.asarray(0.9)
-        dcl = _unit_dir(rng, (lmax_s + 1,), scale=5e-5)
-        dcl = dcl.at[0].set(0.0)
-        fn = lambda p: lognormal.solve_gaussian_spectrum(p[0], p[1], p[2], cltol=1e-14, maxiter=40)
-        return GradCase(fn, (cl0, s1_0, s2_0), (dcl, jnp.asarray(0.1), jnp.asarray(-0.1)), step=2e-5)
 
     if name == "lognormal.solve_gaussian_spectra":
         n_s = 3
@@ -536,8 +462,8 @@ def _build_case(name: str) -> GradCase:
     w_lens0 = jnp.asarray([0.25, 0.3, 0.35, 0.4], dtype=jnp.float64)
     om0 = jnp.asarray(0.315, dtype=jnp.float64)
     ok0 = jnp.asarray(0.01, dtype=jnp.float64)
-    chi0, h0 = lensing.flat_lcdm_background(z_eff0, om0, omega_r0=9.2e-5)
-    chi_cmb0, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0, omega_r0=9.2e-5)
+    chi0, h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff0)
+    chi_cmb0, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     nz_w0 = jnp.asarray([[0.0, 0.25, 0.5, 0.25], [0.0, 0.0, 0.35, 0.65]], dtype=jnp.float64)
 
     if name == "lensing.shell_lensing_weight":
@@ -549,27 +475,7 @@ def _build_case(name: str) -> GradCase:
         fn = lambda p: lensing.shell_lensing_weight(p[0], p[1], p[2])
         return GradCase(fn, (za0, wa0, ze0), (dza, dwa, jnp.asarray(0.005)), step=1e-4)
 
-    if name == "lensing.flat_lcdm_background":
-        z0 = jnp.asarray([0.1, 0.6, 2.5, 1090.0])
-        p0 = (z0, jnp.asarray(0.315), jnp.asarray(0.6849), jnp.asarray(9.2e-5))
-        dp = (_unit_dir(rng, (4,), 0.02), jnp.asarray(0.05), jnp.asarray(-0.04), jnp.asarray(1e-5))
-        fn = lambda p: lensing.flat_lcdm_background(p[0], p[1], omega_de0=p[2], omega_r0=p[3])
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_recurrence_coeffs":
-        p0 = (z_eff0, w_lens0, chi0, h0, om0, ok0)
-        dp = (
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            jnp.asarray(0.03),
-            jnp.asarray(0.005),
-        )
-        fn = lambda p: lensing.born_recurrence_coeffs(p[0], p[1], p[2], p[3], p[4], omega_k0=p[5])
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_convergence":
+    if name == "lensing.born_lensing[point]":
         d0 = jnp.asarray(0.2 * rng.standard_normal((4, npix)))
         p0 = (d0, z_eff0, w_lens0, chi0, h0, om0, ok0)
         dp = (
@@ -581,10 +487,10 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.03),
             jnp.asarray(0.005),
         )
-        fn = lambda p: lensing.born_convergence(p[0], p[1], p[2], p[3], p[4], p[5], omega_k0=p[6])
+        fn = lambda p: lensing.born_lensing(p[0], p[1], p[2], p[3], p[4], p[5], omega_k0=p[6], quadrature=False).kappa_shells
         return GradCase(fn, p0, dp, step=1e-4)
 
-    if name == "lensing.born_weights_matrix_and_source_cmb":
+    if name == "lensing.born_source_weights[cmb]":
         p0 = (nz_w0, z_eff0, w_lens0, chi0, h0, chi_cmb0, om0, ok0)
         dp = (
             _unit_dir(rng, nz_w0.shape, 0.05),
@@ -597,16 +503,16 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.005),
         )
         fn = lambda p: (
-            lensing.born_weights_matrix(p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
+            lensing.born_weights(p[3], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7], quadrature=False),
             lensing.born_source_weights(p[0], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
-            lensing.born_cmb_weights(p[1], p[2], p[3], p[4], p[5], p[6], omega_k0=p[7]),
+            lensing.born_weights(p[5], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
         )
         return GradCase(fn, p0, dp, step=5e-5)
 
     if name == "lensing.shell_cells":
         return GradCase(lensing.shell_cells, chi0, _unit_dir(rng, (4,), 0.02), step=1e-2)
 
-    if name == "lensing.born_quadrature_weights":
+    if name == "lensing.born_weights[cells]":
         edges0 = lensing.shell_cells(chi0)
         chi_s0 = jnp.asarray([
             0.5 * float(edges0[1]),
@@ -625,9 +531,7 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.005),
             _unit_dir(rng, edges0.shape, 0.01).at[0].set(0.0),
         )
-        fn = lambda p: lensing.born_quadrature_weights(
-            p[0], p[1], p[2], p[3], p[4], omega_k0=p[5], chi_edges=p[6]
-        )
+        fn = lambda p: lensing.born_weights(p[0], p[1], jnp.ones_like(p[2]), p[2], p[3], p[4], omega_k0=p[5], chi_edges=p[6])
         return GradCase(fn, p0, dp, step=5e-5)
 
     if name == "lensing.born_weights[point]":
@@ -670,32 +574,6 @@ def _build_case(name: str) -> GradCase:
         )
         fn = lambda p: lensing.born_source_weights(
             p[0], p[2], w_lens0, p[3], p[4], p[5], omega_k0=p[6], chi_sources=p[1], chi_edges=p[7]
-        )
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_cmb_convergence[healpix]":
-        d0 = jnp.asarray(0.2 * rng.standard_normal((4, npix)))
-        ell = np.arange(lmax + 1, dtype=np.float64)
-        cl_t0 = jnp.asarray(np.where(ell >= 2, 1e-6 / (ell + 5.0) ** 2, 0.0))
-        zt0 = jnp.asarray(rng.standard_normal(n_real))
-        dcl_t = _prop_tangent(rng, cl_t0, 0.05)
-        p0 = (d0, om0, cl_t0, zt0)
-        dp = (_unit_dir(rng, (4, npix), 0.2), jnp.asarray(0.03), dcl_t, _unit_dir(rng, (n_real,), 0.5))
-        fn = lambda p: lensing.born_cmb_convergence(
-            p[0], z_eff0, w_lens0, chi0, h0, chi_cmb0, p[1], cl_tail=p[2], tail_latents=p[3], lmax=lmax
-        )
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_cmb_convergence[GL]":
-        d0 = jnp.asarray(0.2 * rng.standard_normal((4, ntheta, nphi)))
-        ell = np.arange(lmax + 1, dtype=np.float64)
-        cl_t0 = jnp.asarray(np.where(ell >= 2, 1e-6 / (ell + 5.0) ** 2, 0.0))
-        zt0 = jnp.asarray(rng.standard_normal(n_real))
-        dcl_t = _prop_tangent(rng, cl_t0, 0.05)
-        p0 = (d0, om0, cl_t0, zt0)
-        dp = (_unit_dir(rng, (4, ntheta, nphi), 0.2), jnp.asarray(0.03), dcl_t, _unit_dir(rng, (n_real,), 0.5))
-        fn = lambda p: lensing.born_cmb_convergence(
-            p[0], z_eff0, w_lens0, chi0, h0, chi_cmb0, p[1], cl_tail=p[2], tail_latents=p[3], lmax=lmax
         )
         return GradCase(fn, p0, dp, step=5e-5)
 
@@ -803,7 +681,7 @@ def _build_case(name: str) -> GradCase:
         a_r0 = jnp.asarray(0.05 * rng.standard_normal((4, nr_gen)))
         var0 = jnp.asarray([0.02, 0.03, 0.025, 0.02], dtype=jnp.float64)
         cls_np = _toy_shell_cls(4, l_out)
-        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        w_cmb_ref = np.asarray(lensing.born_weights(chi_cmb0, z_eff0, w_lens0, chi0, h0, om0))
         cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
         ell_out = np.arange(l_out + 1, dtype=np.float64)
         cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
@@ -869,7 +747,7 @@ def _build_case(name: str) -> GradCase:
         nr_out = (l_out + 1) ** 2
         gls_np = _toy_shell_cls(4, l_gen)
         cls_np = _toy_shell_cls(4, l_out)
-        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        w_cmb_ref = np.asarray(lensing.born_weights(chi_cmb0, z_eff0, w_lens0, chi0, h0, om0))
         cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
         ell_out = np.arange(l_out + 1, dtype=np.float64)
         cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
@@ -1221,7 +1099,7 @@ def _build_case(name: str) -> GradCase:
     # -----------------------------------------------------------------------
     # 6. catalog primitives
     # -----------------------------------------------------------------------
-    if name == "catalog.rotate_and_compose_ellipticity":
+    if name == "shapes.compose_ellipticity":
         n_pts = 64
         em0 = jnp.asarray(rng.uniform(0.05, 0.45, n_pts))
         ang0 = jnp.asarray(rng.uniform(0.0, 2.0 * math.pi, n_pts))
@@ -1230,9 +1108,9 @@ def _build_case(name: str) -> GradCase:
         p0 = (em0, ang0, g1_0, g2_0)
         dp = (_unit_dir(rng, (n_pts,), 0.05), _unit_dir(rng, (n_pts,), 0.1), _unit_dir(rng, (n_pts,), 0.02), _unit_dir(rng, (n_pts,), 0.02))
         def fn(p):
-            e1n, e2n = catalog.rotate_ellipticity(p[0], rotation_angle=p[1])
-            ss1, ss2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="seitz_schneider")
-            ln1, ln2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="linear")
+            e1n, e2n = p[0] * jnp.cos(p[1]), p[0] * jnp.sin(p[1])
+            ss1, ss2 = shapes.compose_ellipticity(e1n, e2n, p[2], p[3], composition="seitz_schneider")
+            ln1, ln2 = shapes.compose_ellipticity(e1n, e2n, p[2], p[3], composition="linear")
             return (ss1, ss2, ln1, ln2)
         return GradCase(fn, p0, dp, step=1e-4)
 
@@ -1303,7 +1181,7 @@ def _build_case(name: str) -> GradCase:
     # 7. theory primitives (analytic JAX background, growth, P(k,z), shell_cls, cloelib)
     # -----------------------------------------------------------------------
     if name == "theory.background_and_growth":
-        z0 = jnp.asarray([0.1, 0.5, 1.2, 2.5])
+        z0 = jnp.asarray([0.1, 0.5, 2.5, 1090.0])
         p0 = (jnp.asarray(0.3153), jnp.asarray(0.0493), jnp.asarray(0.6736), jnp.asarray(-0.95), jnp.asarray(0.06), z0)
         dp = (jnp.asarray(0.02), jnp.asarray(0.005), jnp.asarray(0.02), jnp.asarray(0.05), jnp.asarray(0.01), _unit_dir(rng, (4,), 0.05))
         def fn(p):
@@ -1419,7 +1297,7 @@ def _build_case(name: str) -> GradCase:
                                              n_components=3, input_names=names, output_names=("y1", "y2")),
             shapes=transfer.Shapes(params=layer(k[2], 3), mean=d0, scale=d1, additive=jnp.array([1e-3, -2e-3]),
                                    input_names=names),
-            response=transfer.ShearResponse(params=layer(k[3], 1), mean=d0, scale=d1, selection=jnp.asarray(0.03),
+            response=transfer.ShearResponse(params=layer(k[3], 1), mean=d0, scale=d1,
                                             input_names=names),
         )
         p0 = tuple(jnp.asarray(rng.normal(0.0, 1.0, n_pts)) for _ in names) + tuple(
@@ -1486,26 +1364,17 @@ def _build_case(name: str) -> GradCase:
 
 
 ALL_PRIMITIVES = [
-    # sht (HEALPix, ring subsets, GL, off-grid points, harmonic filters)
+    # sht (HEALPix, GL, off-grid points, harmonic filters)
     "sht.alm2map[spin=0]",
     "sht.alm2map[spin=2]",
     "sht.adjoint_alm2map[spin=0]",
     "sht.adjoint_alm2map[spin=2]",
     "sht.map2alm[spin=0,uniform]",
     "sht.map2alm[spin=2,weighted]",
-    "sht.adjoint_map2alm[spin=0]",
-    "sht.adjoint_map2alm[spin=2]",
-    "sht.alm2map_rings[spin=0]",
-    "sht.alm2map_rings[spin=2]",
-    "sht.adjoint_alm2map_rings[spin=2]",
     "sht.alm2map_gl[spin=0]",
     "sht.alm2map_gl[spin=2]",
-    "sht.adjoint_alm2map_gl[spin=0]",
-    "sht.adjoint_alm2map_gl[spin=2]",
     "sht.map2alm_gl[spin=0]",
     "sht.map2alm_gl[spin=2]",
-    "sht.adjoint_map2alm_gl[spin=0]",
-    "sht.adjoint_map2alm_gl[spin=2]",
     "sht.synthesis_points[spin=0]",
     "sht.synthesis_points[spin=2]",
     "sht.adjoint_synthesis_points[spin=2]",
@@ -1514,8 +1383,7 @@ ALL_PRIMITIVES = [
     "sht.alm2cl",
     # lognormal
     "lognormal.cl2corr_corr2cl_cl2var",
-    "lognormal.gaussian_to_lognormal_spectrum",
-    "lognormal.solve_gaussian_spectrum",
+    "lognormal.gaussian_to_lognormal_spectra",
     "lognormal.solve_gaussian_spectra",
     "lognormal.solve_gaussian_spectra[hybrid]",
     "lognormal.ensure_positive_definite",
@@ -1531,16 +1399,12 @@ ALL_PRIMITIVES = [
     "lognormal.lognormal_shells[gen_lmax,GL]",
     # lensing
     "lensing.shell_lensing_weight",
-    "lensing.flat_lcdm_background",
-    "lensing.born_recurrence_coeffs",
-    "lensing.born_convergence",
-    "lensing.born_weights_matrix_and_source_cmb",
+    "lensing.born_lensing[point]",
+    "lensing.born_source_weights[cmb]",
     "lensing.shell_cells",
-    "lensing.born_quadrature_weights",
+    "lensing.born_weights[cells]",
     "lensing.born_weights[point]",
     "lensing.born_source_weights[chi_sources]",
-    "lensing.born_cmb_convergence[healpix]",
-    "lensing.born_cmb_convergence[GL]",
     "lensing.born_lensing[healpix]",
     "lensing.born_lensing[GL,return_shells=False]",
     "lensing.stream_born_convergence[healpix]",
@@ -1573,7 +1437,7 @@ ALL_PRIMITIVES = [
     "cmb.observe_cmb[shared_mask]",
     "cmb.observe_cmb[alm_separate_noise_mask]",
     # catalog
-    "catalog.rotate_and_compose_ellipticity",
+    "shapes.compose_ellipticity",
     "catalog.paint_sources[seitz_schneider,IAU]",
     "catalog.paint_sources[linear,HEALPix,shear_alm]",
     "catalog.inject_systematics",

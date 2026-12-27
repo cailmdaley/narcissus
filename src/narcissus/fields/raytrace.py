@@ -46,7 +46,6 @@ from . import lensing, sht
 
 __all__ = [
     "RayTraceResult",
-    "lens_plane_weights",
     "raytrace",
     "deflect",
     "lens_positions",
@@ -73,7 +72,7 @@ class RayTraceResult(NamedTuple):
     dec: jax.Array | None
 
 
-def lens_plane_weights(
+def _lens_plane_weights(
     z_eff: ArrayLike,
     w_lens: ArrayLike,
     chi: ArrayLike,
@@ -131,7 +130,7 @@ def raytrace(
 
     with `eta_k = D_k D_{k-1,k+1} / (D_{k+1} D_{k-1,k})`, `xi_k = D_{k,k+1} / D_{k+1}`,
     `D` transverse comoving distances and `alpha_k = grad(psi_k)` the deflection of
-    plane `k` (`lens_plane_weights`). On the sphere the linear combination is taken
+    plane `k` (`_lens_plane_weights`). On the sphere the linear combination is taken
     in the tangent plane at `beta_k` (logarithmic and exponential maps). The
     distortion matrix obeys the same recurrence with `alpha_k` replaced by
     `Psi_k(beta_k) A_k`, carried in a frame parallel-transported along the ray.
@@ -202,7 +201,7 @@ def raytrace(
         phi = jnp.deg2rad(jnp.asarray(ra, dtype=jnp.float64))
     eps = sht._default_epsilon(map_dtype, epsilon)
 
-    weights = lens_plane_weights(z_eff, w_lens, chi, h_over_h0, omega_m0)
+    weights = _lens_plane_weights(z_eff, w_lens, chi, h_over_h0, omega_m0)
     chi_np = np.asarray(chi, dtype=np.float64)
     chi_src_np = np.asarray(chi_sources, dtype=np.float64)
     chi = jnp.asarray(chi_np, dtype=weights.dtype)
@@ -496,9 +495,17 @@ def _unit_vector(theta, phi):
     return jnp.stack([st * jnp.cos(phi), st * jnp.sin(phi), jnp.cos(theta)], axis=-1)
 
 
+def _axis_distance(n):
+    """Distance `rho` of `n` from the polar axis, and `(cos phi, sin phi)`; `phi = 0` at the poles."""
+    x, y = n[..., 0], n[..., 1]
+    pole = (x == 0.0) & (y == 0.0)
+    safe = jnp.hypot(jnp.where(pole, 1.0, x), y)
+    return jnp.where(pole, 0.0, safe), jnp.where(pole, 1.0, x / safe), jnp.where(pole, 0.0, y / safe)
+
+
 def _angles(n):
-    rho = jnp.hypot(n[..., 0], n[..., 1])
-    return jnp.arctan2(rho, n[..., 2]), jnp.mod(jnp.arctan2(n[..., 1], n[..., 0]), 2.0 * np.pi)
+    rho, cos_phi, sin_phi = _axis_distance(n)
+    return jnp.arctan2(rho, n[..., 2]), jnp.mod(jnp.arctan2(sin_phi, cos_phi), 2.0 * np.pi)
 
 
 def _loc(n):
@@ -507,11 +514,10 @@ def _loc(n):
 
 
 def _local_basis(n):
-    """Unit vectors `(e_theta, e_phi)` at positions `n` `(..., 3)`."""
-    x, y, z = n[..., 0], n[..., 1], n[..., 2]
-    rho = jnp.hypot(x, y)
-    e_theta = jnp.stack([x * z / rho, y * z / rho, -rho], axis=-1)
-    e_phi = jnp.stack([-y / rho, x / rho, jnp.zeros_like(rho)], axis=-1)
+    """Unit vectors `(e_theta, e_phi)` at positions `n` `(..., 3)`; at the poles, those of `phi = 0`."""
+    rho, cos_phi, sin_phi = _axis_distance(n)
+    e_theta = jnp.stack([cos_phi * n[..., 2], sin_phi * n[..., 2], -rho], axis=-1)
+    e_phi = jnp.stack([-sin_phi, cos_phi, jnp.zeros_like(rho)], axis=-1)
     return e_theta, e_phi
 
 

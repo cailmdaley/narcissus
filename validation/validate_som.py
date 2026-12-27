@@ -80,7 +80,8 @@ def against_sompz_y6() -> dict:
     flux[20:30, 2], err[20:30, 2] = 2000.0, 1.0  # very high S/N
 
     dsq_ref = ref.AsinhMetric(lnScaleSigma=0.4, lnScaleStep=0.02, maxSigma=3.0)(cells, flux, err).T
-    som = SOM(code=jnp.asarray(cells), shape=(16, 16), center=jnp.zeros(n_bands), scale=jnp.ones(n_bands), metric="asinh")
+    som = SOM(code=jnp.asarray(cells), shape=(16, 16), center=jnp.zeros(n_bands), scale=jnp.ones(n_bands), metric="asinh",
+              min_error=0.0)  # DES's `AsinhMetric` has no floor
     cell, dsq = assign_som(som, flux, errors=err, batch_size=64)
     return {
         "cell_match_fraction": float(np.mean(np.asarray(cell) == np.argmin(dsq_ref, axis=1))),

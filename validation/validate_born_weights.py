@@ -15,7 +15,7 @@ Weight schemes:
   point       GLASS / narcissus point weights (`quadrature=False`), with sources assigned
               to shells by window restriction (`glass.partition(..., method="restrict")`);
   point_nnls  same point weights with GLASS's default `glass.partition(..., method="nnls")`;
-  quad        16-node truncated-support quadrature over the shell cells (`born_quadrature_weights`,
+  quad        16-node truncated-support quadrature over the shell cells (`born_weights`,
               the default) at the true source distances.
 
 Shell windows: GLASS `linear_windows` (the GLASS default, and what UNIONS mocks use) and
@@ -129,9 +129,7 @@ def main():
 
             def quad(chis):
                 return np.asarray(
-                    lensing.born_quadrature_weights(
-                        jnp.asarray(chis / dh), jnp.asarray(zeff), chi_eff, hz, om0
-                    )
+                    lensing.born_weights(jnp.asarray(chis / dh), jnp.asarray(zeff), jnp.ones_like(chi_eff), chi_eff, hz, om0)
                 )
 
             # Sources assigned to shells in proportion to the window at their redshift

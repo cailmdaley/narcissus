@@ -15,7 +15,8 @@
 - `wings`: a fitted model's images with the same core and noiseless wings (`smooth_wings`).
 
 ShapePipe fits PSF models to stars; `survey.surveys.unions_conditions.PsfExField` evaluates its PSFEx
-models. The names of each module are also available from the package itself.
+models. What you call to simulate a PSF is also available from the package itself; the parts it is
+built from are in the modules.
 """
 
 from ..._lazy import lazy_exports
@@ -34,11 +35,7 @@ __getattr__, __dir__, __all__ = lazy_exports(
     ],
     {
         "physical": [
-            "DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2",
-            "DEFAULT_JITTER_SIGMA_ANISO_ARCSEC",
-            "DEFAULT_JITTER_SIGMA_ISO_ARCSEC",
             "AtmosphereConfig",
-            "AtmosphereLayer",
             "ChromaticConfig",
             "DriftConfig",
             "FreshSpatialConfig",
@@ -48,46 +45,22 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "PhysicalPsfField",
             "SiteConfig",
             "StarContaminationConfig",
-            "binary_moments_from_latents",
-            "brighter_fatter_moments",
-            "bufton_wind",
-            "build_atmosphere_layers",
-            "ccd_pathologies_from_latents",
-            "chip_flatness_delta_t",
-            "chip_flatness_from_latents",
-            "chromatic_size_factor",
             "cn2_from_seeing",
-            "draw_psf_latents",
-            "enu_sky_basis",
-            "fresh_spatial_from_latents",
-            "instrument_drift_from_latents",
-            "jitter_from_latents",
             "megacam_layout",
-            "noll_zernikes",
-            "powerlaw_lam_eff",
-            "project_enu_to_sky",
             "r0_from_cn2",
-            "sed_beta_from_gi",
             "simulate_star_moments",
             "unweighted_moments",
-            "zenith_direction_sky",
         ],
         "drawn_star_moments": ["draw_star_moments"],
         "pixel_sim": [
             "PixelExposure",
             "PixelPsfSimConfig",
             "WingAndFourthMomentConfig",
-            "measure_higher_moments_batch",
-            "megacam_40_layout",
-            "noll_zernikes_extended",
-            "pupil_optical_otf",
             "score_pixel_model_on_exposure",
             "simulate_pixel_exposure",
         ],
         "chromatic": [
-            "ChromaticPsfMoments",
             "chip_psf_moments",
-            "chip_psf_trace_arcsec2",
             "chromatic_psf_moments",
             "load_bandpass",
             "megacam_chromatic_distortion",
@@ -95,6 +68,8 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "sed_weighted_psf",
             "star_bp_rp_from_bln",
             "star_spectral_moments",
+            "subaru_growth",
+            "subaru_star_moments",
         ],
         "focal_plane": ["FocalPlaneLayout"],
         "residual_draw": ["ResidualPrior", "draw_residual_grids", "fit_residual_prior", "residual_pairs"],

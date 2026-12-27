@@ -18,10 +18,10 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 
-from draw import arms_of
-from draw_coadd import galaxies_of, galaxy_magnitudes
+from narcissus.images.five_band.draw_r import arms_of
+from narcissus.images.five_band.draw_coadd import galaxies_of, galaxy_magnitudes
 from shapepipe.modules.frostz_package.frostz import load_bundle
-from truth import tangent_plane
+from narcissus.images.five_band.truth import tangent_plane
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

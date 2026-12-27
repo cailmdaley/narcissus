@@ -54,7 +54,6 @@ __all__ = [
     "standardize_templates",
     "template_selection",
     "stellar_obscuration",
-    "pixel_values",
     "flux_error",
     "resolution",
     "observe_fluxes",
@@ -184,7 +183,7 @@ def stellar_obscuration(star_density: ArrayLike, mask_area: ArrayLike) -> Array:
     return jnp.exp(-jnp.tensordot(a, n, axes=(0, 0)))
 
 
-def pixel_values(maps: ArrayLike, ra: ArrayLike, dec: ArrayLike) -> Array:
+def _pixel_values(maps: ArrayLike, ra: ArrayLike, dec: ArrayLike) -> Array:
     """Values of HEALPix RING maps at positions `(ra, dec)` in degrees.
 
     Parameters
@@ -300,7 +299,7 @@ def noise_from_maps(
     """Build a per-object `population.NoiseModel` and dust transmission from sky maps.
 
     Turns per-object depth, seeing and reddening values (for instance queried from
-    `HealpixSkyConditions` or `pixel_values`) into a `NoiseModel` ready for
+    `HealpixSkyConditions` or `_pixel_values`) into a `NoiseModel` ready for
     `population.observe(flux * transmission, hlr, key, noise, detection_band=...)`.
     When `depth_ref` is omitted, `sky_noise` is computed directly from absolute
     limiting magnitudes via `flux_error(depth, snr=snr)`; when `depth_ref` is
@@ -775,9 +774,6 @@ def prepare_sample_cache(
     """
     from . import transfer
 
-    if model.detection.ellipticity_slope is not None:
-        raise ValueError("selected_sample does not integrate over a detection layer's ellipticity_slope; "
-                         "use emulated.observe")
     z = jnp.asarray(population["z"])
     dtype = z.dtype if jnp.issubdtype(z.dtype, jnp.floating) else jnp.float32
     n = z.shape[0]
@@ -1218,7 +1214,7 @@ def expected_cls(
         to_corr = jax.vmap(lambda c: lognormal.cl2corr(c, nthreads=nthreads))
         xi = jnp.sum(to_corr(pad_c) * to_corr(pad_w), axis=0)
         out = lognormal.corr2cl(xi, nthreads=nthreads)[: lmax + 1]
-        if offset_a is not None:
+        if offset_a is not None and offset_b is not None:
             oa = sht.map2alm(jnp.asarray(offset_a), lmax, nthreads=nthreads)
             ob = oa if offset_b is offset_a else sht.map2alm(jnp.asarray(offset_b), lmax, nthreads=nthreads)
             out = out + sht.alm2cl(oa, ob, lmax=lmax)
@@ -1270,7 +1266,7 @@ def apply_selection(
     `(N,)` boolean keep-mask. Not differentiable.
     """
     vis = np.asarray(visibility, dtype=np.float64)
-    prob = np.asarray(pixel_values(vis / vis.max(), ra, dec))
+    prob = np.asarray(_pixel_values(vis / vis.max(), ra, dec))
     u = np.asarray(jax.random.uniform(key, prob.shape, dtype=jnp.float64))
     return u < prob
 

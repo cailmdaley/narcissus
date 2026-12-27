@@ -1,6 +1,6 @@
 """Source injection into real or synthetic single-exposure CCDs.
 
-Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4, §5.4, §6):
+Implements the `images.inject` stage of `narcissus`:
 - Single-exposure injection only (no coadd-level injection).
 - Strict noise ordering for `bg="real"`: render onto zero buffer, add Poisson shot noise
   at the chip's gain with exposure+CCD CRN seeds, add real CCD science image last,
@@ -48,11 +48,17 @@ from narcissus.contracts import (
     Spin2Convention,
     SurveyConditions,
     TruthCatalog,
+    ab_magnitude,
 )
 
 
 class NoiseCancellation(StrEnum):
-    """Paired-arm background/shot noise control mode for `images.inject`."""
+    """How the noise of one `images.inject_arms` call relates to that of others with the same exposures.
+
+    `COMMON` gives every arm the same noise, `INVERT` gives every arm the negative of it, and `NONE` seeds
+    each arm by its name. The noise of an arm never depends on the arms beside it, so noise cancels in the mean
+    of a `COMMON` call and an `INVERT` call, not between two arms of one `INVERT` call.
+    """
 
     NONE = "none"
     COMMON = "common"
@@ -85,14 +91,13 @@ class InjectionMask(IntFlag):
 
 @dataclass(frozen=True)
 class NoiseMetadata:
-    """Noise ordering, variance-update, and correlation metadata for single-exposure injection."""
+    """Noise ordering and variance-update metadata for single-exposure injection."""
 
     background_mode: BackgroundMode
     noise_order: NoiseOrder
     noise_cancellation: NoiseCancellation = NoiseCancellation.COMMON
     update_variance_plane: bool = True
     blank_sky_var_ratio: float = 1.0
-    noise_corr: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.background_mode, BackgroundMode):
@@ -119,10 +124,8 @@ class NoiseMetadata:
             raise ValueError(
                 f"blank_sky_var_ratio must be finite and > 0, got {self.blank_sky_var_ratio!r}"
             )
-        if self.noise_corr is not None:
-            corr = np.asarray(self.noise_corr)
-            if corr.ndim != 2:
-                raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
+from narcissus.galaxies.shapes import compose_ellipticity
+from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     PsfExField,
     trim_megacam_array,
@@ -132,11 +135,11 @@ DEFAULT_FOLDING_THRESHOLD = 1e-4
 DEFAULT_MAX_FFT_SIZE = 32768
 DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
-BRIGHT_STAR_MAG_CUT = 17.5
+_BRIGHT_STAR_MAG_CUT = 17.5
 BRIGHT_MARGIN = 3000
 # @sc [label:units] nanomaggy-ab-zeropoint
-# AB nanomaggy flux zeropoint (ZP = 22.5; flux = 10**((22.5 - mag) / 2.5)).
-NANOMAGGY_ZP = 22.5
+# AB zero point of a flux in nanomaggies, as in `contracts.nanomaggies`.
+_NANOMAGGY_ZP = 22.5
 
 _FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
 
@@ -207,10 +210,10 @@ def _batched_columns(c: Mapping[str, Any], flux_scale: float, apply_lensing_mu: 
     kappa = np.where(star, 0.0, c["kappa"].astype(float))
     mu = 1.0 / ((1.0 - kappa) ** 2 - np.abs(gamma) ** 2) if apply_lensing_mu else np.ones(len(e))
     g = gamma / (1.0 - kappa)
-    shape = (e + g) / (1.0 + np.conj(g) * e)
+    g1, g2 = compose_ellipticity(e.real, e.imag, g.real, g.imag)
     return dict(
         flux=c["flux"] * flux_scale * mu, hlr=c["hlr"] * np.sqrt(mu), n=np.clip(c["sersic_n"], 0.3, 6.2),
-        g1=shape.real, g2=shape.imag, point=star | point,
+        g1=g1, g2=g2, point=star | point,
     )
 
 
@@ -284,7 +287,7 @@ def _build_base_profile(
         gal = comps[0] if len(comps) == 1 else galsim.Add(comps, gsparams=gsparams)
     else:
         raise NotImplementedError(
-            f"MorphType {morph_type!r} is not implemented in Slice 1 images.inject."
+            f"MorphType {morph_type!r} is not implemented in images.inject."
         )
 
     if e1_int != 0.0 or e2_int != 0.0:
@@ -743,7 +746,7 @@ def inject_arms(
                 flg_orig = None
                 has_real_wht = False
 
-        flux_scale = 10.0 ** (0.4 * (zp - NANOMAGGY_ZP))
+        flux_scale = 10.0 ** (0.4 * (zp - _NANOMAGGY_ZP))
 
         # Project all arms to CCD pixel coordinates (pre-filtering to CCD sky bbox + 0.3 deg
         # margin so far-away objects never hit cubic TAN+PV polynomial fold-over outside the CCD).
@@ -819,7 +822,7 @@ def inject_arms(
 
         has_bright = bool(bright_stars) and (not dark)
         if renderer is Renderer.BATCHED and (any(len(i) for i in drawn.values()) or has_bright):
-            from narcissus.images.bright_stars import add_stars
+            from narcissus.images.bright_stars import JOIN, add_stars
             from narcissus.images.chip import ChipDrawer, stamp_index
             from narcissus.images.psf.wings import smooth_wings
 
@@ -837,9 +840,7 @@ def inject_arms(
                 basis = smooth_wings(basis)
             drawer = ChipDrawer(hdr, basis, model.frame)
             first = arm_cols[arm_names[0]]  # its flux and size fix the stamp in every arm
-            with np.errstate(divide="ignore"):
-                first_mag = NANOMAGGY_ZP - 2.5 * np.log10(first["flux"])
-                size = stamp_index(first_mag, first["hlr"])
+            size = stamp_index(ab_magnitude(first["flux"]), first["hlr"])
 
             if has_bright:
                 wing, halo = _bright_star_wing_halo(exp_id, basis, bright_stars, shot_seed)
@@ -847,7 +848,10 @@ def inject_arms(
                 if isinstance(bright_stars, Mapping):
                     bra = np.asarray(bright_stars["ra"] if "ra" in bright_stars else bright_stars["star_ra"], dtype=np.float64)
                     bdec = np.asarray(bright_stars["dec"] if "dec" in bright_stars else bright_stars["star_dec"], dtype=np.float64)
-                    bmag = np.asarray(bright_stars["star_r"] if "star_r" in bright_stars else bright_stars["phot_g_mean_mag"], dtype=np.float64)
+                    if "star_r" in bright_stars:
+                        bmag = np.asarray(bright_stars["star_r"], dtype=np.float64)
+                    else:  # a Gaia table
+                        bmag = gaia_r_mag(bright_stars["phot_g_mean_mag"], bright_stars["bp_rp"])
                     b_near_sky = (bra - ra_min + pad_ra) % 360.0 <= (ra_max - ra_min) % 360.0 + 2 * pad_ra  # also across RA = 0
                     b_near_sky &= (bdec >= dec_min - pad_dec) & (bdec <= dec_max + pad_dec) & np.isfinite(bmag)
                     if np.any(b_near_sky):
@@ -865,28 +869,26 @@ def inject_arms(
                 c = _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu)
                 stars, galaxies = (drawn[name][c["point"][drawn[name]] == point] for point in (True, False))
                 if bright_stars is True and not dark:
-                    with np.errstate(divide="ignore"):
-                        star_mags = NANOMAGGY_ZP - 2.5 * np.log10(arm_cols[name]["flux"])
+                    star_mags = ab_magnitude(arm_cols[name]["flux"])
                     is_bright_truth = (
                         c["point"]
-                        & (arm_cols[name]["flux"] > 0.0)
-                        & (star_mags < BRIGHT_STAR_MAG_CUT)
+                        & (star_mags < _BRIGHT_STAR_MAG_CUT)
                         & (x > -BRIGHT_MARGIN)
                         & (x < nx + BRIGHT_MARGIN)
                         & (y > -BRIGHT_MARGIN)
                         & (y < ny + BRIGHT_MARGIN)
                     )
-                    bright_idx = np.flatnonzero(is_bright_truth)
-                    if len(bright_idx):
-                        add_stars(
-                            syn_bufs[name], drawer, x[bright_idx], y[bright_idx], c["flux"][bright_idx],
-                            wing, halo, (float(center[0]), float(center[1])),
-                        )
-                        for oi in bright_idx:
-                            if 0.5 <= x[oi] <= nx + 0.5 and 0.5 <= y[oi] <= ny + 0.5:
-                                arm_hits[name][oi] += 1
-                                n_rendered[name] += 1
-                        stars = stars[star_mags[stars] >= BRIGHT_STAR_MAG_CUT]
+                    for oi in np.flatnonzero(is_bright_truth):
+                        light = np.zeros((ny, nx))
+                        add_stars(light, drawer, x[[oi]], y[[oi]], c["flux"][[oi]], wing, halo, (float(center[0]), float(center[1])))
+                        ix, iy = int(round(x[oi])) - 1, int(round(y[oi])) - 1
+                        reach = int(JOIN[1])  # the PSF's part of the star; its wide light goes beyond
+                        core = (slice(max(iy - reach, 0), max(iy + reach + 1, 0)), slice(max(ix - reach, 0), max(ix + reach + 1, 0)))
+                        if light[core].size:
+                            deposit(name, int(oi), core, light[core])
+                            light[core] = 0.0
+                        syn_bufs[name] += light
+                    stars = stars[star_mags[stars] >= _BRIGHT_STAR_MAG_CUT]
                 for i, stamp, sersic in (
                     (stars, np.zeros(len(stars), int), None),
                     (galaxies, size[galaxies], tuple(c[k][galaxies] for k in ("hlr", "n", "g1", "g2"))),
@@ -961,7 +963,7 @@ def inject_arms(
 
             if bg_mode is BackgroundMode.REAL:
                 if n_rendered[name] == 0 and not np.any(syn):
-                    # Bit-identical reproduction of the real exposure (Rung 2 Gate 1 & dark mode).
+                    # Bit-identical reproduction of the real exposure.
                     sci_out = real_sci.copy()
                     wht_out = wht_orig.copy()
                     var_out = np.where(wht_orig > 0, var_0, np.inf).astype(np.float32)
@@ -1026,7 +1028,7 @@ def inject_arms(
                     from narcissus.images.bright_stars import bleed
                     from narcissus.images.delivered import sky_level
 
-                    sky = sky_level(np.sqrt(var_0)) if var_0 > 0.0 else 0.0
+                    sky = sky_level(np.sqrt(var_0), gain) if var_0 > 0.0 else 0.0
                     syn = bleed(syn + sky) - sky
                 if apply_noise:
                     if nc_mode in (NoiseCancellation.COMMON, NoiseCancellation.INVERT):

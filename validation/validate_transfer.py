@@ -421,7 +421,6 @@ def _fit_response_and_coupling(
     det: np.ndarray,
     inp_det: dict[str, np.ndarray],
     y_det: dict[str, np.ndarray],
-    r_sel: float,
     key_resp,
     key_coup,
     steps: int,
@@ -438,7 +437,6 @@ def _fit_response_and_coupling(
         arms[has_pair][:, [0, 2]],
         arms[has_pair][:, [1, 3]],
         step=STEP,
-        selection=r_sel,
         weight=w_det[has_pair],
         hidden=(64, 64),
         weight_decay=3e-4,
@@ -504,11 +502,9 @@ def fit(steps: int, blend: bool) -> None:
     shapes = transfer.fit_shapes({**inp_det, **y_det}, d["e_int"], d["e_psf"], d["e_obs"], key=keys[2], steps=steps)
     timing["shapes_s"] = time.time() - t
 
-    summary = json.loads((WORK / "response_summary.json").read_text())
-    r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
     t = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, y_det, r_sel, keys[3], keys[4], steps
+        d, det, inp_det, y_det, keys[3], keys[4], steps
     )
     jax.block_until_ready(response.params)
     timing["response_and_coupling_s"] = time.time() - t
@@ -545,12 +541,10 @@ def fit_response(steps: int, blend: bool) -> None:
     d = np.load(WORK / "train.npz")
     det = d["detected"]
     inp_det = _columns(d, input_names(blend), rows=det)
-    summary = json.loads((WORK / "response_summary.json").read_text())
-    r_sel = 0.5 * (summary["R11"]["selection"] + summary["R22"]["selection"])
     k_resp, k_coup = jax.random.split(jax.random.key(3), 2)
     t0 = time.time()
     response, coupling, n_resp = _fit_response_and_coupling(
-        d, det, inp_det, {k: d[f"out_{k}"] for k in SHAPE_MEASURED}, r_sel, k_resp, k_coup, steps
+        d, det, inp_det, {k: d[f"out_{k}"] for k in SHAPE_MEASURED}, k_resp, k_coup, steps
     )
     jax.block_until_ready(response.params)
     updated = transfer.TransferModel(model.detection, model.measurement, model.shapes, response, coupling)
@@ -761,7 +755,6 @@ def check(blend: bool) -> None:
         "weighted_by_s2n_observed": w_by_s2n_obs, "weighted_by_s2n_observed_err": w_by_s2n_err,
         "weighted_by_s2n_emulated": w_by_s2n_emu,
         "has_coupling": model.coupling is not None,
-        "selection": float(model.response.selection),
     }
 
     # Source-sample density against survey properties on the held-out footprint: Balrog against emulator.

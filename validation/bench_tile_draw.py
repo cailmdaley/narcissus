@@ -130,12 +130,12 @@ def _measure_noiseless_response(
     """Noiseless galaxy shear response R11 via HSM adaptive moments on real chip PSF."""
     import galsim
     from narcissus.images.chip import stamp_index
-    from narcissus.images.morphology import shear_ellipticity
+    from narcissus.galaxies.shapes import compose_ellipticity
 
     size = stamp_index(25.0 - 2.5 * np.log10(np.maximum(flux, 1e-12)), hlr)
     g1_means = []
     for g_step in (+shear_step, -shear_step):
-        g1, g2 = shear_ellipticity(e1, e2, g_step, 0.0)
+        g1, g2 = compose_ellipticity(e1, e2, g_step, 0.0)
         meas = []
         for idx, _pixels, light in drawer.stamps(
             x, y, flux, size, (hlr, n_ser, g1, g2), distortion=dist
@@ -170,15 +170,10 @@ def run_micro(args) -> dict:
     from narcissus.images.morphology import bulge_disk_parameters
     from narcissus.images.pairing import noise_sign
     from narcissus.images.psf.chromatic import (
-        chip_psf_trace_arcsec2,
+        chip_psf_moments,
         megacam_chromatic_distortion,
     )
-    try:
-        from shapepipe.modules.jax_psf_package.colour_term import (
-            exposure_geometry_from_header as exposure_observing_geometry,
-        )
-    except ImportError:
-        from narcissus.images.psf.chromatic import exposure_observing_geometry
+    from shapepipe.modules.jax_psf_package.colour_term import exposure_geometry_from_header
     from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
     from narcissus.images.psf.star_residuals import interp_grid
     from narcissus.images.psf.wings import smooth_wings
@@ -362,8 +357,8 @@ def run_micro(args) -> dict:
             _bk.block_until_ready()
     with _timer(t_chip, "sub_chipdrawer_init"):
         drawer = ChipDrawer(header, psf["basis"][ccd], psf["frame"][ccd])
-    obs_geom = exposure_observing_geometry(header)
-    t_psf_val = chip_psf_trace_arcsec2(psf["basis"][ccd, 0])
+    obs_geom = exposure_geometry_from_header(header)
+    t_psf_val = chip_psf_moments(psf["basis"][ccd, 0])[2]
     flux_fn = lambda mag: 10 ** (-0.4 * (mag.astype(float) - zp))
     error_fn = lambda xx, yy: interp_grid(psf["grids"][ccd], xx, yy)
 

@@ -57,21 +57,6 @@ outputs:
       command: >-
         narcissus-validate validate_psf_site_metadata.py --artifact validation/results/psf_site_metadata.json --out {output}
 
-  shapepipe_psf:
-    label: ShapePipe's fit to the stars' pixels against the true PSF of simulated exposures
-    type: metric
-    format: json
-    description: >-
-      Scores ShapePipe's fit to the stars' pixels (`stack5`, `rung2_nonaffine`),
-      given exact colors and the simulator's own spectra (and without colors),
-      at held-out stars and galaxies of 16 simulated 40-chip exposures
-      (`validation/results/shapepipe_psf.json`).
-    decisions:
-      - psf_model
-    recipe:
-      command: >-
-        narcissus-validate validate_shapepipe_psf.py --out {output} -- --out {output}
-
 
 decisions:
   injection_domain_and_noise:
@@ -194,7 +179,10 @@ decisions:
       pixels and the ones above them (`unions_conditions.sky_stats`; neighbors
       along a row are anticorrelated, by 1% on some chips). The scatter of the
       pixels themselves is 3 to 10% higher in variance, because it contains the
-      galaxies too faint to detect, which a simulation draws itself.
+      galaxies too faint to detect, which a simulation draws itself. Blank-sky
+      noise on MegaCam r exposures is drawn as Poisson sky photoelectrons plus
+      Gaussian read noise (`images.delivered.sky_photon_noise`), preserving
+      both ``rms`` and the physical MegaCam skewness (~0.04–0.06).
       Values: GAIN = 1.53; READ_NOISE = 4.0.
     options:
       one_gain_white_noise:
@@ -226,18 +214,21 @@ decisions:
     label: Which simulated stars Gaia calls binary, certainly single, or neither
     rationale: >-
       ShapePipe takes a star off `STAR_FLAG` and the PSF fit when Gaia DR4 calls it a
-      binary, and fits the PSF only to stars Gaia is certain are single. Every
-      simulated star is single and lies on the stellar locus, so
-      `survey.surveys.stars.classify_gaia_stars` draws both labels at random at the
-      rates of real stellar-locus objects in seven bins of r. Binaries fall from 3% of
+      binary, and fits the PSF only to stars Gaia is certain are single.
+      `survey.surveys.stars.classify_gaia_stars` draws both labels at the rates of
+      real stellar-locus objects in seven bins of r, where binaries fall from 3% of
       them at r < 19 to 0.2% at r = 21.5 to 22 (15 real tiles), and certain single
-      stars from 96% to 8%. `write_gaia_catalogs` writes the two as separate lists in
+      stars from 96% to 8%. The simulated pairs that Gaia cannot resolve are called
+      binaries first. Two sources Gaia does resolve are binaries within 1.5 arcsec
+      and never certainly single within 4 arcsec, as in ShapePipe's reading of DR4.
+      `write_gaia_catalogs` writes the two as separate lists in
       `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
       same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
       at r = 21.5 to 22, off `STAR_FLAG`.
       Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
       BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
-      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010).
+      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010);
+      GAIA_SEPARATIONS = (0.4, 1.5, 4.0).
     options:
       binaries_and_singles_apart:
         label: Binaries and certain single stars drawn at their real rates, listed apart
@@ -268,21 +259,40 @@ decisions:
       galaxies. `deep_counts.py --farmer` dereddens COSMOS2020 FARMER galaxies
       with the official COSMOS2020 R1_v2.2 Milky Way extinction table
       (`COSMOS_EXTINCTION`, matching the 0.86-rescaled `EBV_MW` column),
-      transforms HSC `r` (`617 nm`) and `i` (`770 nm`) linearly in `ln lambda`
-      to CFIS `r` (`640 nm`) and Pan-STARRS `i` (`752 nm`), and evaluates
+      takes CFIS `r` and Pan-STARRS `i` from a fit of the kcorrect templates to
+      each galaxy at its redshift (`unions_r_and_i`), because a straight line
+      in `ln lambda` between HSC `r` and `i` leaves passive galaxies at
+      `z = 0.6` to `0.8` 0.1 mag too blue in `r - i`, and evaluates
       noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
       `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
       in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
       between Sersic index `n` and `g - i`.
       Values: COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
-      COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515;
-      HSC_R_NM = 617.0; CFIS_R_NM = 640.0; HSC_I_NM = 770.0; PS1_I_NM = 752.0.
+      COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515.
     options:
       cosmos2020_copula_frostz:
         label: COSMOS2020 FARMER five-band templates paired by (z, r) copula with frostz spectral moments
       skills_sdss_magnitudes:
         label: Raw SKiLLS SDSS five-band magnitudes without COSMOS2020 rematching
+
+  star_colors:
+    label: Five-band colors of the stars in simulated tiles
+    rationale: >-
+      TRILEGAL's red dwarfs are too blue: its stars at `r = 21` to `22` pile up
+      at `r - i = 0.3` to `0.5`, four times as many as on real tiles, and
+      it has half the real number at `r - i > 0.8`. Star colors set the drawn PSF
+      and are what ShapePipe fits the PSF's color term on, so each star
+      keeps TRILEGAL's `r` and takes all its colors from one of
+      `STAR_COLOR_NEIGHBORS` real UNIONS stars nearest to it in `r`
+      (`truth.like_real_stars`, table by `star_colors.py`). Real stars end
+      at `r = 22`; fainter ones take the colors of the faintest.
+      Values: STAR_COLOR_NEIGHBORS = 1000.
+    options:
+      real_unions_stars:
+        label: Colors of real UNIONS stars of the same r magnitude
+      trilegal:
+        label: Colors of the TRILEGAL model
 
   bulge_disk_morphology:
     label: Band-dependent bulge-plus-disk galaxy morphology
@@ -320,14 +330,112 @@ decisions:
       `(b_ln, v_dcr_45)` directly to ShapePipe's `jax_psf_package.colour_term`
       (`LAM_REF_NM`, `MEAN_STAR_BLN_644`, `MEAN_STAR_VDCR`,
       `MEGACAM_CALIBRATED`, `focal_plane_arcmin`,
-      `predict_physical_chromatic_moments`, and the 2D DESI Gaia DR3 star color
-      table `gaia2d_desi`). `draw.py` applies chromatic shifts only when both
+      `predict_physical_chromatic_moments`, the 2D DESI Gaia DR3 star color table
+      `gaia2d_desi`, and `STAR_BLN_VDCR`, the refraction of DESI stars by `b_ln`). `draw.py` applies chromatic shifts only when both
       stars and galaxies carry spectral moments.
     options:
       megacam_spectral_moments:
         label: Per-object MegaCam atmospheric, WFC optics, and Maunakea DCR distortions
       achromatic_psf:
         label: Achromatic exposure PSF without per-object chromatic shifts
+
+  subaru_chromatic_psf:
+    label: Color dependence of the Subaru g and z PSF in simulated coadds
+    rationale: >-
+      The PSF model in a Subaru coadd is one for every object. Real stars follow
+      their color: from BP - RP = 0.6 to 2.9 the area changes by 1.2% in g and
+      0.19% in z. `images.psf.chromatic.subaru_growth` grows each object's PSF
+      by ln(T / T_model) = offset + (p + k / T)(b_ln - ref), with
+      b_ln = -<ln(wavelength / reference)> over the band. In g the constants are
+      ShapePipe's (`colour_term.hsc_g_dlnT`), which corrects the model by them.
+      In z they come from 87,429 single stars in 624 coadds, and ShapePipe has no
+      such term; the slope is 2.5 times the atmosphere's. Galaxies take b_ln
+      from the frostz templates that fit their COSMOS2020 colors, one value for
+      bulge and disk. Refraction is left out: Subaru's corrector removes 97% of it.
+      Values: HSC_Z_P_SEE = 0.158; HSC_Z_DT_OPT_ARCSEC2 = 0.136;
+      HSC_Z_BLN_REF = -0.00158; HSC_Z_OFFSET = 0.00084.
+    options:
+      fitted_on_stars:
+        label: Growth with the object's color, as fitted on single stars
+      one_psf_for_all_colors:
+        label: The coadd's PSF model for every object
+
+  position_errors:
+    label: Position errors of the simulated exposures and coadds
+    rationale: >-
+      `images.five_band.draw_r.displaced_wcs` shifts the light of each r chip,
+      and of each g and z coadd, off the WCS that its header states, by
+      a normal draw per axis. The headers don't change, so the measurement cannot
+      know. In r the rms is what ShapePipe's fit to Gaia DR4 leaves on held-out
+      stars (5.8 mas per exposure), because that fit doesn't run on simulations.
+      In g and z it is the full offset from the r coadd, measured on
+      21,000 isolated galaxies of r = 19.5 to 21.5 on 35 real tiles from the
+      covariance of random halves; ShapePipe measures it on each tile and takes
+      it out of g and z. Within a tile the real offsets vary by a further 6 mas
+      in g and 9 mas in z, which is left out. In u and i the PSF is stacked on the
+      donor's stars at their r positions, so it carries that tile's own offset (14
+      and 27 mas rms on the sky) and nothing is added.
+      Values: POSITION_ERRORS_GRZ = (9.0, 6.0, 28.0).
+    options:
+      as_measured_on_the_sky:
+        label: One random shift per r chip and per g and z coadd, with the rms measured in each band
+      exact_positions:
+        label: Every image drawn with the WCS of its header
+
+  dead_pixels:
+    label: What a simulated exposure holds on the dead pixels of its chip
+    rationale: >-
+      The r exposures are drawn on the delivered flag maps of real ones. In those, bit 1
+      marks dead columns and pixels (0.13% of a chip), and every one of them is exactly
+      0 ADU, 15 to 30 sigma below the sky. `images.five_band.draw_r.assemble` sets them
+      to 0. Beside a dead column the real sky is undisturbed: on 42 chips the median at 1
+      to 8 pixels is within 0.01 sigma of the sky, with no extra scatter, so nothing else
+      is added. The bit for cosmic rays (0.07%) keeps the real exposure's places, while
+      the drawn rays fall elsewhere.
+    options:
+      zero_as_delivered:
+        label: Zero ADU where the real chip is dead
+      sky_under_the_flag:
+        label: Undisturbed sky and sources, with zero weight
+
+  unresolved_binaries:
+    label: Close pairs among the simulated stars
+    rationale: >-
+      A pair of stars a few tenths of an arcsec apart passes the size cut of the shear
+      catalog and responds to metacalibration, but no shear moves it, so it lowers m.
+      `images.five_band.truth.split_into_pairs` makes 3.9% of the stars two, with the
+      star's light, center of light and color. The number per star, magnitude of
+      difference and unit of ln(separation) is that of 41 million Gaia DR4 sources over
+      the UNIONS area with chance pairs subtracted: 0.45% at 0.42 to 0.6 arcsec, 0.35%
+      at 1 and 0.26 to 0.30% at 2, alike for primaries of G = 15 to 20 and for
+      companions up to 3 mag fainter. Below 0.4 arcsec, where Gaia misses faint
+      companions, and for stars fainter than G = 20 it is extrapolated. A real
+      companion is redder than its primary; the drawn one is not.
+      Values: PAIR_RATE = 0.0035; PAIR_SLOPE = -0.4;
+      PAIR_SEPARATIONS = (0.15, 3.0); PAIR_MAX_DMAG = 3.0.
+    options:
+      as_common_as_in_gaia_dr4:
+        label: Pairs of 0.15 to 3 arcsec at the rate of Gaia DR4
+      every_star_single:
+        label: Every star is one point source
+
+  sheared_groups:
+    label: Which neighboring galaxies are sheared as a group
+    rationale: >-
+      Galaxies within 4 arcsec of each other move together about their common
+      center, so that the shear changes separations in blends while the scene
+      stays on the same noise. Only links with a galaxy brighter than R_ANCHOR
+      count, or faint galaxies would chain into large groups. At 26.0 every pair
+      that detection can see is sheared, and 99% of the galaxies lie within 31
+      arcsec of their group's center, so they move by less than 0.8 arcsec. At
+      24.5, 23% of the pairs whose brighter member has r < 25 kept their
+      separation, which metacalibration shears.
+      Values: R_ANCHOR = 26.0.
+    options:
+      anchors_brighter_than_26:
+        label: Links within 4 arcsec that include a galaxy of r < 26
+      anchors_brighter_than_24_5:
+        label: Links within 4 arcsec that include a galaxy of r < 24.5
 
   measurement_matching_and_response:
     label: Hungarian truth matching and shear response from metacalibrated images
@@ -369,13 +477,3 @@ findings:
       (8.0 +- 0.7)e-6 and 7.35e-6 of noise in a fit to the chip's own stars.
     evidence:
       - artifact: psf_sky_floor_validation#committed
-  shapepipe_psf_fit_against_truth:
-    claim: >-
-      ShapePipe's fit to the stars' pixels (`stack5`), given exact colors and
-      the simulator's own spectra, errs by (6.05 +- 0.23)e-6 in ellipticity
-      variance per component at galaxies of 16 simulated exposures, matching its
-      own error estimate (ratio 1.05 +- 0.07), and by +0.01% +- 0.03% in mean
-      size (against +0.50% +- 0.04% without colors; mean size agrees by
-      construction because `pixel_sim` matches the model's lambda^-0.95 slope).
-    evidence:
-      - artifact: shapepipe_psf#committed

@@ -28,6 +28,7 @@ import pyarrow as pa
 from typing import TYPE_CHECKING
 
 from narcissus.contracts import ExposureTable
+from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY
 
 if TYPE_CHECKING:
     from narcissus.images.psf.focal_plane import FocalPlaneLayout
@@ -78,7 +79,7 @@ def megacam_focal_plane(path: str | Path) -> FocalPlaneLayout:
             cards.append(line)
     primary, ccds = blocks[0], blocks[1:]
     ra0, dec0 = float(primary["RA_DEG"]), float(primary["DEC_DEG"])
-    xg, yg = np.meshgrid(np.linspace(1.0, 2048.0, 5), np.linspace(1.0, 4612.0, 9))
+    xg, yg = np.meshgrid(np.linspace(1.0, CCD_NX, 5), np.linspace(1.0, CCD_NY, 9))
     xg, yg = xg.ravel(), yg.ravel()
     basis = np.stack([np.ones_like(xg), xg / 1000.0, yg / 1000.0], axis=1)
     coef = np.empty((len(ccds), 2, 3))
@@ -87,7 +88,7 @@ def megacam_focal_plane(path: str | Path) -> FocalPlaneLayout:
         ra, dec = WCS(hdr, naxis=2).all_pix2world(xg + x0, yg, 1)
         u, v = _gnomonic(ra, dec, ra0, dec0)
         coef[k] = np.linalg.lstsq(basis, np.stack([u, v], axis=1) * 60.0, rcond=None)[0].T
-    return FocalPlaneLayout(coef=coef, ccd_shape_px=(2048, 4612))
+    return FocalPlaneLayout(coef=coef, ccd_shape_px=(CCD_NX, CCD_NY))
 
 
 def cadc_exposure_table(
@@ -115,7 +116,7 @@ def cadc_exposure_table(
     -------
     exposures : ExposureTable
         One row per CCD and exposure (exposure-major); `zeropoint`, `sky_bg`,
-        `noise_var`, `gain`, `zenith_pa` and `psf_fwhm` are `NaN` (not in the public
+        `noise_var`, `gain` and `psf_fwhm` are `NaN` (not in the public
         metadata) and image paths are empty.
     ra, dec : np.ndarray
         CCD corners in degrees, shape `(rows, 4)`.
@@ -160,13 +161,11 @@ def cadc_exposure_table(
         "blank_sky_var_ratio": np.ones(n),
         "saturation_adu": np.full(n, 65535.0),
         "airmass": per_ccd(airmass),
-        "zenith_pa": nan,
         "mjd": per_ccd(tap["mjd_start"]),
         "mask_flags": np.zeros(n, dtype=np.int32),
         "image_path": [""] * n,
         "weight_path": [""] * n,
         "mask_path": [""] * n,
-        "noise_corr_path": [""] * n,
         "psf_fwhm": nan,
     }
     return ExposureTable.from_columns(columns), ra, dec

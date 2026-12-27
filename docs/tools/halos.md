@@ -29,7 +29,7 @@ lc = halos.pm_lightcone_halos(cosmo, delta, box_size=box, chi_edges=chi_edges, m
 gal = clustering.populate_halos_hod(
     lc.ra, lc.dec, lc.z, lc.m200m, cosmo, jax.random.key(1),
     log10_m_min=13.3, sigma_log10_m=0.3, log10_m0=13.3, log10_m1=14.3, alpha_sat=1.0,
-    shell=lc.shell, n_shells=len(chi_edges) - 1, v_rad=lc.v_rad,
+    shell=lc.shell, n_shells=len(chi_edges) - 1, v_los=lc.v_los,
 )
 ```
 

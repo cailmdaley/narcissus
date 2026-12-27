@@ -42,6 +42,10 @@ Give two simulations the same normal deviates, and their difference shows an eff
 - **Pixels** of point sources against GalSim to 0.05% of the peak, and of a tiny galaxy against a point source to 0.2%.
 - **SALT3 magnitudes** against `sncosmo` to 0.5 mmag. Set `SNCOSMO_DATA_DIR` to run this one.
 
+**Against real frames.** Sixty DECam and ZTF light curves were redrawn exposure by exposure, and artificial supernovae were added and measured with the same code on real and simulated frames (about 1,430 on each).
+The mean error agrees within 1 mmag: -0.6 ± 0.2 mmag on real and -0.1 ± 0.2 on simulated DECam frames, and -0.2 ± 0.3 and -0.1 ± 0.3 for ZTF.
+The simulated frames are cleaner than real ones: errors in fitted position are 0.8 (DECam) and 0.7 (ZTF) of the real ones, and bright smooth galaxies leave none of the residual light that real cores sometimes do.
+
 ## Limitations
 
 - Not differentiable, and slower than [`chip`](images.md): about 1 s for a chip with 100 stars and 30 galaxies.

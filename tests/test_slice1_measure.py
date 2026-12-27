@@ -467,3 +467,30 @@ def test_match_refuses_spin2_mismatch_and_read_final_cat_flips_healpix(tmp_path:
         assert np.isclose(r11, 0.8)
         assert np.isclose(r22, 0.8)
 
+
+
+def test_sep_does_not_select_on_measured_shape():
+    """Noise takes some small galaxies past the unit disc; `run_sep` keeps their direction at its edge."""
+    galsim = pytest.importorskip("galsim")
+    pytest.importorskip("sep")
+    from narcissus.measure import sep as quick
+
+    scale, n, half = 0.187, 60, 16
+    psf = galsim.Moffat(beta=3.5, fwhm=0.8)
+    stamp = galsim.Convolve(psf, galsim.Pixel(scale)).drawImage(nx=33, ny=33, scale=scale, method="no_pixel").array
+    galaxy = galsim.Convolve(galsim.Exponential(half_light_radius=0.15).shear(g1=0.5), psf)
+    noise = np.random.default_rng(3).normal(0.0, 1.0, (n, 33, 33))
+    data = np.concatenate(galaxy.withFlux(120.0).drawImage(nx=33, ny=33, scale=scale).array + noise, axis=1)
+    e1, e2 = quick._measure_hsm_shapes(data, half + 33 * np.arange(n), np.full(n, half), stamp,
+                                       pixel_scale=scale, flip_e2=False, stamp_size=33)
+    raw = [galsim.hsm.EstimateShear(galsim.Image(np.ascontiguousarray(data[:, 33 * i:33 * (i + 1)]), scale=scale),
+                                    galsim.Image(np.ascontiguousarray(stamp, dtype=float), scale=scale), strict=False)
+           for i in range(n)]
+    ran = np.array([r.error_message == "" for r in raw])
+    distortion = np.array([[r.corrected_e1, r.corrected_e2] for r in raw])
+    beyond = ran & (np.hypot(*distortion.T) > 1.0)
+    assert beyond.any()
+    np.testing.assert_array_equal(np.isfinite(e1), ran)
+    g = np.stack([e1, e2], axis=-1)[beyond]
+    assert np.all(np.hypot(*g.T) < 1.0)
+    np.testing.assert_allclose(np.arctan2(*g.T), np.arctan2(*distortion[beyond].T), atol=1e-5)

@@ -20,8 +20,12 @@ record to PATH instead of RUN/score.json.
 
 Every table prints two errors: delete-one-pair jackknife across tile pairs and delete-one-5'-cell
 jackknife across all tiles in parentheses. The two runs measured the same images, so the error of the
-difference is that of the deleted differences. Limits use the larger error. Only tiles that both runs
-finished count."""
+difference is that of the deleted differences. When comparing two runs (--against), every table not
+split by S/N also prints `m (13 S/N cuts)` right under `m`: the mean of m and its jackknife
+replicates over thirteen lower S/N cuts spaced by 1% from 0.94 to 1.06 times that table's lower S/N
+cut (6.58 to 7.42 for the survey cuts, 9.4 to 10.6 for S/N > 10), so a difference at the nominal cut
+can be read beside its cut-averaged value. Limits use the larger error.
+Only tiles that both runs finished count."""
 import argparse
 from dataclasses import replace
 import json
@@ -49,10 +53,14 @@ DEPTH_GRID = np.mgrid[-14.5:15, -14.5:15] / 60  # one arcminute, over a tile
 CELLS = 6  # jackknife cells along a tile's side
 ROOT = Path(response.__file__).parents[2]
 SELECTION = yaml.safe_load((ROOT / "config/calibration/mask_per_image_detection_im_sim.yaml").read_text())
-PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des")
+PLAIN = dict(gal_snr="NGMIX_SNR", gal_snr_min=10, gal_snr_max=500, gal_rel_size_min=0.4, gal_rel_size_max=9, gal_size_corr_ell=False, weight_scheme="des", des_num_bins=1)
 
 
+SURVEY = "survey cuts and weights"
+PLAIN_NAME = "S/N > 10, equal weights"
 BOTH = "survey cuts and weights, lower S/N cut on r and z together"
+SNR_CUT_FACTORS = tuple(float(f) for f in np.round(np.arange(0.94, 1.061, 0.01), 3))
+SNR_CUT_KEY = "m (13 S/N cuts)"
 
 
 def samples(by, split=None):
@@ -93,11 +101,32 @@ def median_depth(root, tiles):
 def weightings(z=False):
     """{name: (weighting, table)}; ``z`` says that a run fitted z too."""
     survey, plain = response.Weighting.from_config(SELECTION["metacal"]), response.Weighting.from_config(PLAIN)
-    out = {"survey cuts and weights": (survey, survey.fixed), "S/N > 10, equal weights": (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
+    out = {SURVEY: (survey, survey.fixed), PLAIN_NAME: (plain, response.unit_table(plain.edges)._replace(snr=plain.cuts.snr))}
     if z:
         both = response.Weighting.from_config(SELECTION["metacal"] | dict(gal_snr_min_band="both"))
         out[BOTH] = (both, both.fixed)
     return out
+
+
+def snr_cut_weightings(z=False):
+    """Off-center (f != 1.0) weightings scaling ``gal_snr_min`` by ``SNR_CUT_FACTORS``."""
+    base = SELECTION["metacal"]
+    cfgs = [(SURVEY, base, False), (PLAIN_NAME, PLAIN, True)]
+    if z:
+        cfgs.append((BOTH, base | {"gal_snr_min_band": "both"}, False))
+    out = {}
+    for name, cfg, unit in cfgs:
+        for f in SNR_CUT_FACTORS:
+            if f == 1.0:
+                continue
+            w = response.Weighting.from_config(cfg | {"gal_snr_min": cfg["gal_snr_min"] * f})
+            t = response.unit_table(w.edges)._replace(snr=w.cuts.snr) if unit else w.fixed
+            out[name, f] = (w, t)
+    return out
+
+
+def _sample_uses_snr_scan(conds):
+    return not any(q == "snr" for q, _, _ in conds)
 
 
 def plane(ra, dec):
@@ -128,7 +157,7 @@ def read(path):
 
 def one(job):
     """Sums of one tile under one shear, for every weighting and sample, and what the leakage and S/N need."""
-    root, block, tile, shear, path, tiles, by, z, split = job
+    root, block, tile, shear, path, tiles, by, z, split, scan_cuts = job
     rows, truth = read(path), np.load(root / f"truth/{block}.npz")
     cfg = json.loads((root / f"blocks/{block}.json").read_text())
     derived, kept = pipeline.preselect(rows, SELECTION, tiles)
@@ -165,16 +194,20 @@ def one(job):
                 v[b][seen] = match_truth(at[0][seen], at[1][seen], *galaxies(q))["z_brightest"]  # the value given in the redshift's place
             else:
                 v[b] = v["ns"]
+    sample_cuts = {}
+    for sample, conds in wanted:
+        cut = dict(rows)
+        for b, s in response.SUFFIX.items():  # a row outside the bin on one image leaves that image only
+            inside = np.ones(len(keep), bool)
+            for q, lo, hi in conds:
+                inside &= (value[q][b] >= lo) & (value[q][b] < hi)
+            cut[f"NGMIX_FLAGS_{s}"] = np.where(inside, rows[f"NGMIX_FLAGS_{s}"], 1)
+        sample_cuts[sample] = cut
+
     out = {}
     for name, (weighting, table) in weightings(z).items():
-        for sample, conds in wanted:
-            cut = dict(rows)
-            for b, s in response.SUFFIX.items():  # a row outside the bin on one image leaves that image only
-                inside = np.ones(len(keep), bool)
-                for q, lo, hi in conds:
-                    inside &= (value[q][b] >= lo) & (value[q][b] < hi)
-                cut[f"NGMIX_FLAGS_{s}"] = np.where(inside, rows[f"NGMIX_FLAGS_{s}"], 1)
-            out[name, sample] = weighting.accumulate(cut, preselection=keep, groups=cell)
+        for sample, _ in wanted:
+            out[name, sample] = weighting.accumulate(sample_cuts[sample], preselection=keep, groups=cell)
         c = weighting.branch(rows, "ns")
         on = keep & response.select(c, weighting.cuts)
         w = table.evaluate(c["snr"][on], c["size"][on])
@@ -182,6 +215,11 @@ def one(job):
         terms = [np.ones(len(w)), *e, *p, *(e * p), *(p * p)]
         out[name, "psf"] = np.stack([np.bincount(cell[on], w * t, len(tiles) * CELLS**2) for t in terms], 1)
         out[name, "snr"] = np.stack([np.bincount(cell[on], t, len(tiles) * CELLS**2) for t in (np.ones(len(w)), c["snr"][on], (w * e[0]) ** 2 + (w * e[1]) ** 2)], 1)
+    if scan_cuts:
+        for (name, f), (weighting, _) in snr_cut_weightings(z).items():
+            for sample, conds in wanted:
+                if _sample_uses_snr_scan(conds):
+                    out[(name, f), sample] = weighting.accumulate(sample_cuts[sample], preselection=keep, groups=cell)
     return tile, shear, out
 
 
@@ -232,6 +270,33 @@ def error(deleted, used):
     return np.sqrt((n - 1) / n * ((d - d.mean(0)) ** 2).sum(0))
 
 
+def _error_1d(deleted, used):
+    d, n = deleted[used], int(used.sum())
+    if n < 2:
+        return float("nan")
+    return float(np.sqrt((n - 1) / n * ((d - d.mean()) ** 2).sum()))
+
+
+def average_m_cuts(cut_results):
+    """Average m and its cell/pair jackknife replicates across SNR_CUT_FACTORS for each run (and difference if 2 runs)."""
+    runs_avg = []
+    for by_f in cut_results:
+        ms, dcs, dps = [], [], []
+        for f in SNR_CUT_FACTORS:
+            (full, dc, _), (_, dp, _) = by_f[f]
+            im = list(full).index("m")
+            ms.append(full["m"])
+            dcs.append(dc[:, im])
+            dps.append(dp[:, im])
+        (_, _, uc_ref), (_, _, up_ref) = by_f[1.0]
+        runs_avg.append((float(np.mean(ms)), np.mean(dps, axis=0), up_ref, np.mean(dcs, axis=0), uc_ref))
+    cols = [(m, _error_1d(dp, up), _error_1d(dc, uc)) for m, dp, up, dc, uc in runs_avg]
+    if len(runs_avg) > 1:
+        (ma, dap, uap, dac, uac), (mb, dbp, ubp, dbc, ubc) = runs_avg[:2]
+        cols.append((ma - mb, _error_1d(dap - dbp, uap | ubp), _error_1d(dac - dbc, uac | ubc)))
+    return cols
+
+
 def tile_pairs(run, tiles):
     """Cell-index arrays for each scored tile pair, in task order."""
     seen, cells = set(), []
@@ -273,20 +338,26 @@ def pair_error_uncertainty(n_pairs):
     return float(1 / np.sqrt(2 * (n_pairs - 1))) if n_pairs >= 2 else np.nan
 
 
-def load(run, tiles, pool, by="magnitude", z=False, split=None):
+def load(run, tiles, pool, by="magnitude", z=False, split=None, scan_cuts=False):
     """{(weighting, sample): {shear: Sums}}, {weighting: arrays (simulation, cell, term)}"""
     jobs = []
     for task in tasks(run):
         block, pair, shear = task
         for t in pair:
             if t in tiles:
-                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by, z, split))
+                jobs.append((run.parents[1], block, t, shear, outdir(run, task) / f"products/tiles/{t[:2]}/{t}/final_cat-{t}.hdf5", tiles, by, z, split, scan_cuts))
     done = list(pool.map(one, jobs))
     labels, sums, extra = np.arange(len(tiles) * CELLS**2), {}, {}
+    wanted = samples(by, split)
     for name in weightings(z):
-        for sample, _ in samples(by, split):
+        for sample, _ in wanted:
             sums[name, sample] = {s: response.Sums.gather([o[name, sample] for _, shear, o in done if shear == s], labels) for s in SHEARS}
         extra[name] = [np.stack([sum(o[name, k] for _, shear, o in done if shear == s) for s in SHEARS]) for k in ("psf", "snr")]
+    if scan_cuts:
+        for key in snr_cut_weightings(z):
+            for sample, conds in wanted:
+                if _sample_uses_snr_scan(conds):
+                    sums[key, sample] = {s: response.Sums.gather([o[key, sample] for _, shear, o in done if shear == s], labels) for s in SHEARS}
     return sums, extra
 
 
@@ -366,15 +437,32 @@ def main(root, names, by, only=None, json_out=None):
         record["depth split"] = split
     col_w = 31 if show_pair else 24
     headers = [r.name for r in runs] + (["difference"] if len(runs) > 1 else [])
+    scan_cuts = len(runs) > 1
+    scan_wts = snr_cut_weightings(z) if scan_cuts else {}
+    wanted = samples(by, split)
     with ProcessPoolExecutor(int(os.environ.get("SLURM_CPUS_PER_TASK", 1))) as pool:
-        loaded = [load(r, tiles, pool, by, z, split) for r in runs]
+        loaded = [load(r, tiles, pool, by, z, split, scan_cuts=scan_cuts) for r in runs]
         for name, (_, table) in weightings(z).items():
-            scored = {s: [pool.submit(score_with_pairs, sums[name, s], extra[name] if s == "all" else None, table, pair_cells) for sums, extra in loaded] for s, _ in samples(by, split)}
+            scored = {s: [pool.submit(score_with_pairs, sums[name, s], extra[name] if s == "all" else None, table, pair_cells) for sums, extra in loaded] for s, _ in wanted}
+            scan_scored = {}
+            if scan_cuts and any(k[0] == name for k in scan_wts):
+                for s, conds in wanted:
+                    if _sample_uses_snr_scan(conds):
+                        scan_scored[s] = {
+                            f: [pool.submit(score_with_pairs, sums[(name, f), s], None, scan_wts[name, f][1], pair_cells) for sums, _ in loaded]
+                            for f in SNR_CUT_FACTORS if f != 1.0
+                        }
             for sample, futures in scored.items():
                 if any(f.exception() for f in futures):  # a bin the weighting's cuts leave empty, as joint S/N 7-10 under a joint cut of 10
                     print(f"\n{name}, {sample}: no galaxies in some run ({next(f.exception() for f in futures if f.exception())})")
                     continue
                 results = [f.result() for f in futures]
+                scan_cols = None
+                if sample in scan_scored:
+                    futs_by_f = scan_scored[sample]
+                    if not any(fut.exception() for futs in futs_by_f.values() for fut in futs):
+                        by_run = [{1.0: results[r], **{f: futs_by_f[f][r].result() for f in futs_by_f}} for r in range(len(runs))]
+                        scan_cols = average_m_cuts(by_run)
                 print(f"\n{name}, {sample}\n  {'':22s}" + "".join(f"{h:>{col_w}s}" for h in headers))
                 if show_pair:
                     print(f"  {'':22s}" + "".join(f"{'val +- pair (cell)':>{col_w}s}" for _ in headers))
@@ -388,6 +476,9 @@ def main(root, names, by, only=None, json_out=None):
                         cols.append((a[key] - b[key], error(dap - dbp, uap | ubp)[k], error(dac - dbc, uac | ubc)[k]))
                     print(f"  {key:22s}" + "".join(_fmt_col(v, ep, ec, unit, digits, show_pair) for v, ep, ec in cols))
                     record.setdefault(name, {}).setdefault(sample, {})[key] = [[_json_num(v), _json_num(ep), _json_num(ec)] for v, ep, ec in cols]
+                    if key == "m" and scan_cols is not None:
+                        print(f"  {SNR_CUT_KEY:22s}" + "".join(_fmt_col(v, ep, ec, 1e3, 2, show_pair) for v, ep, ec in scan_cols))
+                        record.setdefault(name, {}).setdefault(sample, {})[SNR_CUT_KEY] = [[_json_num(v), _json_num(ep), _json_num(ec)] for v, ep, ec in scan_cols]
     out_path = json_out or (runs[0] / "score.json")
     out_path.write_text(json.dumps(record, indent=1))
 

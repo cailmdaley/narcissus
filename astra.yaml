@@ -158,30 +158,6 @@ outputs:
         for s in injections measured arms maglim magnified maps lens gold; do
           python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
         done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
-  desy6_sompz_data:
-    label: DES Y6 public deep-field, wide-field, Balrog and COSMOS2020 catalogues
-    type: data
-    format: dir
-    description: >-
-      About 14 GB of DES Y6 public catalogues staged via
-      `validation/staging/desy6/stage_data.py` steps (deep fields, wide
-      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues).
-    recipe:
-      command: >-
-        for s in deep wide balrog cosmos2020 specz manifest; do
-          python validation/staging/desy6/stage_data.py "$s" || exit 1;
-        done && cp -r "$SCRATCH/desy6/staged" {output}
-  desi_dr1_lrg:
-    label: DESI DR1 public LRG LSS catalogues (iron v1.5)
-    type: data
-    format: dir
-    description: >-
-      Public DESI DR1 LRG NGC clustering and random catalogues (`0.4 < z < 0.6`,
-      `iron/LSScats/v1.5`) consumed by `validation/fit_desi_dr1_lrg.py`.
-    recipe:
-      command: >-
-        python -c "import os, shutil; shutil.copytree(os.environ['DESI_DR1_DIR'], '{output}')"
-
 decisions:
   spin2_convention:
     label: Spin-2 shear and ellipticity sign convention across the field-to-catalog boundary
@@ -199,7 +175,7 @@ decisions:
       boundaries.
       Values: Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
       ExposureMetadata.spin2 = Spin2Convention.IAU;
-      paint_catalog::spin2 = "IAU";
+      paint_sources::spin2 = Spin2Convention.IAU;
       lens_galaxies::spin2 = Spin2Convention.IAU;
       truth_catalog::spin2 = Spin2Convention.IAU.
     options:
@@ -211,7 +187,7 @@ decisions:
         label: HEALPix spin-2 on catalogs and exposures as well
         description: >-
           Selectable per catalog via `Spin2Convention.HEALPIX` and
-          `paint_catalog(spin2="HEALPix")`; reverses the `e2` sign on sky
+          `paint_sources(spin2="HEALPix")`; reverses the `e2` sign on sky
           tangent planes relative to GalSim/ShapePipe/metadetect.
 
 prior_insights:
@@ -295,8 +271,14 @@ universes:
       images_and_psf.gaia_star_classification: binaries_and_singles_apart
       images_and_psf.coadd_resampling: lanczos3
       images_and_psf.five_band_galaxy_colors: cosmos2020_copula_frostz
+      images_and_psf.star_colors: real_unions_stars
       images_and_psf.bulge_disk_morphology: two_component_bulge_disk
       images_and_psf.megacam_chromatic_psf: megacam_spectral_moments
+      images_and_psf.subaru_chromatic_psf: fitted_on_stars
+      images_and_psf.position_errors: as_measured_on_the_sky
+      images_and_psf.dead_pixels: zero_as_delivered
+      images_and_psf.unresolved_binaries: as_common_as_in_gaia_dr4
+      images_and_psf.sheared_groups: anchors_brighter_than_26
       images_and_psf.measurement_matching_and_response: hungarian_metacal_response
       observe_and_transfer.observation_layer: neural_transfer_emulated
       observe_and_transfer.transfer_emulator_architecture: platt_det_mdn_equivariant_shape

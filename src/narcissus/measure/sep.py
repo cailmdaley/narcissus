@@ -42,6 +42,9 @@ DETECTION_KERNEL = np.array(
     ]
 )
 
+# Largest distortion (a^2 - b^2) / (a^2 + b^2) that a measured shape can have; |g| = 0.905.
+MAX_DISTORTION = 0.995
+
 
 @dataclass(frozen=True)
 class SepConfig:
@@ -105,9 +108,12 @@ def _measure_hsm_shapes(
         if res.error_message != "":
             continue
         ce1, ce2 = float(res.corrected_e1), float(res.corrected_e2)
-        if not (np.isfinite(ce1) and np.isfinite(ce2)) or (ce1 * ce1 + ce2 * ce2 >= 0.99):
+        if not (np.isfinite(ce1) and np.isfinite(ce2)):
             continue
-        sh = galsim.Shear(e1=ce1, e2=ce2)
+        # Noise takes some small galaxies past the unit disc. Dropping them would select on measured shape,
+        # which alone gives a selection response of -0.05, so they keep their direction at the disc's edge.
+        shrink = min(1.0, MAX_DISTORTION / max(float(np.hypot(ce1, ce2)), 1e-30))
+        sh = galsim.Shear(e1=ce1 * shrink, e2=ce2 * shrink)
         e1[i] = np.float32(sh.g1)
         e2[i] = np.float32(-sh.g2 if flip_e2 else sh.g2)
     return e1, e2

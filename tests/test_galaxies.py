@@ -13,7 +13,7 @@ import pytest
 
 from narcissus.contracts.truth import Spin2Convention
 from narcissus.cosmology import theory
-from narcissus.fields import lensing, lognormal, sht
+from narcissus.fields import baryonify, lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
 pytestmark = [
@@ -41,9 +41,9 @@ def lightcone():
     deltas = np.asarray(lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=3))
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    chi, h_over_h0 = theory.distance_and_hubble(cosmo, z_eff)
     kappa = np.asarray(
-        lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m)
+        lensing.born_lensing(jnp.asarray(deltas), z_eff, w_lens, chi, h_over_h0, cosmo.omega_m).kappa_shells
     )
     return dict(nside=nside, lmax=lmax, cosmo=cosmo, shells=shells, deltas=deltas, kappa=kappa)
 
@@ -70,7 +70,7 @@ def test_sample_redshifts_exact_moments():
     assert abs(np.var(z_draw) - var_exact) < 5e-4
 
 
-def test_restrict_and_effective_bias_match_glass():
+def test_restrict_and_shell_average_match_glass():
     shells = theory.linear_windows(np.linspace(0.0, 1.2, 7))
     z = np.linspace(0.0, 1.5, 300)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.2) ** 2)
@@ -80,7 +80,8 @@ def test_restrict_and_effective_bias_match_glass():
         zg, fg = glass.restrict(z, nz, gw)
         zn, fn = clustering.restrict_nz(z, nz, sh)
         assert np.isclose(np.trapezoid(fn, zn), np.trapezoid(fg, zg), rtol=1e-12)
-        assert np.isclose(clustering.effective_bias(z, bz, sh), float(glass.effective_bias(z, bz, gw)), rtol=1e-12)
+        ours = clustering.shell_average(lambda zz: np.interp(zz, z, bz), [sh], z, np.ones_like(z))[0]
+        assert np.isclose(float(ours), float(glass.effective_bias(z, bz, gw)), rtol=1e-12)
 
 
 def test_sample_galaxies_reproducible_across_threads_and_masked():
@@ -110,7 +111,7 @@ def test_expected_counts_matches_draw_and_gradients(lightcone):
     lam = clustering.expected_counts(deltas, shells, z, nz, 0.3, **kw)
     cat = clustering.sample_galaxies(
         deltas, shells, z, nz, 0.3, jax.random.key(1),
-        bias=kw["bias"], kappa_shells=lightcone["kappa"], mag_alpha=2.0,
+        bias=kw["bias"], kappa=lightcone["kappa"], mag_alpha=2.0,
     )
     expected = np.asarray(jnp.sum(lam, axis=1))
     assert np.all(np.abs(cat.shell_counts - expected) < 5.0 * np.sqrt(expected))
@@ -189,8 +190,23 @@ def test_velocity_kernel_against_quadrature():
                 np.trapezoid(inner * f[:, : k + 1], chi[: k + 1], axis=1)
                 + np.trapezoid(outer * f[:, k:], chi[k:], axis=1)
             )
-            brute = -hc[k] * rate[k] / (1.0 + zt) * dphi
+            brute = -theory.C_KMS * hc[k] * rate[k] / (1.0 + zt) * dphi
             assert np.allclose(kern[ell, t], brute, rtol=2e-3, atol=1e-4 * np.max(np.abs(brute)))
+
+
+def test_velocities_have_the_units_and_sign_of_the_other_linear_theory():
+    """`shell_velocities` against `baryonify.linear_velocity_cls`, two codes for one field, in a middle shell of a deep stack."""
+    cosmo = theory.Cosmology(omega_m=0.31, sigma_8=0.81, A_s=None, m_nu=0.0)
+    lmax, s = 40, 6
+    windows = theory.tophat_windows(np.linspace(0.1, 0.9, 14))
+    cl_dd, cl_vd, _ = (np.asarray(c) for c in baryonify.linear_velocity_cls(cosmo, windows, lmax))
+    kern = clustering._velocity_kernel(windows, cosmo, lmax)
+    ell = np.arange(5, 21)
+    # correlation of the velocity of shell s with the density of the nearer half and the farther half of the stack
+    for half in (slice(0, s), slice(s + 1, None)):
+        mine = np.einsum("li,ijl->l", kern[:, s], cl_dd[:, half])[ell].sum()
+        theirs = cl_vd[s, half][:, ell].sum()
+        np.testing.assert_allclose(mine, theirs, rtol=0.15)
 
 
 def test_lens_deflection_is_gradient_of_potential():
@@ -355,3 +371,39 @@ def test_project_shells_eliminates_thin_shell_linear_bias_clipping_and_different
     assert np.isclose(float(g_d[3, 5]), fd_d, rtol=1e-5)
     fd_nz = float((loss(d_small, nz_j.at[100].add(eps)) - loss(d_small, nz_j.at[100].add(-eps))) / (2 * eps))
     assert np.isclose(float(g_nz[100]), fd_nz, rtol=1e-5)
+
+
+def test_device_sampler_skips_shells_outside_the_redshift_distribution(lightcone):
+    deltas, shells = lightcone["deltas"], lightcone["shells"]
+    z = np.linspace(0.0, 1.2, 601)
+    nz = np.exp(-0.5 * ((z - 0.45) / 0.03) ** 2) * (np.abs(z - 0.45) < 0.1)
+    args = (deltas, shells, z, nz, 0.01, jax.random.key(4))
+    options = dict.fromkeys(("tidal", "kappa", "mag_alpha", "visibility"))
+    cats = [
+        clustering.sample_galaxies(*args),
+        clustering._sample_galaxies_device(
+            *args, jax.devices("cpu")[0], bias=1.0, bias_model="linear", remove_monopole=False, **options
+        ),
+    ]
+    counts = [np.asarray(c.shell_counts) for c in cats]
+    assert np.all((counts[0] == 0) == (counts[1] == 0)) and np.any(counts[1] == 0)
+    assert abs(counts[0].sum() - counts[1].sum()) < 5 * np.sqrt(2 * counts[0].sum())
+    assert np.all(np.abs(np.asarray(cats[1].z) - 0.45) < 0.103)
+
+
+def test_growth_rate_of_the_velocities_solves_the_growth_equation():
+    """`f(z)` of the galaxy velocities and `theory.growth_rate` against the growth equation integrated to 1e-11."""
+    from scipy.integrate import solve_ivp
+
+    z = np.linspace(0.0, 1.5, 61)
+    cosmo = theory.Cosmology()
+    om = cosmo.omega_m
+
+    def rhs(lna, y):
+        om_a = om * np.exp(-3 * lna) / (om * np.exp(-3 * lna) + 1 - om)
+        return [y[1], -(2 - 1.5 * om_a) * y[1] + 1.5 * om_a * y[0]]
+
+    start = [np.log(1e-3), 0.0]
+    d, dp = solve_ivp(rhs, start, [1e-3, 1e-3], rtol=1e-11, atol=1e-14, dense_output=True).sol(-np.log1p(z))
+    np.testing.assert_allclose(clustering._background(cosmo, z)[2], dp / d, rtol=1e-3)
+    np.testing.assert_allclose(theory.growth_rate(cosmo, z), dp / d, rtol=1e-3)

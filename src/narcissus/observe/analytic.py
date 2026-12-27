@@ -6,8 +6,9 @@ and `observe.emulated`.
 
 Catalogue schema
 ----------------
-- ``c``: length-``n`` arrays ``ra``, ``dec``, ``e_int`` ``(n, 2)``, ``gamma``
-  ``(n, 2)``, ``e`` ``(n, 2)``, ``weight``, ``tomo_bin``.
+- ``c``: length-``n`` arrays ``ra``, ``dec``, ``e_int`` ``(n, 2)``, ``e``
+  ``(n, 2)`` (or the shear ``gamma`` ``(n, 2)`` and ``kappa``, from which it
+  follows), ``weight``, ``tomo_bin``.
 - ``cond``: ``response``, ``m``, and ``sigma_meas`` (each scalar, per-bin
   ``(n_bins,)``, or per-galaxy ``(n,)``).
 - ``latents``: dict with ``z_shape`` of shape ``(n, 2)`` (standard normal).
@@ -22,20 +23,12 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, ArrayLike, Float, PRNGKeyArray
+from jaxtyping import Array, ArrayLike, PRNGKeyArray
+
+from ..galaxies.catalog import per_galaxy
+from .transfer import lensed_ellipticity
 
 __all__ = ["draw_latents", "observe"]
-
-
-def _broadcast_per_galaxy(
-    value: ArrayLike, tomo_bin: Array, n: int, dtype: Any
-) -> Float[Array, "n"]:
-    arr = jnp.asarray(value, dtype=dtype)
-    if arr.ndim == 0:
-        return jnp.broadcast_to(arr, (n,))
-    if arr.shape == (n,):
-        return arr
-    return arr[tomo_bin]
 
 
 def draw_latents(
@@ -67,11 +60,12 @@ def observe(
     tomo_bin = jnp.asarray(c["tomo_bin"], dtype=jnp.int32)
     z = jnp.asarray(latents["z_shape"], dtype=dtype)
 
-    resp = _broadcast_per_galaxy(cond["response"], tomo_bin, n, dtype)
-    m = _broadcast_per_galaxy(cond["m"], tomo_bin, n, dtype)
-    sigma_meas = _broadcast_per_galaxy(cond["sigma_meas"], tomo_bin, n, dtype)
+    resp = per_galaxy(cond["response"], tomo_bin, n, dtype)
+    m = per_galaxy(cond["m"], tomo_bin, n, dtype)
+    sigma_meas = per_galaxy(cond["sigma_meas"], tomo_bin, n, dtype)
 
-    delta_e = jnp.asarray(c["e"], dtype=dtype) - e_int if "e" in c else jnp.asarray(c["gamma"], dtype=dtype)
+    e = c["e"] if "e" in c else lensed_ellipticity(e_int, c["gamma"], c.get("kappa"))
+    delta_e = jnp.asarray(e, dtype=dtype) - e_int
     gain = resp * (1.0 + m)
     e_hat = e_int + gain[:, None] * delta_e + sigma_meas[:, None] * z
 

@@ -10,6 +10,8 @@ import pytest
 from narcissus.cosmology import theory
 from narcissus.fields import nbody
 from narcissus.fullshape import mocks
+from narcissus.fullshape.estimators import power_spectrum_multipoles
+from narcissus.fullshape.window import sigma_r_from_sigma_nmad
 
 jax.config.update("jax_enable_x64", True)
 
@@ -20,18 +22,6 @@ def _lin_pk_grid(cosmo: theory.Cosmology = COSMO):
     k = jnp.geomspace(1e-4, 10.0, 256)
     pk0 = theory.linear_matter_power(cosmo, k, jnp.asarray(0.0))
     return k, pk0
-
-
-def test_growth_rate_and_fsigma8():
-    z = 0.7
-    f = float(mocks.growth_rate(COSMO, z))
-    fs8 = float(mocks.fsigma8(COSMO, z))
-    # Approximate LCDM f(z) ~ Omega_m(z)^0.55
-    om_z = COSMO.omega_m * (1 + z) ** 3 / (COSMO.omega_m * (1 + z) ** 3 + (1 - COSMO.omega_m))
-    assert abs(f - om_z**0.55) < 0.01
-    bg = nbody.background(COSMO)
-    d1_z = float(bg.at(bg.d1, jnp.asarray(1.0 / (1.0 + z))))
-    np.testing.assert_allclose(fs8, f * d1_z * COSMO.sigma_8, rtol=1e-10)
 
 
 def test_tidal_tensor_plane_wave():
@@ -68,54 +58,62 @@ def test_box_particles_kaiser_multipoles_linear_regime(model):
     pf = mocks.box_particles(COSMO, delta0, box_size=box, z=z, model=model, n_steps=4, mesh_factor=2)
     w = mocks.lagrangian_bias_weights(pf.delta_lag, b1=b1, positive_mode="none")
     pos_rsd = mocks.apply_rsd(pf.pos, pf.rsd_disp, los="z", box_size=box)
-    delta_s = mocks.paint_cic(pos_rsd, box, n, weights=w)
 
     # Exact realization-matched linear Kaiser field: delta_K(k) = (b1 + f mu^2) D1 delta0(k).
     bg = nbody.background(COSMO)
     d1 = float(bg.at(bg.d1, jnp.asarray(1.0 / (1.0 + z))))
-    f = float(mocks.growth_rate(COSMO, z))
+    f = float(theory.growth_rate(COSMO, z))
     kx, ky, kz = nbody._wavevectors(n, box, delta0.dtype)
     k2 = kx**2 + ky**2 + kz**2
     mu2 = jnp.where(k2 > 0, (kz * kz) / jnp.where(k2 > 0, k2, 1.0), 0.0)
     delta_kaiser = jnp.fft.irfftn((b1 + f * mu2) * d1 * jnp.fft.rfftn(delta0), s=delta0.shape)
 
-    # Stay well below k_Nyq = pi * n / box = 0.075 Mpc^-1 so CIC lattice finite-difference
-    # suppression O((k * cell)^2 / 6) is < 3%.
+    # The particles sit on a lattice, so there is no shot noise to subtract; the Kaiser field weights the mesh points.
     k_edges = np.linspace(0.004, 0.016, 4)
-    _, pk_s, _ = mocks.measure_pk_multipoles(delta_s, box, k_edges, los="z", ells=(0, 2, 4), compensate_cic=False)
-    _, pk_kaiser, _ = mocks.measure_pk_multipoles(delta_kaiser, box, k_edges, los="z", ells=(0, 2, 4), compensate_cic=False)
+    grid = jnp.stack(jnp.meshgrid(*[jnp.arange(n) * box / n] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    pk_s = power_spectrum_multipoles(pos_rsd, weights=w, k_edges=k_edges, nmesh=n, boxsize=box, shot_noise=0.0).poles
+    pk_kaiser = power_spectrum_multipoles(
+        grid, weights=1.0 + delta_kaiser.ravel(), k_edges=k_edges, nmesh=n, boxsize=box, shot_noise=0.0,
+        resampler="ngp", interlaced=False, compensated=False,
+    ).poles
 
     np.testing.assert_allclose(pk_s[0], pk_kaiser[0], rtol=0.05)
     np.testing.assert_allclose(pk_s[1], pk_kaiser[1], rtol=0.08)
     np.testing.assert_allclose(pk_s[2], pk_kaiser[2], rtol=0.10, atol=0.06 * float(np.mean(pk_kaiser[0])))
 
 
-def test_lognormal_za_fields_kaiser_and_positive():
+@pytest.mark.parametrize("exact_pk_transform", [False, True])
+@pytest.mark.parametrize("z", [0.0, 1.0])
+def test_lognormal_za_fields_obey_continuity_and_stay_positive(z, exact_pk_transform):
     n, box = 32, 1500.0
-    z = 0.5
     k, pk0 = _lin_pk_grid()
     latents = jax.random.normal(jax.random.key(12), (n, n, n))
-    gf = mocks.lognormal_za_fields(COSMO, latents, k, pk0, box_size=box, z=z, exact_pk_transform=True)
+    fields = lambda pk: mocks.lognormal_za_fields(COSMO, latents, k, pk, box_size=box, z=z, exact_pk_transform=exact_pk_transform)
+    gf = fields(pk0)
     assert float(jnp.min(1.0 + gf.delta)) > 0.0
-    assert abs(float(jnp.mean(gf.delta))) < 0.05
-    # Verify ZA velocity has physical magnitude (~few hundred km/s)
-    v_rms = float(jnp.sqrt(jnp.mean(jnp.sum(gf.vel**2, axis=-1))))
-    assert 50.0 < v_rms < 2000.0
 
-    # Reverse-mode gradients through exact_pk_transform must be finite even at kk == 0 / clamped modes.
-    g_pk = jax.grad(
-        lambda p: jnp.sum(
-            mocks.lognormal_za_fields(COSMO, latents, k, p, box_size=box, z=z, exact_pk_transform=True).delta ** 2
-        )
-    )(pk0)
-    assert bool(jnp.all(jnp.isfinite(g_pk))) and float(jnp.max(jnp.abs(g_pk))) > 0.0
+    # Where the density is small, div v = -a H f delta on every mode below the Nyquist frequency.
+    small = fields(1e-8 * pk0)
+    wave = nbody._wavevectors(n, box, latents.dtype)
+    div_v = sum(1j * q * jnp.fft.rfftn(small.vel[..., i]) for i, q in enumerate(wave))
+    a_h_f = 100.0 * COSMO.h * theory.hubble_e(COSMO, z) / (1.0 + z) * theory.growth_rate(COSMO, z)
+    below = np.asarray(jnp.maximum(jnp.maximum(abs(wave[0]), abs(wave[1])), abs(wave[2])) < 0.99 * np.pi * n / box)
+    below = np.broadcast_to(below, div_v.shape).copy()
+    below[0, 0, 0] = False
+    expected = -a_h_f * jnp.fft.rfftn(small.delta)
+    residual = jnp.abs(div_v - expected)[below]
+    assert float(jnp.sqrt(jnp.mean(residual**2) / jnp.mean(jnp.abs(expected[below]) ** 2))) < 5e-3
+
+    # The gradient with respect to the spectrum, also through its clamped modes.
+    loss = lambda log_amp: jnp.sum(fields(jnp.exp(log_amp * jnp.sin(jnp.log(k))) * pk0).delta ** 2)
+    np.testing.assert_allclose(jax.grad(loss)(0.1), (loss(0.1 + 1e-5) - loss(0.1 - 1e-5)) / 2e-5, rtol=1e-5)
 
 
 def test_kaiser_photoz_smearing_and_outlier_dilution():
     """Verify Kaiser multipoles under sigma_NMAD = 0.01 and f_cat = 0.02 photo-z damping."""
     k = jnp.linspace(0.01, 0.25, 25)
     pk_lin = theory.linear_matter_power(COSMO, k, jnp.asarray(0.8))
-    b1, f = 1.8, float(mocks.growth_rate(COSMO, 0.8))
+    b1, f = 1.8, float(theory.growth_rate(COSMO, 0.8))
 
     # Spec-z analytic check: P0 = (b^2 + 2/3 b f + 1/5 f^2) P_lin, P2 = (4/3 b f + 4/7 f^2) P_lin
     p_spec = mocks.kaiser_pk_multipoles(k, pk_lin, b1, f, ells=(0, 2, 4))
@@ -124,8 +122,8 @@ def test_kaiser_photoz_smearing_and_outlier_dilution():
     np.testing.assert_allclose(p_spec[2], (8.0 / 35.0 * f**2) * pk_lin, rtol=1e-10)
 
     # High-z sigma_NMAD = 0.01 + f_cat = 0.02 regime: strong k_par damping makes P_2 negative at high k!
-    sig_chi = mocks.photoz_comoving_sigma(COSMO, 0.8, 0.01)
-    sig_cat_chi = mocks.photoz_comoving_sigma(COSMO, 0.8, 0.15)
+    h_z = 100.0 * COSMO.h * theory.hubble_e(COSMO, 0.8)
+    sig_chi, sig_cat_chi = (sigma_r_from_sigma_nmad(sigma, 0.8, h_z) for sigma in (0.01, 0.15))
     p_pz = mocks.kaiser_pk_multipoles(
         k, pk_lin, b1, f, ells=(0, 2), sigma_z_chi=sig_chi, f_cat=0.02, sigma_cat_chi=sig_cat_chi
     )
@@ -140,24 +138,6 @@ def test_kaiser_photoz_smearing_and_outlier_dilution():
     eps = 1e-5
     np.testing.assert_allclose(g_sc, (loss(sig_chi + eps, 0.02) - loss(sig_chi - eps, 0.02)) / (2 * eps), rtol=1e-5)
     np.testing.assert_allclose(g_fc, (loss(sig_chi, 0.02 + eps) - loss(sig_chi, 0.02 - eps)) / (2 * eps), rtol=1e-5)
-
-
-def test_measure_xi_multipoles_quadrupole_sign():
-    """On linear scales, Kaiser RSD produces positive xi_0 and negative xi_2."""
-    n, box = 32, 800.0
-    k, pk0 = _lin_pk_grid()
-    latents = jax.random.normal(jax.random.key(21), (n, n, n))
-    delta0 = nbody.linear_field(latents, box, k, pk0)
-    pf = mocks.box_particles(COSMO, delta0, box_size=box, z=0.5, model="2lpt")
-    pos_rsd = mocks.apply_rsd(pf.pos, pf.rsd_disp, los="z", box_size=box)
-    delta_s = mocks.paint_cic(pos_rsd, box, n)
-
-    s_edges = np.linspace(25.0, 125.0, 5)
-    s_eff, xi_ells, n_pairs = mocks.measure_xi_multipoles(delta_s, box, s_edges, los="z", ells=(0, 2))
-    assert np.all(np.asarray(n_pairs) > 0)
-    assert np.all(np.isfinite(np.asarray(s_eff)))
-    assert float(xi_ells[0, 0]) > 0.0
-    assert float(xi_ells[1, 0]) < 0.0
 
 
 def test_hod_counts_and_gradients():
@@ -270,15 +250,13 @@ def test_lightcone_particles_and_catalog(model):
 
 
 @pytest.mark.parametrize("model", ["za", "2lpt", "pm"])
-def test_autodiff_periodic_box_to_pk_and_xi(model):
-    """Exact reverse-mode gradients through box_particles -> RSD -> CIC -> P_ell & xi_ell."""
+def test_autodiff_periodic_box_to_pk(model):
+    """Exact reverse-mode gradients through box_particles -> RSD -> P_ell."""
     n, box = 16, 300.0
     k, pk0 = _lin_pk_grid()
     latents = jax.random.normal(jax.random.key(60), (n, n, n))
     k_edges = np.linspace(0.02, 0.12, 4)
-    s_edges = np.linspace(20.0, 80.0, 4)
     w_pk = jax.random.normal(jax.random.key(61), (2, 3))
-    w_xi = jax.random.normal(jax.random.key(62), (2, 3))
     fog_key = jax.random.key(63)
 
     def loss(lat, om, b1, sig_fog):
@@ -287,10 +265,8 @@ def test_autodiff_periodic_box_to_pk_and_xi(model):
         pf = mocks.box_particles(cosmo, d0, box_size=box, z=0.5, model=model, n_steps=2, mesh_factor=1)
         w = mocks.lagrangian_bias_weights(pf.delta_lag, b1=b1, positive_mode="softplus")
         s = mocks.apply_rsd(pf.pos, pf.rsd_disp, los="z", box_size=box, sigma_fog=sig_fog, key=fog_key)
-        delta_s = mocks.paint_cic(s, box, n, weights=w)
-        _, pk_ells, _ = mocks.measure_pk_multipoles(delta_s, box, k_edges, ells=(0, 2))
-        _, xi_ells, _ = mocks.measure_xi_multipoles(delta_s, box, s_edges, ells=(0, 2))
-        return jnp.sum(w_pk * pk_ells) + 1e4 * jnp.sum(w_xi * xi_ells)
+        pk = power_spectrum_multipoles(s, weights=w, k_edges=k_edges, nmesh=n, boxsize=box, ells=(0, 2))
+        return jnp.sum(w_pk * pk.poles)
 
     args = (latents, 0.31, 1.5, 2.0)
     g_lat, g_om, g_b1, g_fog = jax.grad(loss, argnums=(0, 1, 2, 3))(*args)

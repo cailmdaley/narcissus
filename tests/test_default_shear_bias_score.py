@@ -150,3 +150,54 @@ def test_pair_jackknife_recovers_pair_scatter_and_handles_single_pair():
     (_, dc1, uc1), (_, dp1, up1) = S.score_with_pairs(sums1, None, table1, [np.arange(4)])
     assert np.isfinite(S.error(dc1, uc1)[0])
     assert np.isnan(S.error(dp1, up1)[0])
+
+
+def test_snr_cut_weightings_and_average_m_cuts():
+    assert len(S.SNR_CUT_FACTORS) == 13
+    assert S.SNR_CUT_FACTORS[0] == 0.94
+    assert 1.0 in S.SNR_CUT_FACTORS
+    assert S.SNR_CUT_FACTORS[-1] == 1.06
+
+    wts = S.snr_cut_weightings(z=True)
+    assert len(wts) == 36  # 12 off-center factors x 3 weightings (survey r, plain S/N>10, survey r+z)
+    assert (S.SURVEY, 1.0) not in wts
+    assert (S.PLAIN_NAME, 1.0) not in wts
+    base_min = S.SELECTION["metacal"]["gal_snr_min"]
+    assert np.isclose(wts[S.SURVEY, 0.94][0].cuts.snr_min, base_min * 0.94)
+    assert np.isclose(wts[S.BOTH, 1.06][0].cuts.snr_min, base_min * 1.06)
+    plain_w, plain_t = wts[S.PLAIN_NAME, 0.94]
+    assert np.isclose(plain_w.cuts.snr_min, 9.4)
+    assert np.all(plain_t.w == 1.0)
+    assert plain_t.snr == plain_w.cuts.snr
+
+    # Synthetic 13-cut jackknife replicates: run A and run B differ by a constant +2e-3 plus zero-mean cut jitter
+    n_pairs, n_cells = 5, 10
+    rng = np.random.default_rng(7)
+    base_dp = rng.normal(0.0, 2e-3, n_pairs)
+    base_dc = rng.normal(0.0, 3e-3, n_cells)
+    cut_offsets_a = np.linspace(-3e-3, +3e-3, 13)
+    cut_offsets_b = -cut_offsets_a
+    by_run = [{}, {}]
+    for idx, f in enumerate(S.SNR_CUT_FACTORS):
+        ma = 1e-3 + cut_offsets_a[idx]
+        mb = -1e-3 + cut_offsets_b[idx]
+        dp_a = np.column_stack([base_dp + ma, np.zeros(n_pairs)])
+        dc_a = np.column_stack([base_dc + ma, np.zeros(n_cells)])
+        dp_b = np.column_stack([base_dp + mb, np.zeros(n_pairs)])
+        dc_b = np.column_stack([base_dc + mb, np.zeros(n_cells)])
+        by_run[0][f] = (({"m": ma, "c1": 0.0}, dc_a, np.ones(n_cells, bool)), ({"m": ma, "c1": 0.0}, dp_a, np.ones(n_pairs, bool)))
+        by_run[1][f] = (({"m": mb, "c1": 0.0}, dc_b, np.ones(n_cells, bool)), ({"m": mb, "c1": 0.0}, dp_b, np.ones(n_pairs, bool)))
+
+    cols = S.average_m_cuts(by_run)
+    assert len(cols) == 3
+    (va, epa, eca), (vb, epb, ecb), (vd, epd, ecd) = cols
+    assert np.isclose(va, +1e-3, atol=1e-12)
+    assert np.isclose(vb, -1e-3, atol=1e-12)
+    assert np.isclose(vd, +2e-3, atol=1e-12)
+    # Identical per-pair / per-cell baseline cancels exactly in paired difference
+    assert np.isclose(epd, 0.0, atol=1e-12)
+    assert np.isclose(ecd, 0.0, atol=1e-12)
+    assert np.isclose(epa, S._error_1d(base_dp, np.ones(n_pairs, bool)), rtol=1e-12)
+    assert np.isclose(eca, S._error_1d(base_dc, np.ones(n_cells, bool)), rtol=1e-12)
+    assert np.isclose(epb, epa, rtol=1e-12)
+    assert np.isclose(ecb, eca, rtol=1e-12)

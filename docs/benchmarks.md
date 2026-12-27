@@ -64,7 +64,7 @@ These are the main comparisons:
 | [Intrinsic alignments](tools/alignments.md) | CCL with FAST-PT | Alignment spectra within 0.8% (NLA) and 1.7% (DES Y3-like TATT) |
 | [Survey-property maps](tools/skymaps.md) | `decasu` | Identical maps from 990 CCDs at `nside` 32768, in 19 s on one core against 1,970 s on eight |
 | [Clustering systematics](tools/selection.md) | NaMaster, CARDiAC | Expected spectra within $2 \times 10^{-5}$ of NaMaster's mode coupling |
-| [Transfer-function emulator](tools/transfer.md) | DES Y6 Balrog, `edelweiss` | Shear response of 0.8435, against metadetect's $0.8431 \pm 0.0008$ |
+| [Transfer-function emulator](tools/transfer.md) | DES Y6 Balrog, `edelweiss` | Shear response of 0.8442, against metadetect's $0.8431 \pm 0.0008$ |
 | [3×2pt analysis, end to end](studies/closure.md) | 64 UNIONS-scale mocks | All seven parameters within $0.13\sigma$ of their inputs |
 
 ## Acknowledgments

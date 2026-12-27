@@ -6,14 +6,14 @@
 - `estimators`: power-spectrum and correlation-function estimators.
 - `covariance`: analytic covariance of the multipoles.
 - `mocks`: redshift-space galaxy mocks.
-- `joint`: joint theory of 3D clustering, projected clustering and lensing.
+- `lensing`: galaxy-galaxy lensing of the same galaxies, and its covariance with the multipoles.
 """
 
 from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["covariance", "eft", "estimators", "joint", "mocks", "window"],
+    ["covariance", "eft", "estimators", "lensing", "mocks", "window"],
     {
         "eft": [
             "EFTLoopTable",
@@ -25,10 +25,9 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "eft_pk_mu",
             "eft_xi_from_cosmology",
             "eft_xi_multipoles",
-            "linear_growth_rate",
-            "pk_to_xi_multipoles",
             "split_wiggle_nowiggle",
             "xi_to_wp",
         ],
+        "window": ["pk_to_xi_multipoles"],
     },
 )

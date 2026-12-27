@@ -63,8 +63,7 @@ Z_LO, Z_HI = 0.2129219, 0.2395602
 EPS = 20.0
 halos = np.load(f"{data_dir}/halos.npy")
 hz, hM = halos["z"].astype(np.float64), halos["M"].astype(np.float64)
-theta = np.radians(90.0 - halos["dec"].astype(np.float64))
-phi = np.radians(halos["ra"].astype(np.float64))
+ra, dec = halos["ra"].astype(np.float64), halos["dec"].astype(np.float64)
 rng = np.random.default_rng(1)
 hc = np.asarray(bfy.duffy08_concentration(hM, hz, COSMO["h"])) * 10 ** rng.normal(0, 0.15, hM.size)
 chi_lo, chi_hi = np.asarray(theory.comoving_distance(cosmo, jnp.array([Z_LO, Z_HI])))
@@ -147,7 +146,7 @@ for name in ("default", "converged"):
 print("S25 tables:", json.dumps(res["s25_tables"], indent=1), "nar_s:", res["t_table_s25_s"], flush=True)
 
 # ----------------------------------------------------------------------------- 2. S25 end-to-end maps
-pairs = bfy.halo_pairs(cosmo, nside, theta, phi, hz, hM, epsilon_max=EPS)
+pairs = bfy.halo_pairs(cosmo, nside, ra, dec, hz, hM, epsilon_max=EPS)
 z_j, M_j, c_j = jnp.asarray(hz), jnp.asarray(hM), jnp.asarray(hc)
 bary = jax.jit(bfy.baryonify_shell)
 m_nar, res["t_baryonify_s25_s"] = timed(bary, jnp.asarray(counts), pairs, table, z_j, M_j, c_j)
@@ -161,7 +160,7 @@ res["s25_maps"] = dict(
 )
 del pairs, m_nar, bf_map
 
-paint_pairs = bfy.halo_pairs(cosmo, nside, theta, phi, hz, hM, epsilon_max=EPS, min_pixels=0)
+paint_pairs = bfy.halo_pairs(cosmo, nside, ra, dec, hz, hM, epsilon_max=EPS, min_pixels=0)
 paint = jax.jit(bfy.paint_shell, static_argnames="field")
 y_nar, res["t_paint_y_s25_s"] = timed(lambda *a: paint(*a, field="y"), paint_pairs, table, z_j, M_j, c_j)
 y_nar = np.asarray(y_nar)
@@ -302,7 +301,7 @@ res["linear_velocity"] = dict(
 print("Linear velocity:", json.dumps(res["linear_velocity"], indent=1), flush=True)
 
 # ----------------------------------------------------------------------------- 4. kSZ painting, power, and stacking
-ksz_fn = jax.jit(bfy.paint_ksz)
+ksz_fn = jax.jit(lambda *a: 1e6 * bfy.paint_ksz(*a))  # microkelvin
 rng_k = np.random.default_rng(7)
 v_indep = rng_k.normal(0.0, sigma_v_3d, size=hM.size)
 ksz_indep, res["t_paint_ksz_s"] = timed(ksz_fn, paint_pairs, table, z_j, M_j, c_j, jnp.asarray(v_indep))
@@ -314,7 +313,7 @@ cdd1, cvd1, cvv1 = bfy.linear_velocity_cls(cosmo, w_one, lmax_v)
 delta_real_128 = hp.ud_grade(counts / counts.mean() - 1.0, nside_v)
 lat1 = lognormal.white_noise_latents(jax.random.key(99), lmax_v, (1,))
 v_map_real = bfy.linear_velocity_shells(jnp.asarray(delta_real_128)[None, :], cdd1, cvd1, cvv1, lat1, lmax=lmax_v, nthreads=2)[0]
-v_corr = np.asarray(bfy.halo_velocities(v_map_real, theta, phi))
+v_corr = np.asarray(bfy.halo_velocities(v_map_real, ra, dec))
 ksz_corr = np.asarray(ksz_fn(paint_pairs, table, z_j, M_j, c_j, jnp.asarray(v_corr)))
 
 # Exact 1-halo kSZ power spectrum prediction for this catalog
@@ -342,7 +341,7 @@ for il, lv in enumerate(ell_hm):
         ch = chi_h[sl]
         u_l = 2.0 * math.pi / ch**2 * np.sum(tc * w_r[None, :] * j0(lv * rg[None, :] / ch[:, None]), axis=-1)
         acc += np.sum(v_indep[sl] ** 2 * u_l**2)
-    cl_hm[il] = (bfy.T_CMB_UK / theory.C_KMS) ** 2 / (4.0 * math.pi) * acc
+    cl_hm[il] = ((1e6 * theory.T_CMB) / theory.C_KMS) ** 2 / (4.0 * math.pi) * acc
 
 # Bin empirical cl_ksz_indep around ell_hm
 cl_indep_at_hm = np.array([np.mean(cl_ksz_indep[max(1, l - 12) : l + 13]) for l in ell_hm])
@@ -361,7 +360,7 @@ num_corr = np.zeros(rb_edges.size - 1)
 den_corr = np.zeros(rb_edges.size - 1)
 # Use exact pair indices from paint_pairs
 for h_idx in idx_m[:1500]:
-    vec = hp.ang2vec(theta[h_idx], phi[h_idx])
+    vec = hp.ang2vec(ra[h_idx], dec[h_idx], lonlat=True)
     rad = rb_edges[-1] / chi_h[h_idx]
     pixs = hp.query_disc(nside, vec, rad, inclusive=False)
     pvecs = np.array(hp.pix2vec(nside, pixs)).T
@@ -377,8 +376,8 @@ for h_idx in idx_m[:1500]:
     np.add.at(den_corr, b, vc**2)
     np.add.at(cnt_stack, b, 1)
 
-tau_rec_indep = -(theory.C_KMS / bfy.T_CMB_UK) * num_stack / np.maximum(den_stack, 1e-30)
-tau_rec_corr = -(theory.C_KMS / bfy.T_CMB_UK) * num_corr / np.maximum(den_corr, 1e-30)
+tau_rec_indep = -(theory.C_KMS / (1e6 * theory.T_CMB)) * num_stack / np.maximum(den_stack, 1e-30)
+tau_rec_corr = -(theory.C_KMS / (1e6 * theory.T_CMB)) * num_corr / np.maximum(den_corr, 1e-30)
 # Exact mean input tau evaluated at rb_mid for those halos
 tau_in_mean = np.mean(
     [np.interp(np.log(rb_mid), np.log(rg), tau_curves[h_idx]) for h_idx in idx_m[:1500]], axis=0
@@ -404,8 +403,8 @@ del paint_pairs, ksz_indep, ksz_corr, tau_curves
 # ----------------------------------------------------------------------------- 5. Gradients (S25 + kSZ)
 gc.collect()
 sub = np.argsort(hM)[-500:]
-pairs_g = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS)
-ppairs_g = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS, min_pixels=0)
+pairs_g = bfy.halo_pairs(cosmo, nside, ra[sub], dec[sub], hz[sub], hM[sub], epsilon_max=EPS)
+ppairs_g = bfy.halo_pairs(cosmo, nside, ra[sub], dec[sub], hz[sub], hM[sub], epsilon_max=EPS, min_pixels=0)
 zs, Ms, cs = jnp.asarray(hz[sub]), jnp.asarray(hM[sub]), jnp.asarray(hc[sub])
 vs = jnp.asarray(v_indep[sub])
 shell_j = jnp.asarray(counts)

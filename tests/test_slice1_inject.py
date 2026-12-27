@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 from pathlib import Path
 import shutil
@@ -31,16 +30,19 @@ from narcissus.contracts import (
     SurveyConditions,
     TruthCatalog,
 )
+from narcissus.images import coaddition
 from narcissus.images import (
-    CoaddSet,
     coadd,
     default_gsparams,
     inject,
     inject_arms,
 )
-from narcissus.images.delivered import pixel_noise
+from narcissus.images.bright_stars import FULL_WELL
+from narcissus.images.delivered import pixel_noise, sky_level
 from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
-from narcissus.images.injection import InjectionMask, NoiseCancellation
+from narcissus.images.injection import InjectedExposure, InjectionMask
+from narcissus.images.swarp import run_swarp
+from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     GAIN,
@@ -51,6 +53,7 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
     load_tile_conditions,
     psfex_terms,
+    unwrap_ra,
     usable_chips,
 )
 
@@ -180,13 +183,11 @@ def _make_synthetic_conditions(
             "blank_sky_var_ratio": np.ones(n_exp, dtype=np.float32),
             "saturation_adu": np.full(n_exp, saturation_adu, dtype=np.float32),
             "airmass": np.full(n_exp, 1.05, dtype=np.float32),
-            "zenith_pa": np.zeros(n_exp, dtype=np.float32),
             "mjd": np.full(n_exp, 59000.0, dtype=np.float64),
             "mask_flags": np.zeros(n_exp, dtype=np.int32),
             "image_path": [""] * n_exp,
             "weight_path": [""] * n_exp,
             "mask_path": [""] * n_exp,
-            "noise_corr_path": [""] * n_exp,
         },
         metadata=ExposureMetadata(
             spin2=Spin2Convention.IAU,
@@ -689,24 +690,25 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
 
 
 @pytest.mark.skipif(not HAS_SWARP, reason="SWarp binary not available on PATH")
-def test_swarp_coadd_synthetic_two_exposure(tmp_path: Path) -> None:
-    """Verify SWarp coadd wrapper on a 2-exposure synthetic scene."""
-    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, n_exp=2, noise_var=0.0, saturation_adu=float("inf"))
+def test_swarp_agrees_with_the_numpy_stack(tmp_path: Path) -> None:
+    """On exposures that share the tile's pixels Lanczos-3 changes nothing, and each exposure's sky level comes out."""
+    cond, wcs = _make_synthetic_conditions(n_exp=2, saturation_adu=float("inf"))
     ra, dec = wcs.all_pix2world([128.4], [128.6], 1)
     truth = _make_truth(ra, dec, np.array([25.0]), hlr=np.array([0.45]), sersic_n=np.array([1.0]))
-    imset = inject(truth, cond, bg="synthetic", add_noise=False)
+    imset = inject(truth, cond, bg="synthetic")
+    stack = coadd(imset, cond, backend="python", workdir=tmp_path / "numpy")
+    swarped = coadd(imset, cond, workdir=tmp_path / "swarp", exp_outdir=tmp_path / "exposures", nthreads=2)
 
-    res = coadd(imset, cond, backend="swarp", workdir=tmp_path / "work", outdir=tmp_path / "out", nthreads=2)
-    assert isinstance(res, CoaddSet)
-    assert res.science_path.exists()
-    assert res.weight_path.exists()
-    sci = res.read_science()
-    wht = res.read_weight()
-    assert sci.shape == (256, 256)
-    assert wht.shape == (256, 256)
-    assert np.all(np.isfinite(sci))
-    assert float(sci.max()) > 100.0
-    assert float(np.median(wht)) > 0.0
+    levels, images = (300.0, 170.0), sorted((tmp_path / "exposures").glob("*image*"))
+    for path, level in zip(images, levels):
+        with fits.open(path, mode="update") as f:
+            f[1].data += np.float32(level)
+    with_sky, weight = tmp_path / "sky.fits", tmp_path / "sky-weight.fits"
+    run_swarp(images, sorted((tmp_path / "exposures").glob("*weight*")), with_sky, weight, swarped.read_header(), sky=levels)
+
+    for science, wht in ((swarped.read_science(), swarped.read_weight()), (fits.getdata(with_sky), fits.getdata(weight))):
+        np.testing.assert_allclose(science[4:-4, 4:-4], stack.read_science()[4:-4, 4:-4], atol=0.05)  # noise 7
+        np.testing.assert_allclose(wht[4:-4, 4:-4], stack.read_weight()[4:-4, 4:-4], rtol=0.05)  # SWarp scales weights to the noise it measures
 
 
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi g2-253-246 real data not available")
@@ -1017,13 +1019,11 @@ def test_psfex_field_borrows_a_usable_model():
             "blank_sky_var_ratio": pa.array([1.0, 1.0, 1.0], type=pa.float32()),
             "saturation_adu": pa.array([32600.0, 32600.0, 32600.0], type=pa.float32()),
             "airmass": pa.array([1.1, 1.1, 1.1], type=pa.float32()),
-            "zenith_pa": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
             "mjd": pa.array([60000.0, 60000.0, 60000.0], type=pa.float64()),
             "mask_flags": pa.array([0, 0, 0], type=pa.int32()),
             "image_path": pa.array(["", "", ""], type=pa.string()),
             "weight_path": pa.array(["", "", ""], type=pa.string()),
             "mask_path": pa.array(["", "", ""], type=pa.string()),
-            "noise_corr_path": pa.array(["", "", ""], type=pa.string()),
         }
     )
     exposures = ExposureTable(table=tbl, metadata=ExposureMetadata(seed_manifest={}))
@@ -1078,3 +1078,88 @@ def test_inject_bright_stars_draws_wings_and_bleeds():
     img_ext = inject(truth_faint, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=ext).get_ccd(9000001, 0, BAND_R).science
     assert float(img_ext[127, 190]) > 5.0
     assert int(np.sum(img_ext[:, 127] >= 32759.0)) > 20
+
+
+@pytest.mark.parametrize("mag, saturates", [(10.0, True), (16.0, False)])
+def test_bright_star_of_the_truth_is_recorded_like_any_other(mag, saturates):
+    """Drawn with its wide light or as a plain stamp, a star has the same flags and core mask."""
+    model, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.70, stamp_size=65)
+    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, noise_var=16.0, zp=30.0, psf_model=model)
+    ra, dec = wcs.all_pix2world([128.0], [128.0], 1)
+    star = TruthCatalog.from_dict(
+        dict(ra=ra, dec=dec, mag=[mag], z_true=[0.0], hlr=[0.0], sersic_n=[1.0], e_int=[[0.0, 0.0]], gamma=[[0.0, 0.0]],
+             object_type=[int(ObjectType.STAR)], morph_type=[int(MorphType.POINT)]),
+        band=BAND_R,
+    )
+    wide, plain = (inject(star, cond, bg="synthetic", band=BAND_R, add_noise=False, renderer="batched", bright_stars=b) for b in (True, False))
+    assert wide.injected[0] and wide.injection_flags[0] == plain.injection_flags[0] == (InjectionFlag.SATURATED if saturates else 0)
+    core = lambda s: (s.get_ccd(9000001, 0, BAND_R).injection_mask & InjectionMask.INJECTED_CORE) > 0
+    assert core(plain).any()
+    np.testing.assert_array_equal(core(wide), core(plain))
+
+
+def test_bled_charge_follows_the_exposures_gain():
+    """The sky that fills the pixels under a star is `gain * variance`, so a higher gain leaves less room and a longer trail."""
+    model, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.70, stamp_size=65)
+    trail = []
+    for gain in (1.0, 8.0):
+        cond, wcs = _make_synthetic_conditions(nx=128, ny=512, noise_var=1e4, gain=gain, saturation_adu=np.inf, zp=30.0, psf_model=model)
+        ra, dec = wcs.all_pix2world([64.0], [256.0], 1)
+        faint = _make_truth(ra, dec, np.array([1e-6]), hlr=np.array([0.3]))
+        image = inject(faint, cond, bg="synthetic", add_noise=False, renderer="batched",
+                       bright_stars=dict(ra=ra, dec=dec, star_r=np.array([12.0]))).get_ccd(9000001, 0, BAND_R).science
+        assert image.max() == pytest.approx(FULL_WELL - sky_level(100.0, gain), rel=1e-6)
+        trail.append(int(np.sum(image[:, 63] > 0.999 * image.max())))
+    assert trail[1] > 1.5 * trail[0]
+
+
+def _shifted_in_ra(header: str, ra0: float) -> str:
+    hdr = fits.Header.fromstring(header, sep="\n")
+    hdr["CRVAL1"] = ra0
+    return hdr.tostring(sep="\n", endcard=False, padding=False)
+
+
+@pytest.mark.parametrize("ra0", [0.0, 359.999, 180.0])
+def test_coadd_header_covers_chips_on_either_side_of_ra_zero(ra0):
+    """Two chips 0.01 deg apart give a coadd as large, and centred as well, at RA = 0 as anywhere else."""
+    def union(centre):
+        plane = np.zeros((64, 64), dtype=np.float32)
+        items = [InjectedExposure(1, 0, BAND_R, plane, plane, plane, plane.astype(np.int32), _shifted_in_ra(_tan_wcs_header(64, 64), (centre + d) % 360))
+                 for d in (-0.005, 0.005)]
+        return coaddition._union_tan_header(items, 30.0)
+
+    here, reference = union(ra0), union(150.0)
+    assert abs(here["NAXIS1"] - reference["NAXIS1"]) <= 1 and here["NAXIS2"] == reference["NAXIS2"]
+    assert 0.0 <= here["CRVAL1"] < 360.0
+    assert abs((here["CRVAL1"] - ra0 + 180.0) % 360.0 - 180.0) < 1e-4
+
+
+def test_unwrapped_right_ascensions_are_contiguous():
+    rng = np.random.default_rng(2)
+    for centre in rng.uniform(0.0, 360.0, 50).tolist() + [0.0, 359.9, 0.1, 180.0]:
+        ra = (centre + rng.uniform(-1.0, 1.0, 20)) % 360.0
+        out = unwrap_ra(ra)
+        assert np.ptp(out) <= 2.0
+        np.testing.assert_allclose(out % 360.0, ra, atol=1e-12)
+
+
+def test_opposite_noise_cancels_between_a_common_and_an_inverted_call():
+    """Each arm's noise depends on the mode, never on its neighbours: the mean of the two calls is the noiseless arm."""
+    cond, wcs = _make_synthetic_conditions(nx=96, ny=96, noise_var=64.0)
+    ra, dec = wcs.all_pix2world([48.0], [48.0], 1)
+    truth = _make_truth(ra, dec, np.array([20.0]), hlr=np.array([0.45]))
+    arms = {"1p": truth.with_added_shear(0.02, 0.0), "1m": truth.with_added_shear(-0.02, 0.0)}
+    draw = lambda **kw: {k: v.get_ccd(9000001, 0, BAND_R).science for k, v in inject_arms(arms, cond, bg="synthetic", **kw).items()}
+    clean, plus, minus = draw(add_noise=False), draw(noise_cancellation="common"), draw(noise_cancellation="invert")
+    for arm in arms:
+        np.testing.assert_allclose(0.5 * (plus[arm] + minus[arm]), clean[arm], atol=1e-4)
+
+
+def test_bright_stars_from_a_gaia_table_are_drawn_at_their_r_magnitude():
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128, noise_var=0.0)
+    ra, dec = wcs.all_pix2world([64.0], [64.0], 1)
+    empty = _make_truth(*wcs.all_pix2world([20.0], [20.0], 1), np.array([1e-6]), hlr=np.array([0.3]))
+    g, bp_rp = np.array([15.0]), np.array([2.5])
+    draw = lambda stars: inject(empty, cond, bg="synthetic", add_noise=False, renderer="batched",
+                                bright_stars=dict(ra=ra, dec=dec, **stars)).get_ccd(9000001, 0, BAND_R).science
+    np.testing.assert_allclose(draw(dict(phot_g_mean_mag=g, bp_rp=bp_rp)), draw(dict(star_r=gaia_r_mag(g, bp_rp))))

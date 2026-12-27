@@ -12,6 +12,7 @@ import pytest
 
 from narcissus.fields import lensing, sht
 from narcissus.galaxies import catalog
+from narcissus.observe import analytic, transfer
 
 pytestmark = [pytest.mark.decision("galaxies_and_survey.shear_composition"), pytest.mark.decision("spin2_convention")]
 
@@ -370,7 +371,9 @@ def test_prepared_points_matches_synthesis_points(spin: int, dtype, eps: float, 
     dec = np.concatenate([[90.0, -90.0, 0.0, 89.999999], dec_r])
 
     ref = np.asarray(
-        sht.synthesis_points(jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=spin, epsilon=eps)
+        sht.synthesis_points(
+            jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=spin, epsilon=eps, device="cpu"
+        )
     )
     prep = sht.prepare_synthesis_points(alm, lmax=lmax, spin=spin, epsilon=eps, npoints_estimate=len(ra))
     got = sht.eval_prepared_points(prep, ra, dec)
@@ -385,7 +388,8 @@ def test_prepared_points_matches_synthesis_points(spin: int, dtype, eps: float, 
             alm_sub[comp] = alm[comp]
             ref_sub = np.asarray(
                 sht.synthesis_points(
-                    jnp.asarray(alm_sub), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=2, epsilon=eps
+                    jnp.asarray(alm_sub), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=2, epsilon=eps,
+                    device="cpu",
                 )
             )
             prep_sub = sht.prepare_synthesis_points(
@@ -444,6 +448,7 @@ def test_paint_sources_chunked_parity_and_single_legendre_per_bin(
         spin2=spin2,
         lmax=lmax,
         epsilon=eps,
+        device="cpu",
     )
     full = catalog.paint_sources(
         jnp.asarray(ra), jnp.asarray(dec), jnp.asarray(e_mod), jnp.asarray(weight), **kw
@@ -599,3 +604,79 @@ def test_inject_systematics_per_bin_invariants_and_autodiff(seed: int):
     fd_val = (loss_jit(p_plus) - loss_jit(p_minus)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-13, atol=1e-15)
     np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-9, atol=1e-11)
+
+
+def test_inject_systematics_per_galaxy_values_ignore_the_bins():
+    """A coefficient per galaxy acts galaxy by galaxy, with or without `tomo_bin`; one per bin equals its expansion."""
+    rng = np.random.default_rng(3)
+    n, nbins = 100, 4
+    e1, e2, p1, p2, c, alpha = jnp.asarray(rng.normal(size=(6, n)))
+    bins = rng.integers(0, nbins, n)
+    psf = (p1, p2)
+    _, _, i1, i2 = catalog.inject_systematics(e1, e2, psf=psf, alpha=alpha, additive=(c, 0.0), tomo_bin=bins)
+    np.testing.assert_allclose(i1, c + alpha * p1, rtol=1e-14)
+    np.testing.assert_allclose(i2, alpha * p2, rtol=1e-14)
+    per_bin = jnp.asarray(rng.normal(size=nbins))
+    a = catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin, tomo_bin=bins)
+    b = catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin[bins], tomo_bin=bins)
+    np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="tomo_bin"):
+        catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin)
+
+
+@pytest.mark.parametrize("reduced_shear", [True, False])
+@pytest.mark.parametrize("spin2", ["IAU", "HEALPix"])
+def test_painted_dict_holds_the_shear_that_observers_expect(reduced_shear: bool, spin2: str):
+    """`gamma` of the catalogue dict is the shear: observers divide it by `1 - kappa`, once."""
+    rng = np.random.default_rng(6400)
+    lmax, n = 24, 300
+    kappa_alm = _random_alm(rng, lmax, spin=0) * 0.05
+    ra, dec = _random_sky_positions(rng, n)
+    painted = catalog.paint_sources(
+        ra, dec, rng.uniform(0.0, 0.5, n), kappa_alm=jnp.asarray(kappa_alm), key=jax.random.key(1),
+        reduced_shear=reduced_shear, spin2=spin2,
+    )
+    c = painted.as_dict()
+    gamma = np.array(sht.synthesis_points(lensing.kappa_alm_to_shear_alm(jnp.asarray(kappa_alm), lmax=lmax), ra, dec, spin=2))
+    gamma[1] *= -1.0 if spin2 == "IAU" else 1.0
+    np.testing.assert_allclose(np.asarray(c["gamma"]), gamma.T, atol=1e-9)
+    if reduced_shear:
+        assert float(jnp.max(jnp.abs(c["kappa"]))) > 0.01
+        np.testing.assert_allclose(transfer.lensed_ellipticity(c["e_int"], c["gamma"], c["kappa"]), c["e"], atol=1e-12)
+        cond = {"response": 0.8, "m": 0.01, "sigma_meas": 0.1}
+        latents = analytic.draw_latents(jax.random.key(2), cond, n)
+        c = {**c, "weight": jnp.ones(n), "tomo_bin": jnp.zeros(n, dtype=jnp.int32)}
+        without_e = {k: v for k, v in c.items() if k != "e"}
+        np.testing.assert_allclose(
+            analytic.observe(without_e, cond, latents)["e"], analytic.observe(c, cond, latents)["e"], atol=1e-12
+        )
+
+
+def test_orientations_do_not_depend_on_block_size():
+    rng = np.random.default_rng(6500)
+    lmax, n = 24, 400
+    kappa_alm = jnp.asarray(np.stack([_random_alm(rng, lmax, spin=0) * 0.05 for _ in range(2)]))
+    ra, dec = _random_sky_positions(rng, n)
+    kw = dict(kappa_alm=kappa_alm, tomo_bin=rng.integers(0, 2, n), key=jax.random.key(3))
+    e_mod = rng.uniform(0.0, 0.5, n)
+    whole = catalog.paint_sources(ra, dec, e_mod, **kw)
+    for block_size in (31, 170, 1000):
+        blocks = catalog.paint_sources(ra, dec, e_mod, block_size=block_size, **kw)
+        np.testing.assert_array_equal(blocks.e1_noise, whole.e1_noise)
+        np.testing.assert_allclose(blocks.e2, whole.e2, atol=1e-8)
+
+
+def test_paint_sources_traces_the_key_and_the_intrinsic_shear():
+    """A transformation over the key or the intrinsic shear alone gives the eager result."""
+    rng = np.random.default_rng(6600)
+    lmax, n = 16, 50
+    kappa_alm = jnp.asarray(_random_alm(rng, lmax, spin=0) * 0.05)
+    ra, dec = _random_sky_positions(rng, n)
+    e_mod, ia = rng.uniform(0.0, 0.5, n), jnp.asarray(rng.normal(0.0, 0.02, (2, n)))
+
+    def e1(key, ia):
+        return catalog.paint_sources(ra, dec, e_mod, kappa_alm=kappa_alm, key=key, intrinsic_shear=(ia[0], ia[1])).e1
+
+    key = jax.random.key(4)
+    np.testing.assert_allclose(jax.jit(lambda k: e1(k, ia))(key), e1(key, ia), atol=1e-12)
+    np.testing.assert_allclose(jax.jit(lambda g: e1(key, g))(ia), e1(key, ia), atol=1e-12)

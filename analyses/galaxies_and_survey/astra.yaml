@@ -138,13 +138,11 @@ decisions:
   shear_composition:
     label: Reduced-shear Seitz-Schneider composition versus linear shear addition
     rationale: >-
-      `paint_sources` and `paint_catalog` default to exact reduced shear
+      `paint_sources` defaults to exact reduced shear
       (`reduced_shear = True`, g = gamma / (1 - kappa)) combined with intrinsic
       ellipticity via the exact Mobius Seitz-Schneider composition
       (`composition = "seitz_schneider"`). Values: paint_sources::reduced_shear
-      = True; paint_sources::composition = "seitz_schneider";
-      paint_catalog::reduced_shear = True; paint_catalog::composition =
-      "seitz_schneider".
+      = True; paint_sources::composition = "seitz_schneider".
     options:
       seitz_schneider_reduced:
         label: Exact reduced shear with Seitz-Schneider Mobius composition

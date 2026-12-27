@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import integrate
 
-from narcissus.contracts.truth import ObjectType, Spin2Convention, TruthCatalog
+from narcissus.contracts.truth import ObjectType, Spin2Convention, TruthCatalog, ab_magnitude
 from narcissus.galaxies import population as pop
 
 pytestmark = [
@@ -66,9 +66,19 @@ def test_sampled_counts_match_galaxy_nz(tables, params):
     for k in range(2):
         n = np.sum(p.population == k)
         assert abs(n - expected[k]) < 5 * np.sqrt(expected[k])
-    galaxies = p.object_type == int(ObjectType.GALAXY)
-    r = 22.5 - 2.5 * np.log10(p.flux[galaxies, 2])
-    assert np.mean(r < 22.0) > 0.2
+
+
+@pytest.mark.parametrize("limit", [20.5, 22.0])
+def test_sample_is_complete_to_its_magnitude_limit(tables, params, limit):
+    """A sample to ``limit`` holds as many brighter galaxies as a deeper one, and no fainter star or quasar."""
+    band = "cfht_megacam-r"
+    draw = lambda depth, seed: pop.sample_population(params, tables, 0.5, jax.random.key(seed), mag_limit=depth, band=band)
+    sample, deeper = draw(limit, 1), draw(limit + 1.0, 2)
+    brighter = [ab_magnitude(p.flux[:, tables.bands.index(band)]) < limit for p in (sample, deeper)]
+    is_galaxy = [p.object_type == int(ObjectType.GALAXY) for p in (sample, deeper)]
+    a, b = (np.sum(x & y) for x, y in zip(brighter, is_galaxy))
+    assert abs(a - b) < 5 * np.sqrt(a + b) < 0.5 * a
+    assert np.all(brighter[0][~is_galaxy[0]])
 
 
 def test_absolute_magnitudes_follow_schechter(tables, params):

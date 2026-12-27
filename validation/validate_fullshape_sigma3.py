@@ -21,7 +21,6 @@ from scipy.integrate import quad
 jax.config.update("jax_enable_x64", True)
 
 from narcissus.cosmology import spectra, theory
-from narcissus.fullshape import joint
 
 
 def mr09_integrand(mu, r):
@@ -91,14 +90,6 @@ pk_k = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), 0.0, matter_
 ratio = np.interp(np.log(k), np.log(k_fp), sig3nl) / (sig3_ref * pk_k)
 res["fastpt_sig3nl_over_sigma3sq_Plin"] = [float(ratio.min()), float(ratio.max())]
 res["64_over_315"] = 64 / 315
-
-# Size of the b3nl term in P_gg for b1 = 2 under coevolution, z = 0
-b1 = 2.0
-params = joint.JointParams(cosmo=cosmo, bias=joint.GalaxyBiasParams.coevolution(b1))
-kk = jnp.asarray([0.1, 0.3])
-pgg = np.asarray(joint.galaxy_auto_power_3d(params, kk, 0.0))
-term = 2 * b1 * float(params.bias.b3nl) * np.interp(kk, k, sig3 * pk_k)
-res["b3nl_term_over_Pgg_b1_2_coev_z0_k0.1_0.3"] = (term / pgg).tolist()
 
 with open("validation/results/fullshape_sigma3.json", "w") as f:
     json.dump(res, f, indent=1)

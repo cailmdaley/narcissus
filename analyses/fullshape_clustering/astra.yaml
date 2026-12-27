@@ -1,10 +1,9 @@
 spec_version: "0.1.0"
-label: Full-shape 3D redshift-space clustering and joint 3D x 2D lensing
+label: Full-shape 3D redshift-space clustering and galaxy-galaxy lensing
 description: >-
   1-loop EFTofLSS multipoles with IR resummation (FOLPS-nu parity), Wilson
   Gaunt-Legendre window convolution, Yamamoto FKP estimators and Gaussian+SSC
-  covariances, DESI DR1 LRG public fit, and joint 3D full-shape x 2D lensing
-  forecasts.
+  covariances, and galaxy-galaxy lensing of the same galaxies.
 
 analyses:
   root:
@@ -25,39 +24,6 @@ outputs:
     recipe:
       command: >-
         narcissus-validate benchmark_fullshape_estimators.py --out {output} -- --fig {output}
-
-  desi_dr1_lrg_window_fig:
-    label: DESI DR1 LRG public full-shape fit with window convolution figure
-    type: figure
-    format: png
-    tags:
-      - overview
-    description: >-
-      Full-shape 1-loop EFT fit to public DESI DR1 LRG NGC (0.4 < z < 0.6)
-      demonstrating window convolution impact (`docs/figures/desi_dr1_lrg_window.png`).
-    inputs:
-      - root.desi_dr1_lrg
-    decisions:
-      - eft_loop_and_ir_resummation
-      - fullshape_window_and_cov
-    recipe:
-      command: >-
-        narcissus-validate fit_desi_dr1_lrg.py --artifact docs/figures/desi_dr1_lrg_window.png --out {output} -- --desi-dir {inputs.root.desi_dr1_lrg}
-
-  fullshape_joint_contours_fig:
-    label: Joint 3D full-shape clustering and 2D galaxy-galaxy lensing forecast figure
-    type: figure
-    format: png
-    description: >-
-      Demonstrates degeneracy breaking in joint 3D+2D forward modeling
-      (`docs/figures/fullshape_joint_contours.png`).
-    decisions:
-      - theory_and_spectra.tomographic_spectra_projection
-      - eft_loop_and_ir_resummation
-      - fullshape_window_and_cov
-    recipe:
-      command: >-
-        narcissus-validate benchmark_fullshape_joint.py --artifact docs/figures/fullshape_joint_contours.png --out {output}
 
 decisions:
   eft_loop_and_ir_resummation:
@@ -97,8 +63,6 @@ findings:
   folps_eft_parity:
     claim: >-
       1-loop EFTofLSS multipoles match FOLPS-nu to better than 0.1% at 38x
-      speedup (1.02 ms vs 39.1 ms) and recover public DESI DR1 LRG clustering
-      with exact window convolution.
+      speedup (1.02 ms vs 39.1 ms).
     evidence:
-      - artifact: desi_dr1_lrg_window_fig#committed
       - artifact: fullshape_estimators_fig#committed

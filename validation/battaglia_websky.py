@@ -35,7 +35,7 @@ from narcissus.fields import baryonify as bfy
 
 ROOT = Path(__file__).resolve().parents[1]
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)
-T_CMB_UK = bfy.T_CMB_UK
+T_CMB_UK = 1e6 * theory.T_CMB
 C_KMS = theory.C_KMS
 SIGMA_T = 6.6524587321e-29  # m^2
 M_P = 1.67262192e-27  # kg
@@ -55,7 +55,7 @@ def tinker08_dndlog10M_200c(M, z):
     """Tinker et al. (2008) `dn/dlog10 M_200c` (comoving Mpc^-3), as `validate_ksz_velocity_variance.py`."""
     k = np.geomspace(1e-5, 1e2, 2048)
     pk = np.asarray(theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.array([z]))[0])
-    rho_m0 = COSMO.omega_m * bfy._RHO_CRIT0_H2 * COSMO.h**2
+    rho_m0 = COSMO.omega_m * theory.RHO_CRIT_H2 * COSMO.h**2
     kr = ((3.0 * M / (4.0 * math.pi * rho_m0)) ** (1 / 3))[:, None] * k[None]
     w = np.where(kr < 1e-3, 1.0 - 0.1 * kr**2, 3.0 * (np.sin(kr) - kr * np.cos(kr)) / np.maximum(kr, 1e-12) ** 3)
     sig2 = np.trapezoid(k**3 * pk * w**2, np.log(k), axis=-1) / (2.0 * math.pi**2)
@@ -102,7 +102,7 @@ def project(shape, X, cut):
 
 
 def rho_crit(z):
-    return bfy._RHO_CRIT0_H2 * COSMO.h**2 * float(theory.hubble_e(COSMO, jnp.array(z))) ** 2  # Msun / Mpc^3
+    return theory.RHO_CRIT_H2 * COSMO.h**2 * float(theory.hubble_e(COSMO, jnp.array(z))) ** 2  # Msun / Mpc^3
 
 
 def b16_tau(X, M, z, cut):

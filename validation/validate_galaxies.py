@@ -388,7 +388,7 @@ def nfw_u(k, mass, z, h):
     from scipy.special import sici
 
     c = clustering._duffy_concentration(mass, z, h)
-    rho_m = COSMO.omega_m * clustering._RHO_CRIT_H2 * h**2
+    rho_m = COSMO.omega_m * theory.RHO_CRIT_H2 * h**2
     r200 = (3.0 * mass / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
     x = k * r200 / c
     si1, ci1 = sici((1.0 + c) * x)
@@ -400,7 +400,7 @@ def nfw_u(k, mass, z, h):
 def tinker_tables(log10_mass, z_halo):
     """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
     h = float(COSMO.h)
-    rho_m = float(COSMO.omega_m) * clustering._RHO_CRIT_H2 * h**2
+    rho_m = float(COSMO.omega_m) * theory.RHO_CRIT_H2 * h**2
     k = np.geomspace(1e-4, 100.0, 4000)
     lnm = np.log(10**log10_mass)
     radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)
@@ -552,7 +552,7 @@ def section_rsd():
         # the mocks' own projection: galaxies in bin j come from shell s with weight int n_j W_s dz;
         # to first order the velocities move (1 + z_e) v(z_e) / (z2 - z1) of the bin across each edge z_e
         kern = np.zeros((lmax + 1, len(shells), len(shells)))
-        kern[: lmax_v + 1] = clustering._velocity_kernel(shells, COSMO, lmax_v)
+        kern[: lmax_v + 1] = clustering._velocity_kernel(shells, COSMO, lmax_v) / theory.C_KMS
         proj, pred_rsd = [], []
         for lo, hi in bins:
             nz_j = nz * ((z_grid >= lo) & (z_grid < hi))
@@ -617,7 +617,7 @@ def section_magnification():
     shells = theory.linear_windows(zb)
     z_eff = jnp.array([sh.zeff for sh in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(sh.za, sh.wa, sh.zeff) for sh in shells])
-    chi = theory.comoving_distance(COSMO, z_eff) / (theory.C_KMS / (100.0 * COSMO.h))
+    chi = theory.distance_and_hubble(COSMO, z_eff)[0]
     z_grid = np.linspace(0.0, 1.6, 1600)
     z0 = float(shells[4].zeff)
     nz = np.exp(-0.5 * ((z_grid - z0) / 0.04) ** 2)
@@ -629,7 +629,7 @@ def section_magnification():
     resp = {v: [] for v in variants}
     t_lens = []
     for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 700)):
-        kappa = np.asarray(lensing.born_convergence(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m))
+        kappa = np.asarray(lensing.born_lensing(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m, quadrature=False).kappa_shells)
         k_alm = np.stack([np.asarray(sht.map2alm(jnp.asarray(k), lmax, niter=3, nthreads=NTHREADS)) for k in kappa])
         cat = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         flux = np.random.default_rng(r).random(cat.size) ** (-1.0 / alpha)
@@ -650,7 +650,7 @@ def section_magnification():
             "deflection_only": point_alm(lensed.ra, lensed.dec, lmax) - point_alm(cat.ra, cat.dec, lmax),
         }
         cat_m = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm,
-                                         kappa_shells=kappa, mag_alpha=alpha, nthreads=NTHREADS)
+                                         kappa=kappa, mag_alpha=alpha, nthreads=NTHREADS)
         cat_0 = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         maps["counts_level"] = point_alm(cat_m.ra, cat_m.dec, lmax) - point_alm(cat_0.ra, cat_0.dec, lmax)
         ckk = cl(k_eff)

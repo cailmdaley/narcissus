@@ -5,12 +5,11 @@ from __future__ import annotations
 import jax
 import numpy as np
 import pytest
+from scipy.special import j0
 
 from narcissus.contracts import RenderMode
+from narcissus.images.psf.physical import matern32_wavevectors
 from narcissus.images.psf import (
-    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
-    DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
-    DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
     AtmosphereConfig,
     ChromaticConfig,
     DriftConfig,
@@ -21,22 +20,27 @@ from narcissus.images.psf import (
     PhysicalPsfField,
     SiteConfig,
     StarContaminationConfig,
+    draw_star_moments,
+    megacam_layout,
+    simulate_star_moments,
+    unweighted_moments,
+)
+from narcissus.images.psf.physical import (
+    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
+    DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
+    DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
     binary_moments_from_latents,
     brighter_fatter_moments,
     ccd_pathologies_from_latents,
     chip_flatness_delta_t,
     chip_flatness_from_latents,
     draw_psf_latents,
-    draw_star_moments,
     fresh_spatial_from_latents,
     instrument_drift_from_latents,
     jitter_from_latents,
-    megacam_layout,
     noll_zernikes,
     powerlaw_lam_eff,
     sed_beta_from_gi,
-    simulate_star_moments,
-    unweighted_moments,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.psf_model")
@@ -242,20 +246,15 @@ def test_simulate_star_moments_component_switches_and_additivity():
     np.testing.assert_allclose(trace_no_jit_ccd["additivity_residual"], 0.0, atol=1e-12)
 
 
-def test_instrument_drift_matches_megacam_autocorrelation():
-    rng = np.random.default_rng(100)
-    # Four timestamps probing 3 min, 1.5 h, and 24 h (next night) lags from t=0.
-    times_s = np.array([0.0, 180.0, 5400.0, 86_400.0])
-    z = rng.normal(size=(4, 3, 4000))
-    traj = instrument_drift_from_latents(z, times_s, config=DriftConfig())
-    assert traj.shape == (4, 4000)
-
-    r_3min = float(np.corrcoef(traj[0], traj[1])[0, 1])
-    r_1p5h = float(np.corrcoef(traj[0], traj[2])[0, 1])
-    r_24h = float(np.corrcoef(traj[0], traj[3])[0, 1])
-    assert 0.71 <= r_3min <= 0.80
-    assert 0.35 <= r_1p5h <= 0.45
-    assert 0.15 <= r_24h <= 0.25
+@pytest.mark.parametrize("config", [DriftConfig(), DriftConfig(w_fast=0.2, tau_fast_s=600.0, w_slow=0.7, tau_slow_s=20_000.0, w_fresh=0.1)])
+def test_instrument_drift_has_its_autocorrelation(config):
+    """Unit variance, and two decaying exponentials between any two exposures, however unevenly spaced."""
+    times = np.array([0.0, 180.0, 700.0, 5400.0, 30_000.0, 86_400.0])
+    n = 200_000
+    states = instrument_drift_from_latents(np.random.default_rng(100).normal(size=(times.size, 3, n)), times, config=config)
+    lag = np.abs(times[:, None] - times)
+    expected = config.w_fast * np.exp(-lag / config.tau_fast_s) + config.w_slow * np.exp(-lag / config.tau_slow_s) + config.w_fresh * (lag == 0)
+    np.testing.assert_allclose(states @ states.T / n, expected, atol=5 * np.sqrt(2 / n))
 
 
 def test_chip_non_flatness_additive_4612px_pattern():
@@ -594,3 +593,13 @@ def test_draw_star_moments_splits_held_out_stars_and_repeats():
     assert len(a["train"]["ccd"]) == 2 * n_train and len(a["test"]["ccd"]) == 2 * 5
     np.testing.assert_allclose(a["test"]["measured"] - a["test"]["total"], a["test"]["noise"], atol=1e-14)
     np.testing.assert_array_equal(a["test"]["total"], b["test"]["total"])
+
+
+def test_fresh_field_correlation_length_is_matern_three_halves():
+    """Wavevectors drawn for a length L give the correlation `(1 + x) exp(-x)`, `x = sqrt(3) r / L`, and scale as 1 / L."""
+    rad, ang = matern32_wavevectors(4000, 4.0)
+    r = np.array([0.5, 2.0, 4.0, 8.0])
+    measured = [np.mean(j0(rad * x)) for x in r]
+    x = np.sqrt(3.0) * r / 4.0
+    np.testing.assert_allclose(measured, (1 + x) * np.exp(-x), atol=3e-3)
+    np.testing.assert_allclose(matern32_wavevectors(4000, 8.0)[0], rad / 2, rtol=1e-12)

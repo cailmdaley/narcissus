@@ -54,8 +54,7 @@ Z_LO, Z_HI = 0.2129219, 0.2395602
 EPS = 20.0
 halos = np.load(f"{work}/halos.npy")
 hz, hM = halos["z"].astype(np.float64), halos["M"].astype(np.float64)
-theta = np.radians(90.0 - halos["dec"].astype(np.float64))
-phi = np.radians(halos["ra"].astype(np.float64))
+ra, dec = halos["ra"].astype(np.float64), halos["dec"].astype(np.float64)
 rng = np.random.default_rng(1)
 hc = np.asarray(bfy.duffy08_concentration(hM, hz, COSMO["h"])) * 10 ** rng.normal(0, 0.15, hM.size)
 chi_lo, chi_hi = np.asarray(theory.comoving_distance(cosmo, jnp.array([Z_LO, Z_HI])))
@@ -91,18 +90,18 @@ def timed(fn, *a, n=1):
 
 # ----------------------------------------------------------------------------- 1. pairs
 t = time.time()
-pairs = bfy.halo_pairs(cosmo, nside, theta, phi, hz, hM, epsilon_max=EPS)
+pairs = bfy.halo_pairs(cosmo, nside, ra, dec, hz, hM, epsilon_max=EPS)
 res["t_pairs_s"] = time.time() - t
-paint_pairs = bfy.halo_pairs(cosmo, nside, theta, phi, hz, hM, epsilon_max=EPS, min_pixels=0)
+paint_pairs = bfy.halo_pairs(cosmo, nside, ra, dec, hz, hM, epsilon_max=EPS, min_pixels=0)
 chi = np.asarray(pairs.chi)
 radius = EPS * np.asarray(pairs.r200) / chi
-mine = bfy._query_discs(nside, theta, phi, radius)
+mine = bfy._query_discs(nside, np.radians(90.0 - dec), np.radians(ra), radius)
 mismatch = 0
 order = np.argsort(mine[1], kind="stable")
 p_sorted, h_sorted = mine[0][order], mine[1][order]
 bounds = np.searchsorted(h_sorted, np.arange(hM.size + 1))
 for i in range(hM.size):
-    q = hp.query_disc(nside, hp.ang2vec(theta[i], phi[i]), radius[i], inclusive=False)
+    q = hp.query_disc(nside, hp.ang2vec(ra[i], dec[i], lonlat=True), radius[i], inclusive=False)
     mismatch += len(set(q.tolist()) ^ set(p_sorted[bounds[i]:bounds[i + 1]].tolist()))
 res["pairs"] = dict(n_pairs=int(np.asarray(pairs.valid).sum()), n_pixels=int(pairs.pix.size),
                     pixels_differing_from_query_disc=int(mismatch))
@@ -222,8 +221,8 @@ json.dump(res, open("validation/results/baryonify_validation.json", "w"), indent
 # On the 2,000 most massive haloes, so the reverse pass fits on a shared 29 GB machine.
 del pairs, paint_pairs
 sub = np.argsort(hM)[-2000:]
-pairs = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS)
-paint_pairs = bfy.halo_pairs(cosmo, nside, theta[sub], phi[sub], hz[sub], hM[sub], epsilon_max=EPS, min_pixels=0)
+pairs = bfy.halo_pairs(cosmo, nside, ra[sub], dec[sub], hz[sub], hM[sub], epsilon_max=EPS)
+paint_pairs = bfy.halo_pairs(cosmo, nside, ra[sub], dec[sub], hz[sub], hM[sub], epsilon_max=EPS, min_pixels=0)
 z, M, c = jnp.asarray(hz[sub]), jnp.asarray(hM[sub]), jnp.asarray(hc[sub])
 shell = jnp.asarray(counts)
 w = jnp.asarray(np.random.default_rng(2).normal(size=counts.size))

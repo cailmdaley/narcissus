@@ -37,11 +37,15 @@ from scipy.special import gamma as _scipy_gamma
 from narcissus.cosmology.spectra import sigma3_sq
 from narcissus.cosmology.theory import (
     Cosmology,
+    _leggauss_cached,
     comoving_distance,
+    growth_rate,
     hubble_e,
-    linear_growth,
     linear_matter_power,
 )
+
+from ._math import cubic_spline, legendre, spherical_bessel_j
+from .window import pk_to_xi_multipoles
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +69,8 @@ class EFTParams:
     - Stochastic: `P_shot` [fiducial `1/n_bar` in `(Mpc/h)^3`], `a0`
       [dimensionless shot-noise amplitude], `a2` [in `(Mpc/h)^2`, multiplying
       `(k*mu)^2`], combined as `P_shot * (a0 + a2 * (k*mu)^2)`.
+    - Lensing: `c_gm` [in `(Mpc/h)^2`, multiplying `k^2 P_lin(k)` in the
+      galaxy-matter spectrum of `fullshape.lensing`; clustering ignores it].
     """
 
     b1: float | jax.Array = 2.0
@@ -78,6 +84,7 @@ class EFTParams:
     P_shot: float | jax.Array = 0.0
     a0: float | jax.Array = 1.0
     a2: float | jax.Array = 0.0
+    c_gm: float | jax.Array = 0.0
 
     def tree_flatten(self):
         children = (
@@ -92,6 +99,7 @@ class EFTParams:
             self.P_shot,
             self.a0,
             self.a2,
+            self.c_gm,
         )
         return children, None
 
@@ -149,110 +157,6 @@ class EFTLoopTable:
 # ---------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=32)
-def _leggauss_cached(n: int) -> tuple[np.ndarray, np.ndarray]:
-    return np.polynomial.legendre.leggauss(n)
-
-
-def _legendre_poly(ell: int, mu: jax.Array) -> jax.Array:
-    """Legendre polynomial `L_ell(mu)` for `ell in {0, 2, 4}`."""
-    if ell == 0:
-        return jnp.ones_like(mu)
-    if ell == 2:
-        return 0.5 * (3.0 * mu * mu - 1.0)
-    if ell == 4:
-        mu2 = mu * mu
-        return 0.125 * (35.0 * mu2 * mu2 - 30.0 * mu2 + 3.0)
-    raise ValueError(f"Unsupported multipole ell={ell}; expected 0, 2, or 4.")
-
-
-def _spherical_j0(x: jax.Array) -> jax.Array:
-    """Differentiable spherical Bessel function `j_0(x) = sin(x)/x`."""
-    small = jnp.abs(x) < 1e-3
-    x_safe = jnp.where(small, 1.0, x)
-    x2 = x * x
-    taylor = 1.0 - x2 / 6.0 + (x2 * x2) / 120.0
-    exact = jnp.sin(x_safe) / x_safe
-    return jnp.where(small, taylor, exact)
-
-
-def _spherical_j2(x: jax.Array) -> jax.Array:
-    """Differentiable spherical Bessel function `j_2(x)`."""
-    small = jnp.abs(x) < 1e-3
-    x_safe = jnp.where(small, 1.0, x)
-    x2 = x * x
-    taylor = x2 / 15.0 - (x2 * x2) / 210.0 + (x2 * x2 * x2) / 7560.0
-    inv_x = 1.0 / x_safe
-    inv_x2 = inv_x * inv_x
-    exact = (3.0 * inv_x2 - 1.0) * inv_x * jnp.sin(x_safe) - 3.0 * inv_x2 * jnp.cos(x_safe)
-    return jnp.where(small, taylor, exact)
-
-
-def _cubic_spline_eval(
-    x_eval: jax.Array, x_grid: jax.Array, y_grid: jax.Array
-) -> jax.Array:
-    """Differentiable natural cubic spline interpolation.
-
-    Parameters
-    ----------
-    x_eval
-        Query coordinates, arbitrary shape `(...)`.
-    x_grid
-        Strictly increasing 1D knot locations, shape `(n,)`.
-    y_grid
-        Values at `x_grid`, shape `(..., n)` (last axis matches `x_grid`).
-
-    Returns
-    -------
-    Interpolated values of shape `(*y_grid.shape[:-1], *x_eval.shape)`.
-    """
-    x_grid = jnp.asarray(x_grid)
-    y_grid = jnp.asarray(y_grid)
-    x_eval = jnp.asarray(x_eval)
-    dtype = jnp.result_type(x_grid, y_grid, x_eval)
-    x_grid = x_grid.astype(dtype)
-    y_grid = y_grid.astype(dtype)
-    x_eval = x_eval.astype(dtype)
-
-    n = x_grid.shape[0]
-    batch_shape = y_grid.shape[:-1]
-    y_2d = y_grid.reshape(-1, n)  # (B, n)
-    eval_shape = x_eval.shape
-    xe_1d = x_eval.reshape(-1)  # (M,)
-
-    h = jnp.diff(x_grid)  # (n-1,)
-    # Natural cubic spline tridiagonal system for interior second derivatives M_1..M_{n-2}
-    m_int = n - 2
-    dl = jnp.concatenate([jnp.zeros((1,), dtype=dtype), h[1:-1]])
-    d = 2.0 * (h[:-1] + h[1:])
-    du = jnp.concatenate([h[1:-1], jnp.zeros((1,), dtype=dtype)])
-
-    dy = jnp.diff(y_2d, axis=-1) / h[None, :]  # (B, n-1)
-    rhs = 6.0 * (dy[:, 1:] - dy[:, :-1])  # (B, n-2)
-    # tridiagonal_solve expects (m_int, B)
-    M_int = jax.lax.linalg.tridiagonal_solve(dl, d, du, rhs.T).T  # (B, n-2)
-    zeros_b = jnp.zeros((y_2d.shape[0], 1), dtype=dtype)
-    M = jnp.concatenate([zeros_b, M_int, zeros_b], axis=-1)  # (B, n)
-
-    idx = jnp.clip(jnp.searchsorted(x_grid, xe_1d, side="right") - 1, 0, n - 2)
-    x0 = x_grid[idx]
-    hi = h[idx]
-    t = (xe_1d - x0) / hi
-    u = 1.0 - t
-
-    y0 = y_2d[:, idx]
-    y1 = y_2d[:, idx + 1]
-    M0 = M[:, idx]
-    M1 = M[:, idx + 1]
-
-    vals = (
-        u[None, :] * y0
-        + t[None, :] * y1
-        + (hi * hi / 6.0)[None, :] * ((u**3 - u)[None, :] * M0 + (t**3 - t)[None, :] * M1)
-    )
-    return vals.reshape(batch_shape + eval_shape)
-
-
 def _dst1_ortho(x: jax.Array) -> jax.Array:
     """Exact orthonormal Discrete Sine Transform Type-I (self-inverse) in JAX.
 
@@ -264,16 +168,6 @@ def _dst1_ortho(x: jax.Array) -> jax.Array:
     spec = jnp.fft.rfft(odd_ext, axis=-1)
     scale = -1.0 / math.sqrt(2.0 * (n + 1))
     return jnp.imag(spec[..., 1 : n + 1]) * scale
-
-
-def _trapz(y: jax.Array, x: jax.Array, axis: int = -1) -> jax.Array:
-    """Composite trapezoidal rule along `axis`."""
-    dx = jnp.diff(x)
-    y_left = jnp.take(y, jnp.arange(y.shape[axis] - 1), axis=axis)
-    y_right = jnp.take(y, jnp.arange(1, y.shape[axis]), axis=axis)
-    shape = [1] * y.ndim
-    shape[axis] = dx.shape[0]
-    return jnp.sum(0.5 * (y_left + y_right) * dx.reshape(shape), axis=axis)
 
 
 def _extrapolate_pk_loglog(
@@ -290,7 +184,7 @@ def _extrapolate_pk_loglog(
 
     # Interior cubic spline in (ln k, ln P)
     log_kt_clamped = jnp.clip(log_kt, log_k[0], log_k[-1])
-    log_pk_int = _cubic_spline_eval(log_kt_clamped, log_k, log_pk)
+    log_pk_int = cubic_spline(log_kt_clamped, log_k, log_pk)
 
     # Endpoint power-law slopes from first/last 4 points (robust & smooth)
     slope_lo = (log_pk[3] - log_pk[0]) / (log_k[3] - log_k[0])
@@ -380,12 +274,12 @@ def split_wiggle_nowiggle(
     idx_odd_gap = np.arange(mcut_min, mcut_max - 1)
 
     # Match FOLPSnu 1-based knot positions for even (1..m) and odd (1..m)
-    even_fill = _cubic_spline_eval(
+    even_fill = cubic_spline(
         jnp.asarray(idx_even_gap + 1, dtype=dtype),
         jnp.asarray(idx_even_keep + 1, dtype=dtype),
         fst_even[idx_even_keep],
     )
-    odd_fill = _cubic_spline_eval(
+    odd_fill = cubic_spline(
         jnp.asarray(idx_odd_gap + 1, dtype=dtype),
         jnp.asarray(idx_odd_keep + 1, dtype=dtype),
         fst_odd[idx_odd_keep],
@@ -746,9 +640,9 @@ def _compute_single_loop_table(
     fk_sig = jnp.interp(jnp.log(k_sig), jnp.log(k_in), fk_ratio_in)
     ln_ksig = jnp.log(k_sig)
     inv_6pi2 = 1.0 / (6.0 * math.pi**2)
-    sigma2psi = inv_6pi2 * _trapz(k_sig * pk_sig, ln_ksig)
-    sigma2v = inv_6pi2 * _trapz(k_sig * pk_sig * fk_sig, ln_ksig)
-    sigma2w = inv_6pi2 * _trapz(k_sig * pk_sig * fk_sig * fk_sig, ln_ksig)
+    sigma2psi = inv_6pi2 * jnp.trapezoid(k_sig * pk_sig, ln_ksig)
+    sigma2v = inv_6pi2 * jnp.trapezoid(k_sig * pk_sig * fk_sig, ln_ksig)
+    sigma2w = inv_6pi2 * jnp.trapezoid(k_sig * pk_sig * fk_sig * fk_sig, ln_ksig)
 
     # P13 / P_L terms (9 matter/RSD + 1 bias)
     vecf_M13dt = vecf @ M13_m[1]
@@ -826,7 +720,7 @@ def _compute_single_loop_table(
 
 
 # @sc [decision:fullshape_clustering.eft_loop_and_ir_resummation,label:units] fullshape-eft-hmpc-boundary
-# Core fullshape.eft operates in h/Mpc and (Mpc/h)^3; conversions to/from Mpc happen strictly at eft_multipoles_from_cosmology / fullshape.joint.
+# Core fullshape.eft operates in h/Mpc and (Mpc/h)^3; conversions to/from Mpc happen strictly at eft_multipoles_from_cosmology / eft_xi_from_cosmology / fullshape.lensing.
 def eft_loop_table(
     k_lin: jax.Array,
     pk_lin: jax.Array,
@@ -907,13 +801,13 @@ def eft_loop_table(
     p_grid = jnp.geomspace(1e-6, k_s, 256, dtype=dtype)
     pk_nw_p = _extrapolate_pk_loglog(k_lin, pk_nw_arr, p_grid)
     pr = p_grid * r_bao
-    j0_pr = _spherical_j0(pr)
-    j2_pr = _spherical_j2(pr)
+    j0_pr = spherical_bessel_j(0, pr)
+    j2_pr = spherical_bessel_j(2, pr)
     ln_p = jnp.log(p_grid)
-    Sigma2 = (1.0 / (6.0 * math.pi**2)) * _trapz(
+    Sigma2 = (1.0 / (6.0 * math.pi**2)) * jnp.trapezoid(
         p_grid * pk_nw_p * (1.0 - j0_pr + 2.0 * j2_pr), ln_p
     )
-    deltaSigma2 = (1.0 / (2.0 * math.pi**2)) * _trapz(p_grid * pk_nw_p * j2_pr, ln_p)
+    deltaSigma2 = (1.0 / (2.0 * math.pi**2)) * jnp.trapezoid(p_grid * pk_nw_p * j2_pr, ln_p)
 
     return EFTLoopTable(
         k_out=k_out_arr,
@@ -1048,7 +942,7 @@ def eft_pk_mu(
     log_k_grid = jnp.log(loop_table.k_out)
     log_k_eval = jnp.log(k_b)
 
-    tab_w = _cubic_spline_eval(log_k_eval, log_k_grid, loop_table.table_wiggle)
+    tab_w = cubic_spline(log_k_eval, log_k_grid, loop_table.table_wiggle)
     f0 = loop_table.f0
     fk = tab_w[1] * f0
     pkl = tab_w[0]
@@ -1059,7 +953,7 @@ def eft_pk_mu(
     if not ir_resum:
         return kaiser_fac * pkl + peft_w
 
-    tab_nw = _cubic_spline_eval(log_k_eval, log_k_grid, loop_table.table_nw)
+    tab_nw = cubic_spline(log_k_eval, log_k_grid, loop_table.table_nw)
     pkl_nw = tab_nw[0]
     peft_nw = _peft_nonlin(k_b, mu_b, f0, params, tab_nw, loop_table.sigma2w_nw)
 
@@ -1137,7 +1031,7 @@ def eft_multipoles(
     out = []
     for ell in ells:
         # Factor of 2 from symmetry on [-1, 1] cancels the 1/2 in (2*ell + 1)/2
-        leg = _legendre_poly(int(ell), mu_obs)
+        leg = legendre(int(ell), mu_obs)
         p_ell = (2 * int(ell) + 1) * vol_fac * jnp.sum((w_mu * leg)[:, None] * pk_2d, axis=0)
         out.append(p_ell)
     return jnp.stack(out, axis=0)
@@ -1146,156 +1040,6 @@ def eft_multipoles(
 # ---------------------------------------------------------------------------
 # Differentiable FFTLog Hankel transform: P_ell(k) -> xi_ell(s) and w_p(r_p)
 # ---------------------------------------------------------------------------
-
-
-@lru_cache(maxsize=16)
-def _hankel_mellin_kernel_np(
-    ells: tuple[int, ...],
-    n_fftlog: int,
-    k_min: float,
-    k_max: float,
-    bias_b: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Precompute Mellin transform kernel `M_ell(z_m)` for spherical Hankel transform.
-
-    For `P_ell(k) = sum_m c_m k^{b + i eta_m}`, we have `z_m = (3 + b) + i eta_m`
-    and:
-        xi_ell(s) = (i^ell / (2 pi^2)) int_0^inf (dk/k) [k^3 P_ell(k)] j_ell(ks)
-                  = sum_m c_m * M_ell(z_m) * s^{-z_m}
-    where `M_ell(z) = (i^ell / (2 pi^2)) * 2^{z - 2} * sqrt(pi)
-                      * Gamma((ell + z)/2) / Gamma((ell + 3 - z)/2)`.
-    """
-    m_half = n_fftlog // 2
-    jj = np.arange(n_fftlog + 1, dtype=np.float64)
-    ietam = (2.0 * np.pi * 1j / np.log(k_max / k_min)) * (jj - m_half) * (
-        (n_fftlog - 1.0) / n_fftlog
-    )
-    eta = bias_b + ietam
-    z = 3.0 + eta  # Re(z) = 3 + bias_b
-
-    kernels = []
-    for ell in ells:
-        sign = (-1.0) ** (ell // 2)  # i^ell for even ell
-        pref = sign / (2.0 * np.pi**2)
-        m_val = (
-            pref
-            * (2.0 ** (z - 2.0))
-            * np.sqrt(np.pi)
-            * _scipy_gamma(0.5 * (ell + z))
-            / _scipy_gamma(0.5 * (ell + 3.0 - z))
-        )
-        kernels.append(m_val)
-    return np.stack(kernels, axis=0), eta, z
-
-
-def pk_to_xi_multipoles(
-    k: jax.Array,
-    pk_ells: jax.Array,
-    s: jax.Array,
-    *,
-    ells: Sequence[int] = (0, 2, 4),
-    n_fftlog: int = 512,
-    k_min: float = 1e-5,
-    k_max: float = 1e2,
-    k_damp: float | None = None,
-    bias_b: float = -2.0,
-) -> jax.Array:
-    """Differentiable FFTLog spherical Hankel transform `P_ell(k) -> xi_ell(s)`.
-
-    Computes:
-        `xi_ell(s) = (i^ell / (2 pi^2)) * int_0^inf dk k^2 P_ell(k) j_ell(k s)`
-    in pure JAX, exact under `jax.grad` / `jax.jacrev`.
-
-    Parameters
-    ----------
-    k
-        Wavenumbers in `h / Mpc`, shape `(nk,)`, strictly increasing.
-    pk_ells
-        Power spectrum multipoles, shape `(len(ells), nk)` (or `(nk,)` if a
-        single multipole is passed).
-    s
-        Separation radii in `Mpc / h`, shape `(ns,)`.
-    ells
-        Multipole orders matching axis 0 of `pk_ells` (default `(0, 2, 4)`).
-    n_fftlog
-        Number of log-spaced FFTLog nodes (default `512`).
-    k_min, k_max
-        Log-grid integration range in `h / Mpc` (default `[1e-5, 1e2]`).
-    k_damp
-        Optional Gaussian UV damping scale `exp(-(k / k_damp)^2)` in `h / Mpc`
-        to suppress high-`k` truncation ringing (e.g. `k_damp=1.0`).
-    bias_b
-        FFTLog power-law bias (default `-2.0`, placing `Re(z) = 1.0` at the
-        center of the convergence strip `(0, 2)` for all `ell = 0, 2, 4`).
-
-    Returns
-    -------
-    `xi_ells` of shape `(len(ells), len(s))` (or `(len(s),)` for 1D input).
-    """
-    k = jnp.asarray(k)
-    pk_ells = jnp.asarray(pk_ells)
-    s = jnp.asarray(s)
-    dtype = jnp.result_type(k, pk_ells, s)
-    cdtype = jnp.complex128 if dtype == jnp.float64 else jnp.complex64
-    k = k.astype(dtype)
-    pk_ells = pk_ells.astype(dtype)
-    s = s.astype(dtype)
-
-    squeeze_out = pk_ells.ndim == 1
-    if squeeze_out:
-        pk_2d = pk_ells[None, :]
-        ells_tuple = (int(ells[0]),)
-    else:
-        pk_2d = pk_ells
-        ells_tuple = tuple(int(e) for e in ells)
-
-    kernels_np, eta_np, z_np = _hankel_mellin_kernel_np(
-        ells_tuple, n_fftlog, k_min, k_max, bias_b
-    )
-    kernels = jnp.asarray(kernels_np, dtype=cdtype)  # (n_ell, N+1)
-    eta = jnp.asarray(eta_np, dtype=cdtype)  # (N+1,)
-    z = jnp.asarray(z_np, dtype=cdtype)  # (N+1,)
-
-    delta = math.log(k_max / k_min) / (n_fftlog - 1)
-    k_bins = k_min * jnp.exp(jnp.arange(n_fftlog, dtype=dtype) * delta)
-    log_k = jnp.log(k)
-    log_kb = jnp.log(k_bins)
-
-    # Interpolate P_ell(k) onto k_bins; smoothly power-law extrapolate at low-k
-    # and damp smoothly at high-k outside [k[0], k[-1]]
-    log_kb_clamped = jnp.clip(log_kb, log_k[0], log_k[-1])
-    pk_int = _cubic_spline_eval(log_kb_clamped, log_k, pk_2d)  # (n_ell, N)
-
-    # Low-k power-law continuation: P_ell(k) ~ P_ell(k0) * (k / k0)^n_lo
-    # (for positive P0, slope ~ n_s ~ 1; using safe linear-in-k continuation for signed multipoles)
-    low_ratio = k_bins / k[0]
-    pk_lo = pk_2d[:, 0:1] * low_ratio[None, :]
-    # High-k smooth power-law/Gaussian roll-off beyond k[-1]
-    hi_ratio = k_bins / k[-1]
-    pk_hi = pk_2d[:, -1:] * (hi_ratio[None, :] ** (-3.0)) * jnp.exp(-0.5 * (hi_ratio[None, :] - 1.0) ** 2)
-
-    pk_bins = jnp.where(
-        k_bins[None, :] < k[0],
-        pk_lo,
-        jnp.where(k_bins[None, :] > k[-1], pk_hi, pk_int),
-    )
-
-    if k_damp is not None:
-        pk_bins = pk_bins * jnp.exp(-((k_bins / k_damp) ** 2))[None, :]
-
-    # Vectorized FFTLog coefficients c_m: shape (n_ell, N+1)
-    m_half = n_fftlog // 2
-    f_kl = pk_bins * ((k_bins / k_min) ** (-bias_b))[None, :]
-    F_m = jnp.fft.fft(f_kl, n=n_fftlog, axis=-1, norm="forward")
-    idx = (jnp.arange(n_fftlog + 1) - m_half) % n_fftlog
-    c_m = (k_min ** (-eta))[None, :] * F_m[:, idx]
-    c_m = c_m.at[:, 0].multiply(0.5)
-    c_m = c_m.at[:, n_fftlog].multiply(0.5)
-
-    # Evaluate xi_ell(s) = Re[ sum_m c_m * M_ell(z_m) * s^{-z_m} ]
-    s_pow = s[:, None] ** (-z[None, :])  # (ns, N+1)
-    xi = jnp.einsum("lm,sm->ls", c_m * kernels, s_pow).real
-    return xi[0] if squeeze_out else xi
 
 
 def eft_xi_multipoles(
@@ -1422,14 +1166,14 @@ def xi_to_wp(
 
     log_s = jnp.log(s)
     log_se = jnp.log(jnp.clip(s_eval, s[0], s[-1]))
-    xi_eval = _cubic_spline_eval(log_se, log_s, xi_2d)  # (n_ell, nrp, n_quad)
+    xi_eval = cubic_spline(log_se, log_s, xi_2d)  # (n_ell, nrp, n_quad)
     # Zero out beyond tabulated s[-1] smoothly if pi_max exceeds s[-1]
     in_range = s_eval <= s[-1]
     xi_eval = jnp.where(in_range[None, :, :], xi_eval, 0.0)
 
     xi_2d_sum = jnp.zeros_like(s_eval)
     for idx, ell in enumerate(ells_tuple):
-        xi_2d_sum = xi_2d_sum + xi_eval[idx] * _legendre_poly(ell, mu_eval)
+        xi_2d_sum = xi_2d_sum + xi_eval[idx] * legendre(ell, mu_eval)
 
     # 2 * int_0^{u_max} xi(r_p, pi) * s(u) du = u_max * sum_q w_q * xi * s
     return u_max * jnp.sum(w_j[None, :] * xi_2d_sum * s_eval, axis=-1)
@@ -1438,22 +1182,6 @@ def xi_to_wp(
 # ---------------------------------------------------------------------------
 # End-to-end differentiable bridge from narcissus.cosmology.theory.Cosmology
 # ---------------------------------------------------------------------------
-
-
-def linear_growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.cosmology.theory`."""
-    z_arr = jnp.asarray(z)
-    dtype = jnp.result_type(z_arr, jnp.asarray(cosmo.omega_m))
-    z_arr = z_arr.astype(dtype)
-
-    def _log_d_of_lna(ln_a):
-        z_from_lna = jnp.expm1(-ln_a)
-        return jnp.log(linear_growth(cosmo, z_from_lna, normalized=False))
-
-    ln_a = -jnp.log1p(z_arr)
-    if z_arr.ndim == 0:
-        return jax.grad(_log_d_of_lna)(ln_a)
-    return jax.vmap(jax.grad(_log_d_of_lna))(ln_a)
 
 
 def ap_parameters(
@@ -1501,7 +1229,7 @@ def eft_multipoles_from_cosmology(
     k_h = jnp.geomspace(1e-4, 50.0, 512, dtype=dtype)
     pk_mpc = linear_matter_power(cosmo, k_h * cosmo.h, z, matter_type=matter_type)
     pk_h = pk_mpc * (cosmo.h**3)
-    f0 = linear_growth_rate(cosmo, z)
+    f0 = growth_rate(cosmo, z)
 
     loop_table = eft_loop_table(
         k_h,
@@ -1551,7 +1279,7 @@ def eft_xi_from_cosmology(
     k_h = jnp.geomspace(1e-4, 50.0, 512, dtype=dtype)
     pk_mpc = linear_matter_power(cosmo, k_h * cosmo.h, z, matter_type=matter_type)
     pk_h = pk_mpc * (cosmo.h**3)
-    f0 = linear_growth_rate(cosmo, z)
+    f0 = growth_rate(cosmo, z)
 
     loop_table = eft_loop_table(
         k_h,

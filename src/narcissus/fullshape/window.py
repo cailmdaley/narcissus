@@ -11,7 +11,7 @@ Hahn et al. 2017; Bianchi & Percival 2017):
   (`convolve_pk_multipoles`, `build_window_matrix`, `WindowMatrix`), differentiable with
   respect to both theory multipoles and configuration-space window multipoles `Q_p(s)`.
 - Global and radial integral constraint corrections (`global_integral_constraint_window`,
-  `radial_integral_constraint_window`, `apply_integral_constraint`).
+  `radial_integral_constraint_window`).
 - Yamamoto wide-angle expansion at orders `(ks)^{-1}` and `(ks)^{-2}`
   (`build_wide_angle_matrix`, `wide_angle_pk_multipoles`, `wide_angle_xi_coupling`)
   and line-of-sight evolution / effective-redshift kernels (`effective_redshift`,
@@ -38,9 +38,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.polynomial import legendre as np_legendre
-from scipy.special import loggamma
+from scipy.special import gamma, loggamma
 
-C_LIGHT_KM_S = 299792.458
+from ..cosmology.theory import C_KMS
+from ._math import cubic_spline, legendre
+
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +51,7 @@ C_LIGHT_KM_S = 299792.458
 
 
 @lru_cache(maxsize=512)
-def wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
+def _wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
     """Exact Wigner 3j symbol `((l1, l2, l3), (0, 0, 0))`."""
     l1, l2, l3 = int(l1), int(l2), int(l3)
     if l1 < 0 or l2 < 0 or l3 < 0:
@@ -75,31 +77,15 @@ def wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
 
 
 @lru_cache(maxsize=512)
-def gaunt_legendre_coupling(ell_out: int, ell_in: int, p: int) -> float:
+def _gaunt_legendre_coupling(ell_out: int, ell_in: int, p: int) -> float:
     """Configuration-space window coupling `A_{ell_out, ell_in}^p`.
 
     Defined by:
         `tilde_xi_{ell_out}(s) = sum_{ell_in, p} A_{ell_out, ell_in}^p Q_p(s) xi_{ell_in}(s)`
     where `A_{ell_out, ell_in}^p = (2 * ell_out + 1) * ((ell_out, ell_in, p), (0, 0, 0))^2`.
     """
-    w = wigner_3j_zero(ell_out, ell_in, p)
+    w = _wigner_3j_zero(ell_out, ell_in, p)
     return float(2 * int(ell_out) + 1) * (w * w)
-
-
-def _legendre_poly_jax(ell: int, x: jax.Array) -> jax.Array:
-    """Evaluate Legendre polynomial `L_ell(x)` in pure JAX via three-term recurrence."""
-    ell = int(ell)
-    x = jnp.asarray(x)
-    if ell == 0:
-        return jnp.ones_like(x)
-    if ell == 1:
-        return x
-    p_nm1 = jnp.ones_like(x)
-    p_n = x
-    for n in range(1, ell):
-        p_np1 = ((2 * n + 1) * x * p_n - n * p_nm1) / (n + 1)
-        p_nm1, p_n = p_n, p_np1
-    return p_n
 
 
 def _multipole_phase(ell: int) -> float:
@@ -286,66 +272,154 @@ def _fftlog_dual_range(r_min: float, r_max: float, n: int, ell: int, bias: float
     return math.exp(ln_k_min), math.exp(ln_k_max)
 
 
+@lru_cache(maxsize=16)
+def _hankel_mellin_kernel_np(
+    ells: tuple[int, ...],
+    n_fftlog: int,
+    k_min: float,
+    k_max: float,
+    bias_b: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute Mellin transform kernel `M_ell(z_m)` for spherical Hankel transform.
+
+    For `P_ell(k) = sum_m c_m k^{b + i eta_m}`, we have `z_m = (3 + b) + i eta_m`
+    and:
+        xi_ell(s) = (phase(ell) / (2 pi^2)) int_0^inf (dk/k) [k^3 P_ell(k)] j_ell(ks)
+                  = sum_m c_m * M_ell(z_m) * s^{-z_m}
+    where `M_ell(z) = (phase(ell) / (2 pi^2)) * 2^{z - 2} * sqrt(pi)
+                      * Gamma((ell + z)/2) / Gamma((ell + 3 - z)/2)`.
+    """
+    m_half = n_fftlog // 2
+    jj = np.arange(n_fftlog + 1, dtype=np.float64)
+    ietam = (2.0 * np.pi * 1j / np.log(k_max / k_min)) * (jj - m_half) * (
+        (n_fftlog - 1.0) / n_fftlog
+    )
+    eta = bias_b + ietam
+    z = 3.0 + eta  # Re(z) = 3 + bias_b
+
+    kernels = []
+    for ell in ells:
+        sign = _multipole_phase(ell)
+        pref = sign / (2.0 * np.pi**2)
+        m_val = (
+            pref
+            * (2.0 ** (z - 2.0))
+            * np.sqrt(np.pi)
+            * gamma(0.5 * (ell + z))
+            / gamma(0.5 * (ell + 3.0 - z))
+        )
+        kernels.append(m_val)
+    return np.stack(kernels, axis=0), eta, z
+
+
 def pk_to_xi_multipoles(
     k: jax.Array,
-    pk_poles: jax.Array,
-    ells: Sequence[int] = (0, 2, 4),
+    pk_ells: jax.Array,
+    s: jax.Array,
     *,
-    s_out: jax.Array | None = None,
-    n_fft: int = 512,
-    k_fft_range: tuple[float, float] | None = None,
-    bias: float = -1.5,
-) -> tuple[jax.Array, jax.Array]:
-    """Transform power-spectrum multipoles `P_ell(k)` to `xi_ell(s)` via FFTLog.
+    ells: Sequence[int] = (0, 2, 4),
+    n_fftlog: int = 512,
+    k_min: float = 1e-5,
+    k_max: float = 1e2,
+    k_damp: float | None = None,
+    bias_b: float = -2.0,
+) -> jax.Array:
+    """Differentiable FFTLog spherical Hankel transform `P_ell(k) -> xi_ell(s)`.
 
-    Convention (`pypower` / Beutler & McDonald 2021):
+    Computes:
         `xi_ell(s) = phase(ell) / (2 pi^2) * int_0^inf dk k^2 P_ell(k) j_ell(k s)`
-    where `phase(ell) = (-1)^{ell/2}` for even `ell` and `+1` for odd `ell`.
+    with `phase(ell) = (-1)^{ell/2}` for even `ell` and `+1` for odd `ell` (`pypower` / Beutler & McDonald 2021).
 
     Parameters
     ----------
-    k : array, shape `(n_k,)`
-        Increasing wavenumbers `[h/Mpc]` or `[Mpc^-1]`.
-    pk_poles : array, shape `(n_ell, n_k)`
-        Power-spectrum multipoles on `k`.
-    ells : sequence of int
-        Multipole orders matching axis 0 of `pk_poles`.
-    s_out : array, optional
-        Output separation grid. If None, returns the natural FFTLog `s` grid.
+    k
+        Wavenumbers in `h / Mpc`, shape `(nk,)`, strictly increasing.
+    pk_ells
+        Power spectrum multipoles, shape `(len(ells), nk)` (or `(nk,)` if a
+        single multipole is passed).
+    s
+        Separation radii in `Mpc / h`, shape `(ns,)`.
+    ells
+        Multipole orders matching axis 0 of `pk_ells` (default `(0, 2, 4)`).
+    n_fftlog
+        Number of log-spaced FFTLog nodes (default `512`).
+    k_min, k_max
+        Log-grid integration range in `h / Mpc` (default `[1e-5, 1e2]`).
+    k_damp
+        Optional Gaussian UV damping scale `exp(-(k / k_damp)^2)` in `h / Mpc`
+        to suppress high-`k` truncation ringing (e.g. `k_damp=1.0`).
+    bias_b
+        FFTLog power-law bias (default `-2.0`, placing `Re(z) = 1.0` at the
+        center of the convergence strip `(0, 2)` for every `ell`).
+
+    Returns
+    -------
+    `xi_ells` of shape `(len(ells), len(s))` (or `(len(s),)` for 1D input).
     """
-    k_arr = jnp.asarray(k)
-    pk_arr = jnp.asarray(pk_poles)
-    ells = tuple(int(e) for e in ells)
+    k = jnp.asarray(k)
+    pk_ells = jnp.asarray(pk_ells)
+    s = jnp.asarray(s)
+    dtype = jnp.result_type(k, pk_ells, s)
+    cdtype = jnp.complex128 if dtype == jnp.float64 else jnp.complex64
+    k = k.astype(dtype)
+    pk_ells = pk_ells.astype(dtype)
+    s = s.astype(dtype)
 
-    if k_fft_range is None:
-        k_np = np.asarray(k_arr, dtype=np.float64)
-        k_lo = min(1e-4, 0.05 * float(k_np[0]))
-        k_hi = max(50.0, 20.0 * float(k_np[-1]))
+    squeeze_out = pk_ells.ndim == 1
+    if squeeze_out:
+        pk_2d = pk_ells[None, :]
+        ells_tuple = (int(ells[0]),)
     else:
-        k_lo, k_hi = float(k_fft_range[0]), float(k_fft_range[1])
+        pk_2d = pk_ells
+        ells_tuple = tuple(int(e) for e in ells)
 
-    dtype = jnp.result_type(k_arr.dtype, pk_arr.dtype)
-    k_grid = jnp.asarray(np.geomspace(k_lo, k_hi, int(n_fft)), dtype=dtype)
+    kernels_np, eta_np, z_np = _hankel_mellin_kernel_np(
+        ells_tuple, n_fftlog, k_min, k_max, bias_b
+    )
+    kernels = jnp.asarray(kernels_np, dtype=cdtype)  # (n_ell, N+1)
+    eta = jnp.asarray(eta_np, dtype=cdtype)  # (N+1,)
+    z = jnp.asarray(z_np, dtype=cdtype)  # (N+1,)
 
-    xi_list = []
-    s_ref = None
-    for i, ell in enumerate(ells):
-        pk_i = _log_interp_1d_jax(k_grid, k_arr, pk_arr[i], left_const=(ell == 0))
-        s_g, h_val = fftlog_spherical_hankel(
-            k_grid, pk_i, ell, bias=bias, lowring=True, r_range=(k_lo, k_hi)
-        )
-        xi_g = (_multipole_phase(ell) / (2.0 * math.pi * math.pi)) * h_val
-        if s_out is not None:
-            xi_list.append(_log_interp_1d_jax(s_out, s_g, xi_g, left_const=(ell == 0)))
-        else:
-            if s_ref is None:
-                s_ref = s_g
-                xi_list.append(xi_g)
-            else:
-                xi_list.append(_log_interp_1d_jax(s_ref, s_g, xi_g, left_const=(ell == 0)))
+    delta = math.log(k_max / k_min) / (n_fftlog - 1)
+    k_bins = k_min * jnp.exp(jnp.arange(n_fftlog, dtype=dtype) * delta)
+    log_k = jnp.log(k)
+    log_kb = jnp.log(k_bins)
 
-    s_ret = jnp.asarray(s_out, dtype=dtype) if s_out is not None else s_ref
-    return s_ret, jnp.stack(xi_list, axis=0)
+    # Interpolate P_ell(k) onto k_bins; smoothly power-law extrapolate at low-k
+    # and damp smoothly at high-k outside [k[0], k[-1]]
+    log_kb_clamped = jnp.clip(log_kb, log_k[0], log_k[-1])
+    pk_int = cubic_spline(log_kb_clamped, log_k, pk_2d)  # (n_ell, N)
+
+    # Low-k power-law continuation: P_ell(k) ~ P_ell(k0) * (k / k0)^n_lo
+    # (for positive P0, slope ~ n_s ~ 1; using safe linear-in-k continuation for signed multipoles)
+    low_ratio = k_bins / k[0]
+    pk_lo = pk_2d[:, 0:1] * low_ratio[None, :]
+    # High-k smooth power-law/Gaussian roll-off beyond k[-1]
+    hi_ratio = k_bins / k[-1]
+    pk_hi = pk_2d[:, -1:] * (hi_ratio[None, :] ** (-3.0)) * jnp.exp(-0.5 * (hi_ratio[None, :] - 1.0) ** 2)
+
+    pk_bins = jnp.where(
+        k_bins[None, :] < k[0],
+        pk_lo,
+        jnp.where(k_bins[None, :] > k[-1], pk_hi, pk_int),
+    )
+
+    if k_damp is not None:
+        pk_bins = pk_bins * jnp.exp(-((k_bins / k_damp) ** 2))[None, :]
+
+    # Vectorized FFTLog coefficients c_m: shape (n_ell, N+1)
+    m_half = n_fftlog // 2
+    f_kl = pk_bins * ((k_bins / k_min) ** (-bias_b))[None, :]
+    F_m = jnp.fft.fft(f_kl, n=n_fftlog, axis=-1, norm="forward")
+    idx = (jnp.arange(n_fftlog + 1) - m_half) % n_fftlog
+    c_m = (k_min ** (-eta))[None, :] * F_m[:, idx]
+    c_m = c_m.at[:, 0].multiply(0.5)
+    c_m = c_m.at[:, n_fftlog].multiply(0.5)
+
+    # Evaluate xi_ell(s) = Re[ sum_m c_m * M_ell(z_m) * s^{-z_m} ]
+    s_pow = s[:, None] ** (-z[None, :])  # (ns, N+1)
+    xi = jnp.einsum("lm,sm->ls", c_m * kernels, s_pow).real
+    return xi[0] if squeeze_out else xi
 
 
 def xi_to_pk_multipoles(
@@ -412,23 +486,6 @@ def _normalize_q_win_dict(
     return {0: jnp.asarray(q_win)}
 
 
-def normalize_window_multipoles(
-    s_win: jax.Array,
-    q_win: jax.Array | Mapping[int, jax.Array],
-    q_ells: Sequence[int] = (0, 2, 4),
-) -> jax.Array | dict[int, jax.Array]:
-    """Normalize configuration-space window multipoles so `Q_0^{(0)}(s -> 0) = 1`."""
-    q_ells = tuple(int(e) for e in q_ells)
-    if 0 not in q_ells:
-        raise ValueError("q_ells must contain monopole ell=0 to normalize.")
-    i0 = q_ells.index(0)
-    if isinstance(q_win, Mapping):
-        q0_0 = jnp.asarray(q_win[0])[i0, 0]
-        return {int(n): jnp.asarray(v) / q0_0 for n, v in q_win.items()}
-    arr = jnp.asarray(q_win)
-    return arr / arr[i0, 0]
-
-
 def _window_kernel_s(
     ell_out: int,
     ell_in: int,
@@ -438,7 +495,7 @@ def _window_kernel_s(
     """Compute `W_{ell_out, ell_in}(s) = sum_p A_{ell_out, ell_in}^p Q_p(s)`."""
     out = jnp.zeros_like(q_s[0])
     for ip, p in enumerate(q_ells):
-        c = gaunt_legendre_coupling(ell_out, ell_in, p)
+        c = _gaunt_legendre_coupling(ell_out, ell_in, p)
         if c != 0.0:
             out = out + c * q_s[ip]
     return out
@@ -738,7 +795,7 @@ def build_window_matrix(
     )
 
 
-def window_power_multipoles(
+def _window_power_multipoles(
     s_win: jax.Array,
     q_win: jax.Array,
     k_out: jax.Array,
@@ -814,7 +871,7 @@ def global_integral_constraint_window(
     if window.w_k0 is None:
         raise ValueError("WindowMatrix.w_k0 is required for GIC; build via build_window_matrix.")
     q_dict = _normalize_q_win_dict(q_win)
-    pw_k, pw_0 = window_power_multipoles(
+    pw_k, pw_0 = _window_power_multipoles(
         s_win,
         q_dict[0],
         window.k_out,
@@ -865,7 +922,7 @@ def radial_integral_constraint_window(
             raise ValueError("Each shell WindowMatrix must have w_k0 populated.")
         q_dict = _normalize_q_win_dict(q_a)
         s_range_a = None if shell_s_fft_ranges is None else shell_s_fft_ranges[a]
-        pw_k, pw_0 = window_power_multipoles(
+        pw_k, pw_0 = _window_power_multipoles(
             s_a,
             q_dict[0],
             window.k_out,
@@ -888,22 +945,6 @@ def radial_integral_constraint_window(
         ells_in=window.ells_in,
         wa_orders_in=window.wa_orders_in,
         w_k0=(window.w_k0 - w_k0_corr) if window.w_k0 is not None else None,
-    )
-
-
-def apply_integral_constraint(
-    window: WindowMatrix,
-    w_ic_matrix: jax.Array,
-) -> WindowMatrix:
-    """Subtract a precomputed integral-constraint matrix `w_ic_matrix` (e.g. from shuffled randoms)."""
-    return WindowMatrix(
-        matrix=window.matrix - jnp.asarray(w_ic_matrix),
-        k_out=window.k_out,
-        k_in=window.k_in,
-        ells_out=window.ells_out,
-        ells_in=window.ells_in,
-        wa_orders_in=window.wa_orders_in,
-        w_k0=window.w_k0,
     )
 
 
@@ -974,7 +1015,7 @@ def wide_angle_xi_coupling(
     return jnp.asarray(mat)
 
 
-def log_k_diff_matrices(k: jax.Array) -> tuple[jax.Array, jax.Array]:
+def _log_k_diff_matrices(k: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Build 3-point Lagrange 1st and 2nd derivative matrices `(D1, D2)` in `ln k`.
 
     `D1 @ f ≈ k df/dk = df/d(ln k)` and `D2 @ f ≈ d^2 f / d(ln k)^2`,
@@ -1136,7 +1177,7 @@ def build_wide_angle_matrix(
     n_k = k_arr.shape[0]
     dtype = k_arr.dtype
     eye = jnp.eye(n_k, dtype=dtype)
-    D1, D2 = log_k_diff_matrices(k_arr)
+    D1, D2 = _log_k_diff_matrices(k_arr)
 
     rows = []
     for ell_out, order in projs_out:
@@ -1228,7 +1269,7 @@ def radial_selection_alpha(
     if w_fkp is not None:
         nz_arr = nz_arr * jnp.asarray(w_fkp)
     phi = (chi_arr**2) * jnp.maximum(nz_arr, 1e-30)
-    D1, _ = log_k_diff_matrices(chi_arr)
+    D1, _ = _log_k_diff_matrices(chi_arr)
     return D1 @ jnp.log(phi)
 
 
@@ -1278,7 +1319,7 @@ def theta_cut_window_multipoles(
             elif p % 2 == 1:
                 out.append(jnp.zeros_like(mu_cut))
             else:
-                out.append(_legendre_poly_jax(p + 1, mu_cut) - _legendre_poly_jax(p - 1, mu_cut))
+                out.append(legendre(p + 1, mu_cut) - legendre(p - 1, mu_cut))
         return jnp.stack(out, axis=0)
 
     if chi_grid is not None and chi_weights is not None:
@@ -1327,7 +1368,7 @@ def apply_theta_cut_to_window(
         acc = jnp.zeros_like(q_arr[0])
         for j, ell_in in enumerate(q_ells):
             for ip, p in enumerate(q_cut_ells):
-                c = gaunt_legendre_coupling(ell_out, ell_in, p)
+                c = _gaunt_legendre_coupling(ell_out, ell_in, p)
                 if c != 0.0:
                     acc = acc + c * q_cut[ip] * q_arr[j]
         out.append(acc)
@@ -1402,7 +1443,7 @@ def fiber_collision_tophat_delta_pk(
         if ell % 2 == 1:
             out.append(jnp.zeros_like(k_arr, dtype=dtype))
         else:
-            leg0 = _legendre_poly_jax(ell, zero)
+            leg0 = legendre(ell, zero)
             out.append((2 * ell + 1) * leg0 * base)
     return jnp.stack(out, axis=0)
 
@@ -1412,35 +1453,18 @@ def fiber_collision_tophat_delta_pk(
 # ---------------------------------------------------------------------------
 
 
-def sigma_r_from_sigma_z(
-    sigma_z: float | jax.Array,
-    H_z: float | jax.Array,
-    *,
-    c_km_s: float = C_LIGHT_KM_S,
-) -> jax.Array:
-    """Convert redshift uncertainty `sigma_z` and Hubble rate `H(z)` to comoving `sigma_r`.
-
-    `sigma_r = (c / H(z)) * sigma_z`.
-    If `H_z` is in `km s^-1 Mpc^-1`, returns `sigma_r` in `Mpc`; if `H_z` is in
-    `h km s^-1 Mpc^-1` (i.e. `100 * E(z)`), returns `sigma_r` in `Mpc/h`.
-    """
-    return (jnp.asarray(c_km_s) / jnp.asarray(H_z)) * jnp.asarray(sigma_z)
-
-
 def sigma_r_from_sigma_nmad(
     sigma_nmad: float | jax.Array,
     z: float | jax.Array,
     H_z: float | jax.Array,
-    *,
-    c_km_s: float = C_LIGHT_KM_S,
 ) -> jax.Array:
     """Convert `sigma_NMAD = sigma_z / (1 + z)` to comoving radial smearing `sigma_r`.
 
-    `sigma_r = (c / H(z)) * (1 + z) * sigma_NMAD`.
+    `sigma_r = (c / H(z)) * (1 + z) * sigma_NMAD`, in Mpc for `H_z` in km/s/Mpc and in Mpc/h for
+    `H_z = 100 E(z)`.
     For `sigma_NMAD = 0.01` at `z = 0.5–1.0`, `sigma_r ~ 34 Mpc/h` (`~50 Mpc`).
     """
-    sigma_z = jnp.asarray(sigma_nmad) * (1.0 + jnp.asarray(z))
-    return sigma_r_from_sigma_z(sigma_z, H_z, c_km_s=c_km_s)
+    return C_KMS * (1.0 + jnp.asarray(z)) * jnp.asarray(sigma_nmad) / jnp.asarray(H_z)
 
 
 def photoz_characteristic_fn(
@@ -1596,8 +1620,8 @@ def photoz_multipole_matrix(
         f_cat_b=f_cat_b,
     )  # (n_k, n_mu)
 
-    leg_out = jnp.stack([_legendre_poly_jax(e, mu_pos) for e in ells_out], axis=0)  # (no, n_mu)
-    leg_in = jnp.stack([_legendre_poly_jax(e, mu_pos) for e in ells_in], axis=0)  # (ni, n_mu)
+    leg_out = jnp.stack([legendre(e, mu_pos) for e in ells_out], axis=0)  # (no, n_mu)
+    leg_in = jnp.stack([legendre(e, mu_pos) for e in ells_in], axis=0)  # (ni, n_mu)
 
     # Even symmetry: integral over [-1, 1] is 2 * integral over [0, 1] when (ell_out + ell_in) is even,
     # and 0 when (ell_out + ell_in) is odd.
@@ -1704,7 +1728,7 @@ def apply_photoz_smearing_2d(
 
     out = []
     for ell in ells_out:
-        leg = _legendre_poly_jax(ell, mu_arr)
+        leg = legendre(ell, mu_arr)
         if mu_weights is not None:
             w = jnp.asarray(mu_weights)
             span = jnp.sum(w)
@@ -1803,9 +1827,7 @@ def observe_pk_multipoles(
 
 
 __all__ = [
-    "C_LIGHT_KM_S",
     "WindowMatrix",
-    "apply_integral_constraint",
     "apply_photoz_smearing",
     "apply_photoz_smearing_2d",
     "apply_theta_cut_to_window",
@@ -1815,12 +1837,9 @@ __all__ = [
     "effective_redshift",
     "fftlog_spherical_hankel",
     "fiber_collision_tophat_delta_pk",
-    "gaunt_legendre_coupling",
     "global_integral_constraint_window",
-    "log_k_diff_matrices",
     "los_evolution_average",
     "los_photoz_multipole_matrix",
-    "normalize_window_multipoles",
     "observe_pk_multipoles",
     "photoz_characteristic_fn",
     "photoz_damping_kernel",
@@ -1830,11 +1849,8 @@ __all__ = [
     "radial_integral_constraint_window",
     "radial_selection_alpha",
     "sigma_r_from_sigma_nmad",
-    "sigma_r_from_sigma_z",
     "theta_cut_window_multipoles",
     "wide_angle_pk_multipoles",
     "wide_angle_xi_coupling",
-    "wigner_3j_zero",
-    "window_power_multipoles",
     "xi_to_pk_multipoles",
 ]

@@ -44,6 +44,7 @@ import numpy as np
 from scipy.special import lambertw
 
 from ..cosmology import theory
+from ..cosmology.theory import T_CMB
 
 __all__ = [
     "CIB_PARAMS",
@@ -57,13 +58,10 @@ __all__ = [
     "radio_flux",
     "point_pixels",
     "paint_points",
-    "tsz_spectrum",
-    "dB_dT",
     "intensity_to_temperature",
     "y_to_temperature",
 ]
 
-T_CMB = 2.7255  # K
 _H = 6.62607015e-34  # J s
 _K_B = 1.380649e-23  # J/K
 _C = 2.99792458e8  # m/s
@@ -118,14 +116,16 @@ def _z_of_chi(cosmo: theory.Cosmology, z_max: float):
     return lambda chi: np.interp(chi, chig, zg)
 
 
-def _unit(theta, phi):
-    st = np.sin(theta)
-    return np.stack([st * np.cos(phi), st * np.sin(phi), np.cos(theta)], axis=-1)
+def _unit(ra, dec):
+    """Unit vectors `(..., 3)` at `(ra, dec)` in degrees."""
+    a, d = np.radians(ra), np.radians(dec)
+    return np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)], axis=-1)
 
 
-def _angles(v):
-    r = np.linalg.norm(v, axis=-1)
-    return np.arccos(np.clip(v[..., 2] / r, -1.0, 1.0)), np.mod(np.arctan2(v[..., 1], v[..., 0]), 2 * math.pi), r
+def _radec(v):
+    """`(ra, dec)` in degrees and length of vectors `(..., 3)`."""
+    ra = np.degrees(np.arctan2(v[..., 1], v[..., 0])) % 360.0
+    return ra, np.degrees(np.arctan2(v[..., 2], np.hypot(v[..., 0], v[..., 1]))), np.linalg.norm(v, axis=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -139,8 +139,8 @@ class CIBSources:
 
     Attributes
     ----------
-    theta, phi
-        Colatitude and longitude, radians, shape `(N,)`.
+    ra, dec
+        Positions in degrees, shape `(N,)`.
     z, chi
         Redshift and comoving distance (Mpc) of each galaxy's own position.
     mass
@@ -151,8 +151,8 @@ class CIBSources:
         Number of centrals (the first `n_cen` entries).
     """
 
-    theta: np.ndarray
-    phi: np.ndarray
+    ra: np.ndarray
+    dec: np.ndarray
     z: np.ndarray
     chi: np.ndarray
     mass: np.ndarray
@@ -175,8 +175,8 @@ def _shmf_cumulative(p, n=4000):
 def cib_sources(
     key: jax.Array,
     cosmo: theory.Cosmology,
-    theta: np.ndarray,
-    phi: np.ndarray,
+    ra: np.ndarray,
+    dec: np.ndarray,
     z: np.ndarray,
     M: np.ndarray,
     *,
@@ -200,14 +200,14 @@ def cib_sources(
         JAX PRNG key.
     cosmo
         Cosmology for distances, `h` and the mean matter density.
-    theta, phi, z, M
-        Halo colatitude and longitude (radians), redshift, and mass (solar masses).
+    ra, dec, z, M
+        Halo position (degrees), redshift, and mass (solar masses).
     shmf
         Subhalo mass function parameters and minimum subhalo mass, as `JIANG14_SHMF`.
     chi
         Halo comoving distances (Mpc); computed from `z` when omitted.
     """
-    theta, phi, z, M = (np.asarray(a, np.float64) for a in (theta, phi, z, M))
+    ra, dec, z, M = (np.asarray(a, np.float64) for a in (ra, dec, z, M))
     h, om = float(cosmo.h), float(cosmo.omega_m)
     if chi is None:
         chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)), np.float64)
@@ -215,8 +215,8 @@ def cib_sources(
     n_bar = np.interp(np.log(shmf["m_min"] / M), lnmu, n_above, left=n_above[0], right=0.0)
     host = np.repeat(np.arange(M.size), _rng(key, 0).poisson(n_bar))
     n_cen, n = M.size, M.size + host.size
-    out = {k: np.empty(n) for k in ("theta", "phi", "z", "chi", "mass")}
-    out["theta"][:n_cen], out["phi"][:n_cen], out["z"][:n_cen] = theta, np.mod(phi, 2 * math.pi), z
+    out = {k: np.empty(n) for k in ("ra", "dec", "z", "chi", "mass")}
+    out["ra"][:n_cen], out["dec"][:n_cen], out["z"][:n_cen] = ra % 360.0, dec, z
     out["chi"][:n_cen], out["mass"][:n_cen] = chi, M
     rho_m = 2.78e11 * om * h**2
     z_of_chi = _z_of_chi(cosmo, float(z.max()) * 1.2 + 0.5)
@@ -233,10 +233,11 @@ def cib_sources(
         q = np.maximum(rng.random(hs.size), math.exp(-7.0))
         m_c = np.log1p(c) - c / (1 + c)
         r = R * (-1.0 / np.real(lambertw(-np.exp(-q * m_c - 1.0))) - 1.0) / c
-        off = r[:, None] * _unit(np.arccos(2 * rng.random(hs.size) - 1), 2 * math.pi * rng.random(hs.size))
-        th_s, ph_s, chi_s = _angles(chi[hs, None] * _unit(theta[hs], phi[hs]) + off)
+        sin_dec, ra_off = 2 * rng.random(hs.size) - 1, 360.0 * rng.random(hs.size)
+        off = r[:, None] * _unit(ra_off, np.degrees(np.arcsin(sin_dec)))
+        ra_s, dec_s, chi_s = _radec(chi[hs, None] * _unit(ra[hs], dec[hs]) + off)
         sl = slice(n_cen + lo, n_cen + lo + hs.size)
-        out["theta"][sl], out["phi"][sl], out["chi"][sl], out["mass"][sl] = th_s, ph_s, chi_s, m_sat
+        out["ra"][sl], out["dec"][sl], out["chi"][sl], out["mass"][sl] = ra_s, dec_s, chi_s, m_sat
         out["z"][sl] = z_of_chi(chi_s)
 
     return CIBSources(**out, host=np.concatenate([np.arange(n_cen), host]), n_cen=int(n_cen))
@@ -282,8 +283,8 @@ class RadioSources:
 
     Attributes
     ----------
-    theta, phi, z, chi
-        Host position: colatitude, longitude (radians), redshift, comoving distance (Mpc).
+    ra, dec, z, chi
+        Host position (degrees), redshift, comoving distance (Mpc).
     fr2
         `True` for FR-II sources, `False` for FR-I.
     u_lum
@@ -296,8 +297,8 @@ class RadioSources:
         Index of the host halo in the input catalog.
     """
 
-    theta: np.ndarray
-    phi: np.ndarray
+    ra: np.ndarray
+    dec: np.ndarray
     z: np.ndarray
     chi: np.ndarray
     fr2: np.ndarray
@@ -320,8 +321,8 @@ def _radio_counts(p, M, z):
 def radio_sources(
     key: jax.Array,
     cosmo: theory.Cosmology,
-    theta: np.ndarray,
-    phi: np.ndarray,
+    ra: np.ndarray,
+    dec: np.ndarray,
     z: np.ndarray,
     M: np.ndarray,
     *,
@@ -335,7 +336,7 @@ def radio_sources(
     Only the occupation entries of `params` (and `min_mass`) are used here.
     Not differentiable (discrete draws); `radio_flux` is.
     """
-    theta, phi, z, M = (np.asarray(a, np.float64) for a in (theta, phi, z, M))
+    ra, dec, z, M = (np.asarray(a, np.float64) for a in (ra, dec, z, M))
     if chi is None:
         chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)), np.float64)
     rng = _rng(key, 1)
@@ -346,7 +347,7 @@ def radio_sources(
     n = host.size
     a = np.stack([rng.uniform(lo, hi, n) for lo, hi in _RADIO_A_RANGES], axis=-1)
     return RadioSources(
-        theta=theta[host], phi=np.mod(phi[host], 2 * math.pi), z=z[host], chi=chi[host],
+        ra=ra[host] % 360.0, dec=dec[host], z=z[host], chi=chi[host],
         fr2=np.concatenate([np.zeros(k1.sum(), bool), np.ones(k2.sum(), bool)]),
         u_lum=rng.random(n), a=a, cos_view=rng.random(n), host=host,
     )
@@ -418,10 +419,11 @@ def radio_flux(params: dict, sources: RadioSources, nu_ghz: float) -> jax.Array:
 # ---------------------------------------------------------------------------
 
 
-def point_pixels(nside: int, theta: np.ndarray, phi: np.ndarray) -> np.ndarray:
-    """RING pixel index of each point (host, once per catalog)."""
+def point_pixels(nside: int, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+    """RING pixel index of each point at `(ra, dec)` in degrees (host, once per catalog)."""
     base = ducc0.healpix.Healpix_Base(int(nside), "RING")
-    return base.ang2pix(np.column_stack([np.asarray(theta, np.float64), np.asarray(phi, np.float64)]))
+    theta, phi = np.radians(90.0 - np.asarray(dec, np.float64)), np.radians(np.asarray(ra, np.float64) % 360.0)
+    return base.ang2pix(np.column_stack([theta, phi]))
 
 
 def paint_points(nside: int, pix: jax.Array, flux: jax.Array) -> jax.Array:
@@ -433,13 +435,13 @@ def paint_points(nside: int, pix: jax.Array, flux: jax.Array) -> jax.Array:
     return jnp.zeros(npix, jnp.result_type(flux)).at[jnp.asarray(pix)].add(flux) * (npix / (4 * math.pi))
 
 
-def tsz_spectrum(nu_ghz) -> jax.Array:
+def _tsz_spectrum(nu_ghz) -> jax.Array:
     """Nonrelativistic tSZ spectral function `f(x) = x coth(x / 2) - 4`, `x = h nu / k T_CMB`: `dT / T_CMB = f y`."""
     x = _H * jnp.asarray(nu_ghz) * 1e9 / (_K_B * T_CMB)
     return x / jnp.tanh(x / 2) - 4
 
 
-def dB_dT(nu_ghz) -> jax.Array:
+def _dB_dT(nu_ghz) -> jax.Array:
     """Derivative of the blackbody intensity at `T_CMB`, in Jy/sr per K."""
     nu = jnp.asarray(nu_ghz) * 1e9
     x = _H * nu / (_K_B * T_CMB)
@@ -448,9 +450,9 @@ def dB_dT(nu_ghz) -> jax.Array:
 
 def intensity_to_temperature(intensity, nu_ghz) -> jax.Array:
     """CMB thermodynamic temperature (K) of an intensity (Jy/sr) at `nu_ghz`."""
-    return intensity / dB_dT(nu_ghz)
+    return intensity / _dB_dT(nu_ghz)
 
 
 def y_to_temperature(y, nu_ghz) -> jax.Array:
     """tSZ temperature (K) of a Compton-y map at `nu_ghz`."""
-    return T_CMB * tsz_spectrum(nu_ghz) * y
+    return T_CMB * _tsz_spectrum(nu_ghz) * y

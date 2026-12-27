@@ -57,8 +57,7 @@ def survey():
                 pixel_scale=uc._wcs_pixel_scale_arcsec(hdr), trim_offset_x=-float(uc.OVERSCAN_X), trim_offset_y=0.0,
                 zeropoint=hdr["PHOTZP"], exptime=hdr["EXPTIME"], sky_bg=0.0, noise_var=(block["rms"][exp][ccd] / FAINT_LIGHT) ** 2,
                 gain=uc.GAIN, blank_sky_var_ratio=1.0, saturation_adu=uc.UNIONS_SATURATION_ADU, airmass=hdr["AIRMASS"],
-                zenith_pa=0.0, mjd=hdr["MJD-OBS"], mask_flags=0, image_path="", weight_path="", mask_path="",
-                noise_corr_path="",
+                mjd=hdr["MJD-OBS"], mask_flags=0, image_path="", weight_path="", mask_path="",
             ))
             if f"psf{ccd}" in kit.files and kit[f"psf{ccd}"].size:
                 models[int(exp), ccd] = uc.PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{ccd}"].tobytes()))
@@ -118,7 +117,7 @@ def draw(out: Path, images: Path, shear: float, shapepipe: Path, swarp: str, cor
     c = truth(cond.tile_center, shear)
     print(f"{(c['object_type'] == 0).sum()} galaxies, {len(c['ra'])} objects", flush=True)
     seen = observe(c, dict(
-        survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp_bin=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
+        survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
         shapepipe=dict(repo=shapepipe, config=CONFIG, outdir=out),
     ), seed=1)
     del seen["measured"]
@@ -162,7 +161,7 @@ if __name__ == "__main__":
     d = sub.add_parser("draw")
     d.add_argument("out", type=Path), d.add_argument("images", type=Path)
     d.add_argument("--shear", type=float, required=True), d.add_argument("--shapepipe", type=Path, required=True)
-    d.add_argument("--swarp", default="swarp")
+    d.add_argument("--swarp", default="")
     d.add_argument("--cores", type=int, default=1)
     s = sub.add_parser("shear")
     s.add_argument("plus", type=Path), s.add_argument("minus", type=Path), s.add_argument("--shear", dest="g", type=float, default=0.025)

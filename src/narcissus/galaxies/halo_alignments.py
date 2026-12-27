@@ -30,8 +30,10 @@ This module ports the model from `LSS_forward_model/halo_ia.py` (MIT) to JAX:
   Gatti's model and has not been tested against simulated halo shapes.
 - `halo_intrinsic_shear`: the intrinsic shear above, per galaxy.
 
-Ellipticities and shears are in the convention of `fields.lensing` (the one
-`catalog.paint_sources` takes): $e_1 > 0$ along the east-west direction and
+Ellipticities and shears are in the HEALPix convention, like every shear of
+`fields.lensing`; `catalog.paint_sources` takes them so and converts them to the
+convention of the catalogue it writes. In an IAU catalogue $e_2$ has the other
+sign. $e_1 > 0$ is along the east-west direction and
 $e_2 > 0$ along north-east, the same as Gatti's east/north convention (his
 Eq. 5). Positive amplitudes give radial alignment, the sign of NLA with
 $A_{\\rm IA} > 0$.
@@ -96,7 +98,7 @@ def project_inertia_tensor(ra: jax.Array, dec: jax.Array, inertia: jax.Array) ->
 
     Returns
     -------
-    `(e1, e2)`, each `(N,)`, in the lensing convention of this module.
+    `(e1, e2)`, each `(N,)`, in the HEALPix convention.
     """
     inertia = jnp.asarray(inertia)
     _, east, north = _east_north(jnp.asarray(ra), jnp.asarray(dec))
@@ -499,7 +501,7 @@ def draw_halo_sources(
 
 
 def satellite_radial_unit(
-    ra: jax.Array, dec: jax.Array, host_ra: jax.Array, host_dec: jax.Array
+    ra: ArrayLike, dec: ArrayLike, host_ra: ArrayLike, host_dec: ArrayLike
 ) -> tuple[jax.Array, jax.Array]:
     """Unit spin-2 template of a satellite pointing at its host, in the satellite's own basis.
 
@@ -519,7 +521,7 @@ def satellite_radial_unit(
 
     Returns
     -------
-    `(e1, e2)`, each `(N,)`.
+    `(e1, e2)`, each `(N,)`, in the HEALPix convention.
     """
     _, east, north = _east_north(jnp.asarray(ra), jnp.asarray(dec))
     host, _, _ = _east_north(jnp.asarray(host_ra), jnp.asarray(host_dec))
@@ -580,11 +582,11 @@ def tidal_central_unit(
 # @sc [decision:astrophysics_and_cmb.ia_field_model]
 @jax.jit
 def halo_intrinsic_shear(
-    z: jax.Array,
-    central: jax.Array,
-    unit_e1: jax.Array,
-    unit_e2: jax.Array,
-    delta: jax.Array | None = None,
+    z: ArrayLike,
+    central: ArrayLike,
+    unit_e1: ArrayLike,
+    unit_e2: ArrayLike,
+    delta: ArrayLike | None = None,
     *,
     a_c: float | jax.Array,
     a_s: float | jax.Array,
@@ -619,7 +621,7 @@ def halo_intrinsic_shear(
 
     Returns
     -------
-    `(gamma1, gamma2)`, each `(N,)`.
+    `(gamma1, gamma2)`, each `(N,)`, in the HEALPix convention.
     """
     central = jnp.asarray(central)
     scale = (1.0 + jnp.asarray(z)) / (1.0 + z_pivot)

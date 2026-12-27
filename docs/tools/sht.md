@@ -1,8 +1,8 @@
 # `sht`: spherical harmonic transforms
 
 `sht` transforms fields between harmonic coefficients $a_{\ell m}$ and the sphere, for spin 0 (density, convergence) and spin 2 (shear).
-It works on HEALPix maps (full or partial), Gauss-Legendre (GL) grids, and arbitrary positions such as real galaxies.
-Each transform is a JAX function that calls `ducc0` and registers the exact adjoint as its derivative.
+It works on full-sky HEALPix maps, Gauss-Legendre (GL) grids, and arbitrary positions such as real galaxies.
+Each transform is a JAX function that calls `ducc0` on the CPU and registers the exact adjoint as its derivative.
 You can use every transform under `jax.jit`, `jax.grad`, and `jax.vmap`, in `float64` or `float32`.
 The other tools call `sht`; call it directly to make maps, measure spectra, or write your own transform-based statistic.
 
@@ -25,7 +25,22 @@ Spin-2 arrays are `[E, B]` in harmonic space and `[gamma1, gamma2]` (HEALPix sig
 Positions are `(ra, dec)` in degrees.
 HEALPix pixel centers aren't a quadrature grid, so `map2alm` refines its estimate with `niter` Richardson iterations, optionally with pixel weights.
 On a GL grid, the analysis is exact.
-Pass `backend="shtns"` to run spin-0 GL transforms on SHTns, which uses a GPU when you build SHTns with CUDA.
+
+Two kinds of transform also have kernels for a CUDA GPU, which need only `jax[cuda12]`:
+
+| Transform | Spins | Runs on the GPU when |
+|---|---|---|
+| `alm2map_gl`, `map2alm_gl` | 0 and 2 | arrays aren't traced |
+| `synthesis_points` | 0 and 2 | arrays aren't traced and are in single precision |
+
+Choose with `device`, here and in `lensing`, `lognormal`, `gptg`, `extend`, and `catalog`:
+
+- `"auto"`, the default, uses the GPU where it can and `ducc0` on the CPU elsewhere, such as under `jit` and `grad`.
+- `"gpu"` raises an error where the GPU can't run the transform.
+- `"cpu"` always uses `ducc0`.
+
+Every other transform runs `ducc0` on the CPU, whatever device holds the arrays.
+
 `cosine_taper` applies a smooth, differentiable scale cut that doesn't ring.
 For the full list of functions, see the [API reference](../api/fields.md).
 
@@ -50,4 +65,6 @@ We used `ducc0 0.42.0` for these measurements.
 - Pixel-weight files stop at `nside = 4096`; above that, use uniform weights with iteration.
 - `synthesis_points` differentiates with respect to $a_{\ell m}$ only, and treats positions as fixed inputs.
 - `sht` supports triangular coefficients only (`mmax = lmax`).
-- Only spin-0 GL transforms run on GPUs, through SHTns (2.1× faster on an A100 than `ducc0` on 32 cores at `lmax = 8192`); HEALPix and spin-2 transforms run on the CPU.
+- On a GPU machine, a transform that runs on the CPU copies its arrays to the host and back.
+- In single precision, `synthesis_points` on a GPU differs from `ducc0` by up to $1.4 \times 10^{-5}$ of the largest value (`lmax = 48`).
+- For spin-0 GL transforms at `lmax = 8192`, SHTns on an A100 is 2.1× faster than `ducc0` on 32 cores. We haven't timed the built-in kernels against either.

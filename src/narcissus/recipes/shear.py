@@ -3,7 +3,7 @@
 Chain:
     theta -> shell spectra (`cosmology.theory`) -> lognormal shells (`fields.lognormal`)
           -> Born lensing + NLA alignments (`fields.lensing`, `fields.alignments`)
-          -> true catalogue `c` (`galaxies.catalog.paint_catalog`)
+          -> true catalogue `c` (`galaxies.catalog.paint_sources`)
           -> measured catalogue `c_hat = cond["observe"](c, cond, latents["observe"])`
           -> weighted shear maps `f_hat` (`galaxies.catalog.weighted_shear_maps`)
           -> E-mode pseudo-C_l bandpowers `d` (`fields.sht.pseudo_cl_bandpowers`)
@@ -52,7 +52,7 @@ def _source_fields(
     kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz)
 
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
-    p_bs = alignments.shell_nz_weights(shells, np.asarray(cond["z_nz"]), nz)
+    p_bs = theory.partition_nz(np.asarray(cond["z_nz"]), nz, shells, method="restrict", normalize=True).T
     kappa_ia = alignments.intrinsic_convergence(delta, alignments.nla_amplitude(cosmo, z_eff, a_ia=theta["a_ia"]), weights=p_bs)
 
     kappa_alm = jnp.stack([lensing.kappa_to_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa], axis=0)
@@ -91,12 +91,12 @@ def _paint_and_observe(
     kappa_alm, shear_alm, ia_alm = alms
     tomo_bin = np.asarray(cond["tomo_bin"], dtype=np.int64)
     gamma_ia = alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
-    c = catalog.paint_catalog(
+    c = catalog.paint_sources(
         cond["ra"], cond["dec"], e_mod, weight=cond["weight"], kappa_alm=kappa_alm,
         shear_alm=shear_alm, tomo_bin=tomo_bin, rotation_angle=rotation_angle,
         intrinsic_shear=gamma_ia, reduced_shear=True, composition="seitz_schneider",
         spin2="IAU", lmax=int(cond["lmax"]),
-    )
+    ).as_dict()
     c_hat = cond["observe"](c, {**cond, "m": theta["m"]}, obs_latents)
     n_bins = int(np.asarray(cond["nz"]).shape[0])
     f_hat, norms = catalog.weighted_shear_maps(

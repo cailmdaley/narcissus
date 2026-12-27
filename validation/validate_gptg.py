@@ -98,12 +98,8 @@ def check_lognormal_limit():
     alphas = np.sqrt(np.asarray(var_ln))
     scales_ln = jnp.asarray(shifts * np.sqrt(np.expm1(np.asarray(var_ln))))
     params = jnp.asarray([[a, a, 0.0, 1.0] for a in alphas], dtype=jnp.float64)
-    coeffs = scales_ln[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
-    gls_gp = np.zeros_like(np.asarray(gls_ln))
-    for i in range(2):
-        for j in range(i + 1):
-            g = np.asarray(gptg.solve_gptg_spectrum(cls[i, j], coeffs[i], coeffs[j], cltol=1e-11, nthreads=NTHREADS))
-            gls_gp[i, j] = gls_gp[j, i] = g
+    gls_gp, _ = gptg.solve_gptg_spectra(cls, params, order=32, n_quad=96, cltol=1e-11, nthreads=NTHREADS)
+    gls_gp = np.asarray(gls_gp)
     norm_ln = np.asarray(gls_ln) / (alphas[:, None, None] * alphas[None, :, None])
     cl_max_rel = float(np.max(np.abs(gls_gp[:, :, 1:] - norm_ln[:, :, 1:]) / np.abs(norm_ln[:, :, 1:])))
 

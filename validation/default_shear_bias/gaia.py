@@ -8,13 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from narcissus.survey.surveys.stars import (
-    load_bright_stars,
-    write_gaia_from_truth,
-)
-from narcissus.survey.surveys.stars import truth_stars_radec as stars
-
-__all__ = ["load_bright_stars", "stars", "write_gaia_files"]
+from narcissus.survey.surveys.stars import write_gaia_from_truth
 
 
 def write_gaia_files(root, *, seed=0, bright_stars_dir=None):

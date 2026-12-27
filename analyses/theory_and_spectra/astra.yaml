@@ -31,7 +31,7 @@ outputs:
     type: figure
     format: png
     description: >-
-      Figure comparing `CloelibPowerSpectrum` shell spectra against CAMB
+      Figure comparing `make_cloelib_pk` shell spectra against CAMB
       (`docs/figures/cloelib_vs_hybrid.png`).
     inputs:
       - theory_validation
@@ -130,7 +130,7 @@ decisions:
       with `m_nu = 0.06` eV, `N_eff = 3.044`, `T_cmb = 2.7255` K) using one
       massive neutrino species with smooth Komatsu et al. (2011) relativistic-
       to-nonrelativistic density transition. Values: Cosmology.m_nu = 0.06;
-      Cosmology.N_eff = 3.044; Cosmology.T_cmb = 2.7255.
+      Cosmology.N_eff = 3.044; T_CMB = 2.7255; Cosmology.T_cmb = T_CMB.
     options:
       one_massive_komatsu11:
         label: One massive neutrino species with Komatsu+2011 transition
@@ -147,10 +147,10 @@ decisions:
       analytic `nonlinear_matter_power` backend (EH98 transfer + EH99 neutrino
       suppression + Takahashi+2012/Bird+2012 Halofit, `nonlinear = True`,
       `matter_type = "total"`), requiring no external emulator weights. When
-      the optional `theory` extra is installed, `CloelibPowerSpectrum` provides
+      the optional `theory` extra is installed, `make_cloelib_pk` provides
       the Euclid DR1 CosmoPower-JAX HMcode-2020 emulator with baryonic feedback
       at default `log10_T_AGN = 7.8` for `shell_cls_from_pk`.
-      Values: nonlinear_matter_power::nonlinear = True;
+      Values: shell_cls::nonlinear = True;
       nonlinear_matter_power::matter_type = "total";
       _MEAD2020_LOG_T_AGN = 7.8.
     options:

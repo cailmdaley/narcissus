@@ -51,6 +51,7 @@ from narcissus.contracts import (
     Spin2Convention,
     SurveyConditions,
     TruthCatalog,
+    ab_magnitude,
 )
 from narcissus.images import coaddition, injection
 from narcissus.images.fast_jax import galaxy_psf
@@ -94,7 +95,8 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
     for i in range(len(survey.exposures)):
         if "band" in names and str(t["band"][i].as_py()) != band:
             continue
-        ra_c = 0.5 * (float(t["ra_min"][i].as_py()) + float(t["ra_max"][i].as_py()))
+        ra_lo, ra_hi = float(t["ra_min"][i].as_py()), float(t["ra_max"][i].as_py())
+        ra_c = (ra_lo + 0.5 * ((ra_hi - ra_lo) % 360.0)) % 360.0  # ra_min > ra_max: the chip crosses RA = 0
         dec_c = 0.5 * (float(t["dec_min"][i].as_py()) + float(t["dec_max"][i].as_py()))
         psf = psf_field.eval(ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band)
         arr = np.asarray(psf.image, dtype=np.float64)
@@ -139,8 +141,6 @@ def _shapepipe_gaia_config(
     ra = np.asarray(truth["ra"], dtype=np.float64)[is_star]
     dec = np.asarray(truth["dec"], dtype=np.float64)[is_star]
     flux = np.asarray(truth[f"flux_{band}"], dtype=np.float64)[is_star]
-    with np.errstate(divide="ignore"):
-        mag = np.where(flux > 0.0, 22.5 - 2.5 * np.log10(flux), np.inf)
     bp_rp = np.asarray(truth["bp_rp"], dtype=np.float64)[is_star] if "bp_rp" in truth.column_names else None
     bra = bdec = bg = bcol = None
     if has_ext:
@@ -155,7 +155,7 @@ def _shapepipe_gaia_config(
         Path(outdir) / "gaia",
         ra,
         dec,
-        mag,
+        ab_magnitude(flux),
         bp_rp=bp_rp,
         bright_ra=bra,
         bright_dec=bdec,
@@ -236,7 +236,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
             workdir=tmp,
             outdir=tmp,
             container=cond.get("container"),
-            swarp_bin=cond.get("swarp_bin"),
+            swarp=cond.get("swarp", ""),
             nthreads=cores,
             subtract_back=cond.get("subtract_back"),
             shapepipe_naming=for_shapepipe,
@@ -264,9 +264,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     det = np.asarray(matched["detected"], dtype=bool)
     ra_m, dec_m = np.asarray(matched["ra"], dtype=np.float64), np.asarray(matched["dec"], dtype=np.float64)
     flux_m = np.asarray(matched[flux_col], dtype=np.float64)
-    mag_m = np.full(len(truth), np.nan, dtype=np.float64)
-    pos = det & np.isfinite(flux_m) & (flux_m > 0.0)
-    mag_m[pos] = 22.5 - 2.5 * np.log10(flux_m[pos])
+    mag_m = np.where(det, ab_magnitude(flux_m), np.nan)
     p_det = det.astype(phot_dtype)
 
     base_w = (

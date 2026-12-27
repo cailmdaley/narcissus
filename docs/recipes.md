@@ -9,7 +9,7 @@ You draw explicit random arrays once, pass them with your parameters through `si
 
 Every recipe exposes three plain functions:
 
-```python
+```text
 draw_latents(key, cond) -> dict              # only place a PRNG key appears
 simulate(theta, latents, cond) -> dict       # deterministic; returns the trace
 log_density(theta, latents, data, cond) -> scalar
@@ -34,7 +34,8 @@ log_density(theta, latents, data, cond) -> scalar
 | `f_hat` | Observed or reconstructed map (`(npix,)`, `(n_bins, 2, npix)`, or `{"lens": (n_lens, npix), "shear": (n_src, 2, npix)}`) | Yes | Yes | Yes |
 | `d` | Summary data vector (pseudo-$C_\ell$ bandpowers; `{"gg", "gs", "ss"}` dict in `threextwopt`) | Yes | Yes | Yes |
 
-The `c` and `c_hat` dicts use one shared schema across `galaxies.catalog.paint_catalog`, `observe.analytic`, `observe.emulated`, and `observe.pixels`.
+In `c`, `gamma` is the shear; observers form the reduced shear `gamma / (1 - kappa)` themselves.
+The `c` and `c_hat` dicts use one shared schema across `galaxies.catalog.paint_sources(...).as_dict()`, `observe.analytic`, `observe.emulated`, and `observe.pixels`.
 
 ## Usage
 
@@ -82,7 +83,7 @@ latents = shear.draw_latents(jax.random.key(0), cond)
 trace = jax.jit(lambda th, z: shear.simulate(th, z, cond))(theta, latents)
 ```
 
-`shear` shifts `nz` by `theta["dz"]`, projects Born tomographic convergence with `lensing.born_tomographic_convergence` and NLA alignments with `fields.alignments`, paints galaxies at the conditioned `(ra, dec)` positions with `catalog.paint_catalog`, runs `cond["observe"]`, bins weighted shear maps with `catalog.weighted_shear_maps`, and measures tomographic E-mode bandpowers with `sht.pseudo_cl_bandpowers`.
+`shear` shifts `nz` by `theta["dz"]`, projects Born tomographic convergence with `lensing.born_tomographic_convergence` and NLA alignments with `fields.alignments`, paints galaxies at the conditioned `(ra, dec)` positions with `catalog.paint_sources`, runs `cond["observe"]`, bins weighted shear maps with `catalog.weighted_shear_maps`, and measures tomographic E-mode bandpowers with `sht.pseudo_cl_bandpowers`.
 To swap in the transfer-function emulator without changing the recipe, set `"observe": emulated.observe`, `"draw_observe_latents": emulated.draw_latents`, and `"transfer": model` in `cond`.
 
 ### 3×2pt (`narcissus.recipes.threextwopt`)
@@ -138,7 +139,7 @@ OMP_NUM_THREADS=2 pytest tests/test_recipes.py
     - `ss`: ratios `0.9732` to `1.0240`, $\chi^2 / \text{dof} = 7.72 / 12$ ($\text{PTE} = 0.806$).
     - Joint 3×2pt data vector: $\chi^2 / \text{dof} = 39.37 / 40$ ($\text{PTE} = 0.499$).
 - **Field-level posterior coverage (`narcissus.inference.sample`, `method = "mclmc"`)**:
-  - `shear` (`validation/validate_field_coverage.py`, 100 independent prior-predictive trials on Rorqual, `nside = 32`, `lmax = 32`, 4 shells, 2 bins, $f_{\rm sky} = 0.672$, $d = 4{,}358$ dimensions, $\sigma_e = 0.004$, $\sigma_{\rm meas} = 0.0005$, 4 chains $\times$ 750 draws after 500 warmup steps, `desired_energy_var = 2e-7`, isotropic coordinate pre-scaling): all three cosmological parameters pass PIT rank uniformity ($\Omega_m$: 68% coverage 59/100, 95% 87/100, KS $p = 0.426$, bias $-0.10 \pm 0.12\sigma$; $\sigma_8$: 68% 65/100, 95% 98/100, KS $p = 0.336$, bias $-0.05 \pm 0.10\sigma$, $\bar{\sigma}_{\rm post} / \sigma_{\rm prior} = 0.388$; derived $S_8$: 68% 56/100, 95% 93/100, KS $p = 0.151$, bias $-0.10 \pm 0.11\sigma$, $\bar{\sigma}_{\rm post} / \sigma_{\rm prior} = 0.580$), with median $\hat{R} = 1.014$ ($\sigma_8$) and 1.010 (matter), median ESS 240 ($\sigma_8$) and 319 (matter), reconstructed convergence map correlation $r(\hat{\kappa}, \kappa_{\rm true}) = 0.760 \pm 0.034$, and pixel-level 68%/95% coverage 65.8%/92.2% (see [`inference`](tools/inference.md) for the figure and MCLMC step-size ablation against NUTS).
+  - `shear` (`validation/validate_field_coverage.py`, 100 independent prior-predictive trials on Rorqual, `nside = 32`, `lmax = 32`, 4 shells, 2 bins, $f_{\rm sky} = 0.672$, $d = 4{,}358$ dimensions, $\sigma_e = 0.004$, $\sigma_{\rm meas} = 0.0005$, 4 chains $\times$ 750 draws after 500 warmup steps, `desired_energy_var = 2e-7`, isotropic coordinate pre-scaling): no bias, and ranks consistent with uniform, but the posterior of $\Omega_m$ is about 20% too narrow (scatter of the truths 1.21 posterior standard deviations), and that of $S_8$ holds the truth in its 68% interval less often than it should ($\Omega_m$: 68% coverage 59/100, 95% 87/100, KS $p = 0.426$, bias $-0.10 \pm 0.12\sigma$; $\sigma_8$: 68% 65/100, 95% 98/100, KS $p = 0.336$, bias $-0.05 \pm 0.10\sigma$, $\bar{\sigma}_{\rm post} / \sigma_{\rm prior} = 0.388$; derived $S_8$: 68% 56/100, 95% 93/100, KS $p = 0.151$, bias $-0.10 \pm 0.11\sigma$, $\bar{\sigma}_{\rm post} / \sigma_{\rm prior} = 0.580$), with median $\hat{R} = 1.014$ ($\sigma_8$) and 1.010 (matter), median ESS 240 ($\sigma_8$) and 319 (matter), reconstructed convergence map correlation $r(\hat{\kappa}, \kappa_{\rm true}) = 0.760 \pm 0.034$, and pixel-level 68%/95% coverage 65.8%/92.2% (see [`inference`](tools/inference.md) for the figure and MCLMC step-size ablation against NUTS).
   - `cmb_lensing` (`validation/validate_cmb_lensing_coverage.py`, 10 trials on CPU, `nside = 8`, `lmax = 8`, 2 shells, `noise_sigma = 0.0015`): 68% empirical coverage `7/10 = 0.700 +/- 0.145` (nominal binomial SE `0.148`), 90% coverage `10/10`, mean $z = +0.287 \pm 0.243$, mean posterior std `0.0608` (prior std `0.0800`), PIT KS $p = 0.435$, $\max \hat{R} = 1.114$.
 - **Throughput (jitted on this CPU, `OMP_NUM_THREADS=2`, `float64`)**: `cmb_lensing` (`nside = 32`, `lmax = 48`, 6 shells with tail) runs at `5.90` simulations/s (`169.5 ms`) varying `theta` and `5.17` simulations/s (`193.4 ms`) at fixed `theta`; `shear` (`nside = 32`, `lmax = 40`, 8 shells, 2 bins, 17,536 galaxies) runs at `4.55` simulations/s (`219.9 ms`) varying `theta` and `4.26` simulations/s (`234.8 ms`) at fixed `theta`.
 

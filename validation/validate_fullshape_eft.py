@@ -34,13 +34,12 @@ from narcissus.fullshape.eft import (
     eft_multipoles,
     eft_multipoles_from_cosmology,
     eft_xi_multipoles,
-    linear_growth_rate,
-    pk_to_xi_multipoles,
     split_wiggle_nowiggle,
     xi_to_wp,
 )
+from narcissus.fullshape.window import pk_to_xi_multipoles
 from narcissus.cosmology.spectra import coevolution_bias
-from narcissus.cosmology.theory import Cosmology, linear_matter_power
+from narcissus.cosmology.theory import Cosmology, growth_rate, linear_matter_power
 
 
 def run_folps_parity(folps_dir: str) -> dict:
@@ -250,7 +249,7 @@ def run_autodiff_checks() -> dict:
     z = 0.5
     k_h = jnp.geomspace(1e-4, 50.0, 512)
     pk_h = linear_matter_power(cosmo, k_h * cosmo.h, z, matter_type="cb") * (cosmo.h**3)
-    f0 = linear_growth_rate(cosmo, z)
+    f0 = growth_rate(cosmo, z)
     lt = eft_loop_table(k_h, pk_h, f0, k_min_out=1e-3, k_max_out=0.6, nk_out=120, h_ref=cosmo.h)
 
     params = EFTParams(

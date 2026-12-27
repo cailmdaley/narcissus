@@ -1,24 +1,26 @@
-# `observe`: pixel oracle, learned emulator, and closure checks
+# `observe`: from a truth catalog to a measured one
 
-`narcissus.observe` maps a truth catalog to a measured catalog through pixels or a learned emulator under one signature: `observe(c, cond, latents) -> c_hat`.
-Output dicts keep rows aligned with `c` and carry `weight`, so shapes stay fixed inside JAX.
+`narcissus.observe` turns a truth catalog `c` into a measured catalog `c_hat`, through images, a learned emulator, or an analytic model.
+The backends share one schema and keep the rows of `c`, so you can develop with a fast one and check against pixels.
+Objects that aren't detected or selected keep their row and get `weight = 0`.
 
-- `pixels.observe(c, cond, seed)` runs `images.injection.inject` (using per-pixel common random numbers for source shot noise across paired arms), `images.coaddition.coadd` (`backend=cond["coadd"]`: `"swarp"` or `"python"`), a measurement (`cond["measure"]`: `"shapepipe"` or `"sep"`), and `measure.match`. It multiplies input `c["weight"]` (when supplied) by the detection and cut indicators, and inverse-variance coadds multi-exposure PSF stamps for HSM shape estimation. Undetected or cut-rejected rows carry `weight = 0`.
-- `emulated.observe(c, cond, latents)` evaluates `cond["transfer"]`, magnifies `c` by `1 / ((1 - kappa)^2 - |gamma|^2)`, derives `e_sq` and `e_dot_psf` from `transfer.lensed_ellipticity` when requested by a layer, and sets `weight` to detection probability times selection probability (`transfer.measurement_marginal_cdf` for a 1D cut on a measured output, soft sigmoid edges otherwise). When `model.detection.ellipticity_slope` is calibrated with `transfer.fit_shear_selection`, `weight` depends smoothly on the measured shape `e` (and therefore on `gamma`), so total response `d<weight * e>/d gamma / <weight>` includes selection response by autodiff and moves with `cond["selection"]`. `emulated.observe_sampled` draws hard Bernoulli detections and hard cuts from the same latents.
-- `closure.closure(oracle_table, emulated_table, *, bins)` checks completeness, calibration, residual medians and 16–84% half-widths, mean shear and selection responses with influence-function standard errors and per-pair scatter (paired arms or `gamma` regression), condition density trends, and curved-sky HEALPix $C_\ell$ ratios through `fields.sht`. We use HEALPix because survey-scale tests run on curved, masked footprints matching `fields.sht` and `observe.selection`.
+## Choose a backend
 
-To measure as the survey does, use `"shapepipe"`: it runs the UNIONS pipeline, PSF fit included ([`measure`](measure.md#run-shapepipe-on-simulated-images)).
-`"sep"` takes seconds and needs no container, but it's for quick tests of the machinery only.
-It doesn't mask neighbors, so its magnitudes and sizes are biased on blends: don't draw conclusions about photometry, blending, or shear from it.
+| Function | What it does | Use it for |
+|---|---|---|
+| `pixels.observe(c, cond, seed)` | Draws, coadds, and measures images ([`images`](images.md), [`measure`](measure.md)), then matches to the truth | The reference; not differentiable |
+| `emulated.observe(c, cond, latents)` | Applies a fitted [`transfer`](transfer.md) model, with detection and cuts as smooth weights | Many catalogs, and gradients |
+| `emulated.observe_sampled(c, cond, latents)` | The same, with drawn detections and hard cuts | Catalogs that look like data |
+| `analytic.observe(c, cond, latents)` | Shear response, multiplicative bias, and Gaussian shape noise; detects everything | Tests of the later stages |
 
-## Schema and usage
+`closure.closure` compares two of these catalogs: completeness, residuals, shear and selection response, density trends, and angular power spectra.
 
-Both observers use one schema:
+For pixels, choose how to measure with `cond["measure"]`:
 
-- `c`: `mag`, `hlr` (arcsec), `e_int` `(n, 2)`, `gamma` `(n, 2)`, optional `kappa`, `ra`, `dec`, `object_type`, `morph_type`, and extra numeric model inputs (keep `c` pure arrays when calling `emulated.observe`).
-- `cond` (emulated): `transfer`, `e_psf` `(2,)` or `(n, 2)`, optional `selection` mapping columns to `(lo, hi)` or `(lo, hi, width)`, optional `features(c_lensed, cond)`, and condition columns.
-- `cond` (pixels): `survey`, `band`, `coadd`, `measure`, optional `bg`, `selection`, `spin2` (defaults to `"IAU"`; `pixels.observe` also accepts a `TruthCatalog` or a NumPy dict carrying `spin2`), and `renderer` (`"batched"` by default; `"galsim"` for profiles other than Sérsic or PSFs other than a `PsfExField`). `pixels.observe` validates `ObjectType`/`MorphType` consistency through `TruthCatalog` and returns `e` in the same `Spin2Convention` as `c`.
-- `c_hat`: `ra`, `dec`, `p_det`, `weight`, measured columns (`mag`, `hlr`, `snr`), and `e` `(n, 2)`.
+- `"shapepipe"` runs the UNIONS pipeline, PSF fit included ([`measure`](measure.md#run-shapepipe-on-simulated-images)). It needs `cond["coadd"] = "swarp"`.
+- `"sep"` takes seconds and needs no container, but doesn't mask neighbors, so magnitudes and sizes are biased on blends. Use it to test the machinery, never to draw conclusions about photometry, blending, or shear.
+
+## Usage
 
 ```python
 import jax
@@ -33,26 +35,40 @@ c_hat_smooth = emulated.observe(c_truth, cond, latents)
 report = closure.closure(c_hat_oracle, c_hat_smooth, bins=10, truth=c_truth)
 ```
 
-Recipes call `cond["observe"](c, cond, latents["observe"])` to swap between the emulator and the pixel oracle.
+- **`c`** has `mag`, `hlr` (arcsec), `ra`, `dec`, `e_int` `(n, 2)`, `gamma` `(n, 2)`, and optionally `kappa`, `weight`, and types. Give magnitudes and sizes *before* lensing, because the backends magnify them. `gamma` is the shear, not the reduced shear.
+- **`cond` for the emulator** has the `transfer` model, `e_psf`, and every condition the model was trained on.
+- **`cond["selection"]`** maps a column to `(low, high)` or `(low, high, width)`.
+- **`c_hat`** has `ra`, `dec`, `p_det`, `weight`, `mag`, `hlr`, `snr`, and `e` `(n, 2)`. From the emulator, the measured columns are those the model was trained on.
+- **Spin-2 convention.** `pixels.observe` assumes IAU for `e_int` and `gamma` unless you set `cond["spin2"]`, and returns `e` in the same convention.
+
+**For the shear response of a selected sample,** give the detection and measurement layers the input `e_sq`, the squared lensed ellipticity, or fit `transfer.fit_shear_coupling`.
+`emulated.observe` computes `e_sq` from `e_int` and `gamma`.
+Then $\mathrm{d}\left(\sum w e / \sum w\right)/\mathrm{d}\gamma$ by autodiff includes the selection response, and follows the cuts in `cond["selection"]`.
 
 ## Validation
 
-Run `OMP_NUM_THREADS=2 pytest --jaxtyping-packages=narcissus.observe,beartype.beartype tests/test_observe.py tests/test_transfer.py tests/test_selection.py` and `OMP_NUM_THREADS=2 python validation/validate_observe_closure.py`.
+We trained the emulator on `"python"` coadds measured with `"sep"`, and compared both on held-out galaxies.
+This tests the emulator, not the realism of the measurement.
 
-- **Shapes and gradients:** `jax.eval_shape` matches across `emulated.observe`, `emulated.observe_sampled`, and `pixels.observe`. `check_grads` passes (`rtol = 1e-4`) for summed `weight` against 1D/2D cuts, `kappa`, and `depth`, and for `<weight * e> / <weight>` against `gamma` across cuts. $\mathrm{d}\mathbb{E}[N]/\mathrm{d}m_{\mathrm{cut}}$ matches 256-draw hard-cut finite differences within 5%.
-- **Synthetic closure, with `python` and `sep` as the oracle:** Trained on 8,000 clustered galaxies plus 48,000 paired shear-arm galaxies ($\Delta\gamma = 0.03$, 21,869 matched) and tested on 1,500 held-out galaxies, `emulated.observe` reaches AUC 0.980, ECE 0.024, completeness max $|\Delta|$ of 0.036, magnitude median diff $-0.003$ mag (width within 2.9%), `hlr` median diff $+0.011$ arcsec (width within 2.0%), and depth, PSF, and blending trends within 0.027. Across 100 HEALPix pixels (`nside = 32`, 4,017 galaxies, `mag < 23.5`), selected fractions match (0.556 vs 0.557) with $C_\ell$ mean ratio 1.012.
-- **CRN shot noise:** On 4 ring-pair tiles (2,000 galaxies), per-pixel common random numbers for source shot noise reduce per-pair response MAD from 0.589 to 0.188 and standard deviation from 0.995 to 0.658.
-- **Shear and selection response:** We train the shear sample's `Detection` layer on detected galaxies with valid HSM shapes, fit `fit_shear_response` with `hidden = (16,)` and `weight_decay = 3e-3` on all 2-arm matched pairs, and calibrate `Detection.ellipticity_slope` with `fit_shear_selection`. On 30,000 held-out galaxies in 90-degree-rotated pairs (13,493 matched, no refit between cuts; training oracle $R_\gamma = 0.9042 \pm 0.0039$, $R_{\mathrm{sel}} = -0.0662 \pm 0.0057$, $R_{\mathrm{total}} = 0.8380 \pm 0.0069$):
-  - **No cut:** oracle $R_\gamma = 0.9155 \pm 0.0046$, $R_{\mathrm{sel}} = -0.0586 \pm 0.0074$, $R_{\mathrm{total}} = 0.8568 \pm 0.0086$ vs emulated $R_\gamma = 0.9036 \pm 0.0011$, $R_{\mathrm{sel}} = -0.0656 \pm 0.0009$, $R_{\mathrm{total}} = 0.8380 \pm 0.0016$ (autodiff $0.8381$).
-  - **`mag < 23.5`:** oracle $R_\gamma = 0.9176 \pm 0.0046$, $R_{\mathrm{sel}} = -0.0582 \pm 0.0073$, $R_{\mathrm{total}} = 0.8594 \pm 0.0086$ vs emulated $R_\gamma = 0.9033 \pm 0.0011$, $R_{\mathrm{sel}} = -0.0625 \pm 0.0009$, $R_{\mathrm{total}} = 0.8408 \pm 0.0016$ (autodiff $0.8408$).
-  - **`mag < 22.5`:** oracle $R_\gamma = 0.9166 \pm 0.0046$, $R_{\mathrm{sel}} = -0.0464 \pm 0.0071$, $R_{\mathrm{total}} = 0.8702 \pm 0.0084$ vs emulated $R_\gamma = 0.9012 \pm 0.0012$, $R_{\mathrm{sel}} = -0.0519 \pm 0.0008$, $R_{\mathrm{total}} = 0.8493 \pm 0.0016$ (autodiff $0.8493$).
-  - **`snr > 15`:** oracle $R_\gamma = 0.9144 \pm 0.0047$, $R_{\mathrm{sel}} = -0.0329 \pm 0.0076$, $R_{\mathrm{total}} = 0.8814 \pm 0.0089$ vs emulated $R_\gamma = 0.9007 \pm 0.0013$, $R_{\mathrm{sel}} = -0.0483 \pm 0.0008$, $R_{\mathrm{total}} = 0.8524 \pm 0.0017$ (autodiff $0.8524$).
+- **Detection and photometry**, 1,500 galaxies: completeness agrees within 0.036, median magnitude within 0.009 mag, and median size within 0.018″.
+- **Clustering**, 100 HEALPix pixels at `nside` 32: the mean ratio of $C_\ell$ is 1.019.
+- **Shear response**, 30,000 galaxies, one model for all cuts:
 
-  $R_{\mathrm{sel}}$ agrees within $1\sigma$ on no cut, `mag < 23.5`, and `mag < 22.5` (and $1.6\sigma$ with training error on `snr > 15`), and `R_total` agrees within $1.9\sigma$ with training error on no cut and both magnitude cuts. The remaining $-0.012$ to $-0.015$ offset in $R_\gamma$ tracks the $-0.011$ finite-sample split between the 96-tile training oracle ($0.9042 \pm 0.0039$) and the 60-tile held-out oracle ($0.9155 \pm 0.0046$) plus a $-0.003$ cut-slope residual.
+| Cut | Total $R$, pixels | Total $R$, emulator | $R_{\mathrm{sel}}$, pixels | $R_{\mathrm{sel}}$, emulator |
+|---|---:|---:|---:|---:|
+| None | 0.888 ± 0.009 | 0.890 ± 0.001 | −0.023 ± 0.006 | −0.010 |
+| `mag < 23.5` | 0.892 ± 0.009 | 0.891 ± 0.001 | −0.023 ± 0.006 | −0.009 |
+| `mag < 22.5` | 0.888 ± 0.009 | 0.894 ± 0.001 | −0.025 ± 0.007 | −0.007 |
+| `snr > 15` | 0.892 ± 0.010 | 0.895 ± 0.001 | −0.019 ± 0.008 | −0.010 |
+
+The total response, which calibrates a shear, agrees within its error for every cut.
+Its selection part alone is too small by about 0.01 (2σ).
+
+`validation/validate_observe_closure.py` and `tests/test_observe.py` reproduce these checks.
+[`transfer`](transfer.md#validation) has the comparison on DES Y6 injections.
 
 ## Limitations
 
-- `pixels.observe` takes an integer `seed` and isn't differentiable.
-- `emulated.observe` passes `ra` and `dec` through unchanged and omits centroid noise and spurious detections.
-- `fit_shear_selection` models the ellipticity-squared sensitivity of selection with a single scalar slope $\beta$, which slightly under-predicts the drop in $|R_{\mathrm{sel}}|$ at tight high-SNR cuts (`snr > 15`).
-- Multi-column cuts use sigmoid edges of width `spec[2]` (default 0.05), adding $O(\mathrm{width}^2)$ bias.
+- The emulator copies `ra` and `dec` from the truth, and makes no spurious detections.
+- With `e_sq`, detection depends on the true shape and not on the noise in the measured one, so the emulator can miss part of $R_{\mathrm{sel}}$.
+- `emulated.observe` applies a cut exactly only if it's the only one, acts on a measured output, and the shape layers don't take measured quantities. Otherwise each edge is a sigmoid of width 0.05 in the column's units, unless you give a `width`; the bias grows as its square.

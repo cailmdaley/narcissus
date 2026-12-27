@@ -26,16 +26,8 @@ FAR_PARENTS = (1.5, 2.5)
 # EBV_MW already carries the 0.86 Schlafly & Finkbeiner 2011 recalibration of SFD98).
 COSMOS_EXTINCTION = {"CFHT_u": 4.807, "HSC_g": 3.690, "HSC_r": 2.715, "HSC_i": 2.000, "HSC_z": 1.515}
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
-# Effective wavelengths [nm] for log-lambda linear passband shifts from HSC to UNIONS.
-HSC_R_NM = 617.0
-# @sc [decision:images_and_psf.five_band_galaxy_colors]
-CFIS_R_NM = 640.0
-# @sc [decision:images_and_psf.five_band_galaxy_colors]
-HSC_I_NM = 770.0
-# @sc [decision:images_and_psf.five_band_galaxy_colors]
-PS1_I_NM = 752.0
-_CR_HSC_TO_CFIS = np.log(CFIS_R_NM / HSC_R_NM) / np.log(HSC_I_NM / HSC_R_NM)
-_CI_HSC_TO_PS1 = np.log(HSC_I_NM / PS1_I_NM) / np.log(HSC_I_NM / HSC_R_NM)
+COSMOS_BANDS = ("cfht_megacam-u", "hsc2017-g", "hsc2017-r", "hsc2017-i", "hsc2017-z")
+UNIONS_R, UNIONS_I = "cfht_megacam-r", "panstarrs-i"
 
 
 def area(ra, dec, good, reach=20, n=2_000_000):
@@ -79,11 +71,51 @@ def read_candels(path):
     return v - 0.131 * (v - i), t["zpk"][gal], area(t["RAJ2000"], t["DEJ2000"], use, reach=8)
 
 
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+def unions_r_and_i(mags, z):
+    """CFIS r and Pan-STARRS i of galaxies with dust-corrected ``mags`` in COSMOS_BANDS (galaxy, band) at redshift ``z``.
+
+    Each galaxy is fitted at its redshift by a non-negative sum of the five kcorrect templates, with equal weight for each band.
+    The fit gives r minus HSC r and i minus HSC i, which are added to the measured magnitudes. The 4000 Angstrom break
+    passes these filters at z = 0.4 to 1, where a red galaxy's r - i is up to 0.12 mag redder than between two wavelengths on a straight line.
+    Not finite where no template has light in r or i. Also returns measured minus fitted magnitudes, relative to HSC r.
+    """
+    from narcissus.galaxies.population import sed_tables
+    from scipy.optimize import nnls
+
+    tables = sed_tables((*COSMOS_BANDS, UNIONS_R, UNIONS_I), dz=0.01)
+    flux = 10 ** (-0.4 * (mags - mags[:, 2:3]))
+    templates = np.asarray(tables.galaxy, float)[:, np.clip(np.searchsorted(np.asarray(tables.z), z), 0, len(tables.z) - 1)]
+    fit = np.empty((len(mags), 7))
+    for k, f in enumerate(flux):
+        fit[k] = nnls((templates[:, k, :5] / f).T, np.ones(5))[0] @ templates[:, k]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fit = -2.5 * np.log10(fit)
+        return mags[:, 2] + fit[:, 5] - fit[:, 2], mags[:, 3] + fit[:, 6] - fit[:, 3], mags - mags[:, 2:3] - fit[:, :5]
+
+
+def r_moments(r, ur, gr, ri, rz, frostz_bundle=None, n_workers=4):
+    """Noiseless MegaCam r ``(b_ln, v_dcr_45)`` of galaxies with these UNIONS colors, by ``frostz`` or a power law in g - i."""
+    if frostz_bundle:
+        from shapepipe.modules.frostz_package.frostz import load_bundle
+
+        mags = np.column_stack([r + ur, r + gr, r, r - ri, r - rz])
+        flux = 10.0 ** (0.4 * (23.9 - mags))
+        none = np.zeros((len(r), 1))
+        used = np.column_stack([np.ones((len(r), 5), bool), none.astype(bool)])
+        res = load_bundle(frostz_bundle).fit(np.hstack([flux, none]), np.hstack([flux * 0.02, none]), used, r, n_workers=n_workers, backend="numba")
+        return np.asarray(res["B_LN"], np.float32), np.asarray(res["V_DCR"], np.float32)
+    from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_powerlaw_gi
+
+    sm = spectral_moments_from_powerlaw_gi(gr + ri)
+    return np.asarray(sm["b_ln"], np.float32), np.asarray(sm["v_dcr_45"], np.float32)
+
+
 def read_cosmos_colors(farmer_path, frostz_bundle=None, n_workers=4):
     """Five-band UNIONS colors and MegaCam r spectral moments from COSMOS2020 FARMER.
 
     Transforms dust-corrected COSMOS2020 ``(CFHT_u, HSC_g, HSC_r, HSC_i, HSC_z)`` onto UNIONS
-    ``(CFIS_u, HSC_g, CFIS_r, PS1_i, HSC_z)`` and evaluates each galaxy's noiseless MegaCam r-band
+    ``(CFIS_u, HSC_g, CFIS_r, PS1_i, HSC_z)`` (`unions_r_and_i`) and evaluates each galaxy's noiseless MegaCam r-band
     ``(b_ln, v_dcr_45)`` with ``frostz`` when a bundle is given (or power-law color moments otherwise).
     """
     d = fits.open(farmer_path, memmap=True)[1].data
@@ -92,40 +124,20 @@ def read_cosmos_colors(farmer_path, frostz_bundle=None, n_workers=4):
     ok = (flag == 0) & (lpt != 1) & np.isfinite(z) & (z > 0.005) & (z < 6.0)
     for b in COSMOS_EXTINCTION:
         ok &= np.isfinite(m[b]) & (m[b] > 10.0) & (m[b] < 35.0)
-    ri_hsc = np.clip(m["HSC_r"][ok] - m["HSC_i"][ok], -0.5, 2.5)
-    u = m["CFHT_u"][ok]
-    g = m["HSC_g"][ok]
-    r = m["HSC_r"][ok] - _CR_HSC_TO_CFIS * ri_hsc
-    i = m["HSC_i"][ok] + _CI_HSC_TO_PS1 * ri_hsc
-    zb = m["HSC_z"][ok]
+    u, g, _, _, zb = hsc = np.stack([m[b][ok] for b in COSMOS_EXTINCTION])
+    r, i, _ = unions_r_and_i(hsc.T, z[ok])
     zz = z[ok]
     ur, gr, ri, rz = u - r, g - r, r - i, r - zb
     keep = (
-        (r > 16.0) & (r < 26.5)
+        np.isfinite(r) & np.isfinite(i)
+        & (r > 16.0) & (r < 26.5)
         & (ur > -1.0) & (ur < 5.5)
         & (gr > -0.5) & (gr < 3.5)
         & (ri > -0.5) & (ri < 2.5)
         & (rz > -0.5) & (rz < 3.5)
     )
     r, zz, ur, gr, ri, rz = (arr[keep] for arr in (r, zz, ur, gr, ri, rz))
-    if frostz_bundle:
-        from shapepipe.modules.frostz_package.frostz import load_bundle
-
-        fz = load_bundle(frostz_bundle)
-        mags = np.column_stack([r + ur, r + gr, r, r - ri, r - rz])
-        flux = 10.0 ** (0.4 * (23.9 - mags))
-        f6 = np.column_stack([flux, np.zeros(len(r))])
-        fe6 = np.column_stack([flux * 0.02, np.zeros(len(r))])
-        ok6 = np.column_stack([np.ones((len(r), 5), bool), np.zeros(len(r), bool)])
-        res = fz.fit(f6, fe6, ok6, r, n_workers=n_workers, backend="numba")
-        b_ln = np.asarray(res["B_LN"], dtype=np.float32)
-        v_dcr = np.asarray(res["V_DCR"], dtype=np.float32)
-    else:
-        from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_powerlaw_gi
-
-        sm = spectral_moments_from_powerlaw_gi(gr + ri)
-        b_ln = np.asarray(sm["b_ln"], dtype=np.float32)
-        v_dcr = np.asarray(sm["v_dcr_45"], dtype=np.float32)
+    b_ln, v_dcr = r_moments(r, ur, gr, ri, rz, frostz_bundle, n_workers)
     return dict(
         col_r=r.astype("f4"), col_z=zz.astype("f4"),
         col_ur=ur.astype("f4"), col_gr=gr.astype("f4"), col_ri=ri.astype("f4"), col_rz=rz.astype("f4"),

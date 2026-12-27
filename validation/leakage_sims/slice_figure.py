@@ -12,7 +12,7 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from truth import N_SLICES, SLICES
+from narcissus.images.five_band.truth import N_SLICES, SLICES
 
 BLUE, GRAY, INK = "#2a78d6", "#9a9893", "#3d3d3a"
 NAMES = [f"< {SLICES[0]:.2f}", *(f"{lo:.2f} to {hi:.2f}" for lo, hi in zip(SLICES, SLICES[1:])), f"> {SLICES[-1]:.2f}"]

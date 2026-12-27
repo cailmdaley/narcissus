@@ -101,7 +101,7 @@ def load_pixel_weights(nside: int) -> np.ndarray:
     path = os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")
     with fits.open(path) as hdul:
         pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
-    return sht.expand_pixel_weights(nside, pw_comp)
+    return sht._expand_pixel_weights(nside, pw_comp)
 
 
 def skewness(x: np.ndarray) -> float:
@@ -212,14 +212,7 @@ def run_deterministic(setup: dict, nside: int, lmax: int, nthreads: int) -> dict
     kappa_glass = np.stack(kappa_glass, axis=0)
 
     kappa_fwd = np.asarray(
-        lensing.born_convergence(
-            jnp.asarray(delta_fwd_same_var),
-            jnp.asarray(setup["z_eff"]),
-            jnp.asarray(setup["w_lens"]),
-            jnp.asarray(setup["chi"]),
-            jnp.asarray(setup["h_over_h0"]),
-            setup["omega_m0"],
-        )
+        lensing.born_lensing(jnp.asarray(delta_fwd_same_var), jnp.asarray(setup["z_eff"]), jnp.asarray(setup["w_lens"]), jnp.asarray(setup["chi"]), jnp.asarray(setup["h_over_h0"]), setup["omega_m0"], quadrature=False).kappa_shells
     )
 
     # Stage 4: Final-shell shear gamma = gamma1 + 1j * gamma2
@@ -374,13 +367,7 @@ def run_statistical(
 
     # Exact theoretical kappa and shear EE power spectra for the final shell
     wmat = np.asarray(
-        lensing.born_weights_matrix(
-            jnp.asarray(setup["z_eff"]),
-            jnp.asarray(setup["w_lens"]),
-            jnp.asarray(setup["chi"]),
-            jnp.asarray(setup["h_over_h0"]),
-            setup["omega_m0"],
-        )
+        lensing.born_weights(jnp.asarray(setup["chi"]), jnp.asarray(setup["z_eff"]), jnp.asarray(setup["w_lens"]), jnp.asarray(setup["chi"]), jnp.asarray(setup["h_over_h0"]), setup["omega_m0"], quadrature=False)
     )
     w_last = wmat[-1]
     cl_kk_theory = np.einsum("i,j,ijl->l", w_last, w_last, cls_mat)
@@ -452,7 +439,7 @@ def run_statistical(
         deltas = lognormal.gaussian_alms_to_lognormal_shells(
             alms, variances_j, nside, lmax=lmax, nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff_j, w_lens_j, chi_j, h_over_h0_j, om0)
+        kappas = lensing.born_lensing(deltas, z_eff_j, w_lens_j, chi_j, h_over_h0_j, om0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(
             kappas[-1], lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
         )
@@ -710,7 +697,7 @@ def run_gradients_demo(setup_256: dict, nthreads: int) -> dict:
             cltol=1e-11,
             nthreads=nthreads,
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(
             kappas[-1], lmax=lmax, niter=3, pixwin_ratio=pw_ratio, nthreads=nthreads
         )

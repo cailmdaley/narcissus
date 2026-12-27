@@ -185,9 +185,7 @@ def _born_last_plane_weights(data: dict) -> np.ndarray:
     jax.config.update("jax_enable_x64", True)
     from narcissus.fields import lensing
 
-    w = lensing.born_weights_matrix(
-        data["z_eff"], data["w_lens"], data["chi"], data["h_over_h0"], data["omega_m0"]
-    )
+    w = lensing.born_weights(data["chi"], data["z_eff"], data["w_lens"], data["chi"], data["h_over_h0"], data["omega_m0"], quadrature=False)
     return np.asarray(w)[-1]
 
 
@@ -571,7 +569,6 @@ def run_narcissus(
     run_grad: bool,
     run_stages: bool,
     latents: str = "white_noise",
-    sht_backend: str = "ducc0",
 ) -> dict:
     import ducc0
     import healpy as hp
@@ -613,6 +610,7 @@ def run_narcissus(
     # Preload pixel weights once outside JIT if needed (matches steady-state production)
     w_pix = jnp.asarray(sht.load_pixel_weights(nside), dtype=rdtype) if base_mode.startswith("hpx_pix") else None
     pw_use = pw_ratio.astype(rdtype)
+    last_plane = jnp.eye(n_shells)[-1]
 
     def _build_forward():
         if base_mode == "hpx_unif3":
@@ -621,9 +619,11 @@ def run_narcissus(
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
                     alms, variances, nside, lmax=lmax, grid="healpix", nthreads=nthreads
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+                kappa = lensing.born_lensing(
+                    deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+                ).kappa_sources
                 gamma = lensing.kappa_to_shear(
-                    kappas[-1], lmax=lmax, niter=3, weights="uniform", pixwin_ratio=pw_use, nthreads=nthreads
+                    kappa, lmax=lmax, niter=3, weights="uniform", pixwin_ratio=pw_use, nthreads=nthreads
                 )
                 return gamma
             return fwd, "hpx_map"
@@ -634,9 +634,11 @@ def run_narcissus(
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
                     alms, variances, nside, lmax=lmax, grid="healpix", nthreads=nthreads
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+                kappa = lensing.born_lensing(
+                    deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+                ).kappa_sources
                 gamma = lensing.kappa_to_shear(
-                    kappas[-1], lmax=lmax, niter=1, weights=w_pix, pixwin_ratio=pw_use, nthreads=nthreads
+                    kappa, lmax=lmax, niter=1, weights=w_pix, pixwin_ratio=pw_use, nthreads=nthreads
                 )
                 return gamma
             return fwd, "hpx_map"
@@ -647,9 +649,11 @@ def run_narcissus(
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
                     alms, variances, nside, lmax=lmax, grid="healpix", nthreads=nthreads
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+                kappa = lensing.born_lensing(
+                    deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+                ).kappa_sources
                 gamma = lensing.kappa_to_shear(
-                    kappas[-1], lmax=lmax, niter=0, weights=w_pix, pixwin_ratio=pw_use, nthreads=nthreads
+                    kappa, lmax=lmax, niter=0, weights=w_pix, pixwin_ratio=pw_use, nthreads=nthreads
                 )
                 return gamma
             return fwd, "hpx_map"
@@ -660,11 +664,12 @@ def run_narcissus(
                 alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr)
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
                     alms, variances, lmax=lmax, grid="GL", gl_oversample=oversample, nthreads=nthreads,
-                    sht_backend=sht_backend,
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+                kappa = lensing.born_lensing(
+                    deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+                ).kappa_sources
                 gamma = lensing.kappa_to_shear(
-                    kappas[-1], lmax=lmax, nside=nside, pixwin_ratio=pw_use, nthreads=nthreads
+                    kappa, lmax=lmax, nside=nside, pixwin_ratio=pw_use, nthreads=nthreads
                 )
                 return gamma
             return fwd, "hpx_map"
@@ -674,9 +679,9 @@ def run_narcissus(
             def fwd(latents):
                 alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr)
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
-                    alms, variances, lmax=lmax, grid="GL", nthreads=nthreads, sht_backend=sht_backend
+                    alms, variances, lmax=lmax, grid="GL", nthreads=nthreads
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+                kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
                 return jnp.stack([
                     lensing.kappa_to_shear(k, lmax=lmax, nside=nside, pixwin_ratio=pw_use, nthreads=nthreads)
                     for k in kappas
@@ -702,10 +707,11 @@ def run_narcissus(
                 alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr)
                 deltas = lognormal.gaussian_alms_to_lognormal_shells(
                     alms, variances, lmax=lmax, grid="GL", gl_oversample=1.0, nthreads=nthreads,
-                    sht_backend=sht_backend,
                 )
-                kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
-                shear_alm = lensing.kappa_to_shear_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
+                kappa = lensing.born_lensing(
+                    deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+                ).kappa_sources
+                shear_alm = lensing.kappa_to_shear_alm(kappa, lmax=lmax, nthreads=nthreads)
                 return shear_alm
             return fwd, "alm"
 
@@ -783,7 +789,9 @@ def run_narcissus(
                 grid="GL" if is_gl else "healpix", gl_oversample=oversample, nthreads=nthreads,
             )
         )
-        fn_born = jax.jit(lambda d: lensing.born_convergence(d, z_eff, w_lens, chi, h_over_h0, omega_m0))
+        fn_born = jax.jit(lambda d: lensing.born_lensing(
+            d, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False, nz_weights=last_plane, return_shells=False
+        ).kappa_sources)
         if is_gl:
             fn_kalm = jax.jit(lambda k: lensing.kappa_to_alm(k, lmax=lmax, nthreads=nthreads))
         else:
@@ -882,7 +890,6 @@ def run_narcissus(
         "code": "narcissus",
         "mode": mode,
         "latents": latents,
-        "sht_backend": sht_backend,
         "ducc0_version": ducc0.__version__,
         "ducc0_file": ducc0.__file__,
         "nside": nside,
@@ -918,7 +925,6 @@ def main():
     parser.add_argument("--no-grad", action="store_true")
     parser.add_argument("--stages", action="store_true")
     parser.add_argument("--latents", default="white_noise", choices=["white_noise", "jax_normal"])
-    parser.add_argument("--sht-backend", default="ducc0", choices=["ducc0", "shtns"])
     parser.add_argument("--flask-bin", default=os.environ.get("FLASK_BIN", "flask"))
     parser.add_argument("--colore-bin", default=os.environ.get("COLORE_BIN", "CoLoRe"))
     parser.add_argument("--n-grid", type=int, default=512)
@@ -940,7 +946,7 @@ def main():
     else:
         res = run_narcissus(
             args.mode, args.nside, lmax, args.nruns, args.nthreads,
-            args.skip_solve, not args.no_grad, args.stages, latents=args.latents, sht_backend=args.sht_backend,
+            args.skip_solve, not args.no_grad, args.stages, latents=args.latents,
         )
     print(json.dumps(res))
 
