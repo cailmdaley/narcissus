@@ -953,7 +953,7 @@ def fit_shear_selection(
 
 
 def _lensing_inputs(inputs: Mapping[str, jax.Array], kappa: jax.Array) -> dict[str, jax.Array]:
-    """Apply convergence ``kappa`` to emulator inputs."""
+    """Apply convergence ``kappa`` to emulator inputs; ``size`` and ``hlr`` are half-light radii."""
     mu = (1.0 - kappa) ** (-2.0)
     dm = -2.5 * jnp.log10(mu)
     out: dict[str, jax.Array] = {}
@@ -962,9 +962,7 @@ def _lensing_inputs(inputs: Mapping[str, jax.Array], kappa: jax.Array) -> dict[s
             out[k] = v + dm
         elif k.startswith("margin_"):
             out[k] = v - dm
-        elif k == "size":
-            out[k] = jnp.arcsinh(jnp.sinh(v) * mu)
-        elif k == "hlr":
+        elif k in ("size", "hlr"):
             out[k] = v * jnp.sqrt(mu)
         elif k == "blend_flux":
             out[k] = jnp.log10(1.0 + (10.0**v - 1.0) / mu)

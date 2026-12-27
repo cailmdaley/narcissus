@@ -1218,7 +1218,7 @@ def expected_cls(
         to_corr = jax.vmap(lambda c: lognormal.cl2corr(c, nthreads=nthreads))
         xi = jnp.sum(to_corr(pad_c) * to_corr(pad_w), axis=0)
         out = lognormal.corr2cl(xi, nthreads=nthreads)[: lmax + 1]
-        if offset_a is not None:
+        if offset_a is not None and offset_b is not None:
             oa = sht.map2alm(jnp.asarray(offset_a), lmax, nthreads=nthreads)
             ob = oa if offset_b is offset_a else sht.map2alm(jnp.asarray(offset_b), lmax, nthreads=nthreads)
             out = out + sht.alm2cl(oa, ob, lmax=lmax)

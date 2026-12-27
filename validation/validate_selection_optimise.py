@@ -944,6 +944,14 @@ def _weight_poly_np(mag_i, s2n, t_ratio, phi):
     return np.exp(6.0 * np.tanh(log_w / 6.0))
 
 
+def _des_lensing(inp, kappa):
+    """Magnified inputs of the DES Y6 emulator, whose `size` is `arcsinh(T / 0.1 arcsec^2)` of the area `T`."""
+    import jax.numpy as jnp
+    from narcissus.observe import transfer
+
+    return {**transfer._lensing_inputs(inp, kappa), "size": jnp.arcsinh(jnp.sinh(inp["size"]) / (1.0 - kappa) ** 2)}
+
+
 def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_size: int = 1024):
     import jax.numpy as jnp
 
@@ -952,6 +960,7 @@ def _make_cut_cond(density_scale: float, budget=None, *, n_quad: int = 4, chunk_
         "density_scale": jnp.asarray(density_scale, dtype=jnp.float64),
         "cuts_fn": _cuts_fn,
         "outputs": ("dmag_i", "log_s2n", "log_T_ratio"),
+        "lensing_fn": _des_lensing,
         "n_quad": n_quad,
         "chunk_size": chunk_size,
     }
@@ -971,6 +980,7 @@ def _make_weight_cond(density_scale: float, budget, *, n_quad: int = 4, chunk_si
         "weight_fn": _weight_poly_fn,
         "summary_fn": _make_summary_fn(budget),
         "outputs": ("dmag_i", "log_s2n", "log_T_ratio"),
+        "lensing_fn": _des_lensing,
         "n_quad": n_quad,
         "chunk_size": chunk_size,
     }

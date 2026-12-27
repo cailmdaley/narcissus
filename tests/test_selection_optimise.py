@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 from jax.test_util import check_grads
 import numpy as np
+import pytest
 
 from narcissus.cosmology import spectra, theory
 from narcissus.observe import selection, transfer
@@ -329,3 +330,13 @@ def test_selected_sample_with_shear_coupling_shifts_selection_response_and_passe
         return jnp.sum(s["R_gamma"]) + jnp.sum(s["R_sel"]) + jnp.sum(s["nz"] * s["z_mid"][None, :])
 
     check_grads(scalar, (jnp.asarray(16.0), jnp.asarray(0.45)), order=1, modes=("fwd", "rev"), eps=1e-5, rtol=1e-4)
+
+
+@pytest.mark.parametrize("name", ["size", "hlr"])
+def test_emulator_inputs_magnify_as_the_selection_does(name):
+    """A half-light radius grows by `sqrt(mu)` under either column name, as in `selection.magnification_response`."""
+    r, kappa = jnp.array([0.2, 0.5, 2.0]), 0.02
+    out = transfer._lensing_inputs({name: r, "mag": r}, jnp.asarray(kappa))
+    np.testing.assert_allclose(out[name], r / (1 - kappa), rtol=1e-14)
+    response = selection.magnification_response(lambda m: m[name], lambda c, cond, latents: c, {name: r}, {})
+    np.testing.assert_allclose(response.dlnN_dkappa, 1.0, rtol=1e-12)
