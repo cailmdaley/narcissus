@@ -158,8 +158,8 @@ _shapes_jit = jax.jit(_shapes, static_argnames=("xp", "reduced_shear", "composit
 
 
 def _normalize_alms(
-    kappa_alm: jax.Array | None,
-    shear_alm: jax.Array | None,
+    kappa_alm: ArrayLike | None,
+    shear_alm: ArrayLike | None,
     lmax: int | None,
     reduced_shear: bool,
 ) -> tuple[jax.Array | None, jax.Array, int, int]:

@@ -1264,7 +1264,7 @@ def _stream_born_convergence_from_keys(
 def stream_born_convergence_from_key(
     gls: jax.Array,
     key: jax.Array,
-    weights: jax.Array,
+    weights: ArrayLike,
     *,
     ncorr: int | None = None,
     ncorr_full_below_ell: int = 0,
@@ -1318,7 +1318,7 @@ def stream_born_convergence_from_key(
     gls = jnp.asarray(gls)
     keys = jax.random.split(key, gls.shape[0])
     return _stream_born_convergence_from_keys(
-        gls, keys, weights, ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
+        gls, keys, jnp.asarray(weights), ncorr=ncorr, ncorr_full_below_ell=ncorr_full_below_ell,
         variances=variances, nside=nside, lmax=lmax, gen_lmax=gen_lmax, shifts=shifts,
         grid=grid, gl_oversample=gl_oversample, dtype=dtype, checkpoint=checkpoint, nthreads=nthreads,
         generator=generator, return_alm=return_alm, device=device,
