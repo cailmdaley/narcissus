@@ -31,6 +31,7 @@ Run them from the repository root with the `measure`, `pixel`, and `dev` extras.
 - `one_number.py N OUT.json REAL...` gives the share of the PSF model's shape error that galaxies take beyond stars, with weights from the real scatter and an offset from `N` mocks.
 - `blurred_error.py tile TILE REAL OUT.npz`, then `blurred_error.py read ONE.json OUT.json TILE.npz ...`, predicts that number from stars alone.
 - `response.py OUT.json TRUE WRONG ...` compares how galaxies and stars answer a known PSF error, from pairs of `refit.py` tables with and without `--wrong`.
+- `figure_one_number.py ONE.json BLUR.json OUT.png` draws the measured and the predicted number tile by tile.
   The PSF model's error isn't a pure shear, and a galaxy blurs its detail, so galaxies ask for less of it than stars do.
 - `figure_by_kind.py OUT.png LABEL=OUT.json ...` and `figure_excess.py OUT.png LABEL=KINDS.json ...` draw the two.
 - `vis_psf_error.py THEORY.npz OUT.json TILE=REAL.fits,HALF0.fits,HALF1.fits ...` measures what Euclid's own PSF error adds.
