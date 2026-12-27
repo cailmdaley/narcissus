@@ -171,16 +171,6 @@ outputs:
         for s in deep wide balrog cosmos2020 specz manifest; do
           python validation/staging/desy6/stage_data.py "$s" || exit 1;
         done && cp -r "$SCRATCH/desy6/staged" {output}
-  desi_dr1_lrg:
-    label: DESI DR1 public LRG LSS catalogues (iron v1.5)
-    type: data
-    format: dir
-    description: >-
-      Public DESI DR1 LRG NGC clustering and random catalogues (`0.4 < z < 0.6`,
-      `iron/LSScats/v1.5`) consumed by `validation/fit_desi_dr1_lrg.py`.
-    recipe:
-      command: >-
-        python -c "import os, shutil; shutil.copytree(os.environ['DESI_DR1_DIR'], '{output}')"
 
 decisions:
   spin2_convention:

@@ -38,8 +38,8 @@ from narcissus.cosmology.spectra import sigma3_sq
 from narcissus.cosmology.theory import (
     Cosmology,
     comoving_distance,
+    growth_rate,
     hubble_e,
-    linear_growth,
     linear_matter_power,
 )
 
@@ -65,6 +65,8 @@ class EFTParams:
     - Stochastic: `P_shot` [fiducial `1/n_bar` in `(Mpc/h)^3`], `a0`
       [dimensionless shot-noise amplitude], `a2` [in `(Mpc/h)^2`, multiplying
       `(k*mu)^2`], combined as `P_shot * (a0 + a2 * (k*mu)^2)`.
+    - Lensing: `c_gm` [in `(Mpc/h)^2`, multiplying `k^2 P_lin(k)` in the
+      galaxy-matter spectrum of `fullshape.lensing`; clustering ignores it].
     """
 
     b1: float | jax.Array = 2.0
@@ -78,6 +80,7 @@ class EFTParams:
     P_shot: float | jax.Array = 0.0
     a0: float | jax.Array = 1.0
     a2: float | jax.Array = 0.0
+    c_gm: float | jax.Array = 0.0
 
     def tree_flatten(self):
         children = (
@@ -92,6 +95,7 @@ class EFTParams:
             self.P_shot,
             self.a0,
             self.a2,
+            self.c_gm,
         )
         return children, None
 
@@ -826,7 +830,7 @@ def _compute_single_loop_table(
 
 
 # @sc [decision:fullshape_clustering.eft_loop_and_ir_resummation,label:units] fullshape-eft-hmpc-boundary
-# Core fullshape.eft operates in h/Mpc and (Mpc/h)^3; conversions to/from Mpc happen strictly at eft_multipoles_from_cosmology / fullshape.joint.
+# Core fullshape.eft operates in h/Mpc and (Mpc/h)^3; conversions to/from Mpc happen strictly at eft_multipoles_from_cosmology / eft_xi_from_cosmology / fullshape.lensing.
 def eft_loop_table(
     k_lin: jax.Array,
     pk_lin: jax.Array,
@@ -1440,22 +1444,6 @@ def xi_to_wp(
 # ---------------------------------------------------------------------------
 
 
-def linear_growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D(a) / d ln a` consistent with `narcissus.cosmology.theory`."""
-    z_arr = jnp.asarray(z)
-    dtype = jnp.result_type(z_arr, jnp.asarray(cosmo.omega_m))
-    z_arr = z_arr.astype(dtype)
-
-    def _log_d_of_lna(ln_a):
-        z_from_lna = jnp.expm1(-ln_a)
-        return jnp.log(linear_growth(cosmo, z_from_lna, normalized=False))
-
-    ln_a = -jnp.log1p(z_arr)
-    if z_arr.ndim == 0:
-        return jax.grad(_log_d_of_lna)(ln_a)
-    return jax.vmap(jax.grad(_log_d_of_lna))(ln_a)
-
-
 def ap_parameters(
     cosmo: Cosmology,
     cosmo_fid: Cosmology,
@@ -1501,7 +1489,7 @@ def eft_multipoles_from_cosmology(
     k_h = jnp.geomspace(1e-4, 50.0, 512, dtype=dtype)
     pk_mpc = linear_matter_power(cosmo, k_h * cosmo.h, z, matter_type=matter_type)
     pk_h = pk_mpc * (cosmo.h**3)
-    f0 = linear_growth_rate(cosmo, z)
+    f0 = growth_rate(cosmo, z)
 
     loop_table = eft_loop_table(
         k_h,
@@ -1551,7 +1539,7 @@ def eft_xi_from_cosmology(
     k_h = jnp.geomspace(1e-4, 50.0, 512, dtype=dtype)
     pk_mpc = linear_matter_power(cosmo, k_h * cosmo.h, z, matter_type=matter_type)
     pk_h = pk_mpc * (cosmo.h**3)
-    f0 = linear_growth_rate(cosmo, z)
+    f0 = growth_rate(cosmo, z)
 
     loop_table = eft_loop_table(
         k_h,

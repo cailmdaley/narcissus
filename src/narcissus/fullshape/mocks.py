@@ -37,8 +37,6 @@ __all__ = [
     "LightconeParticles",
     "HODParams",
     "MockCatalog",
-    "growth_rate",
-    "fsigma8",
     "tidal_tensor_s2",
     "box_particles",
     "lognormal_za_fields",
@@ -183,22 +181,6 @@ class MockCatalog(NamedTuple):
 # ---------------------------------------------------------------------------
 # Cosmology & growth helpers
 # ---------------------------------------------------------------------------
-
-
-def growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D_1 / d ln a` using `nbody.background`."""
-    bg = nbody.background(cosmo)
-    a = 1.0 / (1.0 + jnp.asarray(z, dtype=bg.d1.dtype))
-    return bg.at(bg.f1, a) / bg.at(bg.d1, a)
-
-
-def fsigma8(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth combination `f(z) sigma_8(z)` in `nbody.background` conventions."""
-    bg = nbody.background(cosmo)
-    a = 1.0 / (1.0 + jnp.asarray(z, dtype=bg.d1.dtype))
-    if cosmo.sigma_8 is None:
-        raise ValueError("fsigma8 requires cosmo.sigma_8 to be set")
-    return bg.at(bg.f1, a) * jnp.asarray(cosmo.sigma_8, dtype=bg.d1.dtype)
 
 
 def photoz_comoving_sigma(cosmo: Cosmology, z: float | jax.Array, sigma_z: float | jax.Array) -> jax.Array:

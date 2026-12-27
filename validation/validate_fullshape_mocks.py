@@ -53,9 +53,9 @@ def run_box_closure(
     bg = nbody.background(COSMO)
     a = 1.0 / (1.0 + z)
     d1 = float(bg.at(bg.d1, jnp.asarray(a)))
-    f_true = float(mocks.growth_rate(COSMO, z))
+    f_true = float(theory.growth_rate(COSMO, z))
     s8_z = d1 * COSMO.sigma_8
-    fs8_true = float(mocks.fsigma8(COSMO, z))
+    fs8_true = f_true * s8_z
     bs8_true = b1 * s8_z
 
     sig_chi = float(mocks.photoz_comoving_sigma(COSMO, z, sigma_z)) if sigma_z > 0 else 0.0

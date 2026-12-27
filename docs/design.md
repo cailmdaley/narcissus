@@ -102,7 +102,7 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `psf_leakage`, `selection`, `closure` |
 | `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
-| `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
+| `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `lensing`, `mocks` |
 | `inference` | Optional samplers (NUTS, MCLMC, Nautilus), box transforms, and NPE | `transforms`, `sample`, `posterior` |
 
 Import modules from their stage subpackage (`from narcissus.fields import lensing, sht`).

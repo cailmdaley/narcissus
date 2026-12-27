@@ -86,7 +86,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 
 **Full shape** (`narcissus.fullshape`): three-dimensional clustering in redshift space.
 
-- [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering, covering 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window, wide-angle, and photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators and covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and joint 3D×2D lensing (`joint`).
+- [`fullshape`](fullshape.md): 3D redshift-space galaxy clustering, covering 1-loop EFTofLSS ([`eft`](tools/fullshape_eft.md)), survey window, wide-angle, and photo-$z$ smearing ([`window`](tools/fullshape_window.md)), 3D estimators and covariance ([`estimators`](tools/fullshape-estimators.md)), differentiable 3D RSD mocks ([`mocks`](tools/fullshape-mocks.md)), and galaxy-galaxy lensing of the same galaxies (`lensing`).
 
 **Inference** (`narcissus.inference`, optional extra): posterior sampling and simulation-based inference on any `log_density` or simulator.
 

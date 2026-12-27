@@ -35,7 +35,7 @@ from jaxtyping import ArrayLike
 import numpy as np
 
 from ..contracts.truth import Spin2Convention
-from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, hubble_e, linear_growth
+from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, growth_rate, hubble_e, linear_growth
 from ..fields import _gpu_sht, sht
 
 __all__ = [
@@ -1429,11 +1429,7 @@ def _background(cosmo: Cosmology, z: np.ndarray):
     zj = jnp.asarray(z, dtype=jnp.float64)
     chi = np.asarray(comoving_distance(cosmo, zj), dtype=np.float64)
     growth = np.asarray(linear_growth(cosmo, zj), dtype=np.float64)
-    eps = 1e-4
-    lna = -np.log1p(z)
-    d_hi = np.asarray(linear_growth(cosmo, jnp.asarray(np.expm1(-(lna + eps)))), dtype=np.float64)
-    d_lo = np.asarray(linear_growth(cosmo, jnp.asarray(np.expm1(-(lna - eps)))), dtype=np.float64)
-    rate = (np.log(d_hi) - np.log(d_lo)) / (2.0 * eps)
+    rate = np.asarray(growth_rate(cosmo, zj), dtype=np.float64)
     h_over_c = np.asarray(hubble_e(cosmo, zj), dtype=np.float64) * (100.0 * float(cosmo.h) / C_KMS)
     return chi, growth, rate, h_over_c
 

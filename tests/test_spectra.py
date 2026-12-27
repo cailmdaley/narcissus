@@ -9,7 +9,6 @@ import pytest
 from scipy.special import eval_jacobi, eval_legendre, lpmv, spherical_jn
 
 from narcissus.cosmology import spectra, theory
-from narcissus.fullshape import joint
 
 pytestmark = pytest.mark.decision("theory_and_spectra.tomographic_spectra_projection")
 
@@ -207,35 +206,54 @@ def test_quadratic_bias_templates_vanish_on_large_scales():
         assert abs(t[0]) < 1e-3 * np.max(np.abs(t)), name
 
 
-def test_bias_terms_match_fullshape_joint():
-    """Bias terms of C^gg and C^g gamma against `fullshape.joint`, which takes the same templates at each
-    redshift instead of scaling them by D(z)^4, and has its own Limber projection.
-
-    `joint` has the counterterm `c_gm = -bk2` in C^g gamma alone.
-    """
+def test_bias_terms_are_limber_integrals_of_the_templates_at_each_redshift():
+    """The bias terms of C^gg and C^g gamma, whose templates `angular_cls` scales by D(z)^4 from z = 0, against
+    Limber integrals of the templates computed from the linear power at each redshift."""
     ells = np.array([50, 200, 600])
-    z = np.linspace(0.01, 2.0, 400)
-    lens, src = (np.exp(-0.5 * ((z - m) / s) ** 2) for m, s in ((0.5, 0.05), (1.0, 0.2)))
-    f_ell = np.sqrt((ells + 2.0) * (ells + 1) * ells * (ells - 1)) / (ells + 0.5) ** 2  # shear over convergence
+    z = np.linspace(0.3, 0.7, 33)
+    lens = np.exp(-0.5 * ((z - 0.5) / 0.05) ** 2)
+    z_src = np.linspace(0.01, 2.0, 400)
+    src = np.exp(-0.5 * ((z_src - 1.0) / 0.2) ** 2)
+    b1, b2, bs, b3nl, bk2 = 1.5, 0.8, -0.4, 0.1, -4.0
 
     def ours(**bias):
-        tracers = [spectra.NumberCounts(z, lens[None], bias=1.5, **bias), spectra.WeakLensing(z, src[None])]
+        tracers = [spectra.NumberCounts(z, lens[None], bias=b1, **bias), spectra.WeakLensing(z_src, src[None])]
         cl = spectra.angular_cls(COSMO, tracers, ells, _pk_nl, pk_lin_fn=_pk_lin, ell_limber=-1)
-        return np.asarray(cl[0, 0]), np.asarray(cl[0, 1]) / f_ell
+        return np.asarray(cl[0, :2])
 
-    def reference(**bias):
-        params = joint.JointParams(cosmo=COSMO, bias=joint.GalaxyBiasParams(b1=1.5, **bias))
-        cl = joint.cl_3x2pt(params, ells, z, lens, src, include_ia=False)
-        return np.asarray(cl["gg"]), np.asarray(cl["gk"])
+    chi = np.asarray(theory.comoving_distance(COSMO, z))
+    hubble = np.asarray(theory.hubble_e(COSMO, z)) * 100 * COSMO.h / theory.C_KMS
+    w_g = lens / np.trapezoid(lens, z) * hubble
+    chi_s = np.asarray(theory.comoving_distance(COSMO, z_src))
+    ratio = np.clip(1.0 - chi[:, None] / chi_s, 0.0, None)
+    q = np.trapezoid(ratio * src, z_src, axis=1) / np.trapezoid(src, z_src)
+    w_k = 1.5 * COSMO.omega_m * (100 * COSMO.h / theory.C_KMS) ** 2 * (1 + z) * chi * q
+    f_ell = np.sqrt((ells + 2.0) * (ells + 1) * ells * (ells - 1)) / (ells + 0.5) ** 2  # shear over convergence
 
-    base, base_ref = ours(), reference()
-    np.testing.assert_allclose(base, base_ref, rtol=5e-3)
-    for name, name_ref, value, sign, probes in [
-        ("b2", "b2", 0.8, 1, (0, 1)), ("bs", "bs2", -0.4, 1, (0, 1)), ("b3nl", "b3nl", 0.1, 1, (0, 1)), ("bk2", "c_gm", -4.0, -1, (1,)),
+    k_t = np.geomspace(1e-4, 100.0, 480)
+    limber = {}
+    for i, zz in enumerate(z):
+        lin = _pk_lin(COSMO, jnp.asarray(k_t), zz)
+        rows = spectra.one_loop_pk(k_t, lin, ("d1d2", "d2d2", "d1s2", "d2s2", "s2s2", "sigma3")) | {"k2": k_t**2 * lin}
+        for name, t in rows.items():
+            limber.setdefault(name, []).append(np.interp(np.log((ells + 0.5) / chi[i]), np.log(k_t), np.asarray(t)))
+    limber = {name: np.array(t) for name, t in limber.items()}
+
+    def project(p, kernel):
+        return np.trapezoid(p * (w_g * kernel / hubble / chi**2)[:, None], z, axis=0)
+
+    base = ours()
+    for bias, gg, gm in [
+        ({"b2": b2}, b1 * b2 * limber["d1d2"] + b2**2 / 4 * limber["d2d2"], b2 / 2 * limber["d1d2"]),
+        ({"bs": bs}, b1 * bs * limber["d1s2"] + bs**2 / 4 * limber["s2s2"], bs / 2 * limber["d1s2"]),
+        ({"b3nl": b3nl}, 2 * b1 * b3nl * limber["sigma3"], b3nl * limber["sigma3"]),
+        ({"bk2": bk2}, 2 * b1 * bk2 * limber["k2"], bk2 * limber["k2"]),
     ]:
-        term, term_ref = ours(**{name: value}), reference(**{name_ref: sign * value})
-        for i in probes:
-            np.testing.assert_allclose(term[i] - base[i], term_ref[i] - base_ref[i], rtol=3e-2, err_msg=f"{name} {i}")
+        term = ours(**bias) - base
+        np.testing.assert_allclose(term[0], project(gg, w_g), rtol=2e-2, err_msg=str(bias))
+        np.testing.assert_allclose(term[1], project(gm, w_k) * f_ell, rtol=2e-2, err_msg=str(bias))
+    both = ours(b2=b2, bs=bs) - ours(b2=b2) - ours(bs=bs) + base
+    np.testing.assert_allclose(both[0], project(b2 * bs / 2 * limber["d2s2"], w_g), rtol=2e-2)
 
 
 def test_residual_shot_noise_of_a_poisson_sample_is_one_over_n():

@@ -130,7 +130,8 @@ class NumberCounts:
                + bs^2 P_s2s2 / 4 + 2 b b3nl sigma_3^2 P_lin + 2 b bk2 k^2 P_lin + p_shot
 
     with `P` the nonlinear matter power and the templates of `one_loop_pk`. These are the
-    conventions of `fullshape` (`bk2 = -c_gm` of `fullshape.joint`). In CCL's `PTNumberCountsTracer`, which normalises `b3nl` by FAST-PT's
+    conventions of `fullshape` (`bk2 = c_gm / h^2` of `fullshape.eft.EFTParams`). In CCL's
+    `PTNumberCountsTracer`, which normalises `b3nl` by FAST-PT's
     `sig3nl` and divides both terms by two, `b3nl` is 315/32 times and `bk2` twice the value here.
 
     The higher-order terms correlate with the linear alignment term `C1 s_ij` as with the

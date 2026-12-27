@@ -381,3 +381,21 @@ def test_device_sampler_skips_shells_outside_the_redshift_distribution(lightcone
     assert np.all((counts[0] == 0) == (counts[1] == 0)) and np.any(counts[1] == 0)
     assert abs(counts[0].sum() - counts[1].sum()) < 5 * np.sqrt(2 * counts[0].sum())
     assert np.all(np.abs(np.asarray(cats[1].z) - 0.45) < 0.103)
+
+
+def test_growth_rate_of_the_velocities_solves_the_growth_equation():
+    """`f(z)` of the galaxy velocities and `theory.growth_rate` against the growth equation integrated to 1e-11."""
+    from scipy.integrate import solve_ivp
+
+    z = np.linspace(0.0, 1.5, 61)
+    cosmo = theory.Cosmology()
+    om = cosmo.omega_m
+
+    def rhs(lna, y):
+        om_a = om * np.exp(-3 * lna) / (om * np.exp(-3 * lna) + 1 - om)
+        return [y[1], -(2 - 1.5 * om_a) * y[1] + 1.5 * om_a * y[0]]
+
+    start = [np.log(1e-3), 0.0]
+    d, dp = solve_ivp(rhs, start, [1e-3, 1e-3], rtol=1e-11, atol=1e-14, dense_output=True).sol(-np.log1p(z))
+    np.testing.assert_allclose(clustering._background(cosmo, z)[2], dp / d, rtol=1e-3)
+    np.testing.assert_allclose(theory.growth_rate(cosmo, z), dp / d, rtol=1e-3)

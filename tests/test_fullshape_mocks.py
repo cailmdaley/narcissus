@@ -22,18 +22,6 @@ def _lin_pk_grid(cosmo: theory.Cosmology = COSMO):
     return k, pk0
 
 
-def test_growth_rate_and_fsigma8():
-    z = 0.7
-    f = float(mocks.growth_rate(COSMO, z))
-    fs8 = float(mocks.fsigma8(COSMO, z))
-    # Approximate LCDM f(z) ~ Omega_m(z)^0.55
-    om_z = COSMO.omega_m * (1 + z) ** 3 / (COSMO.omega_m * (1 + z) ** 3 + (1 - COSMO.omega_m))
-    assert abs(f - om_z**0.55) < 0.01
-    bg = nbody.background(COSMO)
-    d1_z = float(bg.at(bg.d1, jnp.asarray(1.0 / (1.0 + z))))
-    np.testing.assert_allclose(fs8, f * d1_z * COSMO.sigma_8, rtol=1e-10)
-
-
 def test_tidal_tensor_plane_wave():
     """Single plane wave along x has s_xx = 2/3 delta, s_yy = s_zz = -1/3 delta -> s^2 = 2/3 delta^2."""
     n, box = 16, 100.0
@@ -73,7 +61,7 @@ def test_box_particles_kaiser_multipoles_linear_regime(model):
     # Exact realization-matched linear Kaiser field: delta_K(k) = (b1 + f mu^2) D1 delta0(k).
     bg = nbody.background(COSMO)
     d1 = float(bg.at(bg.d1, jnp.asarray(1.0 / (1.0 + z))))
-    f = float(mocks.growth_rate(COSMO, z))
+    f = float(theory.growth_rate(COSMO, z))
     kx, ky, kz = nbody._wavevectors(n, box, delta0.dtype)
     k2 = kx**2 + ky**2 + kz**2
     mu2 = jnp.where(k2 > 0, (kz * kz) / jnp.where(k2 > 0, k2, 1.0), 0.0)
@@ -115,7 +103,7 @@ def test_kaiser_photoz_smearing_and_outlier_dilution():
     """Verify Kaiser multipoles under sigma_NMAD = 0.01 and f_cat = 0.02 photo-z damping."""
     k = jnp.linspace(0.01, 0.25, 25)
     pk_lin = theory.linear_matter_power(COSMO, k, jnp.asarray(0.8))
-    b1, f = 1.8, float(mocks.growth_rate(COSMO, 0.8))
+    b1, f = 1.8, float(theory.growth_rate(COSMO, 0.8))
 
     # Spec-z analytic check: P0 = (b^2 + 2/3 b f + 1/5 f^2) P_lin, P2 = (4/3 b f + 4/7 f^2) P_lin
     p_spec = mocks.kaiser_pk_multipoles(k, pk_lin, b1, f, ells=(0, 2, 4))
