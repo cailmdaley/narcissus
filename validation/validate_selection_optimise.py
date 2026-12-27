@@ -136,6 +136,8 @@ def _load_wide_som():
         scale=jnp.ones(4, dtype=jnp.float32),
         metric="asinh",
         wrap=False,
+        min_error=0.02,
+        ln_scale_step=0.03,
     )
     return som, cell_to_bin, rwg["w_grid_20"]
 
@@ -143,7 +145,6 @@ def _load_wide_som():
 def _assign_som_bins(som, cell_to_bin, flux, flux_err):
     from narcissus.redshift.som import assign_som
 
-    assign_kw = dict(min_error=0.02, ln_scale_sigma=0.4, ln_scale_step=0.03, max_sigma=3.0)
     n = len(flux)
     out = np.empty(n, dtype=np.int8)
     for s in range(0, n, 250_000):
@@ -153,7 +154,6 @@ def _assign_som_bins(som, cell_to_bin, flux, flux_err):
             np.asarray(flux[s:e], dtype=np.float32),
             errors=np.asarray(flux_err[s:e], dtype=np.float32),
             batch_size=8192,
-            **assign_kw,
         )
         out[s:e] = cell_to_bin[np.asarray(c)]
     return out

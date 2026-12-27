@@ -77,7 +77,7 @@ def run_deep(batch_size: int):
         d_flux, (64, 64), metric="asinh", errors=d_err, epochs=60, sigma_init=30.0, sigma_final=1.0,
         init="sample", key=jax.random.PRNGKey(0), batch_size=batch_size, **METRIC,
     )
-    cells, _ = assign_som(som, d_flux, errors=d_err, batch_size=batch_size, **METRIC)
+    cells, _ = assign_som(som, d_flux, errors=d_err, batch_size=batch_size)
     base_dc = np.asarray(cells, dtype=np.int16)
     print(f"64x64 deep map trained and assigned in {time.perf_counter() - t0:.1f}s, "
           f"occupied cells={len(np.unique(base_dc))}/4096", flush=True)
@@ -93,7 +93,7 @@ def run_deep(batch_size: int):
     dc_zp = np.tile(base_dc, (n_zp, 1))
     for k in range(n_zp):
         scale = (10.0 ** (-0.4 * dm_all[k]))[nc_fld].astype(np.float32)  # (N_nc, 8)
-        cells, _ = assign_som(som, d_flux[nc_idx] * scale, errors=d_err[nc_idx] * scale, batch_size=batch_size, **METRIC)
+        cells, _ = assign_som(som, d_flux[nc_idx] * scale, errors=d_err[nc_idx] * scale, batch_size=batch_size)
         dc_zp[k, nc_idx] = np.asarray(cells, dtype=np.int16)
     np.save(OUT_DIR / "deep_cell_zp100.npy", dc_zp)
     print(f"100 zero-point draws assigned in {time.perf_counter() - t0:.1f}s; "
@@ -130,6 +130,7 @@ def run_wide(batch_size: int):
         center=jnp.zeros(4, dtype=jnp.float32),
         scale=jnp.ones(4, dtype=jnp.float32),
         metric="asinh",
+        **METRIC,
     )
     np.save(OUT_DIR / "wide_som_des_rec.npy", des_code)
 
@@ -138,7 +139,7 @@ def run_wide(batch_size: int):
     chk_idx = train_idx[:500_000]
     chk_c, _ = assign_som(
         des_wide_som, np.asarray(w_flux_mm[chk_idx]), errors=np.asarray(w_err_mm[chk_idx]),
-        batch_size=batch_size, **METRIC,
+        batch_size=batch_size,
     )
     chk_c, des_c = np.asarray(chk_c), np.asarray(w_cw_mm[chk_idx], dtype=np.int32)
     print(f"DES wide map recovered in {time.perf_counter() - t0:.1f}s: same cell={np.mean(chk_c == des_c):.3f}, "
@@ -153,7 +154,7 @@ def run_wide(batch_size: int):
     for s in range(0, n_bal, 5_000_000):
         e = min(s + 5_000_000, n_bal)
         cells, _ = assign_som(
-            des_wide_som, np.asarray(b_flux[s:e]), errors=np.asarray(b_err[s:e]), batch_size=batch_size, **METRIC,
+            des_wide_som, np.asarray(b_flux[s:e]), errors=np.asarray(b_err[s:e]), batch_size=batch_size,
         )
         bal_wc_des[s:e] = np.asarray(cells, dtype=np.int16)
     np.save(OUT_DIR / "balrog_wide_cell_des_rec.npy", bal_wc_des)
