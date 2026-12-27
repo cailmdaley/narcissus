@@ -14,7 +14,9 @@ To run a fitted model with the same call as the pixel pipeline, use [`observe.em
 | `fit_shear_response` | Response $R$ of the ellipticity to shear | The same objects measured on images of opposite shear |
 | `fit_shear_coupling` | How shear moves the measured quantities, and so what you select | As above, with the measured quantities |
 
-`fit_shear_selection` is a simpler alternative to the coupling layer: one slope of the detection probability with squared ellipticity.
+Shear changes which galaxies are detected, because elongated galaxies are harder to detect.
+To include that, give `fit_detection` the squared lensed ellipticity as the input `e_sq`.
+Choose this or the coupling layer: in a model with a coupling layer, that layer holds the whole effect of shear on the sample.
 
 ## Usage
 

@@ -54,11 +54,11 @@ def _survey(*, shapes_see_y: bool) -> transfer.TransferModel:
             params=_linear([[0.0, 0.0, -0.5 * B * SLOPE], [0.0, 0.0, 0.5 * B]], [0.0, 0.0, log_sigma0]), **std(2),
             additive=jnp.zeros(2), input_names=("x", "y"))
         response = transfer.ShearResponse(params=_linear([[-R1 * SLOPE], [R1]], [R0]), **std(2),
-                                          selection=jnp.zeros(()), input_names=("x", "y"))
+                                          input_names=("x", "y"))
     else:  # the same survey with v and R averaged over y at fixed x
         shapes = transfer.Shapes(params=_linear([[0.0, 0.0, 0.0]], [0.0, 0.0, 0.5 * math.log(v_mean / (1 - 2 * v_mean))]),
                                  **std(1), additive=jnp.zeros(2), input_names=("x",))
-        response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1), selection=jnp.zeros(()),
+        response = transfer.ShearResponse(params=_linear([[0.0]], [R0]), **std(1),
                                           input_names=("x",))
     coupling = transfer.ShearCoupling(params=_linear([[-K1 * SLOPE], [K1]], [K0]), **std(2), input_names=("x", "y"),
                                       lowest=jnp.full(1, -jnp.inf), output_names=("y",), limits=(None,))
@@ -276,33 +276,6 @@ def test_layers_fitted_on_sheared_arms_recover_the_survey(tmp_path):
                                     _cond(weight_fn=lambda y, t, inp: jnp.exp(t * y["y"])))
     for name, value in _exact().items():
         np.testing.assert_allclose(out[name][0], value, rtol=0.02, err_msg=name)
-
-
-def test_ellipticity_dependent_detection_is_calibrated_with_drawn_measurements():
-    """`fit_shear_selection` recovers a known ``|e|^2`` slope when the shape layer takes measured quantities."""
-    n, h, beta = 60_000, 0.03, -3.0
-    truth = _survey(shapes_see_y=True)
-    detection = transfer.Detection(params=_linear([[0.0]], [0.0]), mean=jnp.zeros(1), scale=jnp.ones(1),
-                                   calibration=jnp.array([1.0, 0.0]), input_names=("x",),
-                                   ellipticity_slope=jnp.array([beta, 0.1, 0.0]))
-    model = transfer.TransferModel(detection, truth.measurement, truth.shapes, truth.response)
-    inputs, zeros = {"x": jnp.linspace(-1, 1, n)}, jnp.zeros((n, 2))
-    latents = transfer.draw_latents(jax.random.key(4), model, n, dtype=jnp.float64)
-    # Pairing each draw with its mirror image removes the shape noise from the arms' mean ellipticity.
-    e, sel = {}, {}
-    for sign in (1, -1):
-        for c in (0, 1):
-            g = jnp.zeros((n, 2)).at[:, c].set(sign * h)
-            cat = transfer.apply(model, inputs, latents, e_int=zeros, e_psf=zeros, gamma=g)
-            e[sign, c], sel[sign, c] = cat["e"][:, c], cat["weight"] > 0
-
-    def column(d, sign):
-        return jnp.stack([d[sign, 0], d[sign, 1]], axis=-1)
-
-    fitted = transfer.fit_shear_selection(
-        detection, truth.shapes, truth.response, inputs, zeros, zeros, column(sel, 1), column(sel, -1),
-        column(e, 1), column(e, -1), step=h, key=jax.random.key(5), measurement=truth.measurement)
-    np.testing.assert_allclose(fitted.ellipticity_slope[0], beta, rtol=0.15)
 
 
 def test_drawn_noise_stays_in_the_unit_disc_with_the_modeled_variance():

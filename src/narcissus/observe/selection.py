@@ -775,9 +775,6 @@ def prepare_sample_cache(
     """
     from . import transfer
 
-    if model.detection.ellipticity_slope is not None:
-        raise ValueError("selected_sample does not integrate over a detection layer's ellipticity_slope; "
-                         "use emulated.observe")
     z = jnp.asarray(population["z"])
     dtype = z.dtype if jnp.issubdtype(z.dtype, jnp.floating) else jnp.float32
     n = z.shape[0]

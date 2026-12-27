@@ -1371,7 +1371,7 @@ def _build_case(name: str) -> GradCase:
                                              n_components=3, input_names=names, output_names=("y1", "y2")),
             shapes=transfer.Shapes(params=layer(k[2], 3), mean=d0, scale=d1, additive=jnp.array([1e-3, -2e-3]),
                                    input_names=names),
-            response=transfer.ShearResponse(params=layer(k[3], 1), mean=d0, scale=d1, selection=jnp.asarray(0.03),
+            response=transfer.ShearResponse(params=layer(k[3], 1), mean=d0, scale=d1,
                                             input_names=names),
         )
         p0 = tuple(jnp.asarray(rng.normal(0.0, 1.0, n_pts)) for _ in names) + tuple(

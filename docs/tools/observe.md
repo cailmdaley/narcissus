@@ -41,7 +41,8 @@ report = closure.closure(c_hat_oracle, c_hat_smooth, bins=10, truth=c_truth)
 - **`c_hat`** has `ra`, `dec`, `p_det`, `weight`, `mag`, `hlr`, `snr`, and `e` `(n, 2)`. From the emulator, the measured columns are those the model was trained on.
 - **Spin-2 convention.** `pixels.observe` assumes IAU for `e_int` and `gamma` unless you set `cond["spin2"]`, and returns `e` in the same convention.
 
-**For the shear response of a selected sample,** calibrate the model with `transfer.fit_shear_selection` or `transfer.fit_shear_coupling`.
+**For the shear response of a selected sample,** give the detection and measurement layers the input `e_sq`, the squared lensed ellipticity, or fit `transfer.fit_shear_coupling`.
+`emulated.observe` computes `e_sq` from `e_int` and `gamma`.
 Then $\mathrm{d}\left(\sum w e / \sum w\right)/\mathrm{d}\gamma$ by autodiff includes the selection response, and follows the cuts in `cond["selection"]`.
 
 ## Validation
@@ -49,19 +50,19 @@ Then $\mathrm{d}\left(\sum w e / \sum w\right)/\mathrm{d}\gamma$ by autodiff inc
 We trained the emulator on `"python"` coadds measured with `"sep"`, and compared both on held-out galaxies.
 This tests the emulator, not the realism of the measurement.
 
-- **Detection and photometry**, 1,500 galaxies: completeness agrees within 0.036, median magnitude within 0.003 mag, and median size within 0.011″.
-- **Clustering**, 100 HEALPix pixels at `nside` 32: the mean ratio of $C_\ell$ is 1.012.
+- **Detection and photometry**, 1,500 galaxies: completeness agrees within 0.036, median magnitude within 0.009 mag, and median size within 0.018″.
+- **Clustering**, 100 HEALPix pixels at `nside` 32: the mean ratio of $C_\ell$ is 1.019.
 - **Shear response**, 30,000 galaxies, one model for all cuts:
 
-| Cut | $R_{\mathrm{sel}}$, pixels | $R_{\mathrm{sel}}$, emulator | Total $R$, pixels | Total $R$, emulator |
+| Cut | Total $R$, pixels | Total $R$, emulator | $R_{\mathrm{sel}}$, pixels | $R_{\mathrm{sel}}$, emulator |
 |---|---:|---:|---:|---:|
-| None | −0.0586 ± 0.0074 | −0.0656 ± 0.0009 | 0.8568 ± 0.0086 | 0.8380 ± 0.0016 |
-| `mag < 23.5` | −0.0582 ± 0.0073 | −0.0625 ± 0.0009 | 0.8594 ± 0.0086 | 0.8408 ± 0.0016 |
-| `mag < 22.5` | −0.0464 ± 0.0071 | −0.0519 ± 0.0008 | 0.8702 ± 0.0084 | 0.8493 ± 0.0016 |
-| `snr > 15` | −0.0329 ± 0.0076 | −0.0483 ± 0.0008 | 0.8814 ± 0.0089 | 0.8524 ± 0.0017 |
+| None | 0.888 ± 0.009 | 0.890 ± 0.001 | −0.023 ± 0.006 | −0.010 |
+| `mag < 23.5` | 0.892 ± 0.009 | 0.891 ± 0.001 | −0.023 ± 0.006 | −0.009 |
+| `mag < 22.5` | 0.888 ± 0.009 | 0.894 ± 0.001 | −0.025 ± 0.007 | −0.007 |
+| `snr > 15` | 0.892 ± 0.010 | 0.895 ± 0.001 | −0.019 ± 0.008 | −0.010 |
 
-The emulator's total is low for every cut.
-Without a cut it equals that of the training tiles, 0.8380 ± 0.0069, so that offset is scatter between the training and test tiles.
+The total response, which calibrates a shear, agrees within its error for every cut.
+Its selection part alone is too small by about 0.01 (2σ).
 
 `validation/validate_observe_closure.py` and `tests/test_observe.py` reproduce these checks.
 [`transfer`](transfer.md#validation) has the comparison on DES Y6 injections.
@@ -69,5 +70,5 @@ Without a cut it equals that of the training tiles, 0.8380 ± 0.0069, so that of
 ## Limitations
 
 - The emulator copies `ra` and `dec` from the truth, and makes no spurious detections.
-- `fit_shear_selection` has one slope for all objects, so it misses part of the change in $R_{\mathrm{sel}}$ at tight signal-to-noise cuts.
+- With `e_sq`, detection depends on the true shape and not on the noise in the measured one, so the emulator can miss part of $R_{\mathrm{sel}}$.
 - `emulated.observe` applies a cut exactly only if it's the only one, acts on a measured output, and the shape layers don't take measured quantities. Otherwise each edge is a sigmoid of width 0.05 in the column's units, unless you give a `width`; the bias grows as its square.

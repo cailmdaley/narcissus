@@ -29,7 +29,6 @@ import numpy as np
 
 from narcissus.contracts import ExposureMetadata, ExposureTable, Spin2Convention
 from narcissus.fields import sht
-from narcissus.images import injection
 from narcissus.observe import closure, emulated, pixels, transfer
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
@@ -241,23 +240,6 @@ def _run_healpix_clustered_holdout(
     return _concat_dicts(truth_parts), _concat_dicts(cond_parts), _concat_dicts(ora_parts)
 
 
-def _legacy_poisson_residual(lam: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Uncoupled per-pixel Poisson draw for before/after CRN scatter comparison."""
-    out = np.zeros(lam.shape, dtype=np.float64)
-    pos = lam > 0.0
-    if not np.any(pos):
-        return out
-    lam_pos = lam[pos]
-    large = lam_pos > 1e8
-    draws = np.empty_like(lam_pos)
-    if np.any(~large):
-        draws[~large] = rng.poisson(lam_pos[~large]).astype(np.float64)
-    if np.any(large):
-        draws[large] = lam_pos[large] + rng.normal(0.0, np.sqrt(lam_pos[large]))
-    out[pos] = draws - lam_pos
-    return out
-
-
 def _apply_oracle_cut(
     arms: dict[str, dict[str, np.ndarray]], selection: dict[str, tuple[float | None, float | None]] | None
 ) -> dict[str, dict[str, np.ndarray]]:
@@ -296,31 +278,6 @@ def _autodiff_total_response(
 
 def main() -> None:
     t0 = time.time()
-
-    # 0. Controlled before/after shot-noise CRN comparison on 4 ring-pair tiles (2,000 galaxies).
-    orig_shot = injection._draw_poisson_residual
-    injection._draw_poisson_residual = _legacy_poisson_residual
-    _, _, ora_before = _run_ring_pair_arms(4, 250, seed_offset=2000, rng=np.random.default_rng(909))
-    injection._draw_poisson_residual = orig_shot
-    _, _, ora_after = _run_ring_pair_arms(4, 250, seed_offset=2000, rng=np.random.default_rng(909))
-    sr_before = closure._paired_arm_response(ora_before, SHEAR_STEP)
-    sr_after = closure._paired_arm_response(ora_after, SHEAR_STEP)
-
-    def _pair_mad(arms: dict[str, dict[str, np.ndarray]]) -> float:
-        ris = []
-        for comp, (kp, km) in enumerate((("1p", "1m"), ("2p", "2m"))):
-            ep, em = arms[kp]["e"][:, comp], arms[km]["e"][:, comp]
-            both = np.isfinite(ep) & np.isfinite(em) & (arms[kp]["weight"] > 0) & (arms[km]["weight"] > 0)
-            ris.append((ep[both] - em[both]) / (2.0 * SHEAR_STEP))
-        ri = np.concatenate(ris)
-        return float(1.4826 * np.median(np.abs(ri - np.median(ri))))
-
-    mad_before, mad_after = _pair_mad(ora_before), _pair_mad(ora_after)
-    print(
-        f"Shot-noise CRN check (4 tiles): pair std {sr_before['pair_scatter']:.4f} -> {sr_after['pair_scatter']:.4f}, "
-        f"pair MAD {mad_before:.4f} -> {mad_after:.4f}, R_gamma SE {sr_before['R_gamma_err']:.4f} -> {sr_after['R_gamma_err']:.4f}",
-        flush=True,
-    )
 
     # 1. Training tiles (32 x 250 = 8,000 galaxies) + 96 ring-pair shear-arm tiles (96 x 2 x 250 = 48,000 galaxies).
     n_arm_train, n_arm_test, n_arm_per_tile = 96, 60, 250
@@ -363,23 +320,23 @@ def main() -> None:
     det_comb = np.concatenate([det_tr, det_1p])
     sh_comb = np.concatenate([ok_sh_tr, ok_sh_1p])
 
-    keys = jax.random.split(jax.random.key(0), 7)
+    keys = jax.random.split(jax.random.key(0), 5)
     det_phot = transfer.fit_detection(inp_comb, jnp.asarray(det_comb), key=keys[0], hidden=(64, 64), steps=2500, batch_size=1024)
-    det_shape_base = transfer.fit_detection(inp_comb, jnp.asarray(sh_comb), key=keys[1], hidden=(64, 64), steps=2500, batch_size=1024)
 
-    # Include lensed ellipticity squared in measurement so photometric/SNR cuts follow shear.
+    # With the squared lensed ellipticity among the inputs, detection and the cuts on measured quantities follow shear.
     el_tr = transfer.lensed_ellipticity(c_tr["e_int"], c_tr["gamma"])
     el_1p = transfer.lensed_ellipticity(
         c_arm_tr["e_int"], np.broadcast_to(np.array([SHEAR_STEP, 0.0]), (len(c_arm_tr["mag"]), 2))
     )
-    inp_meas_comb = {
+    inp_lensed = {
         **inp_comb,
         "e_sq": jnp.concatenate([jnp.sum(el_tr ** 2, axis=-1), jnp.sum(el_1p ** 2, axis=-1)]).astype(jnp.float32),
     }
+    det_shape = transfer.fit_detection(inp_lensed, jnp.asarray(sh_comb), key=keys[1], hidden=(64, 64), steps=2500, batch_size=1024)
     out_comb = {k: np.concatenate([ora_tr[k], ora_arm_tr["1p"][k]]) for k in ("mag", "hlr", "snr")}
     ok_meas = det_comb & np.isfinite(out_comb["mag"]) & np.isfinite(out_comb["hlr"]) & np.isfinite(out_comb["snr"])
     meas_layer = transfer.fit_measurement(
-        {k: v[ok_meas] for k, v in inp_meas_comb.items()},
+        {k: v[ok_meas] for k, v in inp_lensed.items()},
         {k: jnp.asarray(out_comb[k][ok_meas], dtype=jnp.float32) for k in ("mag", "hlr", "snr")},
         key=keys[2], n_components=4, hidden=(64, 64), steps=3000, batch_size=1024,
     )
@@ -404,33 +361,10 @@ def main() -> None:
         hidden=(16,), steps=1200, batch_size=512, weight_decay=3e-3,
     )
 
-    # Calibrate ellipticity_slope of det_shape on the paired sheared arms so R_sel emerges by autodiff.
-    sel_p_tr = np.column_stack([
-        (ora_arm_tr["1p"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["1p"]["e"][:, 0]) & np.isfinite(ora_arm_tr["1p"]["e"][:, 1]),
-        (ora_arm_tr["2p"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["2p"]["e"][:, 0]) & np.isfinite(ora_arm_tr["2p"]["e"][:, 1]),
-    ])
-    sel_m_tr = np.column_stack([
-        (ora_arm_tr["1m"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["1m"]["e"][:, 0]) & np.isfinite(ora_arm_tr["1m"]["e"][:, 1]),
-        (ora_arm_tr["2m"]["p_det"] > 0.5) & np.isfinite(ora_arm_tr["2m"]["e"][:, 0]) & np.isfinite(ora_arm_tr["2m"]["e"][:, 1]),
-    ])
-    ep_all_tr = np.column_stack([ora_arm_tr["1p"]["e"][:, 0], ora_arm_tr["2p"]["e"][:, 1]])
-    em_all_tr = np.column_stack([ora_arm_tr["1m"]["e"][:, 0], ora_arm_tr["2m"]["e"][:, 1]])
-    det_shape = transfer.fit_shear_selection(
-        det_shape_base, shapes_layer, resp_layer, inp_arm_all,
-        jnp.asarray(c_arm_tr["e_int"], dtype=jnp.float32),
-        jnp.broadcast_to(jnp.asarray(E_PSF, dtype=jnp.float32), (len(c_arm_tr["mag"]), 2)),
-        sel_p_tr, sel_m_tr, ep_all_tr, em_all_tr,
-        step=SHEAR_STEP, key=keys[5], n_mc=32,
-    )
-
     phot_model = transfer.TransferModel(det_phot, meas_layer)
     shear_model = transfer.TransferModel(det_shape, meas_layer, shapes_layer, resp_layer)
     t_fit = time.time() - t_fit0
-    print(
-        f"Fitted TransferModels in {t_fit:.1f} s "
-        f"(ellipticity_slope={[round(float(x), 4) for x in det_shape.ellipticity_slope]})",
-        flush=True,
-    )
+    print(f"Fitted TransferModels in {t_fit:.1f} s", flush=True)
 
     # 3. Held-out multi-tile test (6 x 250 = 1,500 galaxies) for completeness, calibration, residuals, trends.
     c_te, cond_te, ora_te = _run_tiles(6, 250, nx=512, seed_offset=900, rng=np.random.default_rng(2028))
@@ -531,15 +465,6 @@ def main() -> None:
         "timing_s": {
             "render_train": round(t_render, 2), "fit": round(t_fit, 2), "total": round(time.time() - t0, 2)
         },
-        "crn_shot_noise_ablation": {
-            "n_tiles": 4,
-            "pair_scatter_before": round(sr_before["pair_scatter"], 4),
-            "pair_scatter_after": round(sr_after["pair_scatter"], 4),
-            "pair_mad_before": round(mad_before, 4),
-            "pair_mad_after": round(mad_after, 4),
-            "R_gamma_err_before": round(sr_before["R_gamma_err"], 4),
-            "R_gamma_err_after": round(sr_after["R_gamma_err"], 4),
-        },
         "completeness": {
             "oracle_fraction": round(rep_multi["completeness"]["oracle_fraction"], 4),
             "emulated_fraction": round(rep_multi["completeness"]["emulated_fraction"], 4),
@@ -569,7 +494,6 @@ def main() -> None:
             "train_oracle_R_gamma_err": round(sr_arm_tr["R_gamma_err"], 4),
             "train_oracle_R_sel": round(sr_arm_tr["R_sel"], 4),
             "train_oracle_R_sel_err": round(sr_arm_tr["R_sel_err"], 4),
-            "ellipticity_slope": [round(float(x), 4) for x in det_shape.ellipticity_slope],
             "cuts": shear_cuts,
         },
         "condition_density_max_abs_diff": {

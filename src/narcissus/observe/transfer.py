@@ -13,7 +13,9 @@ chooses):
 
 - `fit_detection` / `detection_probability`: a calibrated probability
   ``P_det(inputs)`` that the object enters the measured catalogue (detection
-  together with any quality cuts folded into the label).
+  together with any quality cuts folded into the label). Elongated galaxies are harder
+  to detect; with the squared lensed ellipticity (`e_sq`) among the inputs, shear changes
+  which galaxies are detected.
 - `fit_measurement` / `sample_measurement`: a conditional density
   ``p(outputs | inputs, detected)`` over named scalar measured quantities, a
   mixture of full-covariance Gaussians whose weights, means and covariances are
@@ -48,7 +50,7 @@ from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array, ArrayLike, Bool, Float
+from jaxtyping import Array, ArrayLike, Float
 import numpy as np
 
 __all__ = [
@@ -67,7 +69,6 @@ __all__ = [
     "sample_measurement",
     "fit_shapes",
     "fit_shear_response",
-    "fit_shear_selection",
     "fit_shear_coupling",
     "lensed_ellipticity",
     "sample_shapes",
@@ -98,10 +99,6 @@ class Detection:
         fitted on held-out rows.
     input_names
         Names of the ``D`` input columns, in order.
-    ellipticity_slope
-        Optional length-3 array ``(beta, e_sq_ref, delta)`` adding
-        ``delta + beta * (|e|^2 - e_sq_ref)`` to the calibrated logit when a
-        measured ellipticity ``e`` is supplied, encoding shear selection bias.
     """
 
     params: Params
@@ -109,7 +106,6 @@ class Detection:
     scale: jax.Array
     calibration: jax.Array
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
-    ellipticity_slope: jax.Array | None = None
 
 
 @jax.tree_util.register_dataclass
@@ -185,9 +181,6 @@ class ShearResponse:
         Network weights mapping standardised inputs to ``R``.
     mean, scale
         Input standardisation, shape ``(D,)``.
-    selection
-        Constant selection response ``R_sel`` of the catalogue mean shear, added
-        to the per-object response when the catalogue-level shear is formed.
     input_names
         Names of the ``D`` input columns.
     """
@@ -195,7 +188,6 @@ class ShearResponse:
     params: Params
     mean: jax.Array
     scale: jax.Array
-    selection: jax.Array
     input_names: tuple[str, ...] = field(metadata=dict(static=True))
 
 
@@ -326,23 +318,9 @@ def fit_detection(
     return Detection(params=params, mean=mean, scale=scale, calibration=ab, input_names=names)
 
 
-def detection_probability(
-    model: Detection,
-    inputs: Mapping[str, Float[ArrayLike, " n"]],
-    *,
-    e: Float[ArrayLike, "n 2"] | None = None,
-) -> Float[Array, " n"]:
-    """Calibrated detection probability, shape ``(N,)``, in ``(0, 1)``.
-
-    Differentiable with respect to every input column and, when
-    ``model.ellipticity_slope`` and ``e`` are supplied, with respect to ``e``.
-    """
+def detection_probability(model: Detection, inputs: Mapping[str, Float[ArrayLike, " n"]]) -> Float[Array, " n"]:
+    """Calibrated detection probability, shape ``(N,)``, in ``(0, 1)``; differentiable in every input column."""
     logit = model.calibration[0] * _evaluate(model, inputs)[:, 0] + model.calibration[1]
-    if model.ellipticity_slope is not None and e is not None:
-        e_arr = jnp.asarray(e, dtype=logit.dtype)
-        e_sq = jnp.sum(e_arr ** 2, axis=-1)
-        beta, e_sq_ref, delta = model.ellipticity_slope[0], model.ellipticity_slope[1], model.ellipticity_slope[2]
-        logit = logit + delta + beta * (e_sq - e_sq_ref)
     return jax.nn.sigmoid(logit)
 
 
@@ -766,7 +744,6 @@ def fit_shear_response(
     *,
     step: float,
     key: jax.Array,
-    selection: float = 0.0,
     weight: jax.Array | None = None,
     hidden: Sequence[int] = (16,),
     steps: int = 20_000,
@@ -796,9 +773,6 @@ def fit_shear_response(
         ``(0, -step)``. Entries may be ``NaN`` when one component pair is missing.
     step
         Applied shear in each arm (``0.01`` for metadetect).
-    selection
-        Constant selection response ``R_sel`` of the catalogue mean shear,
-        measured by the caller from the arms' catalogue-level means.
     key, weight, hidden, steps, batch_size, learning_rate
         As in `fit_measurement`.
     weight_decay
@@ -831,131 +805,7 @@ def fit_shear_response(
     params = _adam(loss, params, (xs @ whiten, r, w), key=k_fit, steps=steps,
                    batch_size=batch_size, learning_rate=learning_rate)
     return ShearResponse(params=_unwhiten(params, whiten), mean=mean, scale=scale,
-                         selection=jnp.asarray(selection, jnp.float32), input_names=names)
-
-
-def fit_shear_selection(
-    detection: Detection,
-    shapes: Shapes,
-    response: ShearResponse,
-    inputs: Mapping[str, Float[ArrayLike, " n"]],
-    e_int: Float[ArrayLike, "n 2"],
-    e_psf: Float[ArrayLike, "n 2"],
-    selected_plus: Bool[ArrayLike, "n 2"],
-    selected_minus: Bool[ArrayLike, "n 2"],
-    e_plus: Float[ArrayLike, "n 2"],
-    e_minus: Float[ArrayLike, "n 2"],
-    *,
-    step: float,
-    key: Array,
-    n_mc: int = 16,
-    measurement: Measurement | None = None,
-) -> Detection:
-    """Calibrate the ellipticity-squared slope of a `Detection` layer on paired sheared arms.
-
-    Fits ``(beta, delta)`` in
-    ``logit(x, e) = a * mlp(x) + b + delta + beta * (|e|^2 - e_sq_ref)``
-    by solving two exact moment equations with damped Newton iterations so that:
-
-    1. The emulator's paired-arm selection response ``R_sel`` matches the
-       oracle's paired-arm ``R_sel`` on the training arms.
-    2. The expected selection fraction ``E[p(x, e)]`` matches the observed
-       selection fraction on the training arms.
-
-    At observe time, ``e`` depends on ``gamma`` through ``response``, so
-    ``weight`` depends smoothly on ``gamma`` and selection response follows
-    from autodiff for any cut in ``cond["selection"]``.
-
-    ``measurement`` is needed when ``shapes`` or ``response`` takes measured
-    quantities, which are then drawn from it.
-    """
-    sel_p = np.asarray(selected_plus, dtype=bool)
-    sel_m = np.asarray(selected_minus, dtype=bool)
-    ep = np.asarray(e_plus, dtype=np.float64)
-    em = np.asarray(e_minus, dtype=np.float64)
-
-    r_sels = []
-    fracs = []
-    for c in (0, 1):
-        okp = sel_p[:, c] & np.isfinite(ep[:, c])
-        okm = sel_m[:, c] & np.isfinite(em[:, c])
-        both = okp & okm
-        rt = (float(ep[okp, c].mean()) - float(em[okm, c].mean())) / (2.0 * step)
-        rg = float(np.mean(ep[both, c] - em[both, c])) / (2.0 * step)
-        r_sels.append(rt - rg)
-        fracs.append(0.5 * (float(okp.mean()) + float(okm.mean())))
-    r_sel_target = 0.5 * (r_sels[0] + r_sels[1])
-    frac_target = 0.5 * (fracs[0] + fracs[1])
-
-    l0 = (detection.calibration[0] * _evaluate(detection, inputs)[:, 0] + detection.calibration[1]).astype(jnp.float64)
-
-    n, half_mc = l0.shape[0], max(int(n_mc) // 2, 1)
-    cols = {k: jnp.asarray(v)[:, None] for k, v in inputs.items()}
-    measured = {*_measured_inputs(shapes, measurement), *_measured_inputs(response, measurement)}
-    if measured:
-        k_u, k_z = jax.random.split(jax.random.fold_in(key, 1))
-        y = jax.vmap(partial(sample_measurement, measurement, inputs), out_axes=1)(
-            jax.random.uniform(k_u, (half_mc, n)),
-            jax.random.normal(k_z, (half_mc, n, len(measurement.output_names))),
-        )
-        cols.update({name: y[name] for name in measured})
-    coef = _evaluate(shapes, cols).astype(jnp.float64)
-    mu0 = (
-        coef[..., 0:1] * jnp.asarray(e_int, dtype=jnp.float64)[:, None]
-        + coef[..., 1:2] * jnp.asarray(e_psf, dtype=jnp.float64)[:, None]
-        + shapes.additive.astype(jnp.float64)
-    )
-    noise = _disc_noise(coef[..., 2:3], jax.random.normal(key, (n, half_mc, 2), dtype=jnp.float64))
-    e0_mc = jnp.concatenate([mu0 + noise, mu0 - noise], axis=1)
-    e_sq_0 = jnp.sum(e0_mc ** 2, axis=-1)
-    e_sq_ref = float(jnp.mean(e_sq_0))
-
-    r_half = jnp.broadcast_to(_evaluate(response, cols)[..., 0].astype(jnp.float64), (n, half_mc))
-    dr = float(step) * jnp.concatenate([r_half, r_half], axis=1)
-    e0_1, e0_2 = e0_mc[:, :, 0], e0_mc[:, :, 1]
-    e1p, e1m = e0_1 + dr, e0_1 - dr
-    e2p, e2m = e0_2 + dr, e0_2 - dr
-    q0 = e_sq_0 - e_sq_ref
-    q1p, q1m = e1p ** 2 + e0_2 ** 2 - e_sq_ref, e1m ** 2 + e0_2 ** 2 - e_sq_ref
-    q2p, q2m = e0_1 ** 2 + e2p ** 2 - e_sq_ref, e0_1 ** 2 + e2m ** 2 - e_sq_ref
-    l0_col = l0[:, None]
-
-    def residuals(bd: jax.Array) -> jax.Array:
-        beta, delta = bd[0], bd[1]
-        p0 = jax.nn.sigmoid(l0_col + delta + beta * q0)
-        p1p = jax.nn.sigmoid(l0_col + delta + beta * q1p)
-        p1m = jax.nn.sigmoid(l0_col + delta + beta * q1m)
-        p2p = jax.nn.sigmoid(l0_col + delta + beta * q2p)
-        p2m = jax.nn.sigmoid(l0_col + delta + beta * q2m)
-        rt1 = (jnp.sum(p1p * e1p) / jnp.sum(p1p) - jnp.sum(p1m * e1m) / jnp.sum(p1m)) / (2.0 * step)
-        wb1 = 0.5 * (p1p + p1m)
-        rg1 = jnp.sum(wb1 * (e1p - e1m)) / (jnp.sum(wb1) * 2.0 * step)
-        rt2 = (jnp.sum(p2p * e2p) / jnp.sum(p2p) - jnp.sum(p2m * e2m) / jnp.sum(p2m)) / (2.0 * step)
-        wb2 = 0.5 * (p2p + p2m)
-        rg2 = jnp.sum(wb2 * (e2p - e2m)) / (jnp.sum(wb2) * 2.0 * step)
-        return jnp.array([0.5 * ((rt1 - rg1) + (rt2 - rg2)) - r_sel_target, jnp.mean(p0) - frac_target])
-
-    res_fn = jax.jit(residuals)
-    jac_fn = jax.jit(jax.jacfwd(residuals))
-    bd = jnp.array([0.0, 0.0], dtype=jnp.float64)
-    for _ in range(25):
-        rv = res_fn(bd)
-        if float(jnp.max(jnp.abs(rv))) < 1e-8:
-            break
-        J = jac_fn(bd)
-        upd = jnp.linalg.solve(J + 1e-9 * jnp.eye(2, dtype=jnp.float64), rv)
-        upd = jnp.array([jnp.clip(upd[0], -2.5, 2.5), jnp.clip(upd[1], -1.0, 1.0)])
-        bd = bd - upd
-
-    slope = jnp.array([bd[0], e_sq_ref, bd[1]], dtype=detection.calibration.dtype)
-    return Detection(
-        params=detection.params,
-        mean=detection.mean,
-        scale=detection.scale,
-        calibration=detection.calibration,
-        input_names=detection.input_names,
-        ellipticity_slope=slope,
-    )
+                         input_names=names)
 
 
 def _lensing_inputs(inputs: Mapping[str, jax.Array], kappa: jax.Array) -> dict[str, jax.Array]:
@@ -1230,7 +1080,7 @@ def apply(
             }
             out["e"] = sample_shapes(model.shapes, {**cols, **measured}, ext["e_int"], ext["e_psf"], ext["z_shape"],
                                      response=model.response, gamma=ext["gamma"])
-        p_det = detection_probability(model.detection, cols, e=out.get("e"))
+        p_det = detection_probability(model.detection, cols)
         out["p_det"] = p_det
         out["weight"] = (ext["u_det"] < p_det).astype(p_det.dtype) if selection == "sample" else p_det
         if model.coupling is not None:
@@ -1631,8 +1481,6 @@ def _mlp_sizes(params: Params) -> list[int]:
 def _layer_meta(layer) -> dict:
     meta = {"sizes": _mlp_sizes(layer.params),
             "input_names": list(layer.input_names)}
-    if isinstance(layer, Detection) and layer.ellipticity_slope is not None:
-        meta["has_ellipticity_slope"] = True
     if isinstance(layer, Measurement):
         meta["n_components"] = layer.n_components
     if isinstance(layer, Shapes):
@@ -1650,9 +1498,7 @@ def _layer_skeleton(name: str, meta: dict):
     d = jnp.zeros(sizes[0])
     names = tuple(meta["input_names"])
     if name == "detection":
-        slope = jnp.zeros(3) if meta.get("has_ellipticity_slope") else None
-        return Detection(params=params, mean=d, scale=d, calibration=jnp.zeros(2), input_names=names,
-                         ellipticity_slope=slope)
+        return Detection(params=params, mean=d, scale=d, calibration=jnp.zeros(2), input_names=names)
     if name == "measurement":
         k = jnp.zeros(len(meta["output_names"]))
         return Measurement(params=params, mean=d, scale=d, out_mean=k, out_scale=k, out_min=k, out_max=k,
@@ -1666,4 +1512,4 @@ def _layer_skeleton(name: str, meta: dict):
         out_names = tuple(meta["output_names"])
         return ShearCoupling(params=params, mean=d, scale=d, lowest=jnp.zeros(len(out_names)), input_names=names,
                              output_names=out_names, limits=tuple(meta["limits"]))
-    return ShearResponse(params=params, mean=d, scale=d, selection=jnp.zeros(()), input_names=names)
+    return ShearResponse(params=params, mean=d, scale=d, input_names=names)

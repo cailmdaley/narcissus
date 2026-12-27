@@ -56,7 +56,6 @@ def _toy_model(seed: int = 0) -> transfer.TransferModel:
         params=[*resp_params[:-1], (w_last * 0.1, b_last + 0.85)],
         mean=jnp.array([22.5, 0.5, 24.5], dtype=jnp.float64),
         scale=jnp.array([1.5, 0.25, 0.5], dtype=jnp.float64),
-        selection=jnp.asarray(0.0, dtype=jnp.float64),
         input_names=in_names,
     )
     return transfer.TransferModel(detection=det, measurement=meas, shapes=shapes, response=resp)
