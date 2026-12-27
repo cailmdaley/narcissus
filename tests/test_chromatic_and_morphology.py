@@ -2,6 +2,7 @@
 
 import galsim
 import numpy as np
+import pytest
 from astropy.io import fits
 from astropy.wcs import WCS
 from scipy.stats import ks_2samp
@@ -376,3 +377,24 @@ def test_coadd_psf_follows_color_as_shapepipe_stretches_it():
         if band == "g":
             for c, color in zip(cuts, b):
                 np.testing.assert_allclose(c, hsc_g_psf(model, (0, 0), scale, color), atol=2e-3 * model.max())
+
+
+@pytest.mark.parametrize("flux, reach", [(1e5, 42), (500.0, 31)])
+def test_subaru_stars_have_the_light_beyond_the_psf_model(flux, reach):
+    """What a star has beyond the coadd's PSF model is the light asked for, whatever its color."""
+    scale = 0.1858
+    model = galsim.Moffat(beta=3.0, fwhm=0.75).drawImage(nx=51, ny=51, scale=scale, method="no_pixel", dtype=float).array
+    header = fits.Header([
+        ("NAXIS", 2), ("NAXIS1", 10000), ("NAXIS2", 10000), ("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN"),
+        ("CRVAL1", 180.0), ("CRVAL2", 40.0), ("CRPIX1", 5000.5), ("CRPIX2", 5000.5),
+        ("CD1_1", -scale / 3600), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", scale / 3600),
+    ])
+    at = np.arange(-43, 44)
+    r = np.hypot(at, at[:, None])
+    light = (3e-3 * np.exp(-r / 8) * np.clip((r - 8) / 4, 0, 1) * np.clip((42 - r) / 4, 0, 1)).astype("f4")
+    star = np.array([[500.0], [600.0], [flux], [0.0]])
+    task = (header, 0, 0, star, {"flux": np.empty(0)}, ["a"], _OnePsf((model / model.sum()).astype("f4")), "g", np.array([0.02]))
+    m = draw_coadd.MARGIN
+    drawn = [draw_coadd.patch((*task, x))[2]["a"][600 + m - 43 : 600 + m + 44, 500 + m - 43 : 500 + m + 44] / flux for x in (light, None)]
+    inside = np.maximum(abs(at), abs(at[:, None])) <= reach
+    np.testing.assert_allclose((drawn[0] - drawn[1])[inside], light[inside], atol=2e-7)

@@ -275,6 +275,7 @@ universes:
       images_and_psf.megacam_chromatic_psf: megacam_spectral_moments
       images_and_psf.subaru_chromatic_psf: fitted_on_stars
       images_and_psf.position_errors: as_measured_on_the_sky
+      images_and_psf.subaru_light_beyond_psf: measured_on_donor_stars
       images_and_psf.dead_pixels: zero_as_delivered
       images_and_psf.unresolved_binaries: as_common_as_in_gaia_dr4
       images_and_psf.sheared_groups: anchors_brighter_than_26
