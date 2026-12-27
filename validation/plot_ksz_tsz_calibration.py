@@ -110,7 +110,7 @@ def main() -> None:
 
     cl_tsz = {k: np.zeros(ell_t.size) for k in ("s19", "s19_tsz", "s25", "battaglia")}
     cl_ksz = {k: np.zeros(ws_ells_k.size) for k in ("b16_unfilt", "b16_filt", "b16_filt_pix4096", "s25_filt")}
-    pref_k = (bfy.T_CMB_UK / theory.C_KMS) ** 2
+    pref_k = (1e6 * theory.T_CMB / theory.C_KMS) ** 2
 
     for iz, (z0, z1) in enumerate(zip(z_edges[:-1], z_edges[1:])):
         zm = float(z_mids[iz])

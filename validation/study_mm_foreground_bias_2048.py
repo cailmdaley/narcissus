@@ -107,9 +107,7 @@ def _paint_foregrounds_seed(
             deltas[s : s + 1], [sh], COSMO, z_halo, LOG10_M, dens, bias, k_s,
             visibility=vis, nthreads=nthreads, **hod,
         )
-        theta = np.radians(90.0 - cat.dec)
-        phi = np.radians(cat.ra)
-        z = cat.z
+        ra, dec, z = cat.ra, cat.dec, cat.z
         M = cat.halo_mass * 10.0 ** rng.uniform(-0.05, 0.05, cat.ra.size)
         del cat
         n_halo_tot += int(M.size)
@@ -120,8 +118,8 @@ def _paint_foregrounds_seed(
             sl = slice(lo, lo + CHUNK)
             chi = np.interp(z[sl], z_tab, chi_tab)
 
-            src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
-            pix = eg.point_pixels(NSIDE, src.theta, src.phi)
+            src = eg.cib_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], M[sl], chi=chi)
+            pix = eg.point_pixels(NSIDE, src.ra, src.dec)
             f150 = np.asarray(eg.cib_flux(eg.CIB_PARAMS, src, NU_150))
             keep_c = f150 < S_CUT
             if np.any(keep_c):
@@ -130,9 +128,9 @@ def _paint_foregrounds_seed(
                 fg["cib_217"] += np.bincount(pix[keep_c], weights=f217[keep_c], minlength=npix)
             del src, pix, f150
 
-            rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
-            if rs.theta.size:
-                pix_r = eg.point_pixels(NSIDE, rs.theta, rs.phi)
+            rs = eg.radio_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], M[sl], chi=chi)
+            if rs.ra.size:
+                pix_r = eg.point_pixels(NSIDE, rs.ra, rs.dec)
                 r150 = np.asarray(eg.radio_flux(eg.RADIO_PARAMS, rs, NU_150))
                 keep_r = r150 < S_CUT
                 if np.any(keep_r):
@@ -148,9 +146,9 @@ def _paint_foregrounds_seed(
             Mc = m200m_to_m200c(M[big], z[big])
             keep = Mc > 1e13
             if np.any(keep):
-                tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
+                ra_b, dec_b, zb, Mc = ra[big][keep], dec[big][keep], z[big][keep], Mc[keep]
                 cc = np.full(Mc.size, 4.0, dtype=np.float64)
-                pairs = bfy.halo_pairs(COSMO, NSIDE, tb, pb, zb, Mc, epsilon_max=5.0, min_pixels=0, chunk=1 << 21)
+                pairs = bfy.halo_pairs(COSMO, NSIDE, ra_b, dec_b, zb, Mc, epsilon_max=5.0, min_pixels=0, chunk=1 << 21)
                 y_s = np.asarray(paint_y_jit(pairs, bat_table, jnp.asarray(zb), jnp.asarray(Mc), jnp.asarray(cc)))
                 fg["tsz_150"] += y_s
                 del pairs, y_s

@@ -130,7 +130,7 @@ def test_pm_lightcone_halos_correlate_with_pm_shells_and_hod():
     lc = halos.pm_lightcone_halos(COSMO, delta, box_size=box, chi_edges=chi_edges, n_steps_init=4,
                                   mesh_factor=2, min_particles=15, neutrinos=False)
     assert lc.size > 50
-    assert lc.v_rad is not None and lc.v_rad.shape == (lc.size,)
+    assert lc.v_los is not None and lc.v_los.shape == (lc.size,)
     assert np.all((lc.chi >= chi_edges[0]) & (lc.chi < chi_edges[-1]))
 
     # Haloes must sit on strongly overdense matter pixels of the SAME shell
@@ -144,7 +144,7 @@ def test_pm_lightcone_halos_correlate_with_pm_shells_and_hod():
     cat = clustering.populate_halos_hod(
         lc.ra, lc.dec, lc.z, lc.m200m, COSMO, jax.random.key(5),
         log10_m_min=12.5, sigma_log10_m=0.3, log10_m0=12.5, log10_m1=13.5, alpha_sat=1.0,
-        shell=lc.shell, n_shells=len(chi_edges) - 1, v_rad=lc.v_rad,
+        shell=lc.shell, n_shells=len(chi_edges) - 1, v_los=lc.v_los,
     )
     assert cat.size > 0
     assert np.sum(cat.central) > 0

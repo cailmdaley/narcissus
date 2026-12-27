@@ -35,7 +35,7 @@ from narcissus.fields import baryonify as bfy
 
 ROOT = Path(__file__).resolve().parents[1]
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.68, n_s=0.965, sigma_8=0.81, A_s=None, m_nu=0.0)
-T_CMB_UK = bfy.T_CMB_UK
+T_CMB_UK = 1e6 * theory.T_CMB
 C_KMS = theory.C_KMS
 SIGMA_T = 6.6524587321e-29  # m^2
 M_P = 1.67262192e-27  # kg

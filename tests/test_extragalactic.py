@@ -96,7 +96,7 @@ def test_point_pixels_finds_pixel_centres():
     nside = 64
     base = ducc0.healpix.Healpix_Base(nside, "RING")
     ang = base.pix2ang(np.arange(12 * nside**2))
-    np.testing.assert_array_equal(eg.point_pixels(nside, ang[:, 0], ang[:, 1]), np.arange(12 * nside**2))
+    np.testing.assert_array_equal(eg.point_pixels(nside, np.degrees(ang[:, 1]), 90.0 - np.degrees(ang[:, 0])), np.arange(12 * nside**2))
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +113,7 @@ def xgpaint():
 @pytest.mark.parametrize("nu", [143.0, 150.0, 545.0])
 def test_cib_flux_matches_xgpaint(xgpaint, kind, nu):
     n = xgpaint[f"cib_{kind}_mass"].size
-    src = eg.CIBSources(theta=np.zeros(n), phi=np.zeros(n), z=xgpaint[f"cib_{kind}_redshift"],
+    src = eg.CIBSources(ra=np.zeros(n), dec=np.zeros(n), z=xgpaint[f"cib_{kind}_redshift"],
                         chi=xgpaint[f"cib_{kind}_dist"], mass=xgpaint[f"cib_{kind}_mass"], host=np.arange(n), n_cen=n)
     flux = eg.cib_flux({**eg.CIB_PARAMS, "L0": eg.XGPAINT_L0}, src, nu)
     # XGPaint's CIB fluxes are in MJy; it uses CODATA 2010 h and k_B, hence the 2.5e-7 residual
@@ -124,7 +124,7 @@ def test_cib_flux_matches_xgpaint(xgpaint, kind, nu):
 def test_radio_flux_matches_xgpaint(xgpaint, nu):
     cat = lambda k: np.concatenate([xgpaint[f"radio_I_{k}"], xgpaint[f"radio_II_{k}"]])
     n1, n = xgpaint["radio_I_u"].size, cat("u").size
-    src = eg.RadioSources(theta=np.zeros(n), phi=np.zeros(n), z=cat("redshift"), chi=cat("dist"),
+    src = eg.RadioSources(ra=np.zeros(n), dec=np.zeros(n), z=cat("redshift"), chi=cat("dist"),
                           fr2=np.arange(n) >= n1, u_lum=cat("u"), a=cat("a"), cos_view=cat("cos_view"),
                           host=np.arange(n))
     np.testing.assert_allclose(np.asarray(eg.radio_flux(eg.RADIO_PARAMS, src, nu)), cat(f"flux_{nu:.0f}"), rtol=1e-6)
@@ -155,7 +155,7 @@ def test_luminosity_function_is_smooth_through_n_zero():
 def halos():
     rng = np.random.default_rng(1)
     n = 2000
-    return (np.arccos(rng.uniform(-1, 1, n)), rng.uniform(0, 2 * math.pi, n), rng.uniform(0.05, 3.0, n),
+    return (rng.uniform(0.0, 360.0, n), np.degrees(np.arcsin(rng.uniform(-1, 1, n))), rng.uniform(0.05, 3.0, n),
             10 ** rng.uniform(12.0, 15.0, n))
 
 
@@ -166,24 +166,24 @@ def _n_sat(M, p=eg.JIANG14_SHMF):
 
 
 def test_cib_sources_deterministic_and_consistent(halos):
-    theta, phi, z, M = halos
-    a = eg.cib_sources(jax.random.key(5), COSMO, theta, phi, z, M)
-    b = eg.cib_sources(jax.random.key(5), COSMO, theta, phi, z, M)
-    c = eg.cib_sources(jax.random.key(6), COSMO, theta, phi, z, M)
-    for f in ("theta", "phi", "z", "chi", "mass", "host"):
+    ra, dec, z, M = halos
+    a = eg.cib_sources(jax.random.key(5), COSMO, ra, dec, z, M)
+    b = eg.cib_sources(jax.random.key(5), COSMO, ra, dec, z, M)
+    c = eg.cib_sources(jax.random.key(6), COSMO, ra, dec, z, M)
+    for f in ("ra", "dec", "z", "chi", "mass", "host"):
         np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
-    assert a.theta.size != c.theta.size or not np.array_equal(a.theta, c.theta)
+    assert a.ra.size != c.ra.size or not np.array_equal(a.ra, c.ra)
 
     sat = slice(a.n_cen, None)
     n_bar = _n_sat(M).sum()
-    assert abs((a.theta.size - a.n_cen) - n_bar) < 5 * math.sqrt(n_bar)
+    assert abs((a.ra.size - a.n_cen) - n_bar) < 5 * math.sqrt(n_bar)
     host = a.host[sat]
     assert np.all(a.mass[sat] >= eg.JIANG14_SHMF["m_min"] * (1 - 1e-9))
     assert np.all(a.mass[sat] <= M[host])
     # satellites lie within R_200m of their host, at the redshift of their own distance
     chi = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z)))
-    xyz = lambda r, th, ph: r[:, None] * eg._unit(th, ph)
-    r = np.linalg.norm(xyz(a.chi[sat], a.theta[sat], a.phi[sat]) - xyz(chi[host], theta[host], phi[host]), axis=1)
+    xyz = lambda r, ra, dec: r[:, None] * eg._unit(ra, dec)
+    r = np.linalg.norm(xyz(a.chi[sat], a.ra[sat], a.dec[sat]) - xyz(chi[host], ra[host], dec[host]), axis=1)
     R200m = (3 * M[host] / (800 * math.pi * 2.78e11 * COSMO.omega_m * COSMO.h**2)) ** (1 / 3)
     assert np.all(r <= R200m * (1 + 1e-9))
     chi_of_z = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(a.z[sat])))
@@ -191,10 +191,10 @@ def test_cib_sources_deterministic_and_consistent(halos):
 
 
 def test_radio_sources_deterministic(halos):
-    theta, phi, z, M = halos
-    a = eg.radio_sources(jax.random.key(5), COSMO, theta, phi, z, M)
-    b = eg.radio_sources(jax.random.key(5), COSMO, theta, phi, z, M)
-    for f in ("theta", "z", "fr2", "u_lum", "a", "cos_view", "host"):
+    ra, dec, z, M = halos
+    a = eg.radio_sources(jax.random.key(5), COSMO, ra, dec, z, M)
+    b = eg.radio_sources(jax.random.key(5), COSMO, ra, dec, z, M)
+    for f in ("ra", "z", "fr2", "u_lum", "a", "cos_view", "host"):
         np.testing.assert_array_equal(getattr(a, f), getattr(b, f))
     assert np.all(M[a.host] > eg.RADIO_PARAMS["min_mass"])
     n1, n2 = eg._radio_counts(eg.RADIO_PARAMS, M[M > 1e13], z[M > 1e13])
@@ -209,16 +209,16 @@ RADIO_KEYS = ["I_R_int", "I_gamma", "I_m", "I_n", "I_L_b", "I_L_min",
 
 @pytest.mark.parametrize("model", ["cib", "radio"])
 def test_painted_map_gradients_match_finite_differences(halos, model):
-    theta, phi, z, M = halos
+    ra, dec, z, M = halos
     nside, nu = 32, 150.0
     key = jax.random.key(3)
     if model == "cib":
-        src = eg.cib_sources(key, COSMO, theta, phi, z, M)
+        src = eg.cib_sources(key, COSMO, ra, dec, z, M)
         flux_fn, params, keys = eg.cib_flux, eg.CIB_PARAMS, CIB_KEYS
     else:
-        src = eg.radio_sources(key, COSMO, theta, phi, z, M)
+        src = eg.radio_sources(key, COSMO, ra, dec, z, M)
         flux_fn, params, keys = eg.radio_flux, eg.RADIO_PARAMS, RADIO_KEYS
-    pix = jnp.asarray(eg.point_pixels(nside, src.theta, src.phi))
+    pix = jnp.asarray(eg.point_pixels(nside, src.ra, src.dec))
     w = jax.random.normal(jax.random.key(4), (12 * nside**2,))
 
     def loss(q):

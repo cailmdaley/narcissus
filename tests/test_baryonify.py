@@ -102,27 +102,27 @@ def test_halo_table_s19_s25_and_battaglia():
 
 def test_halo_pairs_matches_healpy_and_chunk_invariance():
     nside = 64
-    theta = np.array([0.04, 1.3, 2.9, 1.5])  # includes near-pole and phi=0 wrap
-    phi = np.array([0.01, 6.27, 2.1, 3.8])
+    ra = np.array([0.6, 359.2, 120.0, 218.0])  # includes near-pole and ra=0 wrap
+    dec = np.array([87.7, 15.5, -76.0, 4.0])
     z = np.array([0.2, 0.25, 0.3, 0.22])
     M = np.array([4e14, 3e14, 5e14, 2e14])
     eps = 8.0
-    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, z, M, epsilon_max=eps, min_pixels=0, chunk=64)
+    pairs = bfy.halo_pairs(COSMO, nside, ra, dec, z, M, epsilon_max=eps, min_pixels=0, chunk=64)
     assert pairs.pix.dtype == jnp.int32
     chi = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z)))
     R = np.asarray(bfy.r200c(COSMO, jnp.asarray(M), jnp.asarray(z)))
     valid = np.asarray(pairs.valid).ravel()
     pix_flat = np.asarray(pairs.pix)[np.asarray(pairs.slot).ravel()[valid]]
     halo_flat = np.asarray(pairs.halo).ravel()[valid]
-    for i in range(theta.size):
-        vec = hp.ang2vec(theta[i], phi[i])
+    for i in range(ra.size):
+        vec = hp.ang2vec(ra[i], dec[i], lonlat=True)
         ref = np.sort(hp.query_disc(nside, vec, eps * R[i] / chi[i]))
         got = np.sort(pix_flat[halo_flat == i])
         np.testing.assert_array_equal(got, ref)
 
     # Tiny halo triggers min_pixels=4 fallback
     pairs_small = bfy.halo_pairs(
-        COSMO, 16, np.array([1.2]), np.array([0.7]), np.array([0.8]), np.array([1e12]), epsilon_max=1.0, min_pixels=4
+        COSMO, 16, np.array([40.0]), np.array([21.0]), np.array([0.8]), np.array([1e12]), epsilon_max=1.0, min_pixels=4
     )
     assert int(np.asarray(pairs_small.valid).sum()) == 4
 
@@ -132,7 +132,7 @@ def test_halo_pairs_matches_healpy_and_chunk_invariance():
         bfy.BATTAGLIA_PARAMS, COSMO, jnp.array([0.15, 0.35]), jnp.array([1e14, 6e14]), jnp.array([4.0]),
         proj_cutoff=40.0, model="battaglia", r=r, n_grid=512,
     )
-    pairs_tiny = bfy.halo_pairs(COSMO, nside, theta, phi, z, M, epsilon_max=eps, min_pixels=0, chunk=13)
+    pairs_tiny = bfy.halo_pairs(COSMO, nside, ra, dec, z, M, epsilon_max=eps, min_pixels=0, chunk=13)
     y1 = bfy.paint_shell(pairs, tab, jnp.asarray(z), jnp.asarray(M), jnp.full(4, 4.0), field="y")
     y2 = bfy.paint_shell(pairs_tiny, tab, jnp.asarray(z), jnp.asarray(M), jnp.full(4, 4.0), field="y")
     np.testing.assert_allclose(np.asarray(y1), np.asarray(y2), rtol=1e-13, atol=1e-15)
@@ -141,8 +141,8 @@ def test_halo_pairs_matches_healpy_and_chunk_invariance():
 def test_baryonify_shell_conservation_chunking_and_gradients():
     nside = 32
     rng = np.random.default_rng(42)
-    theta = np.array([1.1, 1.9, 2.3])
-    phi = np.array([0.6, 2.4, 4.7])
+    ra = np.array([34.0, 137.0, 269.0])
+    dec = np.array([27.0, -19.0, -42.0])
     z = jnp.array([0.22, 0.25, 0.28])
     M = jnp.array([3e14, 5e14, 2.5e14])
     c = jnp.array([4.0, 3.6, 4.2])
@@ -152,11 +152,11 @@ def test_baryonify_shell_conservation_chunking_and_gradients():
         params, COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([3.5, 4.5]),
         proj_cutoff=40.0, model="s19", r=r, n_grid=512,
     )
-    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, np.asarray(z), np.asarray(M), epsilon_max=10.0)
+    pairs = bfy.halo_pairs(COSMO, nside, ra, dec, np.asarray(z), np.asarray(M), epsilon_max=10.0)
 
     # Construct non-uniform mass shell peaking at the halo centers
     shell = jnp.asarray(1.0 + rng.uniform(0.0, 0.5, 12 * nside**2))
-    center_pix = hp.ang2pix(nside, theta, phi)
+    center_pix = hp.ang2pix(nside, ra, dec, lonlat=True)
     shell = shell.at[jnp.asarray(center_pix)].add(10.0)
 
     # Zero-displacement table leaves the shell untouched
@@ -199,13 +199,13 @@ def test_baryonify_shell_conservation_chunking_and_gradients():
 
 def test_paint_shell_battaglia_and_s19_tsz_gradients():
     nside = 64
-    theta = np.array([1.2, 1.9])
-    phi = np.array([0.5, 3.2])
+    ra = np.array([29.0, 183.0])
+    dec = np.array([21.0, -19.0])
     z = jnp.array([0.25, 0.25])
     M = jnp.array([3e14, 5e14])
     c = jnp.array([4.0, 3.8])
     r = np.geomspace(1e-2, 50.0, 96)
-    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, np.asarray(z), np.asarray(M), epsilon_max=8.0, min_pixels=0)
+    pairs = bfy.halo_pairs(COSMO, nside, ra, dec, np.asarray(z), np.asarray(M), epsilon_max=8.0, min_pixels=0)
 
     # Battaglia gradients wrt P0 (y) and rho0 (tau)
     bparams = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.BATTAGLIA_PARAMS.items()}
@@ -290,19 +290,19 @@ def test_paint_ksz_sign_linearity_and_gradients():
     z = jnp.array([0.25, 0.25])
     M = jnp.array([3e14, 5e14])
     c = jnp.array([4.0, 3.8])
-    theta = np.array([1.2, 1.8])
-    phi = np.array([0.5, 3.5])
+    ra = np.array([29.0, 200.0])
+    dec = np.array([21.0, -13.0])
     r = np.geomspace(1e-2, 50.0, 128)
     params = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.S25_PARAMS.items()}
     tab = bfy.halo_table(params, COSMO, jnp.array([0.2, 0.3]), jnp.array([2e14, 6e14]), jnp.array([3.5, 4.5]),
                          proj_cutoff=40.0, model="s25", r=r, n_grid=1024)
-    pairs = bfy.halo_pairs(COSMO, nside, theta, phi, np.asarray(z), np.asarray(M), epsilon_max=10.0, min_pixels=0)
+    pairs = bfy.halo_pairs(COSMO, nside, ra, dec, np.asarray(z), np.asarray(M), epsilon_max=10.0, min_pixels=0)
 
     # Constant positive velocity (receding) gives -T_cmb * (v / c) * tau
     v_const = jnp.array([300.0, 300.0])
     tau_map = bfy.paint_shell(pairs, tab, z, M, c, field="tau")
     ksz_map = bfy.paint_ksz(pairs, tab, z, M, c, v_const)
-    np.testing.assert_allclose(ksz_map, -bfy.T_CMB_UK * (300.0 / theory.C_KMS) * tau_map, rtol=1e-12)
+    np.testing.assert_allclose(ksz_map, -theory.T_CMB * (300.0 / theory.C_KMS) * tau_map, rtol=1e-12)
     assert float(jnp.min(ksz_map)) < 0.0
 
     # Sign reversal and gradient w.r.t. v_los and a profile parameter
@@ -394,8 +394,8 @@ def test_halo_velocities_full_linear_variance_and_grads():
     # Across realizations, full-variance halo velocities match 3D linear RMS while preserving v-delta covariance
     rng = np.random.default_rng(123)
     n_h = 8000
-    theta = np.arccos(rng.uniform(-1.0, 1.0, n_h))
-    phi = rng.uniform(0.0, 2.0 * np.pi, n_h)
+    ra = rng.uniform(0.0, 360.0, n_h)
+    dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, n_h)))
     z_h = rng.uniform(0.2, 0.35, n_h)
     var_shell_list, var_full_list = [], []
     cov_shell_list, cov_full_list = [], []
@@ -407,9 +407,9 @@ def test_halo_velocities_full_linear_variance_and_grads():
         v_map = bfy.linear_velocity_shells(d_map[None, :], cl_dd, cl_vd, cl_vv,
                                            lognormal.white_noise_latents(kv, lmax, (1,)), lmax=lmax)[0]
         eta = jax.random.normal(ke, (n_h,))
-        vs = np.asarray(bfy.halo_velocities(v_map, theta, phi))
-        vf = np.asarray(bfy.halo_velocities(v_map, theta, phi, cosmo=COSMO, z=z_h, cl_vv=cl_vv[0, 0], latents=eta))
-        dh = np.asarray(bfy.halo_velocities(d_map, theta, phi))
+        vs = np.asarray(bfy.halo_velocities(v_map, ra, dec))
+        vf = np.asarray(bfy.halo_velocities(v_map, ra, dec, cosmo=COSMO, z=z_h, cl_vv=cl_vv[0, 0], latents=eta))
+        dh = np.asarray(bfy.halo_velocities(d_map, ra, dec))
         var_shell_list.append(np.var(vs))
         var_full_list.append(np.var(vf))
         cov_shell_list.append(np.mean(vs * dh))
@@ -430,14 +430,14 @@ def test_halo_velocities_full_linear_variance_and_grads():
 
     # Gradients w.r.t. sigma_8 and latents match finite differences
     eta_s = jnp.array([0.4, -1.1])
-    th_s, ph_s = jnp.array([1.0, 2.0]), jnp.array([0.5, 1.5])
+    ra_s, dec_s = jnp.array([29.0, 86.0]), jnp.array([33.0, -25.0])
     z_s = jnp.array([0.22, 0.31])
     v0 = jnp.zeros(12 * nside**2)
 
     def loss_s8(s8):
         c = theory.Cosmology(omega_m=COSMO.omega_m, omega_b=COSMO.omega_b, h=COSMO.h, n_s=COSMO.n_s,
                              sigma_8=s8, A_s=None, m_nu=0.0)
-        return jnp.sum(bfy.halo_velocities(v0, th_s, ph_s, cosmo=c, z=z_s, cl_vv=cl_vv[0, 0], latents=eta_s) ** 2)
+        return jnp.sum(bfy.halo_velocities(v0, ra_s, dec_s, cosmo=c, z=z_s, cl_vv=cl_vv[0, 0], latents=eta_s) ** 2)
 
     gs8 = float(jax.grad(loss_s8)(jnp.array(COSMO.sigma_8)))
     eps = 1e-5
@@ -448,7 +448,7 @@ def test_halo_velocities_full_linear_variance_and_grads():
     M_h = np.full(n_h, 3e14)
     v_zero = jnp.zeros(12 * nside**2)
     eta_m = jax.random.normal(jax.random.key(99), (n_h,))
-    vf_m = np.asarray(bfy.halo_velocities(v_zero, theta, phi, cosmo=COSMO, z=z_h, M=M_h, cl_vv=jnp.zeros_like(cl_vv[0, 0]), latents=eta_m))
+    vf_m = np.asarray(bfy.halo_velocities(v_zero, ra, dec, cosmo=COSMO, z=z_h, M=M_h, cl_vv=jnp.zeros_like(cl_vv[0, 0]), latents=eta_m))
     expected_m = float(np.sqrt(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_h, M=M_h)) ** 2)))
     assert abs(np.std(vf_m) / expected_m - 1.0) < 0.03
     assert expected_m < 0.92 * float(np.sqrt(expected_var))

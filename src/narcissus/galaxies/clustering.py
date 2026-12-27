@@ -120,7 +120,7 @@ class HaloGalaxyCatalog(GalaxyCatalog):
     halo_mass
         Host halo mass `M_200m` in solar masses, shape `(N,)`.
     v_los
-        Line-of-sight virial velocity in units of `c` (zero for centrals),
+        Line-of-sight virial velocity in km/s (zero for centrals),
         shape `(N,)`; pass to `observed_redshifts` for fingers of god.
     host_ra, host_dec
         Position of the host halo's centre in degrees, shape `(N,)`; the
@@ -1449,7 +1449,7 @@ def _power_integrals(x0: np.ndarray, x1: np.ndarray, n: np.ndarray) -> np.ndarra
 
 
 def _velocity_kernel(shells, cosmo: Cosmology, lmax: int, n_grid: int = 4096) -> np.ndarray:
-    """Linear map `K[l, t, i]` from shell overdensities `delta_i,lm` to `v_r / c` at node `t`."""
+    """Linear map `K[l, t, i]` from shell overdensities `delta_i,lm` to `v_r` (km/s) at node `t`."""
     za = np.concatenate([np.asarray(sh.za, dtype=np.float64) for sh in shells])
     z_grid = np.linspace(za.min(), za.max(), n_grid)
     zeff = np.array([float(sh.zeff) for sh in shells])
@@ -1478,7 +1478,7 @@ def _velocity_kernel(shells, cosmo: Cosmology, lmax: int, n_grid: int = 4096) ->
         ib = pb @ icpt[:, ~inner].T + pb1 @ slope[:, ~inner].T
         dphi = chi_t * growth[k] * (((ell + 1.0) / (2.0 * ell + 1.0))[:, None] * ia - (ell / (2.0 * ell + 1.0))[:, None] * ib)
         a_t = 1.0 / (1.0 + zt)
-        kern[:, t, :] = -a_t * h_over_c[k] * rate[k] * dphi
+        kern[:, t, :] = -a_t * C_KMS * h_over_c[k] * rate[k] * dphi
     return kern
 
 
@@ -1489,7 +1489,7 @@ def shell_velocities(
     *,
     lmax: int | None = None,
 ) -> jax.Array:
-    """Linear-theory radial peculiar velocity `v_r / c` at each shell's effective redshift.
+    """Linear-theory radial peculiar velocity (km/s) at each shell's effective redshift.
 
     The shells define a three-dimensional overdensity
     `delta(chi, n) = sum_i delta_i(n) B_i(chi)` (`B_i` the shell windows
@@ -1517,7 +1517,7 @@ def shell_velocities(
     Returns
     -------
     v_alm
-        Harmonic coefficients of `v_r / c` at each shell's effective redshift,
+        Harmonic coefficients of `v_r` in km/s at each shell's effective redshift,
         shape `(S, nalm(lmax))`.
     """
     from ..fields import sht
@@ -1557,7 +1557,7 @@ def observed_redshifts(
     The radial velocity at each galaxy is the shell velocity field
     (`shell_velocities`) evaluated at its exact position and interpolated
     between shells with the same radial basis, plus an optional extra
-    line-of-sight velocity `v_los` (in units of `c`, per galaxy), such as the
+    line-of-sight velocity `v_los` (km/s, per galaxy), such as the
     virial motions of satellites (`HaloGalaxyCatalog.v_los`) that produce
     fingers of god.
 
@@ -1576,7 +1576,7 @@ def observed_redshifts(
     )[0]
     if v_los is not None:
         v = v + np.asarray(v_los, dtype=np.float64)
-    return (1.0 + z) * (1.0 + v) - 1.0
+    return (1.0 + z) * (1.0 + v / C_KMS) - 1.0
 
 
 def _radec_to_xyz(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
@@ -1729,7 +1729,7 @@ def populate_halos_hod(
     alpha_sat: float,
     shell: np.ndarray | None = None,
     n_shells: int = 1,
-    v_rad: np.ndarray | None = None,
+    v_los: np.ndarray | None = None,
     concentration: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
 ) -> HaloGalaxyCatalog:
     """Populate a discrete halo catalog with central and satellite galaxies (Zheng et al. 2007).
@@ -1740,7 +1740,7 @@ def populate_halos_hod(
     Satellites follow an NFW profile truncated at `r_200m` (Duffy et al. 2008
     concentration by default) in three dimensions, and receive a Gaussian
     line-of-sight virial velocity of dispersion `sqrt(G M / (2 r_200m))` added to
-    any host radial velocity `v_rad` (in units of `c`).
+    the host's line-of-sight velocity `v_los` (km/s, e.g. `LightconeHaloCatalog.v_los`).
 
     Not differentiable (discrete draws).
     """
@@ -1774,7 +1774,7 @@ def populate_halos_hod(
 
     cen = np.flatnonzero(has_cen)
     host = np.repeat(np.arange(nh, dtype=np.int64), n_sat)
-    v_host = np.zeros(nh, dtype=np.float64) if v_rad is None else np.asarray(v_rad, dtype=np.float64)
+    v_host = np.zeros(nh, dtype=np.float64) if v_los is None else np.asarray(v_los, dtype=np.float64)
 
     if host.size:
         z_min = max(0.0, float(z[host].min()) - 0.01)
@@ -1798,7 +1798,7 @@ def populate_halos_hod(
         r_perp = r * np.sqrt(1.0 - mu * mu) / np.maximum(chi_h, 1e-6)
         ra_s, dec_s = _displace(ra[host], dec[host], r_perp * np.cos(phi), r_perp * np.sin(phi))
         z_s = zh + r * mu * hc_h
-        sigma = np.sqrt(_G_MPC_KMS2 * mh / (2.0 * r200)) * np.sqrt(1.0 + zh) / C_KMS
+        sigma = np.sqrt(_G_MPC_KMS2 * mh / (2.0 * r200)) * np.sqrt(1.0 + zh)
         v_s = v_host[host] + sigma * rng.standard_normal(host.size)
     else:
         ra_s = dec_s = z_s = v_s = np.empty(0, dtype=np.float64)
@@ -1938,7 +1938,7 @@ def sample_halo_galaxies(
         r_perp = r * np.sqrt(1.0 - mu * mu) / chi_h
         ra_s, dec_s = _displace(haloes.ra[host], haloes.dec[host], r_perp * np.cos(phi), r_perp * np.sin(phi))
         z_s = zh + r * mu * hc_h
-        sigma = math.sqrt(_G_MPC_KMS2 * mass / (2.0 * r200)) * np.sqrt(1.0 + zh) / C_KMS
+        sigma = math.sqrt(_G_MPC_KMS2 * mass / (2.0 * r200)) * np.sqrt(1.0 + zh)
         v_s = sigma * rng.standard_normal(host.size)
 
         cen = np.flatnonzero(has_cen)

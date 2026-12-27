@@ -15,19 +15,19 @@ The parameters that set the draws stay fixed (see [Limitations](#limitations)).
 ```python
 from narcissus.fields import extragalactic as eg
 
-src = eg.cib_sources(key, cosmo, theta, phi, z, M)                  # host, once per catalog
-pix = eg.point_pixels(nside, src.theta, src.phi)
+src = eg.cib_sources(key, cosmo, ra, dec, z, M)                  # host, once per catalog
+pix = eg.point_pixels(nside, src.ra, src.dec)
 I = eg.paint_points(nside, pix, eg.cib_flux(eg.CIB_PARAMS, src, 150.0))   # Jy/sr, differentiable
 T_cib = eg.intensity_to_temperature(I, 150.0)                       # K
 
-rad = eg.radio_sources(key, cosmo, theta, phi, z, M)
+rad = eg.radio_sources(key, cosmo, ra, dec, z, M)
 T_rad = eg.intensity_to_temperature(
-    eg.paint_points(nside, eg.point_pixels(nside, rad.theta, rad.phi), eg.radio_flux(eg.RADIO_PARAMS, rad, 150.0)), 150.0)
+    eg.paint_points(nside, eg.point_pixels(nside, rad.ra, rad.dec), eg.radio_flux(eg.RADIO_PARAMS, rad, 150.0)), 150.0)
 
 T_tsz = eg.y_to_temperature(y_map, 150.0)                           # y from baryonify.paint_shell
 ```
 
-Units are comoving Mpc, $M_\odot$ without $h$, GHz, Jy, Jy/sr, and K; halo masses are $M_{200m}$.
+Positions are `ra`, `dec` in degrees. Units are comoving Mpc, $M_\odot$ without $h$, GHz, Jy, Jy/sr, and K; halo masses are $M_{200m}$.
 Pass the sum of the maps as `foreground` to [`cmb.observe_cmb_maps`](cmb.md), after removing sources above your flux cut.
 The study [Millimeter foregrounds in CMB lensing](../studies/mm-foreground-bias.md) uses all three.
 

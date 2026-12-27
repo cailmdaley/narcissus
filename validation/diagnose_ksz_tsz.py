@@ -236,7 +236,7 @@ def diagnose_ksz():
     dlnX = math.log(X[1] / X[0])
     zg = np.geomspace(0.03, 4.6, 24)
     Mg = np.geomspace(8e12, 4e15, 28)
-    pref_k = (bfy.T_CMB_UK / theory.C_KMS) ** 2 / (4.0 * math.pi)
+    pref_k = (1e6 * theory.T_CMB / theory.C_KMS) ** 2 / (4.0 * math.pi)
     dl_fac = ws_ells * (ws_ells + 1.0) / (2.0 * math.pi)
 
     def eval_variant(

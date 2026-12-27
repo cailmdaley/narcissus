@@ -13,7 +13,7 @@ import pytest
 
 from narcissus.contracts.truth import Spin2Convention
 from narcissus.cosmology import theory
-from narcissus.fields import lensing, lognormal, sht
+from narcissus.fields import baryonify, lensing, lognormal, sht
 from narcissus.galaxies import clustering
 
 pytestmark = [
@@ -189,8 +189,23 @@ def test_velocity_kernel_against_quadrature():
                 np.trapezoid(inner * f[:, : k + 1], chi[: k + 1], axis=1)
                 + np.trapezoid(outer * f[:, k:], chi[k:], axis=1)
             )
-            brute = -hc[k] * rate[k] / (1.0 + zt) * dphi
+            brute = -theory.C_KMS * hc[k] * rate[k] / (1.0 + zt) * dphi
             assert np.allclose(kern[ell, t], brute, rtol=2e-3, atol=1e-4 * np.max(np.abs(brute)))
+
+
+def test_velocities_have_the_units_and_sign_of_the_other_linear_theory():
+    """`shell_velocities` against `baryonify.linear_velocity_cls`, two codes for one field, in a middle shell of a deep stack."""
+    cosmo = theory.Cosmology(omega_m=0.31, sigma_8=0.81, A_s=None, m_nu=0.0)
+    lmax, s = 40, 6
+    windows = theory.tophat_windows(np.linspace(0.1, 0.9, 14))
+    cl_dd, cl_vd, _ = (np.asarray(c) for c in baryonify.linear_velocity_cls(cosmo, windows, lmax))
+    kern = clustering._velocity_kernel(windows, cosmo, lmax)
+    ell = np.arange(5, 21)
+    # correlation of the velocity of shell s with the density of the nearer half and the farther half of the stack
+    for half in (slice(0, s), slice(s + 1, None)):
+        mine = np.einsum("li,ijl->l", kern[:, s], cl_dd[:, half])[ell].sum()
+        theirs = cl_vd[s, half][:, ell].sum()
+        np.testing.assert_allclose(mine, theirs, rtol=0.15)
 
 
 def test_lens_deflection_is_gradient_of_potential():

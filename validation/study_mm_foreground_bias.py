@@ -143,7 +143,7 @@ def foregrounds(s, sh, delta, key, vis):
     k_s = jax.random.fold_in(key, s)
     rng = np.random.default_rng(int(jax.random.randint(k_s, (), 0, 2**31 - 1)))
     cat = clustering.sample_halo_galaxies(delta[None], [sh], COSMO, z_halo, LOG10_M, dens, bias, k_s, visibility=vis, nthreads=NT, **hod)
-    theta, phi, z = np.radians(90.0 - cat.dec), np.radians(cat.ra), cat.z
+    ra, dec, z = cat.ra, cat.dec, cat.z
     M = cat.halo_mass * 10 ** rng.uniform(-0.05, 0.05, cat.ra.size)  # spread masses within their 0.1 dex bin
     del cat
     n_halo = M.size
@@ -153,27 +153,27 @@ def foregrounds(s, sh, delta, key, vis):
         k_c = jax.random.fold_in(k_s, c)
         sl = slice(lo, lo + CHUNK)
         chi = np.interp(z[sl], z_tab, chi_tab)
-        src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
+        src = eg.cib_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], M[sl], chi=chi)
         fg["cib"] += paint_bucketed(NSIDE, lambda q: eg.cib_flux(eg.CIB_PARAMS, q, NU), src,
-                                    eg.point_pixels(NSIDE, src.theta, src.phi), S_CUT)
-        n_sat += src.theta.size - src.n_cen
+                                    eg.point_pixels(NSIDE, src.ra, src.dec), S_CUT)
+        n_sat += src.ra.size - src.n_cen
         del src
-        rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], M[sl], chi=chi)
-        if rs.theta.size:
+        rs = eg.radio_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], M[sl], chi=chi)
+        if rs.ra.size:
             fg["radio"] += paint_bucketed(NSIDE, lambda q: eg.radio_flux(eg.RADIO_PARAMS, q, NU), rs,
-                                          eg.point_pixels(NSIDE, rs.theta, rs.phi), S_CUT)
-            n_rad += rs.theta.size
+                                          eg.point_pixels(NSIDE, rs.ra, rs.dec), S_CUT)
+            n_rad += rs.ra.size
         del rs
         print(f"    block {c}: {_rss_mb()} MB", flush=True)
     big = M > 8e12  # M_200m; M_200c > 1e13 is selected below
     if big.any():
         Mc = m200m_to_m200c(M[big], z[big])
         keep = Mc > 1e13
-        tb, pb, zb, Mc = theta[big][keep], phi[big][keep], z[big][keep], Mc[keep]
+        ra_b, dec_b, zb, Mc = ra[big][keep], dec[big][keep], z[big][keep], Mc[keep]
         c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(zb), float(COSMO.h)))
         for lo in range(0, Mc.size, CHUNK // 10):
             sl = slice(lo, lo + CHUNK // 10)
-            pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
+            pairs = bfy.halo_pairs(COSMO, NSIDE, ra_b[sl], dec_b[sl], zb[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
             fg["tsz"] += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(zb[sl]), jnp.asarray(Mc[sl]),
                                                     jnp.asarray(c[sl]), field="y"))
             del pairs

@@ -48,7 +48,6 @@ __all__ = [
     "S19_TSZ_PARAMS",
     "S25_PARAMS",
     "BATTAGLIA_PARAMS",
-    "T_CMB_UK",
     "HaloTable",
     "HaloPairs",
     "halo_table",
@@ -77,7 +76,6 @@ _C = 2.99792458e8  # m s^-1
 _Y_HE = 0.24
 _PTH_TO_PE = (4 - 2 * _Y_HE) / (8 - 5 * _Y_HE)  # electron share of the thermal pressure
 _MU_E = 1.0 / (1.0 - _Y_HE / 2)  # mass per electron in proton masses
-T_CMB_UK = 2.7255e6  # CMB monopole temperature in microkelvin
 
 _DELTA_C = 1.686
 _CUTOFF = 1000.0  # Mpc, BaryonForge's soft cutoff of every 3D profile
@@ -840,8 +838,8 @@ def _query_discs(nside, theta, phi, radius, batch=1 << 22):
 def halo_pairs(
     cosmo: theory.Cosmology,
     nside: int,
-    theta: np.ndarray,
-    phi: np.ndarray,
+    ra: np.ndarray,
+    dec: np.ndarray,
     z: np.ndarray,
     M: np.ndarray,
     *,
@@ -862,8 +860,8 @@ def halo_pairs(
         Cosmology for distances and `R_200c`.
     nside
         HEALPix resolution of the shells (RING ordering).
-    theta, phi
-        Halo colatitude and longitude, radians.
+    ra, dec
+        Halo positions in degrees.
     z, M
         Halo redshift and `M_200c` (solar masses).
     epsilon_max
@@ -877,7 +875,7 @@ def halo_pairs(
     -------
     HaloPairs
     """
-    theta, phi = np.asarray(theta, np.float64), np.mod(np.asarray(phi, np.float64), 2 * np.pi)
+    theta, phi = np.radians(90.0 - np.asarray(dec, np.float64)), np.radians(np.asarray(ra, np.float64) % 360.0)
     z, M = np.asarray(z, np.float64), np.asarray(M, np.float64)
     chi = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)))
     R = np.asarray(r200c(cosmo, jnp.asarray(M), jnp.asarray(z)))
@@ -1145,7 +1143,7 @@ def paint_ksz(
     c: jax.Array,
     v_los: jax.Array,
     *,
-    T_cmb: float = T_CMB_UK,
+    T_cmb: float = theory.T_CMB,
 ) -> jax.Array:
     """Paint the kinetic Sunyaev-Zel'dovich temperature decrement from optical depth and velocity.
 
@@ -1166,13 +1164,12 @@ def paint_ksz(
     v_los
         Halo line-of-sight peculiar velocity in km/s (positive receding).
     T_cmb
-        CMB monopole temperature (default `T_CMB_UK = 2.7255e6` for output in microkelvin;
-        pass `1.0` for dimensionless `Delta T / T_cmb`).
+        CMB monopole temperature in kelvin, which sets the unit of the map (`1.0` gives `Delta T / T_cmb`).
 
     Returns
     -------
     jax.Array
-        HEALPix RING map of `Delta T_kSZ`, shape `(12 * nside**2,)`.
+        HEALPix RING map of `Delta T_kSZ` in kelvin, as `extragalactic`'s maps; shape `(12 * nside**2,)`.
     """
     return paint_shell(pairs, table, z, M, c, field="tau", weights=-T_cmb * (jnp.asarray(v_los) / theory.C_KMS))
 
@@ -1231,8 +1228,8 @@ def linear_velocity_rms(
 
 def halo_velocities(
     vel_map: ArrayLike,
-    theta: ArrayLike,
-    phi: ArrayLike,
+    ra: ArrayLike,
+    dec: ArrayLike,
     *,
     cosmo: theory.Cosmology | None = None,
     z: ArrayLike | None = None,
@@ -1240,9 +1237,9 @@ def halo_velocities(
     cl_vv: ArrayLike | None = None,
     latents: ArrayLike | None = None,
 ) -> jax.Array:
-    """Sample a HEALPix RING velocity map at halo positions `(theta, phi)` by bilinear interpolation.
+    """Sample a HEALPix RING velocity map at halo positions `(ra, dec)` in degrees by bilinear interpolation.
 
-    When `latents` (standard-normal draws per halo, shape matching `theta`) is passed
+    When `latents` (standard-normal draws per halo, shape matching `ra`) is passed
     together with `cosmo`, `z`, and the shell's auto-spectrum `cl_vv` (1D array of
     length `lmax + 1`, matching the constrained realization `vel_map`), adds an
     independent per-halo residual with variance
@@ -1252,7 +1249,7 @@ def halo_velocities(
     omitting `M` restores the unfiltered 3D linear RMS.
     """
     nside = sht.npix2nside(vel_map.shape[-1])
-    p4, w4 = healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), nside)
+    p4, w4 = healpix_interp_weights(jnp.radians(90.0 - jnp.asarray(dec)), jnp.radians(jnp.mod(jnp.asarray(ra), 360.0)), nside)
     v = jnp.sum(vel_map[p4] * w4, axis=-1)
     if latents is not None:
         if cosmo is None or z is None or cl_vv is None:

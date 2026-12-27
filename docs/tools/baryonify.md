@@ -17,15 +17,14 @@ In `model="s25"`, total matter includes relaxed collisionless matter (non-iterat
 
 `baryonify_shell` moves the content of each pixel by the summed displacements of the halos around it (redistributing in checkpointed pixel chunks so `nside = 4096` stays within GPU memory), and conserves mass exactly.
 `paint_shell` sums projected profiles at pixel centers (with optional signed per-halo `weights`).
-`paint_ksz` paints the kinetic Sunyaev-Zel'dovich (kSZ) temperature shift $\Delta T_{\rm kSZ} = -T_{\rm CMB} \sum_h \tau_h(\theta) v_{{\rm los}, h} / c$ (default output in $\mu\text{K}$, positive $v_{\rm los}$ receding).
+`paint_ksz` paints the kinetic Sunyaev-Zel'dovich (kSZ) temperature shift $\Delta T_{\rm kSZ} = -T_{\rm CMB} \sum_h \tau_h(\theta) v_{{\rm los}, h} / c$ (in kelvin, positive $v_{\rm los}$ receding).
 For lightcones without particle velocities, `linear_velocity_cls` computes exact non-Limber linear-theory angular spectra $(C_\ell^{\delta\delta}, C_\ell^{v\delta}, C_\ell^{vv})$ from the linear continuity equation, `linear_velocity_shells` draws constrained Gaussian line-of-sight velocity maps (in $\text{km}\,\text{s}^{-1}$) correlated with the matter shells, `linear_velocity_rms` returns the 3D linear-theory one-dimensional velocity RMS $\sigma_{v,\mathrm{lin}}(z)$ (optionally filtered with a spherical top hat at the halo Lagrangian radius $R_L(M)$ when you pass `M`), and `halo_velocities` interpolates a velocity map at halo positions.
 Because radial shell averaging and the multipole cut remove part of the variance, pass `cosmo`, `z`, `M`, `cl_vv[i, i]`, and standard-normal per-halo `latents` to `halo_velocities` to add an independent residual of variance $\max(\sigma_{v,\mathrm{lin}}(z, M)^2 - \sum_\ell \frac{2\ell+1}{4\pi} C_\ell^{vv}, 0)$, restoring the finite-size halo linear-theory variance without altering the cross-correlation with the density shells.
 This velocity field is strictly a linear-theory approximation; it omits correlations of the unresolved residual between neighboring halos, nonlinear bulk-flow damping, and small-scale nonlinear velocity dispersion.
 Everything from the profile parameters (and `v_los`) to the maps is differentiable, and the reverse pass doesn't store per-pair intermediates.
 [`baryons`](baryons.md) suppresses the power spectrum; `baryonify` also changes the peaks and the one-point probability density function (PDF), but it needs halos.
 
-**`narcissus` has no halo finder.**
-For both operations, use an external halo lightcone from the same simulation as the shell.
+For both operations, use halos of the same simulation as the shell: [`halos`](halos.md) finds them in a particle-mesh lightcone and gives the `ra`, `dec`, $M_{200c}$, and `v_los` that these functions take.
 Halos from [`sample_halo_galaxies`](clustering.md) are linearly biased Poisson draws, not the collapsed structures of the shell itself.
 They're fine for painting $y$ and $\tau$.
 Don't pass them to `baryonify_shell`, which would push mass out of places that contain no halo.
@@ -37,19 +36,19 @@ Their masses are $M_{200m}$, so convert them to $M_{200c}$.
 ```python
 from narcissus.fields import baryonify as bfy
 
-pairs = bfy.halo_pairs(cosmo, nside, theta, phi, z, M)               # host, once per catalog
-paint_pairs = bfy.halo_pairs(cosmo, nside, theta, phi, z, M, min_pixels=0)
+pairs = bfy.halo_pairs(cosmo, nside, ra, dec, z, M)               # host, once per catalog
+paint_pairs = bfy.halo_pairs(cosmo, nside, ra, dec, z, M, min_pixels=0)
 table = bfy.halo_table(bfy.S25_PARAMS, cosmo, z_nodes, M_nodes, c_nodes,
                        proj_cutoff=(chi_hi - chi_lo) / 2, model="s25")  # or S19_PARAMS, S19_TSZ_PARAMS, BATTAGLIA_PARAMS
 shell_bary = bfy.baryonify_shell(shell, pairs, table, z, M, c)
 y = bfy.paint_shell(paint_pairs, table, z, M, c, field="y")
-ksz = bfy.paint_ksz(paint_pairs, table, z, M, c, v_los)              # microkelvin; v_los in km/s
+ksz = bfy.paint_ksz(paint_pairs, table, z, M, c, v_los)              # kelvin; v_los in km/s
 
 # Optional linear-theory velocities when the lightcone lacks particle velocities
 cl_dd, cl_vd, cl_vv = bfy.linear_velocity_cls(cosmo, windows, lmax=192)
 v_maps = bfy.linear_velocity_shells(delta_shells, cl_dd, cl_vd, cl_vv, latents, lmax=192)
-eta = jax.random.normal(key, theta.shape)
-v_los_lin = bfy.halo_velocities(v_maps[i], theta, phi, cosmo=cosmo, z=z, M=M, cl_vv=cl_vv[i, i], latents=eta)
+eta = jax.random.normal(key, ra.shape)
+v_los_lin = bfy.halo_velocities(v_maps[i], ra, dec, cosmo=cosmo, z=z, M=M, cl_vv=cl_vv[i, i], latents=eta)
 ```
 
 Units are comoving Mpc and $M_\odot$ without $h$.

@@ -23,7 +23,7 @@ cat = clustering.sample_galaxies(
     nthreads=32,           # or device=jax.devices("gpu")[0]
 )                          # GalaxyCatalog: ra, dec (deg), z, shell, shell_counts
 
-v_alm = clustering.shell_velocities(delta_alm, shells, cosmo, lmax=256)
+v_alm = clustering.shell_velocities(delta_alm, shells, cosmo, lmax=256)      # km/s, positive receding
 z_obs = clustering.observed_redshifts(cat.z, cat.ra, cat.dec, v_alm, shells, nthreads=32)
 lensed = clustering.lens_galaxies(cat.ra, cat.dec, cat.z, kappa_alm, shells, nthreads=32)
 ```

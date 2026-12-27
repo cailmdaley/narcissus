@@ -107,8 +107,7 @@ def main() -> None:
 
     halos = np.load(args.data_dir / "halos.npy")
     hz, hM = halos["z"].astype(np.float64), halos["M"].astype(np.float64)
-    theta = np.radians(90.0 - halos["dec"].astype(np.float64))
-    phi = np.radians(halos["ra"].astype(np.float64))
+    ra, dec = halos["ra"].astype(np.float64), halos["dec"].astype(np.float64)
     rng = np.random.default_rng(1)
     hc = np.asarray(bfy.duffy08_concentration(hM, hz, COSMO.h)) * 10.0 ** rng.normal(0.0, 0.15, hM.size)
     v_los = rng.normal(0.0, 316.0, hM.size)
@@ -136,7 +135,7 @@ def main() -> None:
     z_j, M_j, c_j, v_j = jnp.asarray(hz), jnp.asarray(hM), jnp.asarray(hc), jnp.asarray(v_los)
     bary_jit = jax.jit(bfy.baryonify_shell)
     paint_y_jit = jax.jit(lambda pr, tb, z, M, c: bfy.paint_shell(pr, tb, z, M, c, field="y"))
-    ksz_jit = jax.jit(bfy.paint_ksz)
+    ksz_jit = jax.jit(lambda *a: 1e6 * bfy.paint_ksz(*a))  # microkelvin
 
     results_by_nside = {}
     ell_edges = np.array([100, 200, 400, 700, 1000, 1500, 2000, 3000, 4000])
@@ -145,7 +144,7 @@ def main() -> None:
     for nside in args.nsides:
         print(f"\n=== nside = {nside} (npix = {12 * nside**2:,}) ===", flush=True)
         t0 = time.perf_counter()
-        pairs = bfy.halo_pairs(COSMO, nside, theta, phi, hz, hM, epsilon_max=EPS, chunk=args.chunk)
+        pairs = bfy.halo_pairs(COSMO, nside, ra, dec, hz, hM, epsilon_max=EPS, chunk=args.chunk)
         t_pairs = time.perf_counter() - t0
         n_pairs = int(np.asarray(pairs.valid).sum())
         n_pix_touched = int(pairs.pix.size)

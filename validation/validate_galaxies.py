@@ -552,7 +552,7 @@ def section_rsd():
         # the mocks' own projection: galaxies in bin j come from shell s with weight int n_j W_s dz;
         # to first order the velocities move (1 + z_e) v(z_e) / (z2 - z1) of the bin across each edge z_e
         kern = np.zeros((lmax + 1, len(shells), len(shells)))
-        kern[: lmax_v + 1] = clustering._velocity_kernel(shells, COSMO, lmax_v)
+        kern[: lmax_v + 1] = clustering._velocity_kernel(shells, COSMO, lmax_v) / theory.C_KMS
         proj, pred_rsd = [], []
         for lo, hi in bins:
             nz_j = nz * ((z_grid >= lo) & (z_grid < hi))

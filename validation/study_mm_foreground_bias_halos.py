@@ -86,9 +86,7 @@ def _ensure_spectra_and_tsz_table(data_dir: Path) -> tuple[dict, object]:
 def _paint_foregrounds_from_halos(lc: halos.LightconeHaloCatalog, tsz_table, key: jax.Array, vis: np.ndarray) -> dict[str, np.ndarray]:
     """Paint CIB, radio (< 5 mJy), and tSZ (M_200c > 1e13 Msun) at 150 GHz onto real N-body haloes."""
     fg = {k: np.zeros(12 * NSIDE**2, dtype=np.float64) for k in ("cib", "radio", "tsz")}
-    theta = np.radians(90.0 - lc.dec)
-    phi = np.radians(lc.ra)
-    z = lc.z
+    ra, dec, z = lc.ra, lc.dec, lc.z
     chi = lc.chi
     m200m = lc.m200m
     m200c = lc.m200c
@@ -97,24 +95,24 @@ def _paint_foregrounds_from_halos(lc: halos.LightconeHaloCatalog, tsz_table, key
     for c, lo in enumerate(range(0, lc.size, CHUNK)):
         k_c = jax.random.fold_in(key, c)
         sl = slice(lo, lo + CHUNK)
-        src = eg.cib_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], m200m[sl], chi=chi[sl])
+        src = eg.cib_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], m200m[sl], chi=chi[sl])
         fg["cib"] += paint_bucketed(NSIDE, lambda q: eg.cib_flux(eg.CIB_PARAMS, q, NU), src,
-                                    eg.point_pixels(NSIDE, src.theta, src.phi), S_CUT)
+                                    eg.point_pixels(NSIDE, src.ra, src.dec), S_CUT)
         del src
-        rs = eg.radio_sources(k_c, COSMO, theta[sl], phi[sl], z[sl], m200m[sl], chi=chi[sl])
-        if rs.theta.size:
+        rs = eg.radio_sources(k_c, COSMO, ra[sl], dec[sl], z[sl], m200m[sl], chi=chi[sl])
+        if rs.ra.size:
             fg["radio"] += paint_bucketed(NSIDE, lambda q: eg.radio_flux(eg.RADIO_PARAMS, q, NU), rs,
-                                          eg.point_pixels(NSIDE, rs.theta, rs.phi), S_CUT)
+                                          eg.point_pixels(NSIDE, rs.ra, rs.dec), S_CUT)
         del rs
 
     # tSZ directly from each halo's actual N-body M_200c > 1e13 Msun
     keep_tsz = m200c > 1e13
     if np.any(keep_tsz):
-        tb, pb, zb, mc = theta[keep_tsz], phi[keep_tsz], z[keep_tsz], m200c[keep_tsz]
+        ra_b, dec_b, zb, mc = ra[keep_tsz], dec[keep_tsz], z[keep_tsz], m200c[keep_tsz]
         conc = np.asarray(bfy.duffy08_concentration(jnp.asarray(mc), jnp.asarray(zb), float(COSMO.h)))
         for lo in range(0, mc.size, 30_000):
             sl = slice(lo, lo + 30_000)
-            pairs = bfy.halo_pairs(COSMO, NSIDE, tb[sl], pb[sl], zb[sl], mc[sl], epsilon_max=5.0, min_pixels=0)
+            pairs = bfy.halo_pairs(COSMO, NSIDE, ra_b[sl], dec_b[sl], zb[sl], mc[sl], epsilon_max=5.0, min_pixels=0)
             fg["tsz"] += np.asarray(bfy.paint_shell(pairs, tsz_table, jnp.asarray(zb[sl]), jnp.asarray(mc[sl]),
                                                     jnp.asarray(conc[sl]), field="y"))
             del pairs

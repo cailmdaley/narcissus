@@ -35,6 +35,8 @@ from scipy.optimize import nnls as _scipy_nnls
 from scipy.special import loggamma
 
 C_KMS = 299792.458
+# @sc [decision:theory_and_spectra.background_neutrino_model]
+T_CMB = 2.7255  # CMB monopole temperature, K
 # Present-day photon density Omega_gamma * h^2 at T_cmb = 2.7255 K
 _OMEGA_GAMMA_H2_REF = 2.47282e-5
 # Single-species massless neutrino factor (7/8) * (4/11)^(4/3)
@@ -71,7 +73,7 @@ class Cosmology:
     w0: float | jax.Array = -1.0
     m_nu: float | jax.Array = 0.06
     log10_T_AGN: float | jax.Array | None = None
-    T_cmb: float = 2.7255
+    T_cmb: float = T_CMB
     N_eff: float = 3.044
     k_pivot: float = 0.05
 

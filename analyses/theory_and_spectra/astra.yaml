@@ -130,7 +130,7 @@ decisions:
       with `m_nu = 0.06` eV, `N_eff = 3.044`, `T_cmb = 2.7255` K) using one
       massive neutrino species with smooth Komatsu et al. (2011) relativistic-
       to-nonrelativistic density transition. Values: Cosmology.m_nu = 0.06;
-      Cosmology.N_eff = 3.044; Cosmology.T_cmb = 2.7255.
+      Cosmology.N_eff = 3.044; T_CMB = 2.7255; Cosmology.T_cmb = T_CMB.
     options:
       one_massive_komatsu11:
         label: One massive neutrino species with Komatsu+2011 transition

@@ -74,6 +74,11 @@ def _rss_mb():
     return int(next(l for l in open("/proc/self/status") if l.startswith("VmRSS")).split()[1]) // 1024
 
 
+def _sky(theta, phi):
+    """XGPaint's colatitude and longitude (radians) as `ra`, `dec` in degrees."""
+    return {"ra": np.degrees(phi), "dec": 90.0 - np.degrees(theta)}
+
+
 def paint_bucketed(nside, flux_fn, src, pix, s_max=np.inf):
     """The intensity map (Jy/sr) of `paint_points(nside, pix, flux_fn(src))`, in NumPy, chunk by chunk.
 
@@ -138,11 +143,11 @@ def section_xgpaint():
     x_units = p["L0"] * 92.0
 
     # 1. CIB with XGPaint's own draws: fluxes and maps
-    cen = eg.CIBSources(theta=ref["cib_theta_cen"], phi=ref["cib_phi_cen"], z=ref["cib_redshift_cen"],
+    cen = eg.CIBSources(**_sky(ref["cib_theta_cen"], ref["cib_phi_cen"]), z=ref["cib_redshift_cen"],
                         chi=ref["cib_dist_cen"], mass=M, host=np.arange(M.size), n_cen=M.size)
-    sat = eg.CIBSources(theta=ref["cib_theta_sat"], phi=ref["cib_phi_sat"], z=ref["cib_redshift_sat"],
+    sat = eg.CIBSources(**_sky(ref["cib_theta_sat"], ref["cib_phi_sat"]), z=ref["cib_redshift_sat"],
                         chi=ref["cib_dist_sat"], mass=ref["cib_m_sat"], host=np.zeros(0, int), n_cen=0)
-    pix = eg.point_pixels(NSIDE_REF, np.concatenate([cen.theta, sat.theta]), np.concatenate([cen.phi, sat.phi]))
+    pix = eg.point_pixels(NSIDE_REF, np.concatenate([cen.ra, sat.ra]), np.concatenate([cen.dec, sat.dec]))
     out["cib_pixel_mismatch"] = int(np.sum(pix != np.concatenate([ref["cib_hp_ind_cen"], ref["cib_hp_ind_sat"]]) - 1))
     for nu in FREQS:
         fc, fs = eg.cib_flux(p, cen, nu), eg.cib_flux(p, sat, nu)
@@ -166,11 +171,11 @@ def section_xgpaint():
     host = np.concatenate([h1, h2])
     u = np.concatenate([_lf_uniform(ref["radio_L_I_151"], rp["I_m"], rp["I_n"], rp["I_L_b"], rp["I_L_min"]),
                         _lf_uniform(ref["radio_L_II_151"], rp["II_m"], rp["II_n"], rp["II_L_b"], rp["II_L_min"])])
-    rs = eg.RadioSources(theta=th[host], phi=ph[host], z=z[host], chi=chi[host],
+    rs = eg.RadioSources(**_sky(th[host], ph[host]), z=z[host], chi=chi[host],
                          fr2=np.concatenate([np.zeros(h1.size, bool), np.ones(h2.size, bool)]), u_lum=u,
                          a=np.concatenate([ref["radio_a_coeff_I"], ref["radio_a_coeff_II"]]),
                          cos_view=np.concatenate([ref["radio_costheta_I"], ref["radio_costheta_II"]]), host=host)
-    rpix = eg.point_pixels(NSIDE_REF, rs.theta, rs.phi)
+    rpix = eg.point_pixels(NSIDE_REF, rs.ra, rs.dec)
     lf_u = ref["lf_u"]
     out["radio_lf_rel"] = max(
         _rel(eg._broken_power_law(jnp.asarray(lf_u), rp[k + "_m"], rp[k + "_n"], rp[k + "_L_b"], rp[k + "_L_min"]),
@@ -190,21 +195,21 @@ def section_xgpaint():
     del rs
     pos = sub["pos"]
     chi_h = np.linalg.norm(pos, axis=1)
-    th_h, ph_h, _ = eg._angles(pos)
+    ra_h, dec_h, _ = eg._radec(pos)
     zh = ref["cib_redshift_cen"]
     t0 = time.perf_counter()
-    mine = eg.cib_sources(jax.random.key(7), COSMO, th_h, ph_h, zh, M, chi=chi_h)
+    mine = eg.cib_sources(jax.random.key(7), COSMO, ra_h, dec_h, zh, M, chi=chi_h)
     t_src = time.perf_counter() - t0
-    n_sat_x, n_sat_m = ref["cib_m_sat"].size, mine.theta.size - mine.n_cen
+    n_sat_x, n_sat_m = ref["cib_m_sat"].size, mine.ra.size - mine.n_cen
     out["cib_n_sat"] = {"xgpaint": int(n_sat_x), "narcissus": int(n_sat_m),
                         "expected": float(ref["cib_n_sat_bar"].sum())}
     host_x = np.repeat(np.arange(M.size), ref["cib_n_sat"])
     mu_x = ref["cib_m_sat"] / M[host_x]
     mu_m = mine.mass[mine.n_cen:] / M[mine.host[mine.n_cen:]]
-    xyz = lambda th, ph, r: r[:, None] * eg._unit(th, ph)
-    r_x = np.linalg.norm(xyz(ref["cib_theta_sat"], ref["cib_phi_sat"], ref["cib_dist_sat"]) - pos[host_x], axis=1)
+    xyz = lambda ra, dec, r: r[:, None] * eg._unit(ra, dec)
+    r_x = np.linalg.norm(xyz(*_sky(ref["cib_theta_sat"], ref["cib_phi_sat"]).values(), ref["cib_dist_sat"]) - pos[host_x], axis=1)
     hm = mine.host[mine.n_cen:]
-    r_m = np.linalg.norm(xyz(mine.theta[mine.n_cen:], mine.phi[mine.n_cen:], mine.chi[mine.n_cen:]) - pos[hm], axis=1)
+    r_m = np.linalg.norm(xyz(mine.ra[mine.n_cen:], mine.dec[mine.n_cen:], mine.chi[mine.n_cen:]) - pos[hm], axis=1)
     R = lambda Mh: (3 * Mh / (4 * math.pi * 2.78e11 * OM * H**2 * 200)) ** (1 / 3)
     qs = [0.1, 0.5, 0.9, 0.99]
     out["cib_mu_quantiles"] = {"xgpaint": np.quantile(mu_x, qs).tolist(), "narcissus": np.quantile(mu_m, qs).tolist()}
@@ -229,13 +234,13 @@ def section_xgpaint():
     counts_m = []
     for seed in range(n_seeds):
         key = jax.random.key(100 + seed)
-        mine = eg.cib_sources(key, COSMO, th_h, ph_h, zh, M, chi=chi_h)
-        mpix = eg.point_pixels(NSIDE_REF, mine.theta, mine.phi)
+        mine = eg.cib_sources(key, COSMO, ra_h, dec_h, zh, M, chi=chi_h)
+        mpix = eg.point_pixels(NSIDE_REF, mine.ra, mine.dec)
         maps = {f"cib_{nu}": np.asarray(eg.paint_points(NSIDE_REF, mpix, eg.cib_flux(p, mine, nu))) for nu in (143, 545)}
-        rmine = eg.radio_sources(key, COSMO, th_h, ph_h, zh, M, chi=chi_h)
+        rmine = eg.radio_sources(key, COSMO, ra_h, dec_h, zh, M, chi=chi_h)
         f_m = np.asarray(eg.radio_flux(rp, rmine, 150))
         counts_m.append(np.histogram(f_m, bins)[0])
-        maps["radio_150"] = np.asarray(eg.paint_points(NSIDE_REF, eg.point_pixels(NSIDE_REF, rmine.theta, rmine.phi),
+        maps["radio_150"] = np.asarray(eg.paint_points(NSIDE_REF, eg.point_pixels(NSIDE_REF, rmine.ra, rmine.dec),
                                                        np.where(f_m < cut, f_m, 0.0)))
         del mine, rmine
         for k, m in maps.items():
@@ -301,7 +306,7 @@ def section_xgpaint_seeds():
         for nu in (143, 545):
             cls_x[f"cib_{nu}"].append(cl(x_units * d[f"cib_map_{nu}"], lmax))
         fl = d["radio_flux_150"]
-        pix = eg.point_pixels(NSIDE_REF, d["radio_theta"], d["radio_phi"])
+        pix = eg.point_pixels(NSIDE_REF, **_sky(d["radio_theta"], d["radio_phi"]))
         m = np.bincount(pix, np.where(fl < 5e-3, fl, 0.0), 12 * NSIDE_REF**2) * (12 * NSIDE_REF**2 / (4 * math.pi))
         cls_x["radio_150"].append(cl(m, lmax))
     np.savez(DATA / "xgpaint_seeds_cls.npz", **{k: np.array(v) for k, v in cls_x.items()})
@@ -342,18 +347,18 @@ def section_websky():
         pos, M = pksc(int(start), int(stop))
         chi = np.linalg.norm(pos, axis=1)
         z = z_of_chi(chi)
-        th, ph, _ = eg._angles(pos)
+        ra, dec, _ = eg._radec(pos)
         key = jax.random.fold_in(jax.random.key(2026), i)
-        src = eg.cib_sources(key, COSMO, th, ph, z, M, chi=chi)
-        pix = eg.point_pixels(NSIDE_WS, src.theta, src.phi)
+        src = eg.cib_sources(key, COSMO, ra, dec, z, M, chi=chi)
+        pix = eg.point_pixels(NSIDE_WS, src.ra, src.dec)
         for nu in WS_FREQS:
             maps[f"cib_{nu}"] += paint_bucketed(NSIDE_WS, lambda s: eg.cib_flux(eg.CIB_PARAMS, s, nu), src, pix)
-        n_sat += src.theta.size - src.n_cen
+        n_sat += src.ra.size - src.n_cen
         if M[0] > eg.RADIO_PARAMS["min_mass"]:
-            rs = eg.radio_sources(key, COSMO, th, ph, z, M, chi=chi)
-            rpix = eg.point_pixels(NSIDE_WS, rs.theta, rs.phi)
+            rs = eg.radio_sources(key, COSMO, ra, dec, z, M, chi=chi)
+            rpix = eg.point_pixels(NSIDE_WS, rs.ra, rs.dec)
             maps["radio_143"] += paint_bucketed(NSIDE_WS, lambda s: eg.radio_flux(eg.RADIO_PARAMS, s, 143), rs, rpix)
-            n_radio += rs.theta.size
+            n_radio += rs.ra.size
         del src
         print(f"{start + M.size} / {n} halos, {n_sat} satellites, {n_radio} radio sources, "
               f"{time.perf_counter() - t0:.0f} s, {_rss_mb()} MB", flush=True)
@@ -428,7 +433,7 @@ def section_tsz():
         z = z_of_chi(chi)
         Mc = m200m_to_m200c(Mm, z)
         c = np.asarray(bfy.duffy08_concentration(jnp.asarray(Mc), jnp.asarray(z), H))
-        th, ph, _ = eg._angles(pos)
+        ra, dec, _ = eg._radec(pos)
         # blocks of at most 1e7 halo-pixel pairs (each disc reaches 5 R_200c) and 1e5 halos (`paint_shell`
         # interpolates a 1024-point profile per halo)
         theta5 = 5 * np.asarray(bfy.r200c(COSMO, jnp.asarray(Mc), jnp.asarray(z))) / chi
@@ -437,7 +442,7 @@ def section_tsz():
         cuts = np.unique(np.concatenate([[0], cuts, np.arange(0, Mc.size, 100_000), [Mc.size]]))
         for lo, hi in zip(cuts[:-1], cuts[1:]):
             sl = slice(lo, hi)
-            pairs = bfy.halo_pairs(COSMO, NSIDE_TSZ, th[sl], ph[sl], z[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
+            pairs = bfy.halo_pairs(COSMO, NSIDE_TSZ, ra[sl], dec[sl], z[sl], Mc[sl], epsilon_max=5.0, min_pixels=0)
             ymap += np.asarray(bfy.paint_shell(pairs, table, jnp.asarray(z[sl]), jnp.asarray(Mc[sl]), jnp.asarray(c[sl]),
                                                field="y"))
             del pairs
@@ -456,13 +461,13 @@ def section_grad():
     pos, M = sub["pos"][::20], sub["mass"][::20]
     chi = np.linalg.norm(pos, axis=1)
     z = websky_z_of_chi()(chi)
-    th, ph, _ = eg._angles(pos)
+    ra, dec, _ = eg._radec(pos)
     nside = 256
     key = jax.random.key(3)
-    cib = eg.cib_sources(key, COSMO, th, ph, z, M, chi=chi)
-    rad = eg.radio_sources(key, COSMO, th, ph, z, M, chi=chi)
+    cib = eg.cib_sources(key, COSMO, ra, dec, z, M, chi=chi)
+    rad = eg.radio_sources(key, COSMO, ra, dec, z, M, chi=chi)
     w = jax.random.normal(jax.random.key(4), (12 * nside**2,))
-    cpix, rpix = eg.point_pixels(nside, cib.theta, cib.phi), eg.point_pixels(nside, rad.theta, rad.phi)
+    cpix, rpix = eg.point_pixels(nside, cib.ra, cib.dec), eg.point_pixels(nside, rad.ra, rad.dec)
 
     def loss_cib(q):
         T = eg.intensity_to_temperature(eg.paint_points(nside, cpix, eg.cib_flux(q, cib, 150.0)), 150.0)
@@ -472,7 +477,7 @@ def section_grad():
         T = eg.intensity_to_temperature(eg.paint_points(nside, rpix, eg.radio_flux(q, rad, 150.0)), 150.0)
         return jnp.sum(w * T) * 1e6
 
-    out = {"n_cib_sources": int(cib.theta.size), "n_radio_sources": int(rad.theta.size)}
+    out = {"n_cib_sources": int(cib.ra.size), "n_radio_sources": int(rad.ra.size)}
     for name, loss, params, keys in (
         ("cib", loss_cib, eg.CIB_PARAMS, ["T0", "alpha", "beta", "eta", "log10_M_eff", "sigma2_LM"]),
         ("radio", loss_radio, eg.RADIO_PARAMS, ["I_R_int", "I_gamma", "I_L_b", "I_m", "II_m", "II_n", "II_L_min"]),
