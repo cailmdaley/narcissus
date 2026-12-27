@@ -6,7 +6,8 @@ By default their magnitudes are shifted to the deep-field counts in each redshif
 moments). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
 1 mas. A block with `ebv` (SFD E(B-V), mag) dims and reddens its galaxies by the Milky Way's dust
 (`milky_way_dust`); every `gal_` magnitude and spectral moment is then as observed. Stars are
-uniform at the block's density, with TRILEGAL magnitudes and five-band colors.
+uniform at the block's density, with TRILEGAL magnitudes and five-band colors, and a few in a hundred
+are close pairs.
 """
 
 from __future__ import annotations
@@ -46,6 +47,15 @@ COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
+# Pairs per star, per magnitude of difference and unit of ln(separation), at 1 arcsec and its power of the separation.
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_RATE = 0.0035
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_SLOPE = -0.4
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_SEPARATIONS = (0.15, 3.0)  # arcsec
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_MAX_DMAG = 3.0
 
 DUST_BANDS = {"u": "cfht_megacam-u", "g": "hsc2017-g", "r": "cfht_megacam-r", "i": "panstarrs-i", "z": "hsc2017-z"}
 MAUNAKEA_AIR = {"pressure_kpa": 61.5, "temp_k": 275.0, "h2o_pressure_kpa": 0.25}
@@ -280,6 +290,35 @@ def sample_stars(
     return pop, {"MAG": rng.choice(pops[pop], count).astype("f4")}
 
 
+# @sc [decision:images_and_psf.unresolved_binaries]
+def split_into_pairs(
+    x: np.ndarray, y: np.ndarray, stars: dict[str, np.ndarray], rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Make some stars two, at the rate of close pairs in Gaia DR4, and append the fainter ones.
+
+    ``x`` and ``y`` are in arcsec. A pair keeps the star's light in every band and its center, and both stars have
+    its color. ``PAIR`` is the row of a star's companion, or -1.
+    """
+    near, far = np.power(PAIR_SEPARATIONS, PAIR_SLOPE)
+    i = np.flatnonzero(rng.uniform(size=len(x)) < PAIR_RATE * PAIR_MAX_DMAG * (far - near) / PAIR_SLOPE)
+    separation = rng.uniform(far, near, len(i)) ** (1 / PAIR_SLOPE)
+    angle = rng.uniform(0, 2 * np.pi, len(i))
+    fainter = 1 / (1 + 10 ** (0.4 * rng.uniform(0, PAIR_MAX_DMAG, len(i))))  # its share of the light
+    pair = np.full(len(x) + len(i), -1)
+    pair[i], pair[len(x) :] = np.arange(len(x), len(pair)), i
+    moved = []
+    for at, step in ((x, separation * np.cos(angle)), (y, separation * np.sin(angle))):
+        at = np.append(at, at[i] + (1 - fainter) * step)
+        at[i] -= fainter * step
+        moved.append(at)
+    out = {k: np.append(v, v[i]) for k, v in stars.items()}
+    for k in out:
+        if k.startswith("MAG"):
+            out[k][i] -= 2.5 * np.log10(1 - fainter)
+            out[k][len(x) :] -= 2.5 * np.log10(fainter)
+    return *moved, out | {"PAIR": pair}
+
+
 def quarter_turns(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
     """Galaxies as catalogued and turned by 90 degrees, each under sky noise and its negative."""
     group = friends_of_friends(x, y, 2.5, anchor=mag < R_ANCHOR)
@@ -373,6 +412,7 @@ def build_truth(
     counts: str | Path | None = None,
     colors: str | Path | None = None,
     bulge_disk: bool = True,
+    binaries: bool = True,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 
@@ -394,6 +434,8 @@ def build_truth(
         Optional separate COSMOS2020 color table ``.npz`` path.
     bulge_disk
         Whether to decompose galaxies into band-dependent redder bulge + bluer disk components.
+    binaries
+        Whether some stars are close pairs (`split_into_pairs`); the others stay the same.
     """
     if make_arms is None:
         if mode not in _ARM_MODES:
@@ -475,6 +517,9 @@ def build_truth(
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
     pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None)
+    sx, sy = 3600 * sx[on], 3600 * sy[on]
+    if binaries:
+        sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))
 
     out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -484,8 +529,8 @@ def build_truth(
         arms=json.dumps({"layers": layers, "arms": arms}),
         centre=centre,
         ebv=ebv,
-        star_X=(sx[on] * 3600).astype("f4"),
-        star_Y=(sy[on] * 3600).astype("f4"),
+        star_X=sx.astype("f4"),
+        star_Y=sy.astype("f4"),
         **{f"star_{k}": v for k, v in star_cols.items()},
     )
     tags = []
@@ -498,12 +543,12 @@ def build_truth(
     suffix = f" [{', '.join(tags)}]" if tags else ""
     print(
         f"{len(x)} galaxies ({(size > 1).mean():.2f} in groups, largest {size.max()}); "
-        f"{on.sum()} stars from {pop}; arms {' '.join(arms)}{suffix}"
+        f"{on.sum()} stars from {pop}, {len(sx) - on.sum()} of them close pairs; arms {' '.join(arms)}{suffix}"
     )
     return {
         "out": out_path,
         "n_galaxies": len(x),
-        "n_stars": int(on.sum()),
+        "n_stars": len(sx),
         "star_pop": pop,
         "arms": list(arms),
     }

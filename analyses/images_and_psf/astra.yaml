@@ -214,18 +214,21 @@ decisions:
     label: Which simulated stars Gaia calls binary, certainly single, or neither
     rationale: >-
       ShapePipe takes a star off `STAR_FLAG` and the PSF fit when Gaia DR4 calls it a
-      binary, and fits the PSF only to stars Gaia is certain are single. Every
-      simulated star is single and lies on the stellar locus, so
-      `survey.surveys.stars.classify_gaia_stars` draws both labels at random at the
-      rates of real stellar-locus objects in seven bins of r. Binaries fall from 3% of
+      binary, and fits the PSF only to stars Gaia is certain are single.
+      `survey.surveys.stars.classify_gaia_stars` draws both labels at the rates of
+      real stellar-locus objects in seven bins of r, where binaries fall from 3% of
       them at r < 19 to 0.2% at r = 21.5 to 22 (15 real tiles), and certain single
-      stars from 96% to 8%. `write_gaia_catalogs` writes the two as separate lists in
+      stars from 96% to 8%. The simulated pairs that Gaia cannot resolve are called
+      binaries first. Two sources Gaia does resolve are binaries within 1.5 arcsec
+      and never certainly single within 4 arcsec, as in ShapePipe's reading of DR4.
+      `write_gaia_catalogs` writes the two as separate lists in
       `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
       same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
       at r = 21.5 to 22, off `STAR_FLAG`.
       Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
       BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
-      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010).
+      SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010);
+      GAIA_SEPARATIONS = (0.4, 1.5, 4.0).
     options:
       binaries_and_singles_apart:
         label: Binaries and certain single stars drawn at their real rates, listed apart
@@ -359,6 +362,27 @@ decisions:
         label: One random shift per r chip and per g and z coadd, with the rms measured in each band
       exact_positions:
         label: Every image drawn with the WCS of its header
+
+  unresolved_binaries:
+    label: Close pairs among the simulated stars
+    rationale: >-
+      A pair of stars a few tenths of an arcsec apart passes the size cut of the shear
+      catalog and responds to metacalibration, but no shear moves it, so it lowers m.
+      `images.five_band.truth.split_into_pairs` makes 3.9% of the stars two, with the
+      star's light, center of light and color. The number per star, magnitude of
+      difference and unit of ln(separation) is that of 41 million Gaia DR4 sources over
+      the UNIONS area with chance pairs subtracted: 0.45% at 0.42 to 0.6 arcsec, 0.35%
+      at 1 and 0.26 to 0.30% at 2, alike for primaries of G = 15 to 20 and for
+      companions up to 3 mag fainter. Below 0.4 arcsec, where Gaia misses faint
+      companions, and for stars fainter than G = 20 it is extrapolated. A real
+      companion is redder than its primary; the drawn one is not.
+      Values: PAIR_RATE = 0.0035; PAIR_SLOPE = -0.4;
+      PAIR_SEPARATIONS = (0.15, 3.0); PAIR_MAX_DMAG = 3.0.
+    options:
+      as_common_as_in_gaia_dr4:
+        label: Pairs of 0.15 to 3 arcsec at the rate of Gaia DR4
+      every_star_single:
+        label: Every star is one point source
 
   sheared_groups:
     label: Which neighboring galaxies are sheared as a group

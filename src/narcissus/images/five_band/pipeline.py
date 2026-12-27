@@ -50,6 +50,7 @@ def draw_five_band_block(
     no_counts: bool = False,
     colors: str | Path | None = None,
     bulge_disk: bool = True,
+    binaries: bool = True,
     mode: str = "shears",
     arms: Sequence[str] | None = None,
     delivered: str | Path = "",
@@ -80,7 +81,7 @@ def draw_five_band_block(
     - ``<set_dir>/dust/<pair>.fits``
 
     ``position_errors`` [mas, rms per axis] by band displaces the light from where the headers put it:
-    each chip of each exposure in ``r``, each coadd in the other bands. ``{}`` turns it off.
+    each chip of each exposure in ``r``, each coadd in the other bands. ``{}`` turns it off. ``binaries=False`` leaves every star single.
     """
     set_root = Path(set_dir)
     cfg = json.loads(Path(block_path).read_text())
@@ -95,6 +96,7 @@ def draw_five_band_block(
             counts=counts_path,
             colors=colors,
             bulge_disk=bulge_disk,
+            binaries=binaries,
         )
 
     bright_path: Path | str = ""

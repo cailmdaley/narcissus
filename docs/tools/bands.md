@@ -35,7 +35,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 ## What is drawn
 
 - **Galaxies** are those of SKiLLS, shifted to the counts of COSMOS2020 and CANDELS in each redshift slice, with COSMOS2020 colors. Concentrated galaxies get the redder ones. Each is a redder, rounder bulge and a bluer, flatter disk with a common center (`images.morphology`); `single_component=True` draws one profile that is the same in every band.
-- **Stars** follow TRILEGAL, with colors on the stellar locus. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
+- **Stars** follow TRILEGAL, with colors on the stellar locus. Of these, 3.9% are pairs of stars 0.15 to 3″ apart, at the rate measured in Gaia DR4; `star_PAIR` in the truth file links the two, and `binaries=False` turns them off. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
 - **The `r` PSF** follows each object's color through seeing, optics, and refraction ([`psf`](psf.md)).
 - **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
 - **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`.

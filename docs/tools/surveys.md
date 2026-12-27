@@ -56,5 +56,5 @@ End to end, injecting nothing into the 8 exposures returns them bit-identical, a
 - The loader expects the directory layout of the UNIONS image-simulation campaign `g2-253-246` under `root`.
 - `psf_true` and `psf_model` are the same PSFEx field, so injection tests check measurement given the PSF model, not PSF-model error.
 - `load_tile_conditions` attaches no sky maps (depth, extinction), so `query_sky` raises an error.
-- Unresolved Gaia binaries are single point sources, and point-like detections fainter than Gaia include compact galaxies.
+- `inject` draws unresolved Gaia binaries as single point sources, and point-like detections fainter than Gaia include compact galaxies.
 - These are file readers, so they aren't differentiable.

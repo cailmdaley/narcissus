@@ -232,6 +232,30 @@ def test_stars_without_colors_follow_the_field_of_their_density(tmp_path):
         assert ks_2samp(stars["MAG"], mags).pvalue > 1e-4
 
 
+def test_close_pairs_keep_the_light_and_its_center_and_follow_gaia_s_rate():
+    rng = np.random.default_rng(5)
+    n = 400_000
+    x, y = rng.uniform(-3000, 3000, (2, n))
+    stars = {"MAG": rng.uniform(18, 25, n), "MAG_z": rng.uniform(18, 25, n), "B_LN": rng.normal(size=n)}
+    px, py, out = truth.split_into_pairs(x.copy(), y.copy(), stars, rng)
+    a = np.flatnonzero(out["PAIR"][:n] >= 0)
+    b = out["PAIR"][a]
+    np.testing.assert_array_equal(out["PAIR"][b], a)
+    np.testing.assert_array_equal(b, np.arange(n, len(px)))
+    for k in ("MAG", "MAG_z"):
+        fa, fb = 10 ** (-0.4 * out[k][a]), 10 ** (-0.4 * out[k][b])
+        np.testing.assert_allclose(fa + fb, 10 ** (-0.4 * stars[k][a]))
+        np.testing.assert_allclose((fa * px[a] + fb * px[b]) / (fa + fb), x[a], atol=1e-9)
+        np.testing.assert_allclose((fa * py[a] + fb * py[b]) / (fa + fb), y[a], atol=1e-9)
+    single = out["PAIR"][:n] < 0
+    np.testing.assert_array_equal(px[:n][single], x[single])
+    # Gaia DR4's pairs per star, magnitude and ln(separation), at 0.42 to 0.6, 0.85 to 1.2, and 1.7 to 2.4 arcsec.
+    sep, dmag = np.hypot(px[a] - px[b], py[a] - py[b]), out["MAG"][b] - out["MAG"][a]
+    assert sep.min() > 0.149 and sep.max() < 3.001 and dmag.min() > -1e-9 and dmag.max() < 3 + 1e-9
+    for lo, hi, rate in ((0.42, 0.6, 0.0045), (0.85, 1.2, 0.0035), (1.7, 2.4, 0.0028)):
+        np.testing.assert_allclose(((sep > lo) & (sep < hi)).mean() * len(a) / n / 3 / np.log(hi / lo), rate, rtol=0.1)
+
+
 def test_milky_way_dust_agrees_with_shapepipe():
     """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
     from shapepipe.modules.tractor_package.constants import EXT_COEFF

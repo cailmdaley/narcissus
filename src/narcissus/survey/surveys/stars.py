@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pacsv
+from scipy.spatial import cKDTree
 
 GAIA_TAP = "https://gea.esac.esa.int/tap-server/tap/sync"
 GAIA_EPOCH_MJD = 57388.5  # J2016.0
@@ -41,6 +42,10 @@ SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0)
 BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000)
 # @sc [decision:images_and_psf.gaia_star_classification]
 SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010)
+GAIA_LIMIT = 21.0  # G of the faintest sources
+# Two sources of Gaia DR4 closer than this are one; closer than the next, a binary; closer than the last, neither is certainly single [arcsec].
+# @sc [decision:images_and_psf.gaia_star_classification]
+GAIA_SEPARATIONS = (0.4, 1.5, 4.0)
 
 
 def fetch_gaia_dr3(
@@ -259,30 +264,35 @@ def synthetic_bright_stars(
     )
 
 
-def binary_veto_fraction(mag: np.ndarray) -> np.ndarray:
-    """Real-sky Gaia DR4 binary veto fraction (`veto_cut_a`) on stellar-locus stars at r magnitude ``mag``."""
-    return np.asarray(BINARY_VETO_RATE)[np.searchsorted(SINGLE_STAR_EDGES, np.asarray(mag, float), side="right")]
+def _rate_at(rates: tuple[float, ...], mag: np.ndarray) -> np.ndarray:
+    return np.asarray(rates)[np.searchsorted(SINGLE_STAR_EDGES, mag, side="right")]
 
 
-def single_star_keep_fraction(mag: np.ndarray) -> np.ndarray:
-    """Real-sky fraction of stars certified single by Gaia DR4 (`gaia_single`) at r magnitude ``mag``."""
-    return np.asarray(SINGLE_STAR_KEEP)[np.searchsorted(SINGLE_STAR_EDGES, np.asarray(mag, float), side="right")]
+def classify_gaia_stars(
+    mag: np.ndarray, rng: np.random.Generator, unresolved: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Draw disjoint ``(is_binary, is_single)`` masks at the rates of real UNIONS stars in Gaia DR4.
 
-
-def classify_gaia_stars(mag: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """Draw disjoint ``(is_binary, is_single)`` masks matching real UNIONS Gaia DR4 rates.
-
-    Binaries (`is_binary`) are vetoed from both `STAR_FLAG` and PSF fitting (`GAIA_BINARY = 1`).
-    Certified single stars (`is_single`) train the PSF (`GAIA_BINARY = 0`). Stars in neither mask
-    stay out of PSF training (`GAIA_BINARY = 2`) while keeping `STAR_FLAG = True`.
+    Binaries are vetoed from both `STAR_FLAG` and PSF fitting (`GAIA_BINARY = 1`), certified single
+    stars train the PSF (`GAIA_BINARY = 0`), and stars in neither mask stay out of PSF training
+    (`GAIA_BINARY = 2`) while keeping `STAR_FLAG = True`. The veto falls on the ``unresolved`` pairs
+    first, and on other stars only where the rate exceeds the pairs' share at that magnitude.
     """
     m = np.asarray(mag, dtype=np.float64)
-    u = rng.random(len(m))
-    p_bin = binary_veto_fraction(m)
-    p_single = single_star_keep_fraction(m)
-    is_binary = u < p_bin
-    is_single = (~is_binary) & (u < p_bin + p_single)
+    pair = np.zeros(len(m), bool) if unresolved is None else np.asarray(unresolved, bool)
+    at = np.searchsorted(SINGLE_STAR_EDGES, m, side="right")
+    n = len(SINGLE_STAR_KEEP)
+    share = (np.bincount(at, pair, n) / np.maximum(np.bincount(at, minlength=n), 1))[at]
+    veto, keep = _rate_at(BINARY_VETO_RATE, m), _rate_at(SINGLE_STAR_KEEP, m)
+    p_veto = np.where(pair, np.minimum(veto / np.maximum(share, 1e-12), 1), np.maximum(veto - share, 0) / np.maximum(1 - share, 1e-12))
+    is_binary = rng.random(len(m)) < p_veto
+    is_single = ~is_binary & (rng.random(len(m)) < keep / (1 - veto))
     return is_binary, is_single
+
+
+def _unit_vectors(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
+    a, d = np.radians(ra), np.radians(dec)
+    return np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)], 1)
 
 
 def write_gaia_catalogs(
@@ -292,21 +302,23 @@ def write_gaia_catalogs(
     mag: np.ndarray,
     *,
     bp_rp: np.ndarray | None = None,
+    unresolved: np.ndarray | None = None,
     bright_ra: np.ndarray | None = None,
     bright_dec: np.ndarray | None = None,
     bright_g: np.ndarray | None = None,
     bright_bp_rp: np.ndarray | None = None,
     seed: int = 0,
-    star_mag_limit: float = 21.0,
     binary_mag_limit: float = 22.5,
 ) -> tuple[Path, Path]:
-    """Write ``gaia_stars.npz`` and ``gaia_binaries.npz`` for ShapePipe from simulated stars.
+    """Write ``gaia_stars.npz`` and ``gaia_binaries.npz`` for ShapePipe from simulated stars of r magnitude ``mag``.
 
-    ``gaia_stars.npz`` holds every star brighter than ``star_mag_limit`` (including any bright
-    ``G <= 17.5`` stars so `MASK_NATIVE` marks star bodies and halos) and ``bp_rp`` when ``bp_rp``
-    is provided. ``gaia_binaries.npz`` separates Gaia binaries (``ra``, ``dec``, vetoed from both
-    `STAR_FLAG` and PSF training) from certified single stars (``single_ra``, ``single_dec``, used
-    to train the PSF with the real-sky brightness distribution).
+    ``gaia_stars.npz`` holds every star brighter than Gaia's limit, with ``G`` from r and ``bp_rp``
+    (including any bright ``G <= 17.5`` stars so `MASK_NATIVE` marks star bodies and halos), and
+    ``bp_rp`` when it is provided. ``gaia_binaries.npz`` separates Gaia binaries (``ra``, ``dec``,
+    vetoed from both `STAR_FLAG` and PSF training) from certified single stars (``single_ra``,
+    ``single_dec``, used to train the PSF with the real-sky brightness distribution). ``unresolved``
+    marks the sources that are two stars; a source with another one near it is a binary or not
+    certainly single, by ``GAIA_SEPARATIONS``.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -314,8 +326,9 @@ def write_gaia_catalogs(
     dec = np.asarray(dec, dtype=np.float64)
     mag = np.asarray(mag, dtype=np.float64)
 
-    keep_star = mag < star_mag_limit
-    s_ra, s_dec, s_g = ra[keep_star], dec[keep_star], mag[keep_star]
+    g_mag = gaia_g_from_r(mag, np.full(len(mag), np.nan) if bp_rp is None else np.asarray(bp_rp, dtype=np.float64))
+    keep_star = g_mag < GAIA_LIMIT
+    s_ra, s_dec, s_g = ra[keep_star], dec[keep_star], g_mag[keep_star]
     s_col = np.asarray(bp_rp, dtype=np.float64)[keep_star] if bp_rp is not None else None
     if bright_ra is not None and len(bright_ra):
         b_ra = np.asarray(bright_ra, dtype=np.float64)
@@ -334,7 +347,16 @@ def write_gaia_catalogs(
 
     in_psf_range = (mag >= 17.5) & (mag < binary_mag_limit)
     p_ra, p_dec, p_mag = ra[in_psf_range], dec[in_psf_range], mag[in_psf_range]
-    is_binary, is_single = classify_gaia_stars(p_mag, np.random.default_rng(seed))
+    is_binary, is_single = classify_gaia_stars(
+        p_mag, np.random.default_rng(seed), None if unresolved is None else np.asarray(unresolved)[in_psf_range]
+    )
+    if len(s_ra) > 1:
+        # The nearest source is a star itself, where Gaia lists it.
+        near = cKDTree(_unit_vectors(s_ra, s_dec)).query(_unit_vectors(p_ra, p_dec), k=2)[0]
+        near = np.degrees(np.where(near[:, 0] < 1e-9, near[:, 1], near[:, 0])) * 3600
+        listed = keep_star[in_psf_range]
+        is_binary |= listed & (near < GAIA_SEPARATIONS[1])
+        is_single &= ~is_binary & ~(listed & (near < GAIA_SEPARATIONS[2]))
     bin_path = out / "gaia_binaries.npz"
     np.savez(
         bin_path,
@@ -346,20 +368,32 @@ def write_gaia_catalogs(
     return star_path, bin_path
 
 
-def truth_stars_radec(path: str | Path, mag_limit: float = 21.0) -> np.ndarray:
-    """Return ``(ra, dec, mag[, bp_rp])`` for stars brighter than ``mag_limit`` in a truth ``.npz``."""
+def stars_as_gaia_lists_them(path: str | Path, mag_limit: float = 22.5) -> dict[str, np.ndarray]:
+    """Sources of r < ``mag_limit`` among a truth file's stars: ``ra``, ``dec``, ``mag``, ``unresolved``, and ``bp_rp`` where it has colors.
+
+    A pair closer than Gaia resolves is one source at its center of light.
+    """
     from astropy.wcs import WCS
 
     truth = np.load(path)
+    x, y, mag = (truth[k].astype(float) for k in ("star_X", "star_Y", "star_MAG"))
+    unresolved, second = np.zeros((2, len(mag)), bool)
+    if "star_PAIR" in truth.files:
+        i = np.flatnonzero(truth["star_PAIR"] > np.arange(len(mag)))  # each pair once, by its brighter star
+        j = truth["star_PAIR"][i]
+        close = np.hypot(x[i] - x[j], y[i] - y[j]) < GAIA_SEPARATIONS[0]
+        i, j = i[close], j[close]
+        light = 10 ** (-0.4 * np.stack([mag[i], mag[j]]))
+        for at in (x, y):
+            at[i] = (light * np.stack([at[i], at[j]])).sum(0) / light.sum(0)
+        mag[i] = -2.5 * np.log10(light.sum(0))
+        unresolved[i] = second[j] = True
+    keep = (mag < mag_limit) & ~second
     w = WCS(naxis=2)
     w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], truth["centre"], [1, 1], [-1, 1]
-    bright = truth["star_MAG"] < mag_limit
-    x, y = (truth[k][bright].astype(float) / 3600 for k in ("star_X", "star_Y"))
-    ra, dec = w.all_pix2world(np.stack([x, y], 1), 0).T
-    out = [ra, dec, truth["star_MAG"][bright]]
-    if "star_BP_RP" in truth.files:
-        out.append(truth["star_BP_RP"][bright])
-    return np.array(out)
+    ra, dec = w.all_pix2world(np.stack([x[keep], y[keep]], 1) / 3600, 0).T
+    out = dict(ra=ra, dec=dec, mag=mag[keep], unresolved=unresolved[keep])
+    return out | ({"bp_rp": truth["star_BP_RP"][keep].astype(float)} if "star_BP_RP" in truth.files else {})
 
 
 def load_bright_stars(
@@ -391,24 +425,19 @@ def write_gaia_from_truth(
     *,
     seed: int = 0,
     bright_stars_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
-    star_mag_limit: float = 21.0,
     binary_mag_limit: float = 22.5,
 ) -> tuple[Path, Path]:
     """Write ShapePipe ``gaia_stars.npz`` and ``gaia_binaries.npz`` directly from truth and bright-star ``.npz`` files."""
-    all_stars = np.concatenate([truth_stars_radec(f, mag_limit=binary_mag_limit) for f in truth_paths], 1)
-    bp_rp = all_stars[3] if all_stars.shape[0] > 3 else None
+    parts = [stars_as_gaia_lists_them(f, binary_mag_limit) for f in truth_paths]
+    stars = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     bra, bdec, bg, bcol = load_bright_stars(list(bright_stars_paths)) if bright_stars_paths else (None, None, None, None)
     return write_gaia_catalogs(
         out_dir,
-        all_stars[0],
-        all_stars[1],
-        all_stars[2],
-        bp_rp=bp_rp,
+        **stars,
         bright_ra=bra,
         bright_dec=bdec,
         bright_g=bg,
         bright_bp_rp=bcol,
         seed=seed,
-        star_mag_limit=star_mag_limit,
         binary_mag_limit=binary_mag_limit,
     )
