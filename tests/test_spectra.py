@@ -94,9 +94,10 @@ def test_nonlinear_power_on_thin_shells_matches_brute_force_projection():
 
 def test_limber_converges_to_exact_at_high_ell():
     ells = np.array([150, 200])
-    exact = spectra.angular_cls(COSMO, _tracers(), ells, _pk_lin, pk_lin_fn=_pk_lin, ell_limber=300)
-    limber = spectra.angular_cls(COSMO, _tracers(), ells, _pk_lin)
+    exact = spectra.angular_cls(COSMO, _tracers(), ells, _pk_lin)
+    limber = spectra.angular_cls(COSMO, _tracers(), ells, _pk_lin, ell_limber=-1)
     np.testing.assert_allclose(limber, exact, rtol=2e-2)
+    assert not np.allclose(limber, exact, rtol=1e-5)
 
 
 def test_spectra_symmetric_and_shaped():
@@ -325,3 +326,29 @@ def test_bandpower_windows_average_flat_spectrum():
     windows = spectra.bandpower_windows(np.array([2, 10, 50, 100]), 120)
     np.testing.assert_allclose(windows.sum(axis=1), 1.0)
     np.testing.assert_allclose(np.ones(121) @ windows.T, 1.0)
+
+
+def test_projection_is_exact_without_a_linear_spectrum():
+    ells = np.arange(2, 20)
+    np.testing.assert_array_equal(
+        spectra.angular_cls(COSMO, _tracers(), ells, _pk_nl),
+        spectra.angular_cls(COSMO, _tracers(), ells, _pk_nl, pk_lin_fn=_pk_lin),
+    )
+
+
+@pytest.mark.parametrize("sources", [(1.5,), (3.0, spectra.Z_CMB), (2.0, 3.0), (30.0, spectra.Z_CMB)])
+def test_each_source_plane_keeps_its_own_distance(sources):
+    """The kernel of a plane is `3/2 Om (H0/c)^2 (1 + z) chi (chi_s - chi) / chi_s` below it and zero behind, whatever
+    `z_max` and the other planes are."""
+    bg = spectra._background(COSMO, spectra._z_grid(4.0, 801, max(sources)))
+    assert np.all(np.diff(bg.z) > 0)
+    for z_source in sources:
+        kernel = spectra.CMBLensing(z_source=z_source)._kernels(bg)["convergence"][0]
+        chi_s = float(theory.comoving_distance(COSMO, z_source))
+        ref = bg.lens * (1 + bg.z) * bg.chi * np.maximum(1 - bg.chi / chi_s, 0.0)
+        np.testing.assert_allclose(kernel, ref, atol=2e-4 * float(np.max(ref)))
+    ells = np.array([30, 300, 1500])
+    together = spectra.angular_cls(COSMO, [spectra.CMBLensing(z_source=z) for z in sources], ells, _pk_nl)
+    for i, z_source in enumerate(sources):
+        alone = spectra.angular_cls(COSMO, [spectra.CMBLensing(z_source=z_source)], ells, _pk_nl)
+        np.testing.assert_allclose(together[i, i], alone[0, 0], rtol=2e-3)

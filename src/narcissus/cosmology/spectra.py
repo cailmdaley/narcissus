@@ -279,8 +279,8 @@ class CMBLensing:
     z_source: float = field(default=Z_CMB, metadata=dict(static=True))
 
     def _kernels(self, bg: _Background) -> dict[str, jax.Array]:
-        chi_s = bg.chi[-1]
-        q = bg.lens * (1.0 + bg.z) * bg.chi * (chi_s - bg.chi) / chi_s
+        chi_s = jnp.interp(np.log1p(self.z_source), np.log1p(bg.z), bg.chi)
+        q = bg.lens * (1.0 + bg.z) * bg.chi * jnp.maximum(chi_s - bg.chi, 0.0) / chi_s
         return {"convergence": q[None, :]}
 
 
@@ -309,14 +309,14 @@ class _Background(NamedTuple):
 
 def _z_grid(z_max: float, n_z: int, z_source: float | None) -> np.ndarray:
     """Integration grid: log-spaced below `z = 0.05`, uniform up to `z_max`, then uniform in
-    `ln(1 + z)` up to `z_source`.
+    `ln(1 + z)` up to `z_source` if that is higher.
 
     The log-spaced start resolves lensing kernels, which grow linearly in `chi`, where the
     Limber integrand of low multipoles peaks (a few tens of Mpc).
     """
     uniform = np.linspace(0.0, z_max, n_z)
     z = np.concatenate([[0.0], np.geomspace(1e-4, 0.05, 48)[:-1], uniform[uniform >= 0.05]])
-    if z_source is None:
+    if z_source is None or z_source <= z_max:
         return z
     n_tail = max(int(math.ceil(np.log((1.0 + z_source) / (1.0 + z_max)) / 0.01)), 2)
     tail = np.geomspace(1.0 + z_max, 1.0 + z_source, n_tail + 1)[1:] - 1.0
@@ -443,16 +443,16 @@ def angular_cls(
         `theory.TabulatedPowerSpectrum`), `P` above `z_max` is `P(k, z_max)` scaled by the
         linear growth squared.
     pk_lin_fn
-        Linear matter power spectrum with the same contract. When given, multipoles up to
-        `ell_limber` get the exact (non-Limber) projection; otherwise all are Limber. Needed
-        by the higher-order bias (`b2`, `bs`, `b3nl`, `bk2`) and alignment (`a1delta`, `a2`)
-        terms, whose templates are computed from `P_lin(k, 0)`.
+        Linear matter power spectrum with the same contract. Only the higher-order bias (`b2`,
+        `bs`, `b3nl`, `bk2`) and alignment (`a1delta`, `a2`) terms need it: their templates are
+        computed from `P_lin(k, 0)`.
     pk_cb_fn
         Power spectrum of cold dark matter and baryons, used for the density and
         redshift-space-distortion terms of number counts (galaxies trace CDM and baryons,
         not neutrinos); cross-spectra with lensing use `sqrt(P_cb P)`. Default `pk_fn`.
     ell_limber
-        Largest multipole that receives the non-Limber correction (-1 for none).
+        Multipoles up to this one get the exact (non-Limber) projection; -1 gives Limber
+        at every multipole.
     z_max
         Upper end of the redshift integration grid; distributions are truncated there.
     n_z
@@ -494,7 +494,7 @@ def angular_cls(
     cls = _apply(interp, cl_nodes)
 
     ell_nl = ell[ell <= ell_limber]
-    if pk_lin_fn is not None and ell_nl.size:
+    if ell_nl.size:
         nodes_nl, interp_nl = _nodes(ell_nl)
         dcl = _apply(interp_nl, _nonlimber_correction(cosmo, tables, bg, nodes_nl, pk_fn, pk_cb_fn))
         cls = cls.at[..., : ell_nl.size].add(dcl) if np.all(np.diff(ell) >= 0) else cls + _scatter(

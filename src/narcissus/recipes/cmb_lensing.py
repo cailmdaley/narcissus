@@ -41,7 +41,6 @@ def _forward_signal(
         [spectra.CMBLensing()],
         np.arange(lmax + 1),
         theory.nonlinear_matter_power,
-        pk_lin_fn=theory.linear_matter_power,
         n_z=101,
     )[0, 0]
     kappa = lensing.born_cmb_lensing(

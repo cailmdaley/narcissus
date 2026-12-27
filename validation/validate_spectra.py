@@ -210,7 +210,7 @@ def part_ccl(store: dict) -> None:
     blocks = {"gg": np.s_[:10, :10], "gs": np.s_[:10, 10:15], "ss": np.s_[10:15, 10:15], "gk": np.s_[:10, 15:], "sk": np.s_[10:15, 15:], "kk": np.s_[15:, 15:]}
     out = {}
     for label, rsd in [("limber_without_rsd", False), ("limber_with_rsd", True)]:
-        ours = np.asarray(spectra.angular_cls(inp["cosmo"], _stage4_tracers(inp, rsd=rsd), ells, inp["pk_nl"]))
+        ours = np.asarray(spectra.angular_cls(inp["cosmo"], _stage4_tracers(inp, rsd=rsd), ells, inp["pk_nl"], ell_limber=-1))
         ref = _ccl_cls(cosmo_ccl, _ccl_tracers(cosmo_ccl, inp, rsd=rsd), ells)
         per = spurious_chi2(ours, ref, noise, nmodes)
         sigma = np.sqrt(
@@ -279,7 +279,7 @@ def part_camb(store: dict) -> None:
     nz = np.stack([np.exp(-0.5 * ((z - zz) / ss) ** 2) for zz, ss in zip(zc, sig)])
     tracers = [spectra.NumberCounts(z, nz, bias=np.array(b), magnification_slope=np.array(s), rsd=True), spectra.CMBLensing()]
     ours = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk, pk_lin_fn=pk))
-    limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk))
+    limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, pk, ell_limber=-1))
     rel = ours / ref - 1
     rel_limber = limber / ref - 1
     pairs = {"g1g1": (0, 0), "g2g2": (1, 1), "g1g2": (0, 1), "g1k": (0, 2), "g2k": (1, 2), "kk": (2, 2)}
@@ -740,7 +740,7 @@ def part_mocks(store: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 5
         spectra.CMBLensing(),
     ]
     cl_th = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk, pk_lin_fn=pk_lin))
-    cl_lim = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk))
+    cl_lim = np.asarray(spectra.angular_cls(cosmo, theory_tracers, ells, pk, ell_limber=-1))
     # Convergence instead of E-mode shear for the two source bins
     conv = np.ones((5, ells.size))
     with np.errstate(divide="ignore", invalid="ignore"):
