@@ -271,20 +271,19 @@ class HscPsf:
         return out, valid
 
 
-def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[float, dict[tuple[int, int], float]]:
-    """Variance and correlation of the noise at lags up to ``n`` pixels; what is left at 4 and 5 is faint sources."""
+def pixel_covariance(image: np.ndarray, sky: np.ndarray, reach: int) -> np.ndarray:
+    """Mean product of two sky pixels by their separation, ``(2 reach + 1, 2 reach + 1)`` with zero lag in the middle."""
     h, w = image.shape
-    max_lag = 5
-    stride = w + max_lag
+    stride = w + reach
     strip = 128
-    num = np.zeros((max_lag + 1, 2 * max_lag + 1), dtype=np.float64)
-    den = np.zeros((max_lag + 1, 2 * max_lag + 1), dtype=np.float64)
-    v_buf = np.zeros((min(strip, h) + max_lag, stride), dtype=np.float32)
-    s_buf = np.zeros((min(strip, h) + max_lag, stride), dtype=np.float32)
+    num = np.zeros((reach + 1, 2 * reach + 1), dtype=np.float64)
+    den = np.zeros((reach + 1, 2 * reach + 1), dtype=np.float64)
+    v_buf = np.zeros((min(strip, h) + reach, stride), dtype=np.float32)
+    s_buf = np.zeros((min(strip, h) + reach, stride), dtype=np.float32)
     for y0 in range(0, h, strip):
         y1 = min(y0 + strip, h)
         m = y1 - y0
-        p = min(y0, max_lag)
+        p = min(y0, reach)
         r0 = y0 - p
         rows = m + p
         s_slice = sky[r0:y1]
@@ -294,24 +293,58 @@ def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[f
         sf = s_buf[:rows].ravel()
         off = p * stride
         a1 = off + m * stride
-        for j in range(max_lag + 1):
-            i_start = 0 if j == 0 else -max_lag
+        for j in range(reach + 1):
+            i_start = 0 if j == 0 else -reach
             ry_off = off + max(j - y0, 0) * stride
-            for i in range(i_start, max_lag + 1):
+            for i in range(i_start, reach + 1):
                 lag = j * stride + i
                 a0 = max(ry_off, lag)
                 if a1 > a0:
                     b0 = a0 - lag
                     b1 = a1 - lag
-                    num[j, i + max_lag] += float(np.dot(vf[a0:a1], vf[b0:b1]))
-                    den[j, i + max_lag] += float(np.dot(sf[a0:a1], sf[b0:b1]))
-    cov = {}
-    for j in range(max_lag + 1):
-        for i in range(0 if j == 0 else -max_lag, max_lag + 1):
-            cov[j, i] = cov[-j, -i] = float(num[j, i + max_lag] / den[j, i + max_lag])
-    floor = np.mean([c for (j, i), c in cov.items() if max(abs(j), abs(i)) > n])
-    near = {k: c - floor for k, c in cov.items() if max(map(abs, k)) <= n}
-    return near[0, 0], {k: c / near[0, 0] for k, c in near.items()}
+                    num[j, i + reach] += float(np.dot(vf[a0:a1], vf[b0:b1]))
+                    den[j, i + reach] += float(np.dot(sf[a0:a1], sf[b0:b1]))
+    cov = np.empty((2 * reach + 1, 2 * reach + 1))
+    for j in range(reach + 1):
+        for i in range(0 if j == 0 else -reach, reach + 1):
+            cov[reach + j, reach + i] = cov[reach - j, reach - i] = num[j, i + reach] / den[j, i + reach]
+    return cov
+
+
+def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[float, dict[tuple[int, int], float]]:
+    """Variance and correlation of the noise at lags up to ``n`` pixels; what is left at 4 and 5 is taken for faint sources."""
+    reach = 5
+    cov = pixel_covariance(image, sky, reach)
+    lag = np.arange(-reach, reach + 1)
+    far = np.maximum(abs(lag[:, None]), abs(lag)) > n
+    near = cov - np.mean(cov[far])
+    var = near[reach, reach]
+    return float(var), {(int(j), int(i)): float(near[reach + j, reach + i] / var) for j in lag for i in lag if max(abs(j), abs(i)) <= n}
+
+
+def subaru_correlation(image: np.ndarray, sky: np.ndarray, n: int = 6) -> tuple[float, dict[tuple[int, int], float]]:
+    """Variance and correlation of the noise of a Subaru coadd, at lags up to ``n`` pixels along rows and columns.
+
+    That noise has the power spectrum ``v (1 + A(kx) + A'(ky))``. Faint sources add power only below 0.3 cycles
+    per pixel, where the PSF ends, so the mean over ``|ky| > 0.3`` gives ``A`` at every ``kx``, and the same for ``A'``.
+    """
+    reach, size = 8, 64
+    cov = pixel_covariance(image, sky, reach)
+    lag = np.arange(-reach, reach + 1)
+    taper = np.cos(np.pi * lag / (2 * reach + 2)) ** 2
+    padded = np.zeros((size, size))
+    padded[np.ix_(lag, lag)] = cov * taper[:, None] * taper
+    power = np.fft.fft2(padded).real
+    high = abs(np.fft.fftfreq(size)) > 0.3
+    along = [power[:, high].mean(1), power[high].mean(0)]  # by ky, by kx
+    var = np.mean([2 * p.mean() - p[high].mean() for p in along])
+    out = {(0, 0): 1.0}
+    for axis, p in enumerate(along):
+        c = np.fft.ifft(p).real[1 : n + 1] / taper[reach + 1 : reach + 1 + n] / var
+        for k, v in enumerate(c, 1):
+            for q in (k, -k):
+                out[(q, 0) if axis == 0 else (0, q)] = float(v)
+    return float(var), out
 
 
 def steepness(image: np.ndarray) -> np.ndarray:
@@ -469,7 +502,7 @@ def read_donor(
         del st_s, ex_si, bins_i
     del excess, image
     np.clip(level, np.float32(-5.0), np.float32(5.0), out=level)
-    scale, correlation = pixel_correlation(level, sky)
+    scale, correlation = (subaru_correlation if band in HSC else pixel_correlation)(level, sky)
     del level, sky
     if band == "i":
         per_count = np.median(depth) * scale / (10 ** (-0.4 * (SKY_I - band_zp["i"])) * survey.PIX_SCALE**2)
