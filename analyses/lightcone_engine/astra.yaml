@@ -218,7 +218,7 @@ decisions:
   sht_grid_mode:
     label: Spherical harmonic transform grid and analysis scheme
     rationale: >-
-      `fields.sht` wraps `ducc0` (and optional GPU `SHTns`) with exact complex-
+      `fields.sht` wraps `ducc0` (and CUDA kernels of its own) with exact complex-
       transpose VJP adjoints. Synthesizing shells on a Gauss-Legendre grid
       (`gl_shape(lmax, oversample=1.0)`) gives an exact single-pass analysis,
       while HEALPix RING `map2alm` uses `niter = 3` Richardson iterations (or
@@ -273,11 +273,11 @@ decisions:
     label: Born convergence radial shell weighting scheme
     rationale: >-
       `born_lensing` defaults to `quadrature = True`: 16-node Gauss-Legendre
-      integration (`born_quadrature_weights`, `n_quad = 16`) across each shell
+      integration (`born_weights`, `n_quad = 16`) across each shell
       interval `[chi_lo, min(chi_hi, chi_s)]`, eliminating radial
       discretisation bias for sources inside a shell. `quadrature = False`
       reproduces GLASS point-plane weights. CMB lensing defaults to
-      `z_cmb = 1089.9`. Values: born_quadrature_weights::n_quad = 16;
+      `z_cmb = 1089.9`. Values: born_weights::n_quad = 16;
       born_lensing::quadrature = True; born_cmb_lensing::z_cmb = 1089.9.
     options:
       cell_quadrature_16:

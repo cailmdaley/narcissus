@@ -294,8 +294,8 @@ def cmd_setup() -> None:
             chi_t = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z_eff_t))) / (theory.C_KMS / (100.0 * cosmo.h))
             h_t = np.asarray(theory.hubble_e(cosmo, jnp.asarray(z_eff_t)))
             chi_z = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(Z_GRID))) / (theory.C_KMS / (100.0 * cosmo.h))
-            p_l_t = np.asarray(alignments.shell_nz_weights(sh_t, Z_GRID, nz_lens))
-            p_s_t = np.asarray(alignments.shell_nz_weights(sh_t, Z_GRID, nz_src))
+            p_l_t = np.asarray(theory.partition_nz(Z_GRID, nz_lens, sh_t, method="restrict", normalize=True).T)
+            p_s_t = np.asarray(theory.partition_nz(Z_GRID, nz_src, sh_t, method="restrict", normalize=True).T)
             wb_s = np.asarray(lensing.born_source_weights(nz_src * DZ_GRID, z_eff_t, w_l_t, chi_t, h_t, cosmo.omega_m, chi_sources=chi_z, quadrature=True))
             wb_l = np.asarray(lensing.born_source_weights(nz_lens * DZ_GRID, z_eff_t, w_l_t, chi_t, h_t, cosmo.omega_m, chi_sources=chi_z, quadrature=True))
             c1_t = np.asarray(alignments.nla_amplitude(cosmo, jnp.asarray(z_eff_t), a_ia=A_IA_TRUE, eta=ETA_IA_TRUE, z_pivot=Z_PIVOT_IA))
@@ -531,7 +531,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
     # Precompute Born lensing weights & NLA amplitudes (fixed at fiducial cosmology)
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens_s = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi_s = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    chi_s = theory.distance_and_hubble(cosmo, z_eff)[0]
     h_s = theory.hubble_e(cosmo, z_eff)
     chi_z = theory.comoving_distance(cosmo, jnp.asarray(Z_GRID)) / (theory.C_KMS / (100.0 * cosmo.h))
 
@@ -539,7 +539,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
     w_src_born = np.asarray(
         lensing.born_source_weights(jnp.asarray(nz_src * DZ_GRID), z_eff, w_lens_s, chi_s, h_s, cosmo.omega_m, chi_sources=chi_z, quadrature=True)
     )
-    p_src = alignments.shell_nz_weights(shells, Z_GRID, nz_src)
+    p_src = theory.partition_nz(Z_GRID, nz_src, shells, method="restrict", normalize=True).T
     c1_s = alignments.nla_amplitude(cosmo, z_eff, a_ia=A_IA_TRUE, eta=ETA_IA_TRUE, z_pivot=Z_PIVOT_IA)
 
     ws_fid = _load_workspaces(badmask=False)

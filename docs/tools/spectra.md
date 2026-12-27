@@ -17,20 +17,20 @@ from narcissus.cosmology import spectra, theory
 cosmo = theory.Cosmology(omega_m=0.315, omega_b=0.049, h=0.674, n_s=0.965, sigma_8=0.81, A_s=None,
                          w0=-1.0, m_nu=0.06, log10_T_AGN=7.8)
 pk = theory.make_cloelib_pk(nonlinear_model="mead2020_feedback")        # P(k, z) with baryonic feedback
-pk_lin = theory.make_cloelib_pk(nonlinear_model="linear")                # for the non-Limber correction
 
 tracers = [
     spectra.NumberCounts(z, nz_lens, bias=b, magnification_slope=s, rsd=True),   # nz_lens: (n_lens, n_z)
     spectra.WeakLensing(z, nz_src, a1=a1, eta1=eta1),                           # NLA; nz_src: (n_src, n_z)
     spectra.CMBLensing(),
 ]
-cls = spectra.angular_cls(cosmo, tracers, np.arange(2, 3001), pk, pk_lin_fn=pk_lin)  # (N, N, n_ell)
+cls = spectra.angular_cls(cosmo, tracers, np.arange(2, 3001), pk)  # (N, N, n_ell)
 xi_p = spectra.correlation(cl_every_ell, theta_edges_deg, "xi_plus")   # also "xi_minus", "gamma_t", "w"
 ```
 
 The tracers are JAX pytrees, so `jax.grad` and `jax.jacfwd` differentiate with respect to their arrays as well as the cosmology.
-If you omit `pk_lin_fn`, `spectra` uses Limber at every multipole.
+For Limber at every multipole, pass `ell_limber=-1`.
 For TATT, pass `a1delta`, `a2`, and `eta2` to the same tracers; for one-loop bias, pass `b2`, `bs`, `b3nl`, `bk2`, and `p_shot`.
+Both need the linear spectrum: `pk_lin_fn=theory.make_cloelib_pk(nonlinear_model="linear")`.
 `spectra` computes the one-loop templates in JAX with the FAST-PT algorithm.
 `coevolution_bias(b)` returns the local-Lagrangian $b_s$ and $b_{3\rm nl}$.
 We normalize $b_{3\rm nl}$ as Saito et al. (2014) do, $b_{3\rm nl} = \frac{32}{315}(b-1)$; codes built on FAST-PT use $b_{3\rm nl} = b - 1$ for the same prediction.

@@ -156,13 +156,11 @@ _EXPOSURE_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("blank_sky_var_ratio", pa.float32()),
     ("saturation_adu", pa.float32()),
     ("airmass", pa.float32()),
-    ("zenith_pa", pa.float32()),
     ("mjd", pa.float64()),
     ("mask_flags", pa.int32()),
     ("image_path", pa.string()),
     ("weight_path", pa.string()),
     ("mask_path", pa.string()),
-    ("noise_corr_path", pa.string()),
 )
 
 _EXPOSURE_OPTIONAL_FIELDS: tuple[tuple[str, pa.DataType], ...] = (

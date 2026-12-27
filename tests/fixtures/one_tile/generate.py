@@ -234,13 +234,11 @@ def build_one_tile_exposures() -> ExposureTable:
             "blank_sky_var_ratio": np.array([1.0, 1.0, 1.0], dtype=np.float32),
             "saturation_adu": np.array([32600.0, 32600.0, 32600.0], dtype=np.float32),
             "airmass": np.array([1.08, 1.15, 1.24], dtype=np.float32),
-            "zenith_pa": np.array([12.0, 28.5, -18.0], dtype=np.float32),
             "mjd": np.array([59012.314, 59013.341, 59015.298], dtype=np.float64),
             "mask_flags": np.array([0, 0, 0], dtype=np.int32),
             "image_path": ["", "", ""],
             "weight_path": ["", "", ""],
             "mask_path": ["", "", ""],
-            "noise_corr_path": ["", "", ""],
         },
         metadata=metadata,
     )

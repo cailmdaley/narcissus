@@ -86,7 +86,7 @@ w_lens = np.array([float(lensing.shell_lensing_weight(s.za, s.wa, s.zeff)) for s
 w_shell = lensing.born_weights(jnp.asarray(chi), z_eff, w_lens, chi, e_z, OM)  # (S, S)
 z_nz = np.linspace(0.0, Z_MAX, 1501)
 nz = np.stack([np.exp(-0.5 * ((z_nz - zc) / (0.1 * (1 + zc))) ** 2) for zc in BIN_Z])
-p = alignments.shell_nz_weights(shells, z_nz, jnp.asarray(nz))  # (B, S)
+p = theory.partition_nz(z_nz, jnp.asarray(nz), shells, method="restrict", normalize=True).T  # (B, S)
 B = len(BIN_Z)
 f_nla = alignments.nla_amplitude(cosmo, jnp.asarray(z_eff), a_ia=1.0)
 ks = lensing.kappa_to_shear_factor(LMAX)

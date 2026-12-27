@@ -285,25 +285,10 @@ def compute_camb_shells_and_theory(
     omega_m0 = float(cosmo.Omega_m0)
 
     w_cmb = np.asarray(
-        lensing.born_cmb_weights(
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            chi_cmb,
-            omega_m0,
-        )
+        lensing.born_weights(chi_cmb, jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), omega_m0)
     )
     w_cmb_point = np.asarray(
-        lensing.born_cmb_weights(
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            chi_cmb,
-            omega_m0,
-            quadrature=False,
-        )
+        lensing.born_weights(chi_cmb, jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), omega_m0, quadrature=False)
     )
     chi_src_grid = np.array(
         [cosmo.transverse_comoving_distance(z) / cosmo.hubble_distance for z in z_src_grid],

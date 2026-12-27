@@ -76,7 +76,9 @@ def main() -> None:
     w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
     chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
     kappa = np.asarray(
-        lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m)
+        lensing.born_lensing(
+            jnp.asarray(deltas), z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m, quadrature=False
+        ).kappa_shells
     )
     kappa_alm = np.stack(
         [np.asarray(lensing.kappa_to_alm(jnp.asarray(k), lmax=LMAX, nthreads=NTHREADS)) for k in kappa],

@@ -16,7 +16,6 @@ __all__ = [
     "BULGE_DISK_COLOR_OFFSETS",
     "band_bulge_fraction",
     "bulge_disk_parameters",
-    "shear_ellipticity",
 ]
 
 # @sc [decision:images_and_psf.bulge_disk_morphology]
@@ -131,16 +130,3 @@ def band_bulge_fraction(
     scale = 10.0 ** (-0.4 * delta_mag)
     num = fr * scale
     return num / (num + (1.0 - fr))
-
-
-def shear_ellipticity(
-    e1: np.ndarray,
-    e2: np.ndarray,
-    g1: np.ndarray | float,
-    g2: np.ndarray | float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Compose reduced shear ``(g1, g2)`` onto intrinsic reduced ellipticity ``(e1, e2)``."""
-    e = np.asarray(e1, dtype=np.float64) + 1j * np.asarray(e2, dtype=np.float64)
-    g = np.asarray(g1, dtype=np.float64) + 1j * np.asarray(g2, dtype=np.float64)
-    out = (e + g) / (1.0 + np.conj(g) * e)
-    return out.real, out.imag

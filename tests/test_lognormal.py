@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import transformcl
 
+from narcissus.cosmology import theory
 from narcissus.fields import lognormal, sht
 
 pytestmark = [pytest.mark.decision("lightcone_engine.matter_field_model"), pytest.mark.decision("lightcone_engine.lognormal_oversampling")]
@@ -81,9 +82,14 @@ def test_gl_legendre_roundtrip_and_transformcl_agreement():
     np.testing.assert_allclose(rl_ours, rl_tcl, rtol=1e-12, atol=1e-16)
 
 
+def _solve_pair(cl, shift1, shift2, **kwargs):
+    """Gaussian cross-spectrum of two shells whose three spectra are all `cl`."""
+    return lognormal.solve_gaussian_spectra(jnp.broadcast_to(cl, (2, 2, len(cl))), jnp.stack([shift1, shift2]), **kwargs)[1, 0]
+
+
 @pytest.mark.parametrize("shift1,shift2", [(1.0, 1.0), (0.8, 1.2)])
 @pytest.mark.parametrize("fix_monopole", [True, False])
-def test_solve_gaussian_spectrum_matches_glass(shift1: float, shift2: float, fix_monopole: bool):
+def test_solve_gaussian_spectra_matches_glass(shift1: float, shift2: float, fix_monopole: bool):
     lmax = 96
     ell = np.arange(lmax + 1, dtype=np.float64)
     cl = np.zeros(lmax + 1)
@@ -107,16 +113,14 @@ def test_solve_gaussian_spectrum_matches_glass(shift1: float, shift2: float, fix
 
     gl_ours = np.asarray(
         jax.jit(
-            lambda c: lognormal.solve_gaussian_spectrum(
-                c, shift1, shift2, cltol=1e-10, fix_monopole=fix_monopole
-            )
+            lambda c: _solve_pair(c, jnp.asarray(shift1), jnp.asarray(shift2), cltol=1e-10, fix_monopole=fix_monopole)
         )(jnp.asarray(cl))
     )
     np.testing.assert_allclose(gl_ours, gl_glass, rtol=1e-8, atol=1e-14)
 
 
 @pytest.mark.parametrize("fix_monopole", [True, False])
-def test_solve_gaussian_spectrum_jvp_and_grad_vs_fd(fix_monopole: bool):
+def test_solve_gaussian_spectra_jvp_and_grad_vs_fd(fix_monopole: bool):
     lmax = 48
     ell = np.arange(lmax + 1, dtype=np.float64)
     cl0 = np.zeros(lmax + 1)
@@ -130,9 +134,7 @@ def test_solve_gaussian_spectrum_jvp_and_grad_vs_fd(fix_monopole: bool):
     w_loss = jnp.asarray(rng.standard_normal(lmax + 1))
 
     def loss(cl, s):
-        gl = lognormal.solve_gaussian_spectrum(
-            cl, s, 1.0, cltol=1e-12, fix_monopole=fix_monopole
-        )
+        gl = _solve_pair(cl, s, jnp.ones(()), cltol=1e-12, fix_monopole=fix_monopole)
         return jnp.sum(w_loss * gl)
 
     loss_jit = jax.jit(loss)
@@ -208,16 +210,10 @@ def test_end_to_end_lognormal_shells_grad_vs_fd(ncorr: int | None):
     np.testing.assert_allclose(float(jnp.sum(g_z * v)), float(fd_z), rtol=1e-6, atol=1e-9)
 
 
-def test_gaussian_to_lognormal_spectrum_roundtrip_and_public_iternorm():
-    """Verify forward gaussian_to_lognormal_spectrum inverts solve_gaussian_spectrum."""
+def test_iternorm_weights_of_a_hand_made_matrix():
     ell = np.arange(65, dtype=np.float64)
-    cl = np.where(ell >= 2, 1e-4 / (ell + 10.0) ** 2, 0.0)
-    gl = lognormal.solve_gaussian_spectrum(jnp.asarray(cl), shift1=1.0, shift2=1.0, fix_monopole=True)
-    rl = lognormal.gaussian_to_lognormal_spectrum(gl, shift1=1.0, shift2=1.0)
-    np.testing.assert_allclose(np.asarray(rl)[1:], cl[1:], rtol=1e-9, atol=1e-15)
-    # Public iternorm_weights matches private alias
-    gls = jnp.stack([jnp.stack([gl, 0.3 * gl], axis=0), jnp.stack([0.3 * gl, gl], axis=0)], axis=0)
-    ws = lognormal.iternorm_weights(gls, ncorr=1)
+    gl = jnp.asarray(np.where(ell >= 2, 1e-4 / (ell + 10.0) ** 2, 0.0))
+    ws = lognormal.iternorm_weights(jnp.asarray([[1.0, 0.3], [0.3, 1.0]])[..., None] * gl, ncorr=1)
     assert len(ws) == 2 and ws[1].shape == (65, 2)
 
 
@@ -329,7 +325,7 @@ def test_ncorr_full_below_ell_hybrid_parity_and_grads(grid: str):
                 )
             else:
                 np.testing.assert_array_equal(np.asarray(gls_hyb[i, j, l_switch:]), 0.0)
-                rl_back = np.asarray(lognormal.gaussian_to_lognormal_spectrum(gls_hyb[i, j]))
+                rl_back = np.asarray(lognormal.gaussian_to_lognormal_spectra(gls_hyb))[i, j]
                 np.testing.assert_allclose(rl_back[1:l_switch], cls[i, j, 1:l_switch], rtol=1e-8, atol=1e-14)
 
     n_real = 2 * sht.nalm(lmax) - lmax - 1
@@ -422,8 +418,8 @@ def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid
     z_eff = jnp.asarray([0.25, 0.65, 1.15])
     w_lens = jnp.asarray([0.3, 0.35, 0.4])
     om0 = jnp.asarray(0.31)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     nz_w = jnp.asarray([[0.1, 0.5, 0.4], [0.0, 0.3, 0.7]])
 
     for dtype, rtol, atol in [(jnp.float64, 1e-12, 1e-13), (jnp.float32, 1e-5, 1e-6)]:
@@ -512,3 +508,135 @@ def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid
     fd_z = (loss_jit(1.0, z0 + eps * v) - loss_jit(1.0, z0 - eps * v)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_z), vjp_z, rtol=1e-12, atol=1e-13)
     np.testing.assert_allclose(vjp_z, float(fd_z), rtol=1e-6, atol=1e-10)
+
+
+def test_covariance_factor_is_the_same_under_jit():
+    """`L L^T` gives back rank-deficient, positive-definite and empty shells under `jit`; positive ones keep a gradient."""
+    rng = np.random.default_rng(0)
+    full, thin = rng.normal(size=(4, 4)), rng.normal(size=(4, 2))
+    good = full @ full.T + np.eye(4)
+    empty = good.copy()
+    empty[2], empty[:, 2] = 0.0, 0.0
+    g = jnp.asarray(np.stack([good, thin @ thin.T, empty, np.zeros((4, 4))], axis=-1))
+    factor = np.asarray(jax.jit(lognormal._safe_cholesky_per_ell)(g))
+    np.testing.assert_allclose(np.einsum("lik,ljk->ijl", factor, factor), g, atol=1e-12)
+    np.testing.assert_allclose(np.triu(factor, 1), 0.0, atol=1e-13)
+    np.testing.assert_allclose(factor[[0, 2]], np.asarray(lognormal._safe_cholesky_per_ell(g))[[0, 2]], atol=1e-13)
+    grad = jax.jit(jax.grad(lambda x: jnp.sum(lognormal._safe_cholesky_per_ell(x)[0])))(g)
+    alone = jax.grad(lambda x: jnp.sum(lognormal._batched_cholesky(x[None])))(g[..., 0])
+    np.testing.assert_allclose(grad[..., 0], alone, atol=1e-12)
+
+
+@pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 12), (None, 0)])
+@pytest.mark.parametrize("fix_monopole", [True, False])
+def test_solve_and_forward_gaussian_spectra_cpu_and_traced(ncorr_cfg, fix_monopole):
+    ncorr, l_cut = ncorr_cfg
+    n_shells, lmax = 5, 48
+    cls = _toy_shell_cls(n_shells, lmax)
+    shifts = np.linspace(0.85, 1.15, n_shells)
+
+    gls_cpu = lognormal.solve_gaussian_spectra(
+        cls, shifts=shifts, ncorr=ncorr, ncorr_full_below_ell=l_cut,
+        fix_monopole=fix_monopole, device="cpu",
+    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        gls_jit = jax.jit(
+            lambda c, s: lognormal.solve_gaussian_spectra(
+                c, shifts=s, ncorr=ncorr, ncorr_full_below_ell=l_cut, fix_monopole=fix_monopole
+            )
+        )(jnp.asarray(cls), jnp.asarray(shifts))
+    np.testing.assert_allclose(np.asarray(gls_cpu), np.asarray(gls_jit), rtol=1e-8, atol=1e-11)
+
+    # Round-trip via gaussian_to_lognormal_spectra (eager CPU + traced)
+    cl_rec = lognormal.gaussian_to_lognormal_spectra(
+        gls_cpu, shifts=shifts, ncorr=ncorr, ncorr_full_below_ell=l_cut, device="cpu"
+    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        cl_rec_jit = jax.jit(
+            lambda g, s: lognormal.gaussian_to_lognormal_spectra(
+                g, shifts=s, ncorr=ncorr, ncorr_full_below_ell=l_cut
+            )
+        )(jnp.asarray(gls_cpu), jnp.asarray(shifts))
+    np.testing.assert_allclose(np.asarray(cl_rec), np.asarray(cl_rec_jit), rtol=1e-12, atol=1e-13)
+
+    # Active pairs recover target spectra to solver tolerance
+    l_start = 1 if fix_monopole else 0
+    for i in range(n_shells):
+        for j in range(i + 1):
+            if ncorr is None or (i - j) <= ncorr:
+                np.testing.assert_allclose(
+                    np.asarray(cl_rec[i, j, l_start:]), cls[i, j, l_start:], rtol=1e-7, atol=1e-10
+                )
+            elif l_cut > 0:
+                np.testing.assert_allclose(
+                    np.asarray(cl_rec[i, j, l_start:l_cut]), cls[i, j, l_start:l_cut], rtol=1e-7, atol=1e-10
+                )
+
+
+def test_ensure_positive_definite_clip_and_multithread_shrink():
+    n_shells, lmax = 5, 96
+    cls = _toy_shell_cls(n_shells, lmax)
+    # Inject a slightly non-PSD cross-term so both methods activate
+    cls_bad = cls.copy()
+    cls_bad[0, 1, 20:40] *= 1.35
+    cls_bad[1, 0, 20:40] *= 1.35
+
+    pd1, f1 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=1)
+    pd4, f4 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=4)
+    np.testing.assert_allclose(np.asarray(pd4), np.asarray(pd1), rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(f4), np.asarray(f1), rtol=1e-13, atol=1e-15)
+
+    pdc1, fc1 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=1)
+    pdc4, fc4 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=4)
+    np.testing.assert_allclose(np.asarray(pdc4), np.asarray(pdc1), rtol=1e-13, atol=1e-15)
+    np.testing.assert_allclose(np.asarray(fc4), np.asarray(fc1), rtol=1e-13, atol=1e-15)
+
+    # Every multipole slice must be PSD after clipping
+    eigs = np.linalg.eigvalsh(np.moveaxis(np.asarray(pdc1), -1, 0))
+    assert np.all(eigs >= -1e-14)
+
+    # Differentiable clip path (traced on CPU to stay independent of GPU cuSolver handles)
+    with jax.default_device(jax.devices("cpu")[0]):
+        grad_fn = jax.grad(
+            lambda g: jnp.sum(lognormal.ensure_positive_definite(g, method="clip", rtol=1e-4)[0] ** 2)
+        )
+        g_val = grad_fn(jnp.asarray(cls_bad))
+    assert np.all(np.isfinite(np.asarray(g_val)))
+
+    # Convert (S, S, nl) to GLASS lower-triangle list order
+    g_in = [cls_bad[i, j] for i in range(n_shells) for j in range(i, -1, -1)]
+    g_reg = glass.regularized_spectra(g_in, method="clip", rtol=1e-4)
+    idx = 0
+    for i in range(n_shells):
+        for j in range(i, -1, -1):
+            np.testing.assert_allclose(np.asarray(pdc1[i, j]), g_reg[idx], rtol=1e-10, atol=1e-13)
+            idx += 1
+
+
+@pytest.mark.parametrize("grid", ["GL", "healpix"])
+@pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 8), (None, 0)])
+def test_iter_lognormal_shells_parity(grid, ncorr_cfg):
+    ncorr, l_cut = ncorr_cfg
+    n_shells, lmax, nside = 4, 20, 16
+    gls = jnp.asarray(_toy_shell_cls(n_shells, lmax))
+    shifts = np.linspace(0.9, 1.1, n_shells)
+    key = jax.random.PRNGKey(123)
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        keys = jax.random.split(key, n_shells)
+        latents = jnp.stack([lognormal.white_noise_latents(k, lmax, dtype=jnp.float64) for k in keys], axis=0)
+        alms = lognormal.correlate_latents(gls, latents, lmax=lmax, ncorr=ncorr, ncorr_full_below_ell=l_cut)
+        variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+        ref = lognormal.gaussian_alms_to_lognormal_shells(
+            alms, variances, nside=nside, lmax=lmax, shifts=shifts, grid=grid, gl_oversample=1.25
+        )
+
+    got = [
+        np.asarray(d)
+        for _, d in lognormal.iter_lognormal_shells(
+            gls, key, nside=nside, lmax=lmax, shifts=shifts, ncorr=ncorr,
+            ncorr_full_below_ell=l_cut, grid=grid, gl_oversample=1.25,
+            dtype=jnp.float64, device="cpu",
+        )
+    ]
+    np.testing.assert_allclose(np.stack(got, axis=0), np.asarray(ref), rtol=1e-12, atol=1e-13)

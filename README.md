@@ -5,7 +5,7 @@ We wrote it in JAX, so you can take gradients through it.
 You assemble a probabilistic forward model conditioned on your survey's real observing conditions (masks, depth, seeing, PSFs, and selection), pass explicit random latents through the chain, and compare simulated catalogs, maps, or summary statistics directly with observations.
 We check each component against an established code, an analytic limit, or survey data.
 
-```python
+```text
 draw_latents(key, cond) -> dict
 simulate(theta, latents, cond) -> dict
 log_density(theta, latents, data, cond) -> scalar
@@ -41,7 +41,7 @@ Each stage subpackage loads on first use:
 - [`measure`](https://cailmdaley.github.io/narcissus/tools/measure/): the UNIONS shape pipeline run on simulated tiles (`shapepipe`), a stand-in for quick tests (`sep`), truth matching (`match`), and the companions that a detection catalog didn't deblend (`neighbours`).
 - [`observe`](https://cailmdaley.github.io/narcissus/tools/observe/): true catalog to measured catalog under one signature `observe(c, cond, latents)`, holding the pixel oracle (`pixels`), neural transfer emulator (`emulated`, `transfer`), analytic model (`analytic`), selection systematics (`selection`), and closure checks (`closure`).
 - [`redshift`](https://cailmdaley.github.io/narcissus/tools/frostz/): differentiable template photo-$z$ and shares in tomographic bins (`frostz`), and self-organizing maps (`som`).
-- [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and joint 3D×2D forecasts (`joint`).
+- [`fullshape`](https://cailmdaley.github.io/narcissus/fullshape/): three-dimensional redshift-space clustering with 1-loop EFT (`eft`), survey window (`window`), estimators and covariance (`estimators`, `covariance`), differentiable mocks (`mocks`), and galaxy-galaxy lensing of the same galaxies (`lensing`).
 - [`inference`](https://cailmdaley.github.io/narcissus/tools/inference/) (optional extra): smooth box transforms (`transforms`), one `sample` adapter over NUTS, MCLMC, and Nautilus, and conditional normalizing flows for neural posterior estimation and coverage checks (`posterior`).
 
 Each tool has one page in the [documentation](https://cailmdaley.github.io/narcissus/) covering its purpose, usage, validation, and limitations.

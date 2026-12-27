@@ -23,7 +23,7 @@ from narcissus.survey.surveys.stars import (
     read_gaia_npz,
     synthetic_bright_stars,
 )
-from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
+from narcissus.survey.surveys.unions_conditions import PsfExModel, unwrap_ra, usable_chips
 
 BRIGHTEST, FAINTEST, BORDER = 7.0, 17.5, 0.1  # r, r, degrees
 
@@ -136,6 +136,7 @@ def build_bright_stars(
     """Build and write the bright-stars ``.npz`` for one block."""
     measured = measured or {}
     corners = np.concatenate([np.array(c) for c in cfg["exposure_corners"].values()])
+    corners[:, 0] = unwrap_ra(corners[:, 0])
     (ra0, dec0), (ra1, dec1) = corners.min(0), corners.max(0)
     pad = BORDER / np.cos(np.radians(dec1))
     rng = np.random.default_rng([cfg["seed"], 3])

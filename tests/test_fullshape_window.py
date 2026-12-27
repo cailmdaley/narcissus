@@ -24,20 +24,20 @@ jax.config.update("jax_enable_x64", True)
 
 def test_gaunt_couplings_match_wilson2017():
     # Wilson et al. (2017) eqs. (17)-(19) / pypower convention
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 0, 0), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 2, 2), 1.0 / 5.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 4, 4), 1.0 / 9.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 0, 2), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 0), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 2), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 4), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 2), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 4), 100.0 / 693.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 6), 25.0 / 143.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 0, 0), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 2, 2), 1.0 / 5.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 4, 4), 1.0 / 9.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 0, 2), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 0), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 2), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 4), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 2), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 4), 100.0 / 693.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 6), 25.0 / 143.0, rel_tol=1e-14)
     # Triangle / parity selection rules
-    assert fsw.gaunt_legendre_coupling(0, 2, 0) == 0.0
-    assert fsw.gaunt_legendre_coupling(0, 2, 1) == 0.0
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 1, 1), 2.0 / 3.0, rel_tol=1e-14)
+    assert fsw._gaunt_legendre_coupling(0, 2, 0) == 0.0
+    assert fsw._gaunt_legendre_coupling(0, 2, 1) == 0.0
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 1, 1), 2.0 / 3.0, rel_tol=1e-14)
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,8 @@ def test_pk_xi_roundtrip_even_and_odd():
         [((k * R) ** ell) * jnp.exp(-0.5 * (k * R) ** 2) * 1e4 for ell in ells],
         axis=0,
     )
-    s, xi = fsw.pk_to_xi_multipoles(k, pk, ells=ells, n_fft=1024)
+    s = jnp.asarray(np.geomspace(1e-2, 1e3, 1024))  # xi vanishes long before, down to the transform's 1e-7 of xi(0)
+    xi = fsw.pk_to_xi_multipoles(k, pk, s, ells=ells, n_fftlog=1024)
     _, pk_rt = fsw.xi_to_pk_multipoles(s, xi, ells=ells, k_out=k, n_fft=1024)
 
     for i, ell in enumerate(ells):
@@ -156,7 +157,8 @@ def test_window_matrix_anisotropic_multipole_mixing():
 
     # Independent check: transform pk_in -> xi_in, multiply by Wilson et al. (2017) couplings,
     # transform back to k_out.
-    s_ref, xi_in = fsw.pk_to_xi_multipoles(k_in, pk_in, ells=(0, 2, 4), n_fft=512)
+    s_ref = jnp.asarray(np.geomspace(1e-2, 1e4, 512))
+    xi_in = fsw.pk_to_xi_multipoles(k_in, pk_in, s_ref)
     q_on_s = jax.vmap(
         lambda row: jnp.interp(jnp.log(s_ref), jnp.log(s_win), row, left=row[0], right=0.0)
     )(q_win)
@@ -186,7 +188,7 @@ def test_global_and_radial_integral_constraints():
     )
 
     # Analytic window power spectrum: P_{W,0}(k) / P_{W,0}(0) = exp(-k^2 R^2 / 2)
-    pw_k, pw_0 = fsw.window_power_multipoles(s_win, q_win, k_out, n_fft=512)
+    pw_k, pw_0 = fsw._window_power_multipoles(s_win, q_win, k_out, n_fft=512)
     exact_pw0 = (2.0 * math.pi) ** 1.5 * (R**3)
     assert math.isclose(float(pw_0), exact_pw0, rel_tol=1e-3)
     exact_ratio = np.exp(-0.5 * (np.asarray(k_out) * R) ** 2)
@@ -254,7 +256,8 @@ def test_wide_angle_matrix_parity_against_config_space():
     assert projs == ((0, 0), (2, 0), (4, 0), (1, 1), (3, 1), (0, 2), (2, 2), (4, 2))
 
     # Ground truth in configuration space: xi^{(0)}(s) -> s^n * G^{(n)} xi^{(0)}(s)
-    s_ref, xi0_poles = fsw.pk_to_xi_multipoles(k, pk_in, ells=(0, 2, 4), n_fft=512)
+    s_ref = jnp.asarray(np.geomspace(1.0, 1e3, 256))
+    xi0_poles = fsw.pk_to_xi_multipoles(k, pk_in, s_ref)
     mask = (s_ref >= 5.0) & (s_ref <= 120.0)
 
     # Check order 1: (1, 1) and (3, 1)
@@ -262,7 +265,7 @@ def test_wide_angle_matrix_parity_against_config_space():
     s_xi1_exact = s_ref[None, :] * (G1 @ xi0_poles)
     for idx_wa, ell in [(3, 1), (4, 3)]:
         f_k = pk_wa[idx_wa] / k
-        _, s_xi1_from_M = fsw.pk_to_xi_multipoles(k, f_k[None, :], ells=(ell,), s_out=s_ref, n_fft=512)
+        s_xi1_from_M = fsw.pk_to_xi_multipoles(k, f_k[None, :], s_ref, ells=(ell,))
         ref = s_xi1_exact[0 if ell == 1 else 1]
         rel = float(jnp.max(jnp.abs(s_xi1_from_M[0, mask] - ref[mask])) / jnp.max(jnp.abs(ref[mask])))
         assert rel < 5e-3, f"Order-1 wide-angle mismatch for ell={ell}: {rel}"
@@ -272,7 +275,7 @@ def test_wide_angle_matrix_parity_against_config_space():
     s2_xi2_exact = (s_ref[None, :] ** 2) * (G2 @ xi0_poles)
     for j, (idx_wa, ell) in enumerate([(5, 0), (6, 2), (7, 4)]):
         f_k = pk_wa[idx_wa] / (k**2)
-        _, s2_xi2_from_M = fsw.pk_to_xi_multipoles(k, f_k[None, :], ells=(ell,), s_out=s_ref, n_fft=512)
+        s2_xi2_from_M = fsw.pk_to_xi_multipoles(k, f_k[None, :], s_ref, ells=(ell,))
         ref = s2_xi2_exact[j]
         rel = float(jnp.max(jnp.abs(s2_xi2_from_M[0, mask] - ref[mask])) / jnp.max(jnp.abs(ref[mask])))
         assert rel < 1e-2, f"Order-2 wide-angle mismatch for ell={ell}: {rel}"

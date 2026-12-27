@@ -864,7 +864,6 @@ def test_solve_map_latents_lognormal_warnings():
             prior_mean=jnp.zeros((n_shells, n_real)),
             pix_noise_std=jnp.zeros(npix),
             lmax=lmax,
-            model="gaussian",
             maxiter=2,
         )
     assert not [w for w in caught if issubclass(w.category, UserWarning)]

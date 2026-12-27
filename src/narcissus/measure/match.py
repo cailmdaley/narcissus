@@ -25,6 +25,7 @@ from narcissus.contracts import (
     MatchedTable,
     MeasuredCatalog,
     TruthCatalog,
+    ab_magnitude,
 )
 
 
@@ -67,15 +68,6 @@ def _chord_to_arcsec(chord: np.ndarray | float) -> np.ndarray | np.floating:
     """Convert 3D unit-sphere chord length to exact angular separation in arcsec."""
     half = np.clip(0.5 * np.asarray(chord, dtype=np.float64), 0.0, 1.0)
     return np.rad2deg(2.0 * np.arcsin(half)) * 3600.0
-
-
-def _flux_to_ab_mag(flux_nmgy: np.ndarray) -> np.ndarray:
-    """Convert linear AB flux in nanomaggies to AB magnitude (`NaN` where flux <= 0)."""
-    f = np.asarray(flux_nmgy, dtype=np.float64)
-    out = np.full(f.shape, np.nan, dtype=np.float64)
-    pos = np.isfinite(f) & (f > 0.0)
-    out[pos] = 22.5 - 2.5 * np.log10(f[pos])
-    return out
 
 
 def _select_band(truth: TruthCatalog, measured: MeasuredCatalog, band: str | None) -> str:
@@ -387,9 +379,9 @@ def match(
     match_band = _select_band(truth, measured, band)
 
     truth_eff_flux = _extract_truth_flux(truth, match_band)
-    truth_mag = _flux_to_ab_mag(truth_eff_flux)
+    truth_mag = ab_magnitude(truth_eff_flux)
     meas_flux = _extract_measured_flux(measured, match_band)
-    meas_mag = _flux_to_ab_mag(meas_flux)
+    meas_mag = ab_magnitude(meas_flux)
 
     if injection_flag is None:
         inj_flag = np.zeros(n_truth, dtype=np.uint32)

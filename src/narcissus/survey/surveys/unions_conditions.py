@@ -84,13 +84,13 @@ BAND_R = "cfis_megacam_r"
 N_CCD = 40
 CCD_NX = 2048
 CCD_NY = 4612
+PIXEL_SCALE = 0.187  # arcsec
 OVERSCAN_X = 32
 UNIONS_SATURATION_ADU = 32600.0
 # @sc [decision:images_and_psf.drawn_pixel_noise]
 GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAIN, GAINA, and GAINB are those of the raw images
 # @sc [decision:images_and_psf.drawn_pixel_noise]
 READ_NOISE = 4.0  # electrons
-DEFAULT_GAIN = GAIN  # the name `sp_validation` imports
 PSFEX_PATTERN = "star_split_ratio_80"
 # @sc [decision:images_and_psf.usable_psf_models]
 LIGHT_SHARE_TOLERANCE = 0.15  # departure of a usable PSF model's `light_share` from its exposure's median
@@ -190,7 +190,13 @@ def _wcs_pixel_scale_arcsec(header: fits.Header) -> float:
     cdelt2 = abs(float(header.get("CDELT2", 0.0)))
     if cdelt1 > 0.0 and cdelt2 > 0.0:
         return float(np.sqrt(cdelt1 * cdelt2) * 3600.0)
-    return 0.187
+    return PIXEL_SCALE
+
+
+def unwrap_ra(ra: np.ndarray) -> np.ndarray:
+    """Right ascensions [deg] of one small field, those above 180 shifted by -360 if the field crosses RA = 0."""
+    ra = np.asarray(ra, dtype=np.float64)
+    return np.where(ra > 180.0, ra - 360.0, ra) if np.ptp(ra) > 180.0 else ra
 
 
 def _sky_bbox_from_wcs(wcs: WCS, nx: int, ny: int) -> tuple[float, float, float, float]:
@@ -208,14 +214,9 @@ def _sky_bbox_from_wcs(wcs: WCS, nx: int, ny: int) -> tuple[float, float, float,
     )
     ra = np.mod(corners[:, 0], 360.0)
     dec = corners[:, 1]
-    if float(ra.max() - ra.min()) > 180.0:
-        # Box crosses RA = 0 / 360: represent as ra_min > ra_max matching ExposureTable.query.
-        ra_min = float(ra[ra > 180.0].min())
-        ra_max = float(ra[ra <= 180.0].max())
-    else:
-        ra_min = float(ra.min())
-        ra_max = float(ra.max())
-    return ra_min, ra_max, float(dec.min()), float(dec.max())
+    ra = unwrap_ra(ra)
+    # A box that crosses RA = 0 has ra_min > ra_max, as in ExposureTable.query.
+    return float(ra.min() % 360.0), float(ra.max() % 360.0), float(dec.min()), float(dec.max())
 
 
 def _bboxes_overlap(
@@ -358,9 +359,6 @@ class PsfExField:
     includes_pixel: bool = True
     stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
     interpolant: str = "lanczos3"
-    color_bounds: Mapping[str, tuple[float, float]] | None = None
-    apodize_params: tuple[float, float] | None = None
-    calib_flux_radius: float | None = None
 
     def __init__(
         self,
@@ -563,7 +561,7 @@ class PsfExField:
             )[0]
         return PsfStamp(
             image=stamp,
-            pixel_scale=self._scale_cache.get(key, 0.187),
+            pixel_scale=self._scale_cache.get(key, PIXEL_SCALE),
             includes_pixel=True,
             stamp_origin=StampOrigin.TRUE_CENTER,
             interpolant=self.interpolant,
@@ -651,13 +649,11 @@ def build_exposure_table(
         "blank_sky_var_ratio": [],
         "saturation_adu": [],
         "airmass": [],
-        "zenith_pa": [],
         "mjd": [],
         "mask_flags": [],
         "image_path": [],
         "weight_path": [],
         "mask_path": [],
-        "noise_corr_path": [],
         "fscale": [],
         "ext_hdu": [],
         "raw_naxis1": [],
@@ -709,7 +705,6 @@ def build_exposure_table(
                         fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
                         exptime = float(raw_hdr.get("EXPTIME", 1.0))
                         airmass = float(raw_hdr.get("AIRMASS", 1.0))
-                        zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
                         mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
 
                         rows["exp_id"].append(eid)
@@ -733,13 +728,11 @@ def build_exposure_table(
                         rows["blank_sky_var_ratio"].append(1.0)
                         rows["saturation_adu"].append(UNIONS_SATURATION_ADU)
                         rows["airmass"].append(airmass)
-                        rows["zenith_pa"].append(zenith_pa)
                         rows["mjd"].append(mjd)
                         rows["mask_flags"].append(0)
                         rows["image_path"].append(str(img_path))
                         rows["weight_path"].append(str(wht_path) if wht_path.exists() else "")
                         rows["mask_path"].append(str(flg_path) if flg_path.exists() else "")
-                        rows["noise_corr_path"].append("")
                         rows["fscale"].append(fscale)
                         rows["ext_hdu"].append(ccd_id + 1)
                         rows["raw_naxis1"].append(raw_nx)

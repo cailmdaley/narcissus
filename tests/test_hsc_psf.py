@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
 
-_HSC_PSF_PATH = Path(__file__).resolve().parents[1] / "validation" / "default_shear_bias" / "hsc_psf.py"
-_SPEC = importlib.util.spec_from_file_location("hsc_psf", _HSC_PSF_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-hsc_psf = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(hsc_psf)
+from narcissus.images.five_band import hsc_psf
 
 
 def _wcs_header(ra: float, dec: float) -> fits.Header:
@@ -83,7 +78,7 @@ def test_hsc_psf_handles_filter_id_only_whigs_g_and_inplace(tmp_path):
     rot_donor = _make_fake_donor(donor, 210.0, 42.0, [("FILTER_ID", 19)])
     _make_drawn(drawn, 137.33, 48.5)
 
-    hsc_psf.main(drawn, donor, drawn)
+    hsc_psf.attach_hsc_psf(drawn, donor, drawn)
 
     with fits.open(drawn) as hdul:
         assert hdul[0].header["AR_HDU"] == 5
@@ -108,7 +103,7 @@ def test_hsc_psf_preserves_string_filter_for_wishes_z(tmp_path):
     _make_fake_donor(donor, 240.0, 30.0, [("FILTER", "HSC-Z")])
     _make_drawn(drawn, 137.33, 48.5)
 
-    hsc_psf.main(drawn, donor, out)
+    hsc_psf.attach_hsc_psf(drawn, donor, out)
 
     with fits.open(out) as hdul:
         assert hdul[0].header["AR_HDU"] == 5

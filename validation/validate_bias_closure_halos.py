@@ -199,7 +199,7 @@ def run_suite(args) -> None:
 
         cat = clustering.populate_halos_hod(
             lc.ra, lc.dec, lc.z, lc.m200m, COSMO, k_hod,
-            shell=lc.shell, n_shells=args.n_shells, v_rad=lc.v_rad, **hod,
+            shell=lc.shell, n_shells=args.n_shells, v_los=lc.v_los, **hod,
         )
         cnt = _counts_map(cat.ra, cat.dec, args.nside)
         n_halo[r] = lc.size

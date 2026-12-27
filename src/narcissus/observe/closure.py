@@ -3,7 +3,7 @@
 `closure(oracle_table, emulated_table, *, bins=...)` evaluates completeness
 against true magnitude, calibration of detection probability, weighted medians
 and 16–84% half-widths of measured-minus-true residuals, mean shear response
-(paired sheared arms when supplied, or weighted regression on ``gamma``),
+(paired sheared arms when supplied, or weighted regression on the reduced shear),
 selected density against survey conditions, and the curved-sky HEALPix angular
 power spectrum ratio through `fields.sht`.
 """
@@ -21,6 +21,7 @@ import numpy as np
 from scipy.stats import rankdata
 
 from narcissus.fields import sht
+from narcissus.observe import transfer
 
 __all__ = ["closure"]
 
@@ -175,7 +176,7 @@ def _shear_response(
         }
     if "e" not in oracle or "e" not in emulated or truth is None or "gamma" not in truth:
         return None
-    g = np.asarray(truth["gamma"], dtype=np.float64)
+    g = np.asarray(transfer.reduced_shear(np.asarray(truth["gamma"], dtype=np.float64), truth.get("kappa")))
     if float(np.nanstd(g)) == 0.0:
         return None
     eo, ee = np.asarray(oracle["e"], dtype=np.float64), np.asarray(emulated["e"], dtype=np.float64)

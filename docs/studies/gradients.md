@@ -1,7 +1,7 @@
 # Gradients
 
 Every differentiable function in `narcissus` has derivatives that agree with finite differences to better than $10^{-9}$ in `float64`, and forward and reverse mode agree to better than $10^{-12}$.
-One parametrized test, `tests/test_gradients.py`, checks 96 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer`, and `images.fast_jax`.
+One parametrized test, `tests/test_gradients.py`, checks 82 cases across `sht`, `lognormal`, `lensing`, `condition`, `cmb`, `catalog`, `theory`, `transfer`, and `images.fast_jax`.
 
 ## Setup
 
@@ -17,9 +17,9 @@ The test takes about six minutes on 8 cores.
 
 | Module | Cases | Forward vs reverse | Reverse vs finite differences | Per output, worst |
 |---|---:|---:|---:|---:|
-| `sht` (HEALPix, rings, GL, off-grid, filters) | 25 | 5.8e-15 | 3.6e-11 | 4.6e-11 |
-| `lognormal` | 16 | 1.7e-14 | 2.4e-11 | 7.7e-11 |
-| `lensing` (including `stream_born_lensing` and `from_key`) | 25 | 2.7e-14 | 4.2e-11 | 9.5e-11 |
+| `sht` (HEALPix, GL, off-grid, filters) | 16 | 5.8e-15 | 3.6e-11 | 4.6e-11 |
+| `lognormal` | 15 | 1.7e-14 | 2.4e-11 | 7.7e-11 |
+| `lensing` (including `stream_born_lensing` and `from_key`) | 21 | 2.7e-14 | 4.2e-11 | 9.5e-11 |
 | `condition` | 10 | 8.5e-15 | 5.3e-11 | 8.1e-11 |
 | `cmb` | 5 | 1.0e-14 | 4.6e-11 | 9.0e-11 |
 | `catalog` (`paint_sources`, `inject_systematics`) | 4 | 7.6e-15 | 8.6e-12 | 8.1e-11 |

@@ -20,6 +20,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from narcissus.galaxies.shapes import compose_ellipticity
+
 
 def friends_of_friends(x, y, link: float, anchor=None, z=None, dz: float = 0.01) -> np.ndarray:
     """Group number of each point, joining any two points closer than ``link``.
@@ -62,12 +64,10 @@ def shear_in_groups(x, y, e1, e2, weight, group, g1, g2) -> tuple[np.ndarray, ..
     total = np.bincount(group, w)
     dx, dy = (v - (np.bincount(group, w * v) / total)[group] for v in (x, y))
     g = np.broadcast_to(np.asarray(g1) + 1j * np.asarray(g2), x.shape)
-    e = np.asarray(e1) + 1j * np.asarray(e2)
     d = dx + 1j * dy
     norm = 1 / np.sqrt(1 - np.abs(g) ** 2)
     moved = (norm - 1) * d + norm * g * d.conj()
-    sheared = (e + g) / (1 + g.conj() * e)
-    return x + moved.real, y + moved.imag, sheared.real, sheared.imag
+    return x + moved.real, y + moved.imag, *compose_ellipticity(np.asarray(e1), np.asarray(e2), g.real, g.imag)
 
 
 def noise_sign(shape: tuple[int, int], x, y, radius: float) -> np.ndarray:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 from astropy.io import fits
@@ -74,7 +75,6 @@ def _synthetic_transfer_model(seed: int = 0) -> transfer.TransferModel:
         params=transfer._init_mlp(k[3], (d, 16, 1)),
         mean=jnp.array([22.5, 0.5, 24.5], dtype=jnp.float64),
         scale=jnp.array([1.5, 0.25, 0.5], dtype=jnp.float64),
-        selection=jnp.asarray(0.02, dtype=jnp.float64),
         input_names=in_names,
     )
     return transfer.TransferModel(detection=det, measurement=meas, shapes=shapes, response=resp)
@@ -156,13 +156,11 @@ def _synthetic_tile_survey(
             "blank_sky_var_ratio": np.array([1.0], dtype=np.float32),
             "saturation_adu": np.array([50000.0], dtype=np.float32),
             "airmass": np.array([1.1], dtype=np.float32),
-            "zenith_pa": np.array([0.0], dtype=np.float32),
             "mjd": np.array([59000.0], dtype=np.float64),
             "mask_flags": np.array([0], dtype=np.int32),
             "image_path": [""],
             "weight_path": [""],
             "mask_path": [""],
-            "noise_corr_path": [""],
         },
         metadata=ExposureMetadata(spin2=Spin2Convention.IAU, seed_manifest={"shot_noise": 1, "background": 2}, survey="test"),
     )
@@ -488,24 +486,25 @@ def test_closure_metrics_and_clustered_power_spectrum():
 def test_autodiff_shear_and_selection_response_moves_with_cut():
     """Autodiff d<weight*e>/d gamma / <weight> agrees with paired arms and moves with `cond["selection"]`."""
     base = _synthetic_transfer_model(seed=5)
-    # Give detection a negative ellipticity_slope and response a positive bias (R ~ 0.9).
+    # Detection falls with the squared lensed ellipticity, and the response is positive (R ~ 0.9).
     det_sel = transfer.Detection(
-        params=base.detection.params,
-        mean=base.detection.mean,
-        scale=base.detection.scale,
-        calibration=base.detection.calibration,
-        input_names=base.detection.input_names,
-        ellipticity_slope=jnp.array([-4.0, 0.15, -0.1], dtype=jnp.float64),
+        params=[(jnp.array([[-0.8], [0.3], [0.2], [-4.0]], dtype=jnp.float64), jnp.zeros(1, dtype=jnp.float64))],
+        mean=jnp.array([22.5, 0.5, 24.5, 0.15], dtype=jnp.float64),
+        scale=jnp.array([1.5, 0.25, 0.5, 1.0], dtype=jnp.float64),
+        calibration=jnp.array([1.0, 0.0], dtype=jnp.float64),
+        input_names=("mag", "hlr", "depth", "e_sq"),
     )
     w_last, b_last = base.response.params[-1]
     resp_pos = transfer.ShearResponse(
         params=[*base.response.params[:-1], (w_last * 0.1, b_last + 0.9)],
         mean=base.response.mean,
         scale=base.response.scale,
-        selection=base.response.selection,
         input_names=base.response.input_names,
     )
-    model = transfer.TransferModel(det_sel, base.measurement, base.shapes, resp_pos)
+    w_last, b_last = base.shapes.params[-1]
+    shapes_pos = dataclasses.replace(  # the measured shape follows the intrinsic one (A ~ 0.9), so its selection responds
+        base.shapes, params=[*base.shapes.params[:-1], (w_last * 0.1, b_last + jnp.array([0.9, 0.0, -1.5]))])
+    model = transfer.TransferModel(det_sel, base.measurement, shapes_pos, resp_pos)
     rng = np.random.default_rng(31)
     n = 400
     # 90-degree-rotated intrinsic shape pairs for low-variance comparison.
@@ -579,8 +578,7 @@ def test_emulated_observe_preserves_input_weight_and_prelensed_e():
         np.testing.assert_allclose(np.asarray(out_weighted["weight"]), np.asarray(w_in * out_unit["weight"]), rtol=1e-12, atol=1e-12)
         np.testing.assert_array_equal(np.asarray(out_weighted["weight"])[np.asarray(w_in) == 0.0], 0.0)
 
-    # When `c` already carries pre-lensed `c['e']` (e.g. from `paint_catalog(..., reduced_shear=True)` where
-    # `c['gamma']` is reduced shear g = gamma / (1 - kappa)), `_build_inputs` must use `c['e']` directly.
+    # When `c` already carries the lensed shape `c['e']`, `_build_inputs` uses it as it is.
     det_e = transfer.Detection(
         params=transfer._init_mlp(jax.random.key(12), (4, 8, 1)),
         mean=jnp.array([22.5, 0.5, 0.1, 0.0], dtype=jnp.float64),

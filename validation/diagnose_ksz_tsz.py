@@ -111,7 +111,7 @@ def b12_pressure(x, M, z):
 
 
 def rho_crit(z):
-    return bfy._RHO_CRIT0_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, jnp.asarray(z))) ** 2
+    return theory.RHO_CRIT_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, jnp.asarray(z))) ** 2
 
 
 def project_1d(shape_fn, X, cut):
@@ -236,7 +236,7 @@ def diagnose_ksz():
     dlnX = math.log(X[1] / X[0])
     zg = np.geomspace(0.03, 4.6, 24)
     Mg = np.geomspace(8e12, 4e15, 28)
-    pref_k = (bfy.T_CMB_UK / theory.C_KMS) ** 2 / (4.0 * math.pi)
+    pref_k = (1e6 * theory.T_CMB / theory.C_KMS) ** 2 / (4.0 * math.pi)
     dl_fac = ws_ells * (ws_ells + 1.0) / (2.0 * math.pi)
 
     def eval_variant(

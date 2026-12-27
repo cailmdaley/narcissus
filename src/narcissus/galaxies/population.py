@@ -41,6 +41,7 @@ from jax.scipy.special import gammaln
 import numpy as np
 
 from ..contracts.truth import Spin2Convention
+from ..cosmology.theory import C_KMS
 
 if TYPE_CHECKING:
     from ..contracts.truth import TruthCatalog
@@ -73,7 +74,6 @@ __all__ = [
 ]
 
 _LIBRARY = Path(__file__).parent / "data" / "population_seds.npz"
-_HUBBLE_DISTANCE_H = 2997.92458  # c / (100 km/s/Mpc) in Mpc
 _ARCMIN2_PER_SR = (180.0 * 60.0 / math.pi) ** 2
 _ARCSEC_PER_RADIAN = 180.0 * 3600.0 / math.pi
 _N_QUANTILES = 256
@@ -180,7 +180,7 @@ def sed_tables(
     z = dz * np.arange(1, int(round(z_max / dz)) + 1)
     z0 = np.concatenate([[0.0], z])
     inv_e = 1.0 / np.sqrt(omega_m * (1.0 + z0) ** 3 + 1.0 - omega_m)
-    hubble = _HUBBLE_DISTANCE_H / h
+    hubble = C_KMS / (100.0 * h)
     dc = hubble * np.cumsum(np.concatenate([[0.0], 0.5 * (inv_e[1:] + inv_e[:-1]) * dz]))[1:]
     distance_modulus = 5.0 * np.log10((1.0 + z) * dc * 1e5)
     dvdz = hubble * dc**2 * inv_e[1:] / _ARCMIN2_PER_SR

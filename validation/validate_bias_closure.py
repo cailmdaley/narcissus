@@ -45,7 +45,7 @@ HOD = dict(log10_m_min=12.3, sigma_log10_m=0.3, log10_m0=12.3, log10_m1=13.5, al
 def tinker_tables(cosmo: theory.Cosmology, log10_mass: np.ndarray, z_halo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`."""
     h = float(cosmo.h)
-    rho_m = float(cosmo.omega_m) * clustering._RHO_CRIT_H2 * h**2
+    rho_m = float(cosmo.omega_m) * theory.RHO_CRIT_H2 * h**2
     k = np.geomspace(1e-4, 100.0, 4000)
     lnm = np.log(10.0**log10_mass)
     radius = (3.0 * np.exp(lnm) / (4.0 * math.pi * rho_m)) ** (1.0 / 3.0)
@@ -189,7 +189,7 @@ def main() -> None:
     chi_eff_shell = np.asarray(theory.comoving_distance(COSMO, jnp.asarray(z_eff_shell)), dtype=np.float64)
     z_eff = float(p_shell @ z_eff_shell)
     chi_eff = float(p_shell @ chi_eff_shell)
-    b_eff_pred = float(sum(p_shell[s] * clustering.effective_bias(z_halo, bg_z, sh, nz=ng_z) for s, sh in enumerate(shells)))
+    b_eff_pred = float(np.dot(p_shell, clustering.shell_average(lambda z: np.interp(z, z_halo, bg_z), shells, z_halo, ng_z)))
     n_gal_pred = float(4.0 * math.pi * sum(np.trapezoid(clustering.restrict_nz(z_halo, ng_z, sh)[1], clustering.restrict_nz(z_halo, ng_z, sh)[0]) for sh in shells))
     f_sat = float(np.trapezoid((n_h * p_c * lam_sat).sum(axis=1), z_halo) / np.trapezoid(ng_z, z_halo))
     print(f"Setup: z_eff={z_eff:.3f}, chi_eff={chi_eff:.1f} Mpc, b_eff_pred={b_eff_pred:.4f}, f_sat={f_sat:.3f}, n_gal_pred={n_gal_pred:,.0f}", flush=True)

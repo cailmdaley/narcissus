@@ -57,7 +57,7 @@ def main():
 
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    chi = theory.distance_and_hubble(cosmo, z_eff)[0]
     nz = jnp.stack([jnp.exp(-0.5 * ((z_eff - zb) / 0.15) ** 2) for zb in Z_BINS])
     w_src = lensing.born_source_weights(nz, z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m)
 

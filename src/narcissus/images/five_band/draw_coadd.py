@@ -1,9 +1,10 @@
 """Draw a block's tiles in `u`, `g`, `i`, and `z` as the coadds that ShapePipe reads.
 
 Every galaxy and star keeps its place, shape, and shear from the block's truth file, and takes its
-five-band magnitude and bulge-plus-disk band fraction. A real donor tile lends each band its PSF
-(`HscCoaddPsf` with 12-px aperture weight normalization for `g` and `z`, smooth quadratic star
-stacks for `u` and `i`), depth map, bad pixels, noise correlation, photon noise, bright-star wing,
+five-band magnitude and bulge-plus-disk band fraction. In `g` and `z` its PSF follows its color, where
+the truth file has the spectral moments `B_LN_HSC_G` and `B_LN_HSC_Z`. A real donor tile lends each band its PSF
+(`HscCoaddPsf` with 12-px aperture weight normalization for `g` and `z`, plus the light that the donor's stars
+have beyond it, and smooth quadratic star stacks for `u` and `i`), depth map, bad pixels, noise correlation, photon noise, bright-star wing,
 and bright-pixel weight scaling. Renders with `lanczos=False` via `narcissus.images.fast_jax`.
 """
 
@@ -25,7 +26,6 @@ import itertools
 
 import numpy as np
 from astropy.io import fits
-from astropy.wcs import WCS
 from scipy.fft import irfft2, rfft2
 from scipy.ndimage import (
     distance_transform_cdt,
@@ -38,10 +38,16 @@ from scipy.spatial import cKDTree
 
 from narcissus.images.chip import MARGIN as REACH
 from narcissus.images.chip import STAMPS, pin_worker, stamp_index
-from narcissus.images.five_band.draw_r import arms_of, tile_header
+from narcissus.images.five_band.draw_r import arms_of, displaced_wcs, tile_header
 from narcissus.images.five_band.truth import tangent_plane
 from narcissus.images.morphology import band_bulge_fraction
-from narcissus.images.psf.chromatic import star_bp_rp_from_bln, star_spectral_moments
+from narcissus.images.psf.chromatic import (
+    chip_psf_moments,
+    star_bp_rp_from_bln,
+    star_spectral_moments,
+    subaru_growth,
+    subaru_star_moments,
+)
 
 N = 10000  # tile side, pixels
 PATCH, CELL, MARGIN = 1250, 100, 260  # pixels: one task, faint galaxies sharing a PSF, light over a task's edge
@@ -265,20 +271,19 @@ class HscPsf:
         return out, valid
 
 
-def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[float, dict[tuple[int, int], float]]:
-    """Variance and correlation of the noise at lags up to ``n`` pixels; what is left at 4 and 5 is faint sources."""
+def pixel_covariance(image: np.ndarray, sky: np.ndarray, reach: int) -> np.ndarray:
+    """Mean product of two sky pixels by their separation, ``(2 reach + 1, 2 reach + 1)`` with zero lag in the middle."""
     h, w = image.shape
-    max_lag = 5
-    stride = w + max_lag
+    stride = w + reach
     strip = 128
-    num = np.zeros((max_lag + 1, 2 * max_lag + 1), dtype=np.float64)
-    den = np.zeros((max_lag + 1, 2 * max_lag + 1), dtype=np.float64)
-    v_buf = np.zeros((min(strip, h) + max_lag, stride), dtype=np.float32)
-    s_buf = np.zeros((min(strip, h) + max_lag, stride), dtype=np.float32)
+    num = np.zeros((reach + 1, 2 * reach + 1), dtype=np.float64)
+    den = np.zeros((reach + 1, 2 * reach + 1), dtype=np.float64)
+    v_buf = np.zeros((min(strip, h) + reach, stride), dtype=np.float32)
+    s_buf = np.zeros((min(strip, h) + reach, stride), dtype=np.float32)
     for y0 in range(0, h, strip):
         y1 = min(y0 + strip, h)
         m = y1 - y0
-        p = min(y0, max_lag)
+        p = min(y0, reach)
         r0 = y0 - p
         rows = m + p
         s_slice = sky[r0:y1]
@@ -288,24 +293,58 @@ def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[f
         sf = s_buf[:rows].ravel()
         off = p * stride
         a1 = off + m * stride
-        for j in range(max_lag + 1):
-            i_start = 0 if j == 0 else -max_lag
+        for j in range(reach + 1):
+            i_start = 0 if j == 0 else -reach
             ry_off = off + max(j - y0, 0) * stride
-            for i in range(i_start, max_lag + 1):
+            for i in range(i_start, reach + 1):
                 lag = j * stride + i
                 a0 = max(ry_off, lag)
                 if a1 > a0:
                     b0 = a0 - lag
                     b1 = a1 - lag
-                    num[j, i + max_lag] += float(np.dot(vf[a0:a1], vf[b0:b1]))
-                    den[j, i + max_lag] += float(np.dot(sf[a0:a1], sf[b0:b1]))
-    cov = {}
-    for j in range(max_lag + 1):
-        for i in range(0 if j == 0 else -max_lag, max_lag + 1):
-            cov[j, i] = cov[-j, -i] = float(num[j, i + max_lag] / den[j, i + max_lag])
-    floor = np.mean([c for (j, i), c in cov.items() if max(abs(j), abs(i)) > n])
-    near = {k: c - floor for k, c in cov.items() if max(map(abs, k)) <= n}
-    return near[0, 0], {k: c / near[0, 0] for k, c in near.items()}
+                    num[j, i + reach] += float(np.dot(vf[a0:a1], vf[b0:b1]))
+                    den[j, i + reach] += float(np.dot(sf[a0:a1], sf[b0:b1]))
+    cov = np.empty((2 * reach + 1, 2 * reach + 1))
+    for j in range(reach + 1):
+        for i in range(0 if j == 0 else -reach, reach + 1):
+            cov[reach + j, reach + i] = cov[reach - j, reach - i] = num[j, i + reach] / den[j, i + reach]
+    return cov
+
+
+def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[float, dict[tuple[int, int], float]]:
+    """Variance and correlation of the noise at lags up to ``n`` pixels; what is left at 4 and 5 is taken for faint sources."""
+    reach = 5
+    cov = pixel_covariance(image, sky, reach)
+    lag = np.arange(-reach, reach + 1)
+    far = np.maximum(abs(lag[:, None]), abs(lag)) > n
+    near = cov - np.mean(cov[far])
+    var = near[reach, reach]
+    return float(var), {(int(j), int(i)): float(near[reach + j, reach + i] / var) for j in lag for i in lag if max(abs(j), abs(i)) <= n}
+
+
+def subaru_correlation(image: np.ndarray, sky: np.ndarray, n: int = 6) -> tuple[float, dict[tuple[int, int], float]]:
+    """Variance and correlation of the noise of a Subaru coadd, at lags up to ``n`` pixels along rows and columns.
+
+    That noise has the power spectrum ``v (1 + A(kx) + A'(ky))``. Faint sources add power only below 0.3 cycles
+    per pixel, where the PSF ends, so the mean over ``|ky| > 0.3`` gives ``A`` at every ``kx``, and the same for ``A'``.
+    """
+    reach, size = 8, 64
+    cov = pixel_covariance(image, sky, reach)
+    lag = np.arange(-reach, reach + 1)
+    taper = np.cos(np.pi * lag / (2 * reach + 2)) ** 2
+    padded = np.zeros((size, size))
+    padded[np.ix_(lag, lag)] = cov * taper[:, None] * taper
+    power = np.fft.fft2(padded).real
+    high = abs(np.fft.fftfreq(size)) > 0.3
+    along = [power[:, high].mean(1), power[high].mean(0)]  # by ky, by kx
+    var = np.mean([2 * p.mean() - p[high].mean() for p in along])
+    out = {(0, 0): 1.0}
+    for axis, p in enumerate(along):
+        c = np.fft.ifft(p).real[1 : n + 1] / taper[reach + 1 : reach + 1 + n] / var
+        for k, v in enumerate(c, 1):
+            for q in (k, -k):
+                out[(q, 0) if axis == 0 else (0, q)] = float(v)
+    return float(var), out
 
 
 def steepness(image: np.ndarray) -> np.ndarray:
@@ -332,7 +371,7 @@ def _read_donor_base(real: str | Path, tile: str, catalogue: str | Path) -> dict
     survey = _survey_module()
     with h5py.File(catalogue) as f:
         first = np.unique(f["NUMBER"][:], return_index=True)[1]
-        cat = {k: f[k][:][first] for k in ("XWIN_WORLD", "YWIN_WORLD", "MAG_AUTO", "FLUX_RADIUS", "FLAGS")}
+        cat = {k: f[k][:][first] for k in ("XWIN_WORLD", "YWIN_WORLD", "MAG_AUTO", "FLUX_RADIUS", "FLAGS", "SNR_WIN")}
     r, _w, header, good = survey.load_band_image(tile, "r", [str(real)])
     del _w
     r_cal = survey.calibrate_band(r, None, good, inplace=True)[0]
@@ -349,7 +388,7 @@ def _read_donor_base(real: str | Path, tile: str, catalogue: str | Path) -> dict
     x, y = survey.pixel_xy(header, cat["XWIN_WORLD"], cat["YWIN_WORLD"])
     stars, size = survey.select_stars(cat["MAG_AUTO"], cat["FLUX_RADIUS"], cat["FLAGS"], x, y)
     bright = (cat["MAG_AUTO"] > 14.5) & (cat["MAG_AUTO"] < 17.5) & (cat["FLUX_RADIUS"] < 1.5 * size)
-    return {"cat": cat, "x": x, "y": y, "stars": stars, "bright": bright, "sky": sky}
+    return {"cat": cat, "x": x, "y": y, "stars": stars, "size": size, "bright": bright, "sky": sky}
 
 
 def _upsample_cells_bilinear(depth_cells: np.ndarray) -> np.ndarray:
@@ -364,7 +403,29 @@ def _upsample_cells_bilinear(depth_cells: np.ndarray) -> np.ndarray:
     return w0[:, None] * row_interp[i0] + w1[:, None] * row_interp[i0 + 1]
 
 
-def star_wing(image: np.ndarray, bad: np.ndarray, x: np.ndarray, y: np.ndarray, psf: Any) -> tuple[np.ndarray, np.ndarray, int]:
+# @sc [decision:images_and_psf.subaru_light_beyond_psf]
+def light_beyond_psf(path: str | Path, cat: dict[str, np.ndarray], size: float) -> np.ndarray:
+    """Light per unit of flux that the stars of a Subaru coadd have beyond its PSF model, as an image centred on the star.
+
+    ShapePipe's `missing_light` measures it in rings of 8 to 42 pixels on the stars that ShapePipe takes, those of
+    S/N above 500 with a half-light radius within 10% of ``size``, the stars' own. The PSF model keeps its unit sum
+    and this comes on top, because fluxes are calibrated on fits of that model.
+    """
+    from shapepipe.utilities.hsc import MISSING_LIGHT_RINGS, HscCoadd, missing_light, with_missing_light
+
+    star = (cat["FLAGS"] == 0) & (cat["SNR_WIN"] > 500) & (np.abs(cat["FLUX_RADIUS"] / size - 1) < 0.1)
+    ra, dec = cat["XWIN_WORLD"], cat["YWIN_WORLD"]
+    missing = missing_light(HscCoadd(path), ra[star], dec[star], ra, dec)
+    middle = int(MISSING_LIGHT_RINGS[-1]) + 1
+    light = with_missing_light(np.ones((1, 1)), missing, 2 * middle + 1)  # a point and the light, of unit sum together
+    light /= light[middle, middle]
+    light[middle, middle] = 0
+    return light.astype("f4")
+
+
+def star_wing(
+    image: np.ndarray, bad: np.ndarray, x: np.ndarray, y: np.ndarray, psf: Any, light: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray, int]:
     """Light around the donor's bright stars per unit of flux, against radius: ``(radius, light, number of stars)``."""
     h, edges = int(1.3 * WING_REACH), np.append(np.geomspace(WING_JOIN[0] - 1, WING_REACH, 16), 1.3 * WING_REACH)
     dy, dx = np.mgrid[-h : h + 1, -h : h + 1]
@@ -380,6 +441,9 @@ def star_wing(image: np.ndarray, bad: np.ndarray, x: np.ndarray, y: np.ndarray, 
         with np.errstate(all="ignore"):
             rings = np.array([np.nanmedian(cut[ring == k]) for k in range(len(edges) - 1)])
             t = len(stamp) // 2
+            if light is not None:
+                m = len(light) // 2
+                stamp = stamp + light[m - t : m + t + 1, m - t : m + t + 1]
             cut = cut[h - t : h + t + 1, h - t : h + t + 1]
             on = core[h - t : h + t + 1, h - t : h + t + 1] & np.isfinite(cut)
             flux = (np.median(cut[on]) - rings[-1]) / np.median(stamp[on])
@@ -395,6 +459,7 @@ def read_donor(
     catalogue: str | Path,
     *,
     base: dict[str, Any] | None = None,
+    star_light: bool = True,
 ) -> dict[str, Any]:
     """Depth, unusable pixels, noise correlation, photon noise, and PSF of one real coadd."""
     survey = _survey_module()
@@ -414,7 +479,8 @@ def read_donor(
         psf = StackedPsf(image, ivar, x[stars], y[stars])
         del ivar
     del good
-    wing = star_wing(image, bad, x[base["bright"]], y[base["bright"]], psf)
+    light = light_beyond_psf(path, cat, base["size"]) if star_light and band in HSC else None
+    wing = star_wing(image, bad, x[base["bright"]], y[base["bright"]], psf, light)
 
     sky = base["sky"] & ~bad
     variance = np.where(
@@ -463,13 +529,14 @@ def read_donor(
         del st_s, ex_si, bins_i
     del excess, image
     np.clip(level, np.float32(-5.0), np.float32(5.0), out=level)
-    scale, correlation = pixel_correlation(level, sky)
+    scale, correlation = (subaru_correlation if band in HSC else pixel_correlation)(level, sky)
     del level, sky
     if band == "i":
         per_count = np.median(depth) * scale / (10 ** (-0.4 * (SKY_I - band_zp["i"])) * survey.PIX_SCALE**2)
     return {
         "path": str(path),
         "psf": psf,
+        "light": light,
         "wing": wing,
         "depth": depth.astype("f4", copy=False),
         "bad": bad,
@@ -627,7 +694,7 @@ _STACKED_CACHE: dict[tuple, tuple[np.ndarray, dict[int, object]]] = {}
 _HSC_CACHE: dict[str, HscPsf] = {}
 
 
-def start(psf: Any = None) -> None:
+def _start(psf: Any = None) -> None:
     """Worker initializer: pin worker to one core and optionally bind a shared PSF."""
     global PSF
     PSF = psf
@@ -692,19 +759,18 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
 
     from narcissus.images.fast_jax import (
         _psf_kspace_numpy,
+        growth_kspace,
         render_batch_psf_basis,
         render_batch_psf_k,
     )
 
-    if len(task) == 7:
-        header, x0, y0, (sx, sy, sf, sb), gal, arms, psf_spec = task
-    else:
-        header, x0, y0, (sx, sy, sf, sb), gal, arms = task
-        psf_spec = None
+    header, x0, y0, (sx, sy, sf, sb), gal, arms, *rest = task
+    psf_spec, color_band, star_b_ln, light = (*rest, None, None, None, None)[:4]
     psf = _resolve_psf(psf_spec)
     n = PATCH + 2 * MARGIN
 
     jac = galsim.GSFitsWCS(header=header).local(galsim.PositionD(x0 + PATCH / 2, y0 + PATCH / 2)).getMatrix().astype("f4")
+    pixel_scale = float(abs(np.linalg.det(jac)) ** 0.5)
     is_stacked = isinstance(psf, StackedPsf)
 
     def draw_batched(canvas, x, y, flux, size, sersic, render_fn, joined=None):
@@ -743,7 +809,7 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
     if is_stacked:
         basis_flux, bk_ri_map = _stacked_basis_k(psf)
 
-        def make_renderer(x, y, own, _size, flux):
+        def make_renderer(x, y, own, _size, flux, _b_ln):
             ax = np.clip(np.where(own, x, (np.floor(x / CELL) + 0.5) * CELL), 0, N - 1)
             ay = np.clip(np.where(own, y, (np.floor(y / CELL) + 0.5) * CELL), 0, N - 1)
             terms = StackedPsf.terms(ax / N, ay / N)
@@ -753,7 +819,7 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
             )
     else:
 
-        def make_renderer(x, y, own, size, flux):
+        def make_renderer(x, y, own, size, flux, b_ln):
             cells: dict[tuple[float, float], int] = {}
             qx, qy = [], []
             ids = np.empty(len(x), dtype=np.int32)
@@ -785,27 +851,44 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
                 u_stamps = np.array([np.zeros((sz, sz)) if st is None else st for st in raw], dtype=np.float32)
             active_flux = u_valid[ids] * flux
             active_mask = active_flux > 0
+            growth = None
+            if color_band is not None:
+                area = np.array([chip_psf_moments(p, pixel_scale=pixel_scale)[2] if v else 1.0 for p, v in zip(u_stamps, u_valid)])
+                growth = subaru_growth(color_band, b_ln, area[ids]).astype(np.float32)[:, None, None]
             psf_k_by_s = {}
             for s, (_, fft) in enumerate(STAMPS):
                 used = np.unique(ids[active_mask & (size == s)])
                 if len(used):
                     remap = np.empty(len(u_stamps), dtype=np.int32)
                     remap[used] = np.arange(len(used), dtype=np.int32)
-                    psf_k_by_s[s] = (_psf_kspace_numpy(u_stamps[used], fft), remap)
-            return active_flux, lambda s, side, fft, fl, dx, dy, j, sb, jb: render_batch_psf_k(
-                fl, dx, dy, psf_k_by_s[s][0][psf_k_by_s[s][1][ids[j]]], sb, jb, nx=side, ny=side, fft_size=fft, lanczos=False
-            )
+                    psf_k = _psf_kspace_numpy(u_stamps[used], fft)
+                    if light is not None:
+                        psf_k += _psf_kspace_numpy(light[None], fft)
+                    psf_k_by_s[s] = (
+                        psf_k,
+                        None if growth is None else growth_kspace(u_stamps[used], fft),
+                        remap,
+                    )
+
+            def render(s, side, fft, fl, dx, dy, j, sb, jb):
+                psf_k, grown_k, remap = psf_k_by_s[s]
+                at = remap[ids[j]]
+                k = psf_k[at] if grown_k is None else psf_k[at] + growth[j] * grown_k[at]
+                return render_batch_psf_k(fl, dx, dy, k, sb, jb, nx=side, ny=side, fft_size=fft, lanczos=False)
+
+            return active_flux, render
 
     base = np.zeros((n, n), "f4")
     if len(sx):
-        s_size = np.zeros(len(sx), int)
-        s_flux, s_render = make_renderer(sx, sy, np.ones(len(sx), bool), s_size, sf)
+        # beyond the smaller stamp, 1e-6 of a star's flux per pixel
+        s_size = np.zeros(len(sx), int) if light is None else np.where(sf > 1e3, 1, 0)
+        s_flux, s_render = make_renderer(sx, sy, np.ones(len(sx), bool), s_size, sf, star_b_ln)
         draw_batched(base, sx, sy, s_flux, s_size, None, s_render, joined=sb > 0)
     out = {arm: base.copy() for arm in arms}
     if len(gal["flux"]):
         x0_g, y0_g, _, _ = gal[arms[0]]
         g_size = gal["size"]
-        g_flux, g_render = make_renderer(x0_g, y0_g, gal["bright"], g_size, gal["flux"])
+        g_flux, g_render = make_renderer(x0_g, y0_g, gal["bright"], g_size, gal["flux"], gal.get("b_ln"))
         use_bd = "bf" in gal
         if use_bd:
             w_d = (1.0 - gal["bf"]).astype(np.float32)
@@ -838,13 +921,17 @@ def draw_light(
     bright: dict[str, Any] | None = None,
     bright_mag: np.ndarray | None = None,
     wing: tuple[np.ndarray, np.ndarray, int] | None = None,
+    light: np.ndarray | None = None,
     *,
+    achromatic: bool = False,
+    position_errors: float = 0.0,
     kit_dir: str | Path | None = None,
 ) -> tuple[fits.Header, dict[str, np.ndarray], int]:
     """Noiseless image of tile ``k`` in every arm."""
     band_zp = _band_zp()
     header = tile_header(cfg["tiles"][k], kit_dir=kit_dir)[0]
-    wcs, plane = WCS(header), tangent_plane(*truth["centre"])
+    wcs = displaced_wcs(header, position_errors, [cfg["seed"], k, ord(band), 2])
+    plane = tangent_plane(*truth["centre"])
     pixel = lambda x, y: wcs.all_world2pix(plane.all_pix2world(np.stack([x, y], 1).astype(float) / 3600, 0), 0).T
     centre = plane.all_world2pix([cfg["tile_centres"][k]], 0)[0] * 3600
     near = lambda x, y: np.flatnonzero((np.abs(x - centre[0]) < 960) & (np.abs(y - centre[1]) < 960))
@@ -872,6 +959,10 @@ def draw_light(
             "n": truth["gal_N"][i],
             "size": stamp_index(r, hlr),
         }
+    moment = f"B_LN_HSC_{band.upper()}"
+    colored = band in HSC and not achromatic and f"gal_{moment}" in truth
+    if colored:
+        gal["b_ln"] = truth[f"gal_{moment}"][i].astype(float)
     for arm, (parts, _) in arms.items():
         x, y, g1, g2 = galaxies_of(truth, layers, parts, component="disk" if use_bd else None, idx=i)
         gal[arm] = np.stack([*pixel(x, y), g1, g2])
@@ -880,12 +971,15 @@ def draw_light(
             gal[f"b_{arm}"] = np.stack([bg1, bg2])
     i_star = near(truth["star_X"], truth["star_Y"])
     stars = np.stack([*pixel(truth["star_X"][i_star], truth["star_Y"][i_star]), flux(star_mag[i_star]), np.zeros(len(i_star))])
+    star_b_ln = truth[f"star_{moment}"][i_star].astype(float) if colored else None
     bx = by = bf = np.empty(0)
     if bright is not None:
         bx, by = wcs.all_world2pix(np.stack([bright["ra"], bright["dec"]], 1), 0).T
         i_bright = (np.abs(bx - N / 2) < N / 2 + WING_REACH) & (np.abs(by - N / 2) < N / 2 + WING_REACH)
         bx, by, bf = bx[i_bright], by[i_bright], flux(bright_mag[i_bright])
         stars = np.concatenate([stars, [bx, by, bf, np.ones(len(bx))]], 1)
+        if colored:
+            star_b_ln = np.append(star_b_ln, subaru_star_moments(band, bright["bp_rp"][i_bright]))
 
     def patch_of(x, y):
         on = (np.abs(x - N / 2) < N / 2 + REACH) & (np.abs(y - N / 2) < N / 2 + REACH)
@@ -894,8 +988,9 @@ def draw_light(
     names = list(arms)
     gi, si = patch_of(*gal[names[0]][:2]), patch_of(*stars[:2])
     tasks = [
-        (header, b % 8 * PATCH, b // 8 * PATCH, stars[:, si == b], {q: v[..., gi == b] for q, v in gal.items()}, names)
-        + (() if psf_spec is None else (psf_spec,))
+        (header, b % 8 * PATCH, b // 8 * PATCH, stars[:, si == b], {q: v[..., gi == b] for q, v in gal.items()}, names, psf_spec)
+        + ((band, star_b_ln[si == b]) if colored else (None, None))
+        + (light,)
         for b in range(64)
     ]
     full = {arm: np.zeros((N + 2 * MARGIN,) * 2, "f4") for arm in names}
@@ -956,12 +1051,18 @@ def draw_coadd_bands(
     arms: Sequence[str] | None = None,
     bright_stars: str | Path = "",
     single_component: bool = False,
+    achromatic: bool = False,
+    star_light: bool = True,
+    position_errors: dict[str, float] | None = None,
     workers: int | None = None,
     kit_dir: str | Path | None = None,
     skills_glob: str | None = None,
 ) -> dict[str, str]:
     """Draw ``bands`` coadds for every tile and arm of ``cfg`` into ``out/<arm>/bands/``.
 
+    ``achromatic`` draws ``g`` and ``z`` with the donor's PSF model as it is, one for every color.
+    ``star_light=False`` ends the PSF in ``g`` and ``z`` where that model ends, at 2 to 3.4 arcsec.
+    ``position_errors`` [mas, rms per axis] by band shifts each coadd off its header's WCS.
     Returns ``{band: donor_file_path}`` so callers can attach rotated HSC PSF archives for ``g`` and ``z``.
     """
     out_dir = Path(out)
@@ -986,7 +1087,7 @@ def draw_coadd_bands(
 
     donor_base = _read_donor_base(real_dir, donor, catalogue)
     donor_workers = max(1, min(len(bands), n_workers, 4))
-    read_band = partial(read_donor, real_dir, donor, catalogue=catalogue, base=donor_base)
+    read_band = partial(read_donor, real_dir, donor, catalogue=catalogue, base=donor_base, star_light=star_light)
     with ThreadPoolExecutor(max_workers=donor_workers) as ex:
         donors = dict(zip(bands, ex.map(read_band, bands)))
     del read_band, donor_base
@@ -994,7 +1095,7 @@ def draw_coadd_bands(
     donor_paths: dict[str, str] = {}
     fft_workers = max(1, min(n_workers, 8))
     arm_workers = max(1, min(len(arm_map), n_workers, 4))
-    with ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"), initializer=start) as pool:
+    with ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"), initializer=_start) as pool:
         for band in bands:
             donor_info = donors.pop(band)
             donor_paths[band] = donor_info["path"]
@@ -1004,7 +1105,8 @@ def draw_coadd_bands(
                 f"correlation with the next pixel {donor_info['correlation'][0, 1]:.3f}, "
                 f"photon noise {donor_info['per_count']:.4f} per count, "
                 f"wing of {donor_info['wing'][2]} stars [1e-8] {np.round(1e8 * donor_info['wing'][1], 1)}, "
-                f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor_info['in_weight'][0], 1)}: "
+                + ("" if donor_info["light"] is None else f"light beyond the PSF {donor_info['light'].sum():.4f} of the flux, ")
+                + f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor_info['in_weight'][0], 1)}: "
                 f"{np.round(donor_info['in_weight'][1], 3)}, unusable {donor_info['bad'].mean():.4f}",
                 flush=True,
             )
@@ -1027,6 +1129,9 @@ def draw_coadd_bands(
                     bright=bright,
                     bright_mag=bright_mag.get(band),
                     wing=donor_info["wing"],
+                    light=donor_info["light"],
+                    achromatic=achromatic,
+                    position_errors=(position_errors or {}).get(band, 0.0),
                     kit_dir=kit_dir,
                 )
                 rng = np.random.default_rng([cfg["seed"], k, ord(band)])

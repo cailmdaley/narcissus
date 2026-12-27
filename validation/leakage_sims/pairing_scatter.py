@@ -11,7 +11,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from sp_validation import response
-from truth import ARMS, tangent_plane
+from narcissus.images.five_band.truth import ARMS, tangent_plane
 
 CUTS = response.Cuts(10, 500, 0.4, 9, size_corr_ell=False)
 

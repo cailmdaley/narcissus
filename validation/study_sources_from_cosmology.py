@@ -393,7 +393,7 @@ def main() -> None:
         alms = lognormal.correlate_latents(gls, lat, LMAX)
         deltas = np.asarray(lognormal.gaussian_alms_to_lognormal_shells(alms, var_ln, nside=NSIDE, lmax=LMAX, nthreads=NTHREADS))
         del alms
-        kappa = np.asarray(lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, e_z, cosmo.omega_m))
+        kappa = np.asarray(lensing.born_lensing(jnp.asarray(deltas), z_eff, w_lens, chi, e_z, cosmo.omega_m, quadrature=False).kappa_shells)
         kappa_alm = np.stack(
             [np.asarray(lensing.kappa_to_alm(jnp.asarray(k), lmax=LMAX, nthreads=NTHREADS)) for k in kappa],
             axis=0,

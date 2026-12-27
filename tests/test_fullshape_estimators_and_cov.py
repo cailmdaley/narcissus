@@ -11,30 +11,24 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.fullshape._math import legendre, spherical_bessel_j
 from narcissus.fullshape.covariance import (
-    bin_averaged_spherical_bessel,
     fkp_covariance_integrals,
     gaussian_pk_covariance,
     gaussian_xi_covariance,
     multipole_covariance,
-    pk_cov_to_xi_cov,
-    pk_from_multipoles,
     sigma_b_sq_sphere,
-    spherical_bessel_j,
     ssc_pk_covariance,
-    window_coupled_pk_covariance,
 )
+from narcissus.fullshape.window import WindowMatrix
 from narcissus.fullshape.estimators import (
-    _legendre,
     _real_ylm_basis,
     correlation_multipoles,
-    fkp_weights,
     paint_mesh,
     pair_counts_rppi,
     pair_counts_smu,
     power_spectrum_multipoles,
     projected_correlation,
-    window_compensation,
 )
 
 pytestmark = pytest.mark.decision("fullshape_clustering.fullshape_window_and_cov")
@@ -59,7 +53,7 @@ def test_real_ylm_addition_theorem(ell):
     assert len(bu) == 2 * ell + 1
     lhs = sum(a * b for a, b in zip(bu, bv))
     mu = jnp.sum(jnp.asarray(u) * jnp.asarray(v), axis=1)
-    rhs = _legendre(ell, mu)
+    rhs = legendre(ell, mu)
     np.testing.assert_allclose(lhs, rhs, atol=1e-14, rtol=1e-14)
 
 
@@ -401,12 +395,27 @@ def test_ssc_and_window_coupled_covariance():
     # Window matrix coupling
     n_tot = 3 * 10
     rng = np.random.default_rng(5)
-    M = jnp.asarray(np.eye(n_tot) + 0.05 * rng.normal(size=(n_tot, n_tot)))
+    M = WindowMatrix(
+        matrix=jnp.asarray(np.eye(n_tot) + 0.05 * rng.normal(size=(n_tot, n_tot))).reshape(3, 10, 3, 10),
+        k_out=k_mid, k_in=k_mid, ells_out=(0, 2, 4), ells_in=(0, 2, 4), wa_orders_in=(0, 0, 0),
+    )
     res = multipole_covariance(
         poles, k_edges, space="pk", volume=1e9, shot_noise=500.0, sigma_b_sq=sb2, window_matrix=M
     )
     np.testing.assert_allclose(res.cov, res.cov.T, atol=1e-10)
     assert np.all(np.linalg.eigvalsh(np.asarray(res.cov)) > 0)
+
+    # A window that averages pairs of bins of the monopole and quadrupole: the result carries its wavenumbers and multipoles
+    pairs = np.kron(np.eye(5), [0.5, 0.5])
+    average = WindowMatrix(
+        matrix=jnp.asarray(np.einsum("oi,kj->okij", np.eye(3)[[0, 1]], pairs)),
+        k_out=jnp.asarray(pairs @ k_mid), k_in=k_mid, ells_out=(0, 2), ells_in=(0, 2, 4), wa_orders_in=(0, 0, 0),
+    )
+    kw = dict(space="pk", volume=1e9, shot_noise=500.0, sigma_b_sq=sb2)
+    fine, coarse = multipole_covariance(poles, k_edges, **kw), multipole_covariance(poles, k_edges, window_matrix=average, **kw)
+    np.testing.assert_allclose(coarse.x, 0.5 * (k_mid[::2] + k_mid[1::2]))
+    assert coarse.ells == (0, 2) and coarse.blocks.shape == (2, 2, 5, 5)
+    np.testing.assert_allclose(coarse.blocks[0, 1], pairs @ fine.blocks[0, 1] @ pairs.T, rtol=1e-12)
 
 
 def test_spherical_bessel_and_gaussian_xi_covariance():
@@ -539,3 +548,27 @@ def test_window_multipoles_slab_matches_analytic():
                 * np.clip(1 - np.abs(s * mu) / b, 0, None)
             expect.append((2 * ell + 1) * np.sum(wu[:, None] * f * leg[ell]) / (2 * len(phi)))
         np.testing.assert_allclose(win.poles[i], expect, atol=0.01, err_msg=f"Q_{ell}")
+
+
+@pytest.mark.parametrize("backend", ["scipy", "jax"])
+@pytest.mark.parametrize("los", ["midpoint", "firstpoint", (0.0, 3.0, 4.0)])
+@pytest.mark.parametrize("auto", [True, False])
+def test_pair_counts_match_a_direct_sum_for_every_line_of_sight(backend, los, auto):
+    rng = np.random.default_rng(5)
+    a = rng.uniform(5.0, 45.0, (70, 3))
+    b = a if auto else rng.uniform(5.0, 45.0, (90, 3))
+    wa = rng.uniform(0.5, 1.5, len(a))
+    wb = wa if auto else rng.uniform(0.5, 1.5, len(b))
+    s_edges, mu_edges, rp_edges, pi_edges = (np.linspace(*e) for e in ((3, 25, 7), (-1, 1, 9), (0.5, 15, 6), (0, 20, 5)))
+    d = b[None] - a[:, None]
+    n = {"midpoint": lambda: a[:, None] + b[None], "firstpoint": lambda: a[:, None]}.get(los, lambda: np.array(los))()
+    s = np.linalg.norm(d, axis=-1)
+    par = np.sum(d * n, axis=-1) / np.linalg.norm(n, axis=-1)
+    pick = s > 0
+    ww = (wa[:, None] * wb[None])[pick]
+    s, par = s[pick], par[pick]
+    kw = dict(pos2=None if auto else b, w1=wa, w2=None if auto else wb, los=los, backend=backend)
+    smu = np.histogram2d(s, par / s, bins=[s_edges, mu_edges], weights=ww)[0]
+    np.testing.assert_allclose(pair_counts_smu(a, s_edges, mu_edges, **kw)[0], smu, rtol=1e-12, atol=1e-12)
+    rppi = np.histogram2d(np.sqrt(np.maximum(s**2 - par**2, 0)), np.abs(par), bins=[rp_edges, pi_edges], weights=ww)[0]
+    np.testing.assert_allclose(pair_counts_rppi(a, rp_edges, pi_edges, **kw)[0], rppi, rtol=1e-12, atol=1e-12)

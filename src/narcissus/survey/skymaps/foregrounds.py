@@ -55,7 +55,7 @@ _F99_KNOTS = 1.0e4 / np.array([np.inf, 26500.0, 12200.0, 6000.0, 5470.0, 4670.0,
 
 
 # @sc [decision:galaxies_and_survey.galactic_extinction_law]
-def fitzpatrick99(wavelength: np.ndarray | jax.Array, *, r_v: float | jax.Array = 3.1) -> jax.Array:
+def fitzpatrick99(wavelength: float | np.ndarray | jax.Array, *, r_v: float | jax.Array = 3.1) -> jax.Array:
     """Fitzpatrick (1999) extinction curve `A(lambda) / E(B-V)`.
 
     Ultraviolet (`lambda < 2700` Angstrom): the Fitzpatrick & Massa (1990)

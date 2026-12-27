@@ -15,10 +15,10 @@ The result is the expectation of a catalog drawn with [`clustering`](clustering.
 ## Usage
 
 ```python
-from narcissus.fields import alignments
+from narcissus.cosmology import theory
 from narcissus.galaxies import sources
 
-p = alignments.shell_nz_weights(shells, z, nz)  # (B, S) fraction of each bin's sources per shell
+p = theory.partition_nz(z, nz, shells, method="restrict", normalize=True).T  # (B, S) fraction of each bin's sources per shell
 
 e_bar = sources.source_shear_maps(
     kappa, gamma, p,                  # per-shell convergence and shear maps

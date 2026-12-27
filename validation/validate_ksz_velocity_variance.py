@@ -55,7 +55,7 @@ data_dir = cli.data_dir
 websky_pdf = cli.websky_pdf
 cache_dir = cli.cache_dir
 os.makedirs(cache_dir, exist_ok=True)
-pref = (bfy.T_CMB_UK / theory.C_KMS) ** 2 / (4.0 * math.pi)
+pref = ((1e6 * theory.T_CMB) / theory.C_KMS) ** 2 / (4.0 * math.pi)
 
 # Cosmology matching the BaryonForge example shell (validate_baryonify_s25_ksz.py)
 COSMO = theory.Cosmology(omega_m=0.3175, omega_b=0.049, h=0.6711, n_s=0.9649, sigma_8=0.834, A_s=None, m_nu=0.0)
@@ -107,7 +107,7 @@ def tinker08_dndlog10M_200c(cosmo: theory.Cosmology, M: np.ndarray, z: float) ->
     k = np.geomspace(1e-5, 1e2, 2048)
     pk = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), jnp.array([z]))[0])
     lnk = np.log(k)
-    rho_m0 = cosmo.omega_m * bfy._RHO_CRIT0_H2 * cosmo.h**2
+    rho_m0 = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3.0 * M / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
     kr = R[:, None] * k[None, :]
     w = 3.0 * (np.sin(kr) - kr * np.cos(kr)) / np.maximum(kr, 1e-12) ** 3
@@ -136,7 +136,7 @@ def tinker10_bias_200c(cosmo: theory.Cosmology, M: np.ndarray, z: float) -> np.n
     k = np.geomspace(1e-5, 1e2, 2048)
     pk = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), jnp.array([z]))[0])
     lnk = np.log(k)
-    rho_m0 = cosmo.omega_m * bfy._RHO_CRIT0_H2 * cosmo.h**2
+    rho_m0 = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3.0 * M / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
     kr = R[:, None] * k[None, :]
     w = np.where(kr < 1e-3, 1.0 - 0.1 * kr**2, 3.0 * (np.sin(kr) - kr * np.cos(kr)) / np.maximum(kr, 1e-12) ** 3)
@@ -170,16 +170,16 @@ if cli.part in ("abc", "all"):
 
     rng = np.random.default_rng(10)
     n_h = 20000
-    theta_h = np.arccos(rng.uniform(-1.0, 1.0, n_h))
-    phi_h = rng.uniform(0.0, 2.0 * math.pi, n_h)
+    dec_h = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, n_h)))
+    ra_h = rng.uniform(0.0, 360.0, n_h)
     z_shells = [rng.uniform(zb[i], zb[i + 1], n_h) for i in range(6)]
     rms_3d_exp = np.array([math.sqrt(float(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_shells[i])) ** 2))) for i in range(6)])
     rms_shell_th = np.array([math.sqrt(float(np.sum((2 * ell_v + 1) / (4 * math.pi) * cl_vv_np[i, i]))) for i in range(6)])
 
-    hv_shell = jax.jit(lambda m, t, p: bfy.halo_velocities(m, t, p))
-    hv_full = jax.jit(lambda m, t, p, z, c, e: bfy.halo_velocities(m, t, p, cosmo=COSMO, z=z, cl_vv=c, latents=e))
+    hv_shell = jax.jit(lambda m, a, d: bfy.halo_velocities(m, a, d))
+    hv_full = jax.jit(lambda m, a, d, z, c, e: bfy.halo_velocities(m, a, d, cosmo=COSMO, z=z, cl_vv=c, latents=e))
     z_shells_j = [jnp.asarray(z) for z in z_shells]
-    theta_hj, phi_hj = jnp.asarray(theta_h), jnp.asarray(phi_h)
+    ra_hj, dec_hj = jnp.asarray(ra_h), jnp.asarray(dec_h)
 
     n_ens = 24
     var_sh = np.zeros((n_ens, 6))
@@ -194,10 +194,10 @@ if cli.part in ("abc", "all"):
         v_maps = bfy.linear_velocity_shells(d_maps, cl_dd, cl_vd, cl_vv,
                                             lognormal.white_noise_latents(kv, lmax_v, (6,)), lmax=lmax_v, nthreads=2)
         eta = jax.random.normal(ke, (6, n_h))
-        dh_all = [np.asarray(hv_shell(d_maps[s], theta_hj, phi_hj)) for s in range(6)]
+        dh_all = [np.asarray(hv_shell(d_maps[s], ra_hj, dec_hj)) for s in range(6)]
         for s in range(6):
-            vs = np.asarray(hv_shell(v_maps[s], theta_hj, phi_hj))
-            vf = np.asarray(hv_full(v_maps[s], theta_hj, phi_hj, z_shells_j[s], cl_vv[s, s], eta[s]))
+            vs = np.asarray(hv_shell(v_maps[s], ra_hj, dec_hj))
+            vf = np.asarray(hv_full(v_maps[s], ra_hj, dec_hj, z_shells_j[s], cl_vv[s, s], eta[s]))
             var_sh[r_idx, s] = np.var(vs)
             var_fl[r_idx, s] = np.var(vf)
             if s < 5:
@@ -213,17 +213,17 @@ if cli.part in ("abc", "all"):
     et0 = eta[0]
     t0 = time.time()
     for _ in range(20):
-        jax.block_until_ready(hv_shell(vm0, theta_hj, phi_hj))
+        jax.block_until_ready(hv_shell(vm0, ra_hj, dec_hj))
     t_hv_shell = (time.time() - t0) / 20
     t0 = time.time()
     for _ in range(20):
-        jax.block_until_ready(hv_full(vm0, theta_hj, phi_hj, zj0, cl_vv[0, 0], et0))
+        jax.block_until_ready(hv_full(vm0, ra_hj, dec_hj, zj0, cl_vv[0, 0], et0))
     t_hv_full = (time.time() - t0) / 20
 
     # Gradients w.r.t. sigma_8 and omega_m
     def _loss_cosmo(x):
         c = theory.Cosmology(omega_m=x[0], omega_b=COSMO.omega_b, h=COSMO.h, n_s=COSMO.n_s, sigma_8=x[1], A_s=None, m_nu=0.0)
-        return jnp.sum(bfy.halo_velocities(vm0, theta_h[:10], phi_h[:10], cosmo=c, z=zj0[:10],
+        return jnp.sum(bfy.halo_velocities(vm0, ra_h[:10], dec_h[:10], cosmo=c, z=zj0[:10],
                                            cl_vv=cl_vv[0, 0], latents=et0[:10]) ** 2)
 
     x0 = jnp.array([COSMO.omega_m, COSMO.sigma_8])
@@ -261,8 +261,7 @@ if cli.part in ("abc", "all"):
     EPS = 20.0
     halos = np.load(f"{data_dir}/halos.npy")
     hz, hM = halos["z"].astype(np.float64), halos["M"].astype(np.float64)
-    theta = np.radians(90.0 - halos["dec"].astype(np.float64))
-    phi = np.radians(halos["ra"].astype(np.float64))
+    ra, dec = halos["ra"].astype(np.float64), halos["dec"].astype(np.float64)
     rng_c = np.random.default_rng(1)
     hc = np.asarray(bfy.duffy08_concentration(hM, hz, COSMO.h)) * 10.0 ** rng_c.normal(0, 0.15, hM.size)
     chi_lo, chi_hi = np.asarray(theory.comoving_distance(COSMO, jnp.array([Z_LO, Z_HI])))
@@ -280,12 +279,12 @@ if cli.part in ("abc", "all"):
     lat1 = lognormal.white_noise_latents(jax.random.key(99), lmax_v, (1,))
     v_map_real = bfy.linear_velocity_shells(jnp.asarray(delta_128)[None, :], cdd1, cvd1, cvv1, lat1, lmax=lmax_v, nthreads=2)[0]
     eta_h = jax.random.normal(jax.random.key(202), (hM.size,))
-    v_shell = np.asarray(bfy.halo_velocities(v_map_real, theta, phi))
-    v_full = np.asarray(bfy.halo_velocities(v_map_real, theta, phi, cosmo=COSMO, z=hz, cl_vv=cvv1[0, 0], latents=eta_h))
+    v_shell = np.asarray(bfy.halo_velocities(v_map_real, ra, dec))
+    v_full = np.asarray(bfy.halo_velocities(v_map_real, ra, dec, cosmo=COSMO, z=hz, cl_vv=cvv1[0, 0], latents=eta_h))
     sig_3d_h = np.asarray(bfy.linear_velocity_rms(COSMO, hz))
     v_indep = np.random.default_rng(7).normal(0.0, 1.0, size=hM.size) * sig_3d_h
     var_shell_th = float(np.sum((2 * ell_v + 1) / (4 * math.pi) * np.asarray(cvv1[0, 0])))
-    dh_real = np.asarray(bfy.halo_velocities(jnp.asarray(delta_128), theta, phi))
+    dh_real = np.asarray(bfy.halo_velocities(jnp.asarray(delta_128), ra, dec))
 
     zg = np.array([Z_LO, Z_HI])
     Mg = np.geomspace(hM.min() * 0.99, hM.max() * 1.01, 20)
@@ -294,9 +293,9 @@ if cli.part in ("abc", "all"):
     params = {k: jnp.asarray(v, dtype=jnp.float64) for k, v in bfy.S25_PARAMS.items()}
     table = bfy.halo_table(params, COSMO, jnp.asarray(zg), jnp.asarray(Mg), jnp.asarray(cg),
                            proj_cutoff=proj_cutoff, model="s25", r=rg)
-    paint_pairs = bfy.halo_pairs(COSMO, nside, theta, phi, hz, hM, epsilon_max=EPS, min_pixels=0)
+    paint_pairs = bfy.halo_pairs(COSMO, nside, ra, dec, hz, hM, epsilon_max=EPS, min_pixels=0)
     z_j, M_j, c_j = jnp.asarray(hz), jnp.asarray(hM), jnp.asarray(hc)
-    ksz_fn = jax.jit(bfy.paint_ksz)
+    ksz_fn = jax.jit(lambda *a: 1e6 * bfy.paint_ksz(*a))  # microkelvin
 
     lmax_k = 2048
     ell_k = np.arange(lmax_k + 1)
@@ -325,7 +324,7 @@ if cli.part in ("abc", "all"):
             tc = tau_curves[sl] * (rg[None, :] <= r_max_h[sl, None])
             ch = chi_h[sl]
             u_l_all[sl, il] = 2.0 * math.pi / ch**2 * np.sum(tc * w_r[None, :] * j0(lv * rg[None, :] / ch[:, None]), axis=-1)
-    pref = (bfy.T_CMB_UK / theory.C_KMS) ** 2 / (4.0 * math.pi)
+    pref = ((1e6 * theory.T_CMB) / theory.C_KMS) ** 2 / (4.0 * math.pi)
     cl_1h_th = pref * np.sum(sig_3d_h[:, None] ** 2 * u_l_all**2, axis=0)
     cl_1h_real = pref * np.sum(v_full[:, None] ** 2 * u_l_all**2, axis=0)
 
@@ -336,7 +335,7 @@ if cli.part in ("abc", "all"):
     num_f = np.zeros(rb_mid.size)
     den_f = np.zeros(rb_mid.size)
     for h_idx in idx_m:
-        vec = hp.ang2vec(theta[h_idx], phi[h_idx])
+        vec = hp.ang2vec(ra[h_idx], dec[h_idx], lonlat=True)
         pixs = hp.query_disc(nside, vec, rb_edges[-1] / chi_h[h_idx], inclusive=False)
         pvecs = np.array(hp.pix2vec(nside, pixs)).T
         r_p = np.linalg.norm(pvecs - vec[None, :], axis=-1) * chi_h[h_idx]
@@ -345,7 +344,7 @@ if cli.part in ("abc", "all"):
         vf = v_full[h_idx]
         np.add.at(num_f, b[ok], vf * ksz_full[pixs[ok]])
         np.add.at(den_f, b[ok], vf**2)
-    tau_rec_full = -(theory.C_KMS / bfy.T_CMB_UK) * num_f / np.maximum(den_f, 1e-30)
+    tau_rec_full = -(theory.C_KMS / (1e6 * theory.T_CMB)) * num_f / np.maximum(den_f, 1e-30)
     tau_in_mean = np.mean([np.interp(np.log(rb_mid), np.log(rg), tau_curves[h_idx]) for h_idx in idx_m], axis=0)
     inner_ok = (rb_mid >= 1.5) & (rb_mid <= 6.0)
     del ksz_full, tau_curves
@@ -403,7 +402,7 @@ if cli.part in ("abc", "all"):
         c_shell_th += (2 * l + 1) / (4 * math.pi) * cvv_1d[l] * eval_legendre(l, np.cos(th_grid))
 
     # Direct pairwise 2-halo kSZ sum on the 18,512 real halos (pairs within 120 Mpc)
-    uvec = np.stack([np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)], axis=-1)
+    uvec = hp.ang2vec(ra, dec, lonlat=True)
     pos3d = uvec * chi_h[:, None]
     tree = cKDTree(pos3d)
     pair_idx = tree.query_pairs(r=120.0, output_type="ndarray")
@@ -584,16 +583,16 @@ if cli.part in ("d", "all"):
                 M_d = 10.0**lM_d
                 z_d = np.full(n_draw, zm)
                 c_d = np.asarray(bfy.duffy08_concentration(jnp.asarray(M_d), jnp.asarray(z_d), COSMO_WS.h))
-                th_d = np.arccos(rng_lc.uniform(math.cos(theta_cap), 1.0, n_draw))
-                ph_d = rng_lc.uniform(0.0, 2.0 * math.pi, n_draw)
+                dec_d = np.degrees(np.arcsin(rng_lc.uniform(math.cos(theta_cap), 1.0, n_draw)))
+                ra_d = rng_lc.uniform(0.0, 360.0, n_draw)
                 # Full-variance halo velocities (coherent low-l shell map + residual)
                 lat_s = lognormal.white_noise_latents(jax.random.key(1000 + s), 64, (1,))
                 v_alm_s = lognormal.correlate_latents(cvv_lc[s : s + 1, s : s + 1], lat_s, 64)[0]
                 v_map_s = sht.alm2map(v_alm_s, 64, lmax=64, nthreads=2)
                 eta_d = jax.random.normal(jax.random.key(2000 + s), (n_draw,))
-                v_d = bfy.halo_velocities(v_map_s, th_d, ph_d, cosmo=COSMO_WS, z=z_d, cl_vv=cvv_lc[s, s], latents=eta_d)
-                pairs_s = bfy.halo_pairs(COSMO_WS, nside_lc, th_d, ph_d, z_d, M_d, epsilon_max=10.0, min_pixels=0, chunk=1 << 19)
-                ksz_cap_map += np.asarray(bfy.paint_ksz(pairs_s, tab_s, jnp.asarray(z_d), jnp.asarray(M_d), jnp.asarray(c_d), v_d), dtype=np.float32)
+                v_d = bfy.halo_velocities(v_map_s, ra_d, dec_d, cosmo=COSMO_WS, z=z_d, cl_vv=cvv_lc[s, s], latents=eta_d)
+                pairs_s = bfy.halo_pairs(COSMO_WS, nside_lc, ra_d, dec_d, z_d, M_d, epsilon_max=10.0, min_pixels=0, chunk=1 << 19)
+                ksz_cap_map += 1e6 * np.asarray(bfy.paint_ksz(pairs_s, tab_s, jnp.asarray(z_d), jnp.asarray(M_d), jnp.asarray(c_d), v_d), dtype=np.float32)
                 n_painted_tot += n_draw
                 del pairs_s, v_d, v_map_s
         del tab_s

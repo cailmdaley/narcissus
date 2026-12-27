@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from narcissus.cosmology import theory
 from narcissus.fields import cmb, lensing, lognormal, sht
 from narcissus.fields.cmb import observe_cmb
 from narcissus.fields.lensing import born_lensing
@@ -49,40 +50,9 @@ def _camb_setup(zmax: float = 1.5, n_shells: int | None = 6, dx: float | None = 
     return pars, bg, cosmo, shells, z_eff, w_lens, chi, h_over_h0, chi_cmb
 
 
-def test_flat_lcdm_background_recombination():
-    """Verify u=(1+z)^(-1/2) quadrature accuracy through z_* = 1090."""
-    pars = camb.set_params(H0=67.36, ombh2=0.02237, omch2=0.1200, mnu=0.0, omk=0.0)
-    bg = camb.get_background(pars)
-    cosmo = Cosmology(bg)
-
-    # Exact radiation density (photons + massless neutrinos) in CAMB
-    omega_r0 = float(bg.get_Omega("photon", 0.0) + bg.get_Omega("neutrino", 0.0))
-    omega_m0 = float(cosmo.Omega_m0)
-    omega_de0 = 1.0 - omega_m0 - omega_r0
-
-    z = np.array([0.0, 0.5, 2.0, 6.0, 100.0, 1090.0])
-    chi_ours, e_ours = lensing.flat_lcdm_background(
-        jnp.asarray(z), omega_m0, omega_de0=omega_de0, omega_r0=omega_r0
-    )
-    chi_camb = np.array([cosmo.transverse_comoving_distance(zi) / cosmo.hubble_distance for zi in z])
-    e_camb = np.array([cosmo.H_over_H0(zi) for zi in z])
-
-    np.testing.assert_allclose(np.asarray(chi_ours), chi_camb, rtol=2e-4, atol=1e-14)
-    np.testing.assert_allclose(np.asarray(e_ours), e_camb, rtol=2e-4, atol=1e-14)
-
-    # Self-consistency of 32-pt vs 96-pt GL quadrature at z = 1090 (~1.7e-12 with radiation)
-    chi_32, _ = lensing.flat_lcdm_background(
-        jnp.asarray(1090.0), omega_m0, omega_de0=omega_de0, omega_r0=omega_r0, n_quad=32
-    )
-    chi_96, _ = lensing.flat_lcdm_background(
-        jnp.asarray(1090.0), omega_m0, omega_de0=omega_de0, omega_r0=omega_r0, n_quad=96
-    )
-    np.testing.assert_allclose(float(chi_32), float(chi_96), rtol=1e-11)
-
-
 @pytest.mark.parametrize("omk", [0.0, 0.02, -0.02])
 def test_born_cmb_matches_glass_add_plane(omk: float):
-    """Compare born_cmb_convergence and born_lensing against GLASS add_plane(zeros, z*=1090)."""
+    """Compare born_lensing against GLASS add_plane(zeros, z*=1090)."""
     _, _, cosmo, shells, z_eff, w_lens, chi, h_over_h0, chi_cmb = _camb_setup(
         zmax=3.0, n_shells=8, omk=omk
     )
@@ -149,18 +119,6 @@ def test_born_cmb_matches_glass_add_plane(omk: float):
     np.testing.assert_allclose(np.asarray(res_noshells.kappa_sources), np.asarray(res.kappa_sources), rtol=1e-13, atol=1e-14)
     np.testing.assert_allclose(np.asarray(res_noshells.kappa_cmb), np.asarray(res.kappa_cmb), rtol=1e-13, atol=1e-14)
 
-    # Exact algebraic equivalence with appending a zero-matter source plane at z_cmb to born_convergence
-    delta_ext = jnp.concatenate([jnp.asarray(delta), jnp.zeros((1, npix), dtype=jnp.float64)], axis=0)
-    z_ext = jnp.concatenate([jnp.asarray(z_eff), jnp.asarray([1090.0])])
-    w_ext = jnp.concatenate([jnp.asarray(w_lens), jnp.asarray([0.0])])
-    chi_ext = jnp.concatenate([jnp.asarray(chi), jnp.asarray([chi_cmb])])
-    h_ext = jnp.concatenate([jnp.asarray(h_over_h0), jnp.asarray([1.0])])
-    kappa_rec = lensing.born_convergence(
-        delta_ext, z_ext, w_ext, chi_ext, h_ext, cosmo.Omega_m0, omega_k0=cosmo.Omega_k0
-    )[-1]
-    np.testing.assert_allclose(np.asarray(res.kappa_cmb), np.asarray(kappa_rec), rtol=1e-13, atol=1e-14)
-
-
 def test_born_cmb_matches_glass_56_shells_z6():
     """Replicate dr1_cmbx 56-shell dx=150 Mpc zmax=6.0 exact z*=1090 plane against GLASS."""
     _, _, cosmo, shells, z_eff, w_lens, chi, h_over_h0, chi_cmb = _camb_setup(
@@ -179,16 +137,7 @@ def test_born_cmb_matches_glass_56_shells_z6():
     kappa_cmb_glass = mpc.kappa.copy()
 
     kappa_cmb_ours = np.asarray(
-        lensing.born_cmb_convergence(
-            jnp.asarray(delta),
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            chi_cmb,
-            cosmo.Omega_m0,
-            quadrature=False,
-        )
+        lensing.born_lensing(jnp.asarray(delta), jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), cosmo.Omega_m0, chi_cmb=chi_cmb, quadrature=False, return_shells=False).kappa_cmb
     )
     # Matches GLASS to ~4e-10 across 56 shells (CAMB angular_diameter_distance2 spline)
     np.testing.assert_allclose(kappa_cmb_ours, kappa_cmb_glass, rtol=1e-9, atol=1e-9)
@@ -396,10 +345,10 @@ def test_cmb_x_galaxy_bandpower_grad_vs_fd():
     z_eff = jnp.asarray([0.25, 0.60, 1.05, 1.60])
     w_lens = jnp.asarray([0.30, 0.35, 0.45, 0.55])
     omega_m0 = 0.315
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, omega_m0, omega_r0=9.2e-5)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), omega_m0, omega_r0=9.2e-5)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=omega_m0), z_eff)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=omega_m0), jnp.asarray(1090.0))
 
-    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h_over_h0, chi_cmb, omega_m0)
+    w_cmb = lensing.born_weights(chi_cmb, z_eff, w_lens, chi, h_over_h0, omega_m0)
     cl_shells_kk = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, cls_shells_j)
     # Tail carries ~40% of total power
     cl_tail0 = 0.65 * cl_shells_kk
@@ -499,9 +448,9 @@ def test_born_cmb_power_matched_tail_default_and_streaming(grid: str):
     z_eff = jnp.asarray([0.2, 0.5, 0.85, 1.3, 1.8])
     w_lens = jnp.asarray([0.25, 0.30, 0.35, 0.40, 0.45])
     om0 = jnp.asarray(0.31)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0, omega_r0=9.2e-5)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0, omega_r0=9.2e-5)
-    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h_over_h0, chi_cmb, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
+    w_cmb = lensing.born_weights(chi_cmb, z_eff, w_lens, chi, h_over_h0, om0)
 
     cl_shells_eff = jnp.einsum(
         "i,j,ijl->l",
@@ -536,33 +485,8 @@ def test_born_cmb_power_matched_tail_default_and_streaming(grid: str):
     variances = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
     deltas = lognormal.gaussian_alms_to_lognormal_shells(alms, variances, nside, lmax=lmax, grid=grid)
 
-    k_default = lensing.born_cmb_convergence(
-        deltas,
-        z_eff,
-        w_lens,
-        chi,
-        h_over_h0,
-        chi_cmb,
-        om0,
-        cl_cmb_full=cl_cmb_full,
-        shell_cls=cls_j,
-        ncorr=ncorr,
-        ncorr_full_below_ell=l_switch,
-        tail_latents=z_t,
-        lmax=lmax,
-    )
-    k_explicit = lensing.born_cmb_convergence(
-        deltas,
-        z_eff,
-        w_lens,
-        chi,
-        h_over_h0,
-        chi_cmb,
-        om0,
-        cl_tail=cl_tail_exp,
-        tail_latents=z_t,
-        lmax=lmax,
-    )
+    k_default = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, om0, chi_cmb=chi_cmb, cl_cmb_full=cl_cmb_full, shell_cls=cls_j, ncorr=ncorr, ncorr_full_below_ell=l_switch, tail_latents=z_t, lmax=lmax, return_shells=False).kappa_cmb
+    k_explicit = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, om0, chi_cmb=chi_cmb, cl_tail=cl_tail_exp, tail_latents=z_t, lmax=lmax, return_shells=False).kappa_cmb
     res_lensing = born_lensing(
         deltas,
         z_eff,
@@ -603,8 +527,8 @@ def test_born_cmb_power_matched_tail_default_and_streaming(grid: str):
 
     # Differentiability w.r.t. omega_m0, cl_cmb_full scale, and tail latents
     def loss_fn(om, amp_full, zt):
-        chi_l, h_l = lensing.flat_lcdm_background(z_eff, om, omega_r0=9.2e-5)
-        chi_c, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om, omega_r0=9.2e-5)
+        chi_l, h_l = theory.distance_and_hubble(theory.Cosmology(omega_m=om), z_eff)
+        chi_c, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om), jnp.asarray(1090.0))
         r = lensing.stream_born_lensing(
             alms,
             variances,

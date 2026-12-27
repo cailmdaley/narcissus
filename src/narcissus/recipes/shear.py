@@ -3,7 +3,7 @@
 Chain:
     theta -> shell spectra (`cosmology.theory`) -> lognormal shells (`fields.lognormal`)
           -> Born lensing + NLA alignments (`fields.lensing`, `fields.alignments`)
-          -> true catalogue `c` (`galaxies.catalog.paint_catalog`)
+          -> true catalogue `c` (`galaxies.catalog.paint_sources`)
           -> measured catalogue `c_hat = cond["observe"](c, cond, latents["observe"])`
           -> weighted shear maps `f_hat` (`galaxies.catalog.weighted_shear_maps`)
           -> E-mode pseudo-C_l bandpowers `d` (`fields.sht.pseudo_cl_bandpowers`)
@@ -53,7 +53,7 @@ def _source_fields(
     kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz)
 
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
-    p_bs = alignments.shell_nz_weights(shells, np.asarray(cond["z_nz"]), nz)
+    p_bs = theory.partition_nz(np.asarray(cond["z_nz"]), nz, shells, method="restrict", normalize=True).T
     f_nla = alignments.nla_amplitude(cosmo, z_eff, a_ia=theta["a_ia"])
     kappa_ia = alignments.intrinsic_convergence(delta, f_nla, weights=p_bs)
 
@@ -136,14 +136,14 @@ def _paint_and_observe(
     gamma_ia = None if has_src_effects else alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
     weight = jnp.asarray(cond["weight"], dtype=e_mod.dtype)
     if has_src_effects and cond.get("modulate_source_weights", False):
-        n_at_gal = selection.pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
+        n_at_gal = selection._pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
         weight = weight * n_at_gal
-    c = catalog.paint_catalog(
+    c = catalog.paint_sources(
         cond["ra"], cond["dec"], e_mod, weight=weight, kappa_alm=kappa_alm,
         shear_alm=shear_alm, tomo_bin=tomo_bin, rotation_angle=rotation_angle,
         intrinsic_shear=gamma_ia, reduced_shear=not has_src_effects, composition="seitz_schneider",
         spin2="IAU", lmax=int(cond["lmax"]),
-    )
+    ).as_dict()
     c_hat = cond["observe"](c, {**cond, "m": theta["m"]}, obs_latents)
     n_bins = int(np.asarray(cond["nz"]).shape[0])
     f_hat, norms = catalog.weighted_shear_maps(
@@ -196,7 +196,7 @@ def _source_log_like(
     gal_var = sigma_e * sigma_e + sigma_meas * sigma_meas
     if source_number is not None and cond.get("modulate_source_weights", False):
         tomo_bin = np.asarray(cond["tomo_bin"], dtype=np.int64)
-        n_at_gal = selection.pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
+        n_at_gal = selection._pixel_values(source_number, cond["ra"], cond["dec"])[tomo_bin, np.arange(tomo_bin.size)]
         gal_var = gal_var / jnp.where(n_at_gal > 0.0, n_at_gal, 1.0)
     var_pix = catalog.weighted_shear_variance(
         cond["ra"], cond["dec"], gal_var,

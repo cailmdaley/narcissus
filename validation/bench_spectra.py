@@ -89,7 +89,7 @@ def bench_narcissus(inp: dict, *, ell_limber: int) -> list[dict]:
     jax.config.update("jax_enable_x64", True)
     device = jax.devices()[0].platform
     tracers = [spectra.NumberCounts(inp["z_cl"], inp["nz_cl"], bias=N5K_BIAS), spectra.WeakLensing(inp["z_sh"], inp["nz_sh"])]
-    kw = dict(pk_lin_fn=inp["pk_lin"], ell_limber=ell_limber) if ell_limber else {}
+    kw = dict(ell_limber=ell_limber or -1)
 
     f = jax.jit(lambda c, t: spectra.angular_cls(c, t, inp["ells"], inp["pk_nl"], **kw))
     first, steady, cl = timed(lambda: f(inp["cosmo"], tracers).block_until_ready())
@@ -238,7 +238,7 @@ def bench_pylevin(inp: dict, *, ell_max: int = 200) -> list[dict]:
     nthread = int(os.environ.get("SLURM_CPUS_PER_TASK", 1))
     lev = pylevin.pylevin(0, chi, integrand, False, False, nthread, True)
     lev.set_levin(8, 32, 1e-4, False, False)
-    limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, inp["pk_nl"]))
+    limber = np.asarray(spectra.angular_cls(cosmo, tracers, ells, inp["pk_nl"], ell_limber=-1))
     shear_fac = np.sqrt(np.maximum((ell_nl + 2.0) * (ell_nl + 1.0) * ell_nl * (ell_nl - 1.0), 0.0))
     fac = np.where(np.arange(n_a)[:, None, None] < 10, 1.0, shear_fac[None, :, None] / k[None, None, :] ** 2)
     w = (2 / np.pi) * k**3 * np.gradient(np.log(k))

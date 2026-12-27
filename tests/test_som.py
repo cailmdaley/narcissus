@@ -76,11 +76,19 @@ def test_asinh_som_assign_matches_numpy_reference():
         d = (dn - df[:, None, :]) * h[:, None, :]
         dsq_ref = np.minimum(dsq_ref, np.sum(d * d, axis=-1) + pk)
 
-    som = SOM(code=jnp.asarray(cells), shape=(5, 5), center=jnp.zeros(4), scale=jnp.ones(4), metric="asinh")
+    som = SOM(code=jnp.asarray(cells), shape=(5, 5), center=jnp.zeros(4), scale=jnp.ones(4), metric="asinh", min_error=0.0)
     for batch_size in (None, 13):
         cell, dsq = assign_som(som, fluxes, errors=errors, batch_size=batch_size)
         np.testing.assert_array_equal(cell, np.argmin(dsq_ref, axis=1))
         np.testing.assert_allclose(dsq, np.min(dsq_ref, axis=1), rtol=1e-13, atol=1e-12)
+
+    # The map keeps the distance it was trained with: a fractional error floor is the same as floored errors
+    som = train_som(fluxes, (4, 4), metric="asinh", errors=errors, epochs=5, key=jax.random.PRNGKey(3), min_error=0.3)
+    floored = np.maximum(errors, 0.3 * np.abs(fluxes))
+    assert np.all(np.isfinite(assign_som(som, fluxes, errors=np.zeros_like(errors))[1]))
+    np.testing.assert_allclose(assign_som(som, fluxes, errors=errors)[1], assign_som(som, fluxes, errors=floored)[1], rtol=1e-13)
+    leaves, tree = jax.tree.flatten(som)
+    assert jax.tree.unflatten(tree, leaves).min_error == 0.3
 
     # Batch asinh training keeps code strictly positive even with negative fluxes
     som = train_som(fluxes, (4, 4), metric="asinh", errors=errors, epochs=10, key=jax.random.PRNGKey(3))

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
+from numpy.typing import ArrayLike
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -23,6 +24,17 @@ import pyarrow.parquet as pq
 # Every Parquet read refuses files whose CONVENTIONS_META_KEY metadata is missing, malformed, or wrong-typed.
 CONVENTIONS_META_KEY = b"narcissus.conventions"
 _SCHEMA_VERSION = 1
+
+
+def ab_magnitude(flux: ArrayLike | float | int) -> np.ndarray | np.floating:
+    """AB magnitude `22.5 - 2.5 log10(F)` of a flux in nanomaggies; NaN where the flux is not positive."""
+    flux = np.asarray(flux, dtype=np.float64)
+    return 22.5 - 2.5 * np.log10(np.where(flux > 0.0, flux, np.nan))
+
+
+def nanomaggies(mag: ArrayLike | float | int) -> np.ndarray | np.floating:
+    """Flux in nanomaggies of an AB magnitude, the inverse of `ab_magnitude`."""
+    return 10.0 ** ((22.5 - np.asarray(mag, dtype=np.float64)) / 2.5)
 
 
 # @sc [decision:spin2_convention]
@@ -280,7 +292,8 @@ _ARROW_TO_NUMPY: dict[pa.DataType, np.dtype] = {
     pa.float64(): np.dtype(np.float64),
 }
 
-_VALID_MDET_STEPS = frozenset({"noshear", "1p", "1m", "2p", "2m"})
+# The metacalibrated image a row was measured on: unsheared, or sheared by a step along one component.
+MDET_STEPS = ("noshear", "1p", "1m", "2p", "2m")
 _VALID_OBJECT_TYPES = frozenset(int(v) for v in ObjectType)
 _VALID_MORPH_TYPES = frozenset(int(v) for v in MorphType)
 _ENUM_COLUMNS: dict[str, tuple[frozenset[int], type[IntEnum]]] = {
@@ -682,11 +695,7 @@ class TruthCatalog(_ColumnarCatalog):
         if band is None and len(self.metadata.bands) == 1:
             band = self.metadata.bands[0]
         if band is not None and f"flux_{band}" in names:
-            flux = self[f"flux_{band}"].astype(np.float64)
-            mag = np.full(len(self), np.nan, dtype=np.float32)
-            pos = flux > 0.0
-            mag[pos] = (22.5 - 2.5 * np.log10(flux[pos])).astype(np.float32)
-            out["mag"] = mag
+            out["mag"] = ab_magnitude(self[f"flux_{band}"]).astype(np.float32)
         return out
 
     @classmethod
@@ -740,9 +749,7 @@ class TruthCatalog(_ColumnarCatalog):
         if f"flux_{band}" in columns:
             flux = np.asarray(columns[f"flux_{band}"], dtype=np.float32)
         else:
-            flux = (10.0 ** ((22.5 - np.asarray(columns["mag"], dtype=np.float64)) / 2.5)).astype(
-                np.float32
-            )
+            flux = nanomaggies(columns["mag"]).astype(np.float32)
         e_int = np.asarray(columns["e_int"], dtype=np.float32) if "e_int" in columns else np.zeros((n, 2), dtype=np.float32)
         gamma = np.asarray(columns["gamma"], dtype=np.float32) if "gamma" in columns else np.zeros((n, 2), dtype=np.float32)
 
@@ -919,10 +926,10 @@ class MeasuredCatalog(_ColumnarCatalog):
     def __post_init__(self) -> None:
         self._init_table()
         if "mdet_step" in self.table.column_names:
-            bad = set(self.table["mdet_step"].unique().to_pylist()) - _VALID_MDET_STEPS
+            bad = set(self.table["mdet_step"].unique().to_pylist()) - set(MDET_STEPS)
             if bad:
                 raise ValueError(
-                    f"Invalid mdet_step values {sorted(bad)}; expected subset of {sorted(_VALID_MDET_STEPS)}."
+                    f"Invalid mdet_step values {sorted(bad)}; expected subset of {sorted(MDET_STEPS)}."
                 )
 
     @property

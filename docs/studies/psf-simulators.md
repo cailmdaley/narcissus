@@ -1,7 +1,7 @@
 # PSF simulators against the sky
 
 [`psf`](../tools/psf.md) simulates the point-spread function (PSF) of MegaCam exposures in two ways: as moments of stars, split by cause (`draw_star_moments`), and as noisy star stamps (`simulate_pixel_exposure`).
-This page shows how close each comes to real UNIONS stars, and what ShapePipe's PSF fit makes of the stamps, where the truth is known.
+This page shows how close each comes to real UNIONS stars.
 
 ## Spatial structure of the ellipticity
 
@@ -42,7 +42,7 @@ Each cause is an option of `PhysicalPsfField` and `simulate_star_moments`, drive
 | Guiding jitter | Ellipticity rms of an exposure 0.0264, where the other causes give 0.0151 | One Gaussian kernel per exposure (`JitterKernel`), 0.0857″ along a random axis and 0.030″ round | 0.0264 within 0.0005 |
 | Drift of the instrument | Correlation of a chip's field 0.71 to 0.80 within 4 minutes, about 0.4 after 1 to 2 hours, about 0.2 the next night | Two random processes with times of 0.85 and 48 hours (`DriftConfig`) | 0.77 after 3 minutes, 0.40 after 1.5 hours, 0.20 after 24 hours |
 | Chip flatness | Ripple of 0.5% in size along the 4612 pixels | Ripple of 0.0015 arcsec² (`chip_flatness_delta_t`) | The same in arcsec² at any seeing |
-| Field new in every exposure | The table above | Matérn-3/2 field, 0.0046 rms, 3.2′ (`FreshSpatialConfig`) | The table above |
+| Field new in every exposure | The table above | Matérn-3/2 field, 0.0046 rms, 5.5′ (`FreshSpatialConfig`) | The table above |
 | Fixed pattern against seeing | Falls as $T^{-0.72}$ to $T^{-0.86}$ | `OpticsConfig.astig_mult_shear = 0.008` | Within that range |
 | Wavelength | $T \propto \lambda^{-0.73}$ at the center with a gradient over the field (`PhysicalPsfField`); whole PSF $T \propto \lambda^{-0.95}$ in `PixelPsfSimConfig` | `ChromaticConfig` (`size_alpha=-1.2` in `pixel_sim` after dilution by jitter, charge diffusion, and pixels) | Slope within 0.05; whole pixel PSF $\lambda^{-0.95}$ |
 | Binaries and the brighter-fatter effect | Unresolved companions; size that grows with flux | `binary_moments_from_latents`, `brighter_fatter_moments` | In `measured` only; `total` stays the true PSF |
@@ -79,20 +79,3 @@ For 32 exposures:
 | Size correlation on one chip, 0.5′ to 5′ [$10^{-6}$] | 18.3 ± 1.0 | 22.0 | −17% |
 | Correlation across chip edges over that on one chip, 1′ to 4′ | 0.68 ± 0.04 | 0.78 | −13% |
 | The same for the PSF itself | 0.75 ± 0.03 | 0.69 | +9% |
-
-## ShapePipe's PSF fit against the truth
-
-`validation/validate_shapepipe_psf.py` fits the training stars of 16 simulated exposures with ShapePipe's fit to the stars' pixels (`stack5`, `rung2_nonaffine` in `jax_psf_package`) and compares it with the truth at the held-out stars and at 320 galaxies per exposure.
-Galaxies are bluer than stars, with a mean $g - i$ of 0.55 instead of 1.15.
-The first row gives the fit exact colors and the simulator's own spectra; the second leaves the colors out.
-
-| Error at galaxies | Ellipticity variance [$10^{-6}$] | Mean $\delta T / T$ | rms $\delta T / T$ | Squared error over ShapePipe's own estimate |
-|---|---:|---:|---:|---:|
-| ShapePipe's fit to the stars' pixels (`stack5`) | 6.05 ± 0.23 | +0.01% ± 0.03% | 0.76% | 1.05 ± 0.07 |
-| Without colors | 6.07 ± 0.24 | +0.50% ± 0.04% | 0.97% | 1.05 ± 0.08 |
-
-At the held-out stars both give 6.12 ± 0.27 and a mean $\delta T / T$ of +0.04% ± 0.03%.
-The `v2.1.0-rc.2` fit gave 5.86 ± 0.27 at the same galaxies (results at `8900436`).
-
-- **Color.** The correction makes the PSF of these galaxies 0.50% larger, removing the +0.50% ± 0.04% offset down to +0.01% ± 0.03% and cutting rms $\delta T / T$ from 0.97% to 0.76%. The mean size agrees by construction: `PixelPsfSimConfig` sets the atmosphere to $\lambda^{-1.2}$ so that, after dilution by jitter, charge diffusion, and pixels, the whole simulated PSF goes as $\lambda^{-0.95}$, matching ShapePipe's color model. The test shows that ShapePipe applies its color term accurately given exact colors and the simulator's spectra, not that $-0.95$ is the right exponent on the sky.
-- **Orientation.** The simulator draws all chips aligned with the focal plane, and ShapePipe expects the top half turned by 180°. The script turns them. With `--chips-as-drawn` it doesn't, and in four exposures the variance at galaxies rises from 5.9 to 10.1.

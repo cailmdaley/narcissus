@@ -227,7 +227,9 @@ def test_organised_visibility_recovers_step():
     truth = np.where(t[0] > 0, 1.2, 0.8)
     counts = rng.poisson(200.0 * truth)
     vis = selection.organised_visibility(counts, t, np.ones(npix), n_groups=16, key=jax.random.key(0))
-    assert np.corrcoef(vis, truth)[0, 1] > 0.9
+    np.testing.assert_allclose(vis.mean(), 1.0, rtol=1e-12)
+    # Groups that straddle the step mix both sides, so the error is not that of the counts; no information would give 0.2.
+    assert np.sqrt(np.mean((vis - truth) ** 2)) < 0.1
 
 
 def test_end_to_end_gradient_depth_to_spectrum():
@@ -461,3 +463,12 @@ def test_magnification_response_analytic_fd_and_size_coupling():
     th0 = jnp.asarray(1.5)
     assert np.isclose(float(jax.grad(alpha_of_thresh)(th0)), float(_fd(alpha_of_thresh, th0, eps=1e-5)), rtol=1e-5)
 
+
+
+def test_additive_map_of_one_field_leaves_the_cross_spectrum():
+    rng = np.random.default_rng(0)
+    wa, wb, offset = jnp.asarray(rng.uniform(0.0, 1.0, (3, 1, 12 * 8**2)))
+    cl = jnp.asarray(1.0 / (1.0 + np.arange(17.0)))[None, None]
+    plain = selection.expected_cls(cl, wa, wb, lmax=12)
+    for kw in (dict(offset_a=offset[0]), dict(offset_b=offset[0])):
+        np.testing.assert_array_equal(selection.expected_cls(cl, wa, wb, lmax=12, **kw), plain)

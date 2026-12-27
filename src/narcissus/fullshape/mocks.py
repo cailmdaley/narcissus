@@ -29,7 +29,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..fields import nbody
-from ..cosmology.theory import C_KMS, Cosmology
+from ..cosmology.theory import Cosmology, hubble_e
+from ._math import legendre
+from .window import sigma_r_from_sigma_nmad
 
 __all__ = [
     "ParticleField",
@@ -37,29 +39,21 @@ __all__ = [
     "LightconeParticles",
     "HODParams",
     "MockCatalog",
-    "growth_rate",
-    "fsigma8",
     "tidal_tensor_s2",
     "box_particles",
     "lognormal_za_fields",
     "apply_rsd",
     "lightcone_particles",
     "lagrangian_bias_weights",
-    "eulerian_bias_field",
     "hod_expected_counts",
     "sample_hod_galaxies",
     "apply_angular_mask",
     "apply_radial_selection",
     "apply_photoz_scatter",
-    "photoz_comoving_sigma",
     "apply_fiber_collisions",
-    "paint_cic",
     "sample_box_catalog",
     "extract_lightcone_catalog",
-    "measure_pk_multipoles",
-    "measure_xi_multipoles",
     "kaiser_pk_multipoles",
-    "fit_kaiser_fsigma8",
 ]
 
 GravityModel = Literal["za", "2lpt", "pm"]
@@ -178,36 +172,6 @@ class MockCatalog(NamedTuple):
     z_rsd: jax.Array
     z_obs: jax.Array
     box_size: float | None
-
-
-# ---------------------------------------------------------------------------
-# Cosmology & growth helpers
-# ---------------------------------------------------------------------------
-
-
-def growth_rate(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth rate `f(z) = d ln D_1 / d ln a` using `nbody.background`."""
-    bg = nbody.background(cosmo)
-    a = 1.0 / (1.0 + jnp.asarray(z, dtype=bg.d1.dtype))
-    return bg.at(bg.f1, a) / bg.at(bg.d1, a)
-
-
-def fsigma8(cosmo: Cosmology, z: float | jax.Array) -> jax.Array:
-    """Linear growth combination `f(z) sigma_8(z)` in `nbody.background` conventions."""
-    bg = nbody.background(cosmo)
-    a = 1.0 / (1.0 + jnp.asarray(z, dtype=bg.d1.dtype))
-    if cosmo.sigma_8 is None:
-        raise ValueError("fsigma8 requires cosmo.sigma_8 to be set")
-    return bg.at(bg.f1, a) * jnp.asarray(cosmo.sigma_8, dtype=bg.d1.dtype)
-
-
-def photoz_comoving_sigma(cosmo: Cosmology, z: float | jax.Array, sigma_z: float | jax.Array) -> jax.Array:
-    """Comoving radial scatter `sigma_chi = c * sigma_z * (1 + z) / H(z)` in Mpc."""
-    bg = nbody.background(cosmo)
-    z_arr = jnp.asarray(z, dtype=bg.e.dtype)
-    a = 1.0 / (1.0 + z_arr)
-    h_z = 100.0 * jnp.asarray(cosmo.h, dtype=bg.e.dtype) * bg.at(bg.e, a)
-    return (C_KMS * jnp.asarray(sigma_z, dtype=bg.e.dtype) * (1.0 + z_arr)) / h_z
 
 
 # ---------------------------------------------------------------------------
@@ -670,43 +634,6 @@ def lagrangian_bias_weights(
     return w / jnp.mean(w)
 
 
-def eulerian_bias_field(
-    delta: jax.Array,
-    *,
-    b1: float | jax.Array = 1.0,
-    b2: float | jax.Array = 0.0,
-    b_s2: float | jax.Array = 0.0,
-    s2: jax.Array | None = None,
-    mode: Literal["linear", "quadratic", "lognormal"] = "linear",
-    positive_mode: str = "softplus",
-    softness: float = 0.05,
-) -> jax.Array:
-    """Eulerian galaxy density factor `1 + delta_g` on a 3D grid (mean normalised to 1).
-
-    Differentiable with respect to `delta`, `s2`, `b1`, `b2`, `b_s2`.
-    """
-    dtype = delta.dtype
-    b1_a = jnp.asarray(b1, dtype=dtype)
-    if mode == "lognormal":
-        # Treat input `delta` as 1 + delta_m = exp(delta_G - var/2) -> (1 + delta)^b1
-        log_1pd = jnp.log(jnp.maximum(1.0 + delta, 1e-6))
-        raw = jnp.exp(b1_a * log_1pd)
-        return raw / jnp.mean(raw)
-    if mode == "linear":
-        raw = 1.0 + b1_a * delta
-    elif mode == "quadratic":
-        b2_a = jnp.asarray(b2, dtype=dtype)
-        bs2_a = jnp.asarray(b_s2, dtype=dtype)
-        d2 = delta * delta
-        raw = 1.0 + b1_a * delta + 0.5 * b2_a * (d2 - jnp.mean(d2))
-        if s2 is not None:
-            raw = raw + 0.5 * bs2_a * (s2 - jnp.mean(s2))
-    else:
-        raise ValueError(f"Unknown mode={mode!r}; expected 'linear', 'quadratic', or 'lognormal'.")
-    raw = _make_positive(raw, positive_mode, softness)
-    return raw / jnp.mean(raw)
-
-
 def hod_expected_counts(
     log10_mass: jax.Array,
     hod: HODParams,
@@ -1007,25 +934,6 @@ def apply_fiber_collisions(
 # ---------------------------------------------------------------------------
 
 
-def paint_cic(
-    pos: jax.Array,
-    box_size: float,
-    n_mesh: int,
-    weights: jax.Array | None = None,
-) -> jax.Array:
-    """Cloud-in-cell density contrast `delta(x)` on an `(n_mesh, n_mesh, n_mesh)` periodic mesh.
-
-    Differentiable with respect to `pos` and `weights`.
-    """
-    if weights is None:
-        w = jnp.ones(pos.shape[:1], dtype=pos.dtype)
-    else:
-        w = jnp.asarray(weights, dtype=pos.dtype)
-    mesh = nbody._cic_paint(pos, w, n_mesh, box_size / n_mesh).reshape((n_mesh,) * 3)
-    mean = jnp.mean(mesh)
-    return mesh / jnp.where(mean != 0, mean, 1.0) - 1.0
-
-
 def sample_box_catalog(
     cosmo: Cosmology,
     latents: jax.Array,
@@ -1066,8 +974,9 @@ def sample_box_catalog(
     cell_vol = cell**3
     k_pois, k_jit, k_fog, k_pz, k_cat = jax.random.split(key, 5)
 
-    sigma_chi = float(np.asarray(photoz_comoving_sigma(cosmo, z, sigma_z))) if sigma_z > 0 else 0.0
-    sigma_cat_chi = float(np.asarray(photoz_comoving_sigma(cosmo, z, sigma_cat))) if f_cat > 0 else 0.0
+    h_z = 100.0 * cosmo.h * hubble_e(cosmo, z)
+    sigma_chi = float(sigma_r_from_sigma_nmad(sigma_z, z, h_z)) if sigma_z > 0 else 0.0
+    sigma_cat_chi = float(sigma_r_from_sigma_nmad(sigma_cat, z, h_z)) if f_cat > 0 else 0.0
 
     if model == "lognormal":
         # Pre-warp Gaussian power spectrum for the biased galaxy field b1^2 P_lin(k)
@@ -1239,187 +1148,6 @@ def extract_lightcone_catalog(
 # ---------------------------------------------------------------------------
 
 
-def _legendre(ell: int, mu: jax.Array) -> jax.Array:
-    """Legendre polynomial `L_ell(mu)` for `ell in (0, 2, 4)`."""
-    if ell == 0:
-        return jnp.ones_like(mu)
-    if ell == 2:
-        return 0.5 * (3.0 * mu * mu - 1.0)
-    if ell == 4:
-        mu2 = mu * mu
-        return 0.125 * (35.0 * mu2 * mu2 - 30.0 * mu2 + 3.0)
-    raise ValueError(f"Unsupported multipole ell={ell}; expected 0, 2, or 4.")
-
-
-def _los_unit_vector_np(los: str | Sequence[float]) -> np.ndarray:
-    if isinstance(los, str):
-        mapping = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}
-        if los not in mapping:
-            raise ValueError(f"Periodic-box estimator requires los in ('x', 'y', 'z') or a 3-vector; got {los!r}.")
-        return np.asarray(mapping[los], dtype=np.float64)
-    v = np.asarray(los, dtype=np.float64)
-    return v / np.linalg.norm(v)
-
-
-def measure_pk_multipoles(
-    delta: jax.Array,
-    box_size: float,
-    k_edges: Sequence[float] | np.ndarray,
-    *,
-    los: str | Sequence[float] = "z",
-    ells: Sequence[int] = (0, 2, 4),
-    shot_noise: float | jax.Array = 0.0,
-    compensate_cic: bool = True,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Differentiable periodic-box 3D power-spectrum multipoles `P_ell(k)`.
-
-    Uses the exact Hermitian rfftn mode weights (multiplicity 1 for `kz=0, Nyq`
-    and 2 for `0 < kz < Nyq`), optional CIC window deconvolution, and Legendre
-    projection `P_ell(k) = (2 ell + 1) <(|delta_k|^2 / V - P_shot) L_ell(mu)>`.
-
-    Differentiable with respect to `delta` and `shot_noise`.
-
-    Returns
-    -------
-    k_eff
-        `(n_bins,)` mean wavenumber in each bin (Mpc^-1).
-    pk_ells
-        `(len(ells), n_bins)` measured multipoles (Mpc^3).
-    n_modes
-        `(n_bins,)` effective number of Fourier modes per bin.
-    """
-    n = delta.shape[0]
-    dtype = delta.dtype
-    edges = np.asarray(k_edges, dtype=np.float64)
-    n_bins = len(edges) - 1
-
-    dk = jnp.fft.rfftn(delta) * ((box_size / n) ** 3)
-    kx, ky, kz = nbody._wavevectors(n, box_size, dtype)
-    p3d = (dk.real * dk.real + dk.imag * dk.imag) / (box_size**3)
-    shot = jnp.asarray(shot_noise, dtype=dtype)
-
-    if compensate_cic:
-        cell = box_size / n
-        # Exact Jing (2005) CIC shot-noise window C_CIC(k) = prod(1 - 2/3 sin^2(k_i cell / 2)).
-        c_cic = (
-            (1.0 - (2.0 / 3.0) * jnp.sin(0.5 * kx * cell) ** 2)
-            * (1.0 - (2.0 / 3.0) * jnp.sin(0.5 * ky * cell) ** 2)
-            * (1.0 - (2.0 / 3.0) * jnp.sin(0.5 * kz * cell) ** 2)
-        )
-        w_cic = (
-            (jnp.sinc(kx * cell / (2.0 * math.pi)) ** 2)
-            * (jnp.sinc(ky * cell / (2.0 * math.pi)) ** 2)
-            * (jnp.sinc(kz * cell / (2.0 * math.pi)) ** 2)
-        )
-        p3d_sub = (p3d - shot * c_cic) / (w_cic * w_cic)
-    else:
-        p3d_sub = p3d - shot
-
-    # Mode multiplicity for rfftn along the last axis.
-    nz_k = n // 2 + 1
-    mult_z = np.full(nz_k, 2.0, dtype=np.float64)
-    mult_z[0] = 1.0
-    if n % 2 == 0:
-        mult_z[-1] = 1.0
-    mult = jnp.broadcast_to(jnp.asarray(mult_z, dtype=dtype)[None, None, :], p3d_sub.shape).ravel()
-
-    n_hat = _los_unit_vector_np(los)
-    k_par = n_hat[0] * kx + n_hat[1] * ky + n_hat[2] * kz
-    kk = jnp.sqrt(kx**2 + ky**2 + kz**2)
-    mu = jnp.where(kk > 0, k_par / jnp.where(kk > 0, kk, 1.0), 0.0).ravel()
-    k_flat = kk.ravel()
-    p_flat = p3d_sub.ravel()
-
-    # Static bin assignment.
-    bin_idx = jnp.searchsorted(jnp.asarray(edges, dtype=dtype), k_flat, side="right") - 1
-    valid = (k_flat > 0) & (bin_idx >= 0) & (bin_idx < n_bins)
-    bin_safe = jnp.where(valid, bin_idx, n_bins)
-    w_mode = jnp.where(valid, mult, 0.0)
-
-    n_modes = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_mode)[:n_bins]
-    k_sum = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_mode * k_flat)[:n_bins]
-    denom = jnp.where(n_modes > 0, n_modes, 1.0)
-    k_eff = k_sum / denom
-
-    pk_list = []
-    for ell in ells:
-        leg = _legendre(ell, mu)
-        val = (2 * ell + 1) * p_flat * leg
-        p_sum = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_mode * val)[:n_bins]
-        pk_list.append(p_sum / denom)
-
-    return k_eff, jnp.stack(pk_list, axis=0), n_modes
-
-
-def measure_xi_multipoles(
-    delta: jax.Array,
-    box_size: float,
-    s_edges: Sequence[float] | np.ndarray,
-    *,
-    los: str | Sequence[float] = "z",
-    ells: Sequence[int] = (0, 2, 4),
-    shot_noise: float | jax.Array = 0.0,
-    compensate_cic: bool = False,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Differentiable periodic-box 3D correlation multipoles `xi_ell(s)` via FFT.
-
-    Computes the exact periodic 3D correlation function `xi(s) = IFFT(|delta_k|^2 / V - P_shot)`
-    and bins it into radial shells weighted by `(2 ell + 1) L_ell(mu)`.
-    Differentiable with respect to `delta` and `shot_noise`.
-    """
-    n = delta.shape[0]
-    dtype = delta.dtype
-    edges = np.asarray(s_edges, dtype=np.float64)
-    n_bins = len(edges) - 1
-
-    dk = jnp.fft.rfftn(delta)
-    if compensate_cic:
-        kx, ky, kz = nbody._wavevectors(n, box_size, dtype)
-        cell = box_size / n
-        wx = jnp.sinc(kx * cell / (2.0 * math.pi)) ** 2
-        wy = jnp.sinc(ky * cell / (2.0 * math.pi)) ** 2
-        wz = jnp.sinc(kz * cell / (2.0 * math.pi)) ** 2
-        dk = dk / (wx * wy * wz)
-
-    p3d_cell = (dk.real * dk.real + dk.imag * dk.imag) / (n**3)
-    # Subtract shot noise P_shot / V_cell from Fourier power before inverse FFT.
-    cell_vol = (box_size / n) ** 3
-    p3d_cell = p3d_cell - jnp.asarray(shot_noise, dtype=dtype) / cell_vol
-    p3d_cell = p3d_cell.at[0, 0, 0].set(0.0)
-    xi3d = jnp.fft.irfftn(p3d_cell, s=delta.shape)
-
-    # Signed periodic separation vector s in [-L/2, L/2).
-    coords = np.fft.fftfreq(n, 1.0 / n) * (box_size / n)
-    sx = jnp.asarray(coords, dtype=dtype)[:, None, None]
-    sy = jnp.asarray(coords, dtype=dtype)[None, :, None]
-    sz = jnp.asarray(coords, dtype=dtype)[None, None, :]
-    n_hat = _los_unit_vector_np(los)
-    s_par = n_hat[0] * sx + n_hat[1] * sy + n_hat[2] * sz
-    ss = jnp.sqrt(sx**2 + sy**2 + sz**2)
-    mu = jnp.where(ss > 0, s_par / jnp.where(ss > 0, ss, 1.0), 0.0).ravel()
-    s_flat = ss.ravel()
-    xi_flat = xi3d.ravel()
-
-    bin_idx = jnp.searchsorted(jnp.asarray(edges, dtype=dtype), s_flat, side="right") - 1
-    valid = (s_flat > 0) & (bin_idx >= 0) & (bin_idx < n_bins)
-    bin_safe = jnp.where(valid, bin_idx, n_bins)
-    w_cell = valid.astype(dtype)
-
-    n_pairs = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_cell)[:n_bins]
-    s_sum = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_cell * s_flat)[:n_bins]
-    denom = jnp.where(n_pairs > 0, n_pairs, 1.0)
-    s_eff = s_sum / denom
-
-    xi_list = []
-    for ell in ells:
-        leg = _legendre(ell, mu)
-        val = (2 * ell + 1) * xi_flat * leg
-        x_sum = jnp.zeros(n_bins + 1, dtype=dtype).at[bin_safe].add(w_cell * val)[:n_bins]
-        xi_list.append(x_sum / denom)
-
-    return s_eff, jnp.stack(xi_list, axis=0), n_pairs
-
-
 def kaiser_pk_multipoles(
     k: jax.Array,
     pk_lin: jax.Array,
@@ -1465,81 +1193,7 @@ def kaiser_pk_multipoles(
 
     out = []
     for ell in ells:
-        leg = _legendre(ell, mu)
+        leg = legendre(ell, mu)
         coeff = 0.5 * (2 * ell + 1) * jnp.sum(w * integrand * leg, axis=-1)
         out.append(coeff * pk_arr)
     return jnp.stack(out, axis=0)
-
-
-def fit_kaiser_fsigma8(
-    k_eff: np.ndarray | jax.Array,
-    pk_ells: np.ndarray | jax.Array,
-    pk_lin_at_k: np.ndarray | jax.Array,
-    sigma8_z: float,
-    *,
-    pk_err: np.ndarray | jax.Array | None = None,
-    ells: Sequence[int] = (0, 2),
-    k_min: float = 0.0,
-    k_max: float = 0.12,
-    fit_fog: bool = False,
-    sigma_z_chi: float = 0.0,
-    f_cat: float = 0.0,
-    sigma_cat_chi: float = 0.0,
-) -> dict[str, float]:
-    """Fit Kaiser (+ optional FoG damping and known photo-z kernel) to recover `(b1 * sigma8, f * sigma8)`.
-
-    Uses SciPy nonlinear least squares on `k_min <= k_eff <= k_max`. Returns a
-    dictionary with `b1`, `f`, `b1_sigma8`, `f_sigma8`, `sigma_fog`, `chi2`,
-    and `ndof`.
-    """
-    from scipy.optimize import least_squares
-
-    k_np = np.asarray(k_eff, dtype=np.float64)
-    p_np = np.asarray(pk_ells, dtype=np.float64)
-    plin_np = np.asarray(pk_lin_at_k, dtype=np.float64)
-
-    sel = (k_np >= k_min) & (k_np <= k_max) & np.isfinite(k_np) & (k_np > 0)
-    k_use = k_np[sel]
-    p_use = p_np[: len(ells), sel]
-    plin_use = plin_np[sel]
-    if pk_err is None:
-        err_use = np.maximum(0.05 * np.abs(p_use[0])[None, :], 1.0)
-        err_use = np.broadcast_to(err_use, p_use.shape)
-    else:
-        err_use = np.asarray(pk_err, dtype=np.float64)[: len(ells), sel]
-
-    def residuals(theta):
-        b1_val, f_val = theta[0], theta[1]
-        sig_val = theta[2] if fit_fog else 0.0
-        model = np.asarray(
-            kaiser_pk_multipoles(
-                jnp.asarray(k_use),
-                jnp.asarray(plin_use),
-                b1_val,
-                f_val,
-                ells=ells,
-                sigma_fog=sig_val,
-                sigma_z_chi=sigma_z_chi,
-                f_cat=f_cat,
-                sigma_cat_chi=sigma_cat_chi,
-            )
-        )
-        return ((p_use - model) / err_use).ravel()
-
-    x0 = [1.5, 0.7, 3.0] if fit_fog else [1.5, 0.7]
-    bounds = ([0.1, 0.0, 0.0], [10.0, 3.0, 30.0]) if fit_fog else ([0.1, 0.0], [10.0, 3.0])
-    res = least_squares(residuals, x0=x0, bounds=bounds)
-    b1_hat = float(res.x[0])
-    f_hat = float(res.x[1])
-    sig_hat = float(res.x[2]) if fit_fog else 0.0
-    chi2 = float(np.sum(res.fun**2))
-    ndof = int(res.fun.size - len(res.x))
-    return {
-        "b1": b1_hat,
-        "f": f_hat,
-        "b1_sigma8": b1_hat * float(sigma8_z),
-        "f_sigma8": f_hat * float(sigma8_z),
-        "sigma_fog": sig_hat,
-        "chi2": chi2,
-        "ndof": ndof,
-    }

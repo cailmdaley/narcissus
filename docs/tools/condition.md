@@ -4,7 +4,7 @@
 They're realizations of the [`lognormal`](lognormal.md) lightcone whose projection matches the data where the data constrain it, and is random where they don't.
 Harmonic conditioning (Hoffman–Ribak) corrects an unconstrained draw by the per-$\ell$ Wiener gain, $a_{\rm cond} = a_{\rm sim} + K_\ell (d_{\rm obs} - d_{\rm sim})$.
 It's exact and takes one call, for a linear observation of the shells or for an external field such as a CMB lensing map.
-For masked maps with arbitrary noise, `solve_map_latents` instead optimizes the white-noise latents through the lognormal and Born forward model.
+For masked maps with arbitrary noise, `solve_map_latents` instead optimizes the white-noise latents through the Born projection of the Gaussian shells, or of the lognormal ones with `model="lognormal"`.
 With a perturbed prior mean and noise, it returns one posterior draw per solve (randomize-then-optimize, RTO).
 Every method takes explicit latents and is differentiable.
 Modes outside the conditioned range are identical to an unconstrained draw from the same latents, so constrained and unconstrained mocks stay paired.
@@ -20,7 +20,7 @@ a_cond = condition.condition_hr_masked_resid(gls, obs_map, mask, latents,
                                              obs_weights=W, sigma_pix=sigma)
 
 z, info = condition.solve_map_latents(data_map, inv_var_map, gls, variances, born_weights, nside,
-                                      model="gaussian", prior_mean=z0, pix_noise_std=eps)
+                                      prior_mean=z0, pix_noise_std=eps)
 kappa = condition.forward_convergence_map(z, gls, variances, born_weights, nside, model="lognormal")
 ```
 

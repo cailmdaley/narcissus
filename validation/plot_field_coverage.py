@@ -1,4 +1,4 @@
-"""Plot 100-trial `nside=32` field-level coverage calibration diagnostics for `narcissus.recipes.shear`."""
+"""Plot `nside=32` field-level coverage calibration diagnostics for `narcissus.recipes.shear`."""
 
 from __future__ import annotations
 

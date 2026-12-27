@@ -6,7 +6,7 @@ Chain:
           -> expected lens count maps `i`, noisy count maps `i_hat`, weighted
              overdensity maps `f_hat["lens"]`
           -> shared source chain from `recipes.shear` (Born lensing, NLA alignments,
-             `paint_catalog`, `cond["observe"]`, `weighted_shear_maps`)
+             `paint_sources`, `cond["observe"]`, `weighted_shear_maps`)
           -> 3x2pt pseudo-C_l bandpowers `d = {"gg", "gs", "ss"}` (`fields.sht`)
 
 Bias coefficients (`b1`, `b2`, `bs`, `bnabla` per lens bin) follow the Lagrangian
@@ -44,7 +44,7 @@ import numpy as np
 import numpyro.distributions as dist
 
 from ..cosmology import spectra, theory
-from ..fields import alignments, lensing, lognormal, sht
+from ..fields import lensing, lognormal, sht
 from ..galaxies import clustering
 from . import shear
 
@@ -98,7 +98,7 @@ def _lens_fields(
 
     z_lens = jnp.asarray(cond["z_lens"], dtype=rdtype)
     nz_lens = spectra.shift_stretch_nz(z_lens, jnp.asarray(cond["nz_lens"], dtype=rdtype), shift=theta["dz_lens"])
-    p_lens = alignments.shell_nz_weights(shells, np.asarray(cond["z_lens"]), nz_lens)
+    p_lens = theory.partition_nz(np.asarray(cond["z_lens"]), nz_lens, shells, method="restrict", normalize=True).T
     proj_basis = {name: p_lens @ field for name, field in basis.items()}
     delta_g = clustering.hybrid_bias(
         proj_basis, b1=theta["b1"], b2=theta["b2"], bs=theta["bs"], bnabla=theta["bnabla"],

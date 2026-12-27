@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import time
 
 import glass
 import healpy as hp
@@ -138,7 +137,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, nside, lmax=lmax, grid="healpix", nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, weights="pixel", niter=1, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -149,7 +148,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.0, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -160,7 +159,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.25, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -171,7 +170,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.0, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -218,7 +217,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
                     skews_kappa[key].append(_skewness_unweighted(k_np))
 
         # Theoretical Born kappa C_ell = w_born^T C_shells w_born
-        w_born = np.asarray(lensing.born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0))[-1]
+        w_born = np.asarray(lensing.born_weights(chi, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False))[-1]
         cl_kk_theory = np.einsum("i,j,ijl->l", w_born, w_born, np.asarray(cls_mat))
 
         mean_kk = {k: np.mean(v, axis=0) for k, v in cl_kk.items()}
@@ -304,7 +303,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.lognormal_shells(
             amp * cls_mat, z, lmax=lmax, ncorr=ncorr, grid="GL", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(kappas[-1], lmax=lmax, nside=nside, nthreads=nthreads)
         g_alm = sht.map2alm(gamma * mask[None, :], lmax, spin=2, niter=1, weights=w_pix, nthreads=nthreads)
         return jnp.sum(band * sht.alm2cl(g_alm[0], lmax=lmax))
@@ -313,7 +312,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.lognormal_shells(
             amp * cls_mat, z, nside, lmax=lmax, ncorr=ncorr, grid="healpix", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(
             kappas[-1], lmax=lmax, weights="pixel", niter=1, nthreads=nthreads
         )
@@ -362,7 +361,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.gaussian_alms_to_lognormal_shells(
             alms, variances, lmax=lmax, grid="GL", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
         salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
         cl_ee = sht.alm2cl(salm[0], lmax=lmax)
@@ -375,75 +374,11 @@ def validate_gradients(nthreads: int = 8) -> dict:
     return out
 
 
-def validate_ring_subset_speedup() -> dict:
-    """Measure exactness and speedup of ring-subset synthesis for UNIONS (theta<=60) and Euclid (|b|>=23)."""
-    out = {}
-    for nside in (1024, 2048):
-        lmax = 2 * nside
-        rng = np.random.default_rng(777 + nside)
-        nalm = sht.nalm(lmax)
-        alm = jnp.asarray((rng.standard_normal((2, nalm)) + 1j * rng.standard_normal((2, nalm))))
-        alm = alm.at[:, : lmax + 1].set(alm[:, : lmax + 1].real)
-
-        hpx = sht._hpx_sht_info(nside)
-        unions = sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 3.0)
-        euclid_mask = np.abs(0.5 * math.pi - hpx["theta"]) >= math.radians(23.0)
-        euclid = sht.healpix_ring_subset(nside, ring_mask=euclid_mask)
-
-        res_n = {}
-        for nt in (8, 32):
-            f_full = jax.jit(lambda a: sht.alm2map(a, nside, lmax=lmax, spin=2, nthreads=nt))
-            f_un = jax.jit(
-                lambda a: sht.alm2map_rings(
-                    a, unions["theta"], unions["nphi"], unions["phi0"], unions["ringstart"], lmax=lmax, spin=2, nthreads=nt
-                )
-            )
-            f_eu = jax.jit(
-                lambda a: sht.alm2map_rings(
-                    a, euclid["theta"], euclid["nphi"], euclid["phi0"], euclid["ringstart"], lmax=lmax, spin=2, nthreads=nt
-                )
-            )
-            m_full = f_full(alm); m_full.block_until_ready()
-            m_un = f_un(alm); m_un.block_until_ready()
-            m_eu = f_eu(alm); m_eu.block_until_ready()
-
-            def _t(fn):
-                ts = []
-                for _ in range(3):
-                    t0 = time.perf_counter()
-                    r = fn(alm); r.block_until_ready()
-                    ts.append(time.perf_counter() - t0)
-                return float(np.median(ts))
-
-            t_full = _t(f_full)
-            t_un = _t(f_un)
-            t_eu = _t(f_eu)
-            err_un = float(np.max(np.abs(np.asarray(m_un) - np.asarray(m_full)[:, unions["pix_indices"]])))
-            err_eu = float(np.max(np.abs(np.asarray(m_eu) - np.asarray(m_full)[:, euclid["pix_indices"]])))
-            res_n[str(nt)] = {
-                "full_s": t_full,
-                "unions_s": t_un,
-                "unions_speedup": t_full / t_un,
-                "unions_max_err": err_un,
-                "euclid_s": t_eu,
-                "euclid_speedup": t_full / t_eu,
-                "euclid_max_err": err_eu,
-            }
-            print(
-                f"[rings nside={nside} nt={nt}] full={t_full*1e3:.1f}ms "
-                f"UNIONS={t_un*1e3:.1f}ms ({t_full/t_un:.2f}x, err={err_un:.1e}) "
-                f"Euclid={t_eu*1e3:.1f}ms ({t_full/t_eu:.2f}x, err={err_eu:.1e})"
-            )
-        out[str(nside)] = res_n
-    return out
-
-
 def main():
     summary = {
         "kappa_to_shear_accuracy": validate_kappa_to_shear_accuracy(nthreads=8),
         "spectra_and_skewness": validate_gl_and_f32_spectra_skewness(nthreads=8),
         "gradients": validate_gradients(nthreads=8),
-        "ring_subset_speedup": validate_ring_subset_speedup(),
     }
     out_path = RESULTS / "speed_validation.json"
     out_path.write_text(json.dumps(summary, indent=2))

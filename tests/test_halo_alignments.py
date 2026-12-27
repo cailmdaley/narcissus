@@ -8,7 +8,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from narcissus.fields import alignments
+from narcissus.fields import alignments, sht
+from narcissus.galaxies import catalog
 from narcissus.galaxies import halo_alignments as ha
 import pytest
 
@@ -182,3 +183,20 @@ def test_lensing_is_tangential_and_template_is_radial():
     u1, u2 = ha.satellite_radial_unit(jnp.array([0.0]), jnp.array([87.0]), jnp.array([0.0]), jnp.array([90.0]))
     np.testing.assert_allclose([u1[0], u2[0]], [-1.0, 0.0], atol=1e-12)
     assert g[0, 0] > 0 and abs(g[1, 0]) < 1e-6 * abs(g[0, 0])
+
+
+@pytest.mark.parametrize("spin2", ["IAU", "HEALPix"])
+def test_painted_satellites_point_at_their_hosts(spin2):
+    """In the catalogue, a satellite's position angle is the direction of its host, whichever convention it is written in."""
+    rng = np.random.default_rng(8)
+    n, lmax = 200, 8
+    host_ra, host_dec = rng.uniform(0.0, 360.0, n), rng.uniform(-60.0, 60.0, n)
+    angle, d = rng.uniform(0.0, 2 * np.pi, n), 1e-3
+    east, north = np.cos(angle), np.sin(angle)
+    ra, dec = host_ra + d * east / np.cos(np.radians(host_dec)), host_dec + d * north
+    unit = ha.satellite_radial_unit(ra, dec, host_ra, host_dec)
+    zero = jnp.zeros((1, sht.nalm(lmax)), dtype=complex)
+    cat = catalog.paint_sources(ra, dec, np.zeros(n), kappa_alm=zero, key=jax.random.key(0), spin2=spin2,
+                                intrinsic_shear=ha.halo_intrinsic_shear(np.zeros(n), np.zeros(n, bool), *unit, a_c=0.0, a_s=0.1))
+    along_ra = -east if spin2 == "IAU" else east  # GalSim's sky frame has its first axis to the west
+    np.testing.assert_allclose(np.asarray(cat.e1) + 1j * np.asarray(cat.e2), 0.1 * (along_ra + 1j * north) ** 2, atol=1e-4)

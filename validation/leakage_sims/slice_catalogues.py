@@ -23,10 +23,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from scipy.spatial import cKDTree
 
-from draw import arms_of
+from narcissus.images.five_band.draw_r import arms_of
 from narcissus.measure.shapepipe import split_images
 from sp_validation.zslice_blending import match_truth
-from truth import N_SLICES, tangent_plane
+from narcissus.images.five_band.truth import N_SLICES, tangent_plane
 
 IMAGES = ("noshear", "1p", "1m", "2p", "2m")
 RADIUS = 1.0  # arcsec

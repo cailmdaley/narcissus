@@ -293,15 +293,6 @@ def derived_rows() -> list[dict]:
     """Capability rows and the accuracy rows produced by the validation scripts."""
     rows = [_row("selection forward model", code, "", "capability survey", "capability", text, "", "", how)
             for code, how, text in CAPABILITIES]
-    mit = RESULTS / "selection_mitigation.json"
-    if mit.exists():
-        cmd = "python validation/validate_selection_mitigation.py collect"
-        for sc, d in json.loads(mit.read_text()).items():
-            for m, v in d["methods"].items():
-                prob = f"{sc} contamination injected into narcissus mocks, DR9 south templates, nside 256"
-                rows += [_row("mitigation closure", m, "", prob, "max |bias| / sigma, l < 100",
-                              v["max_abs_bias_over_sigma_ell_lt_100"], "", cmd, f"{v['n_mocks']} paired mocks"),
-                         _row("mitigation closure", m, "", prob, "wall time per mock", v["time_s_per_mock"], "s", cmd)]
     car = RESULTS / "selection_vs_cardiac.json"
     if car.exists():
         d = json.loads(car.read_text())

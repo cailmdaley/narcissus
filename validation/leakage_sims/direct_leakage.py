@@ -18,7 +18,7 @@ import numpy as np
 
 from narcissus.observe.psf_leakage import leakage_terms
 from pairing_scatter import read_arm
-from truth import ARMS, tangent_plane
+from narcissus.images.five_band.truth import ARMS, tangent_plane
 
 NAMES = ("alpha", "beta", "eta")
 

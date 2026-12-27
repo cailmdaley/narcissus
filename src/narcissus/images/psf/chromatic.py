@@ -22,6 +22,8 @@ from typing import Any
 
 import numpy as np
 
+from narcissus.survey.surveys.unions_conditions import PIXEL_SCALE
+
 __all__ = [
     "load_bandpass",
     "sed_photon_weights",
@@ -31,8 +33,10 @@ __all__ = [
     "star_spectral_moments",
     "star_bp_rp_from_bln",
     "chip_psf_moments",
-    "chip_psf_trace_arcsec2",
     "megacam_chromatic_distortion",
+    "SUBARU_LAM_REF_NM",
+    "subaru_growth",
+    "subaru_star_moments",
 ]
 
 
@@ -333,15 +337,6 @@ _PICKLES_RI = np.array(
     ],
     dtype=np.float64,
 )
-_PICKLES_VDCR = np.array(
-    [
-        0.00501852, 0.00501390, 0.00500876, 0.00502731, 0.00499303, 0.00498399, 0.00495433, 0.00493094,
-        0.00495247, 0.00492539, 0.00493569, 0.00492480, 0.00490500, 0.00490470, 0.00486531, 0.00485141,
-        0.00485443, 0.00483259, 0.00476660, 0.00472875, 0.00474813, 0.00473238, 0.00459690, 0.00453790,
-        0.00456010, 0.00445287, 0.00437934, 0.00414563,
-    ],
-    dtype=np.float64,
-)
 _PICKLES_S = 0.5 * _PICKLES_GR + _PICKLES_RI
 _PICKLES_GI = _PICKLES_GR + _PICKLES_RI
 _PICKLES_GR_ORDER = np.argsort(_PICKLES_GR)
@@ -352,7 +347,10 @@ def star_spectral_moments(
     g_r: np.ndarray | None = None,
     g_i: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
+    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``.
+
+    The refraction ``v_dcr_45`` follows from ``b_ln`` by ShapePipe's table of DESI star spectra.
+    """
     from shapepipe.modules.jax_psf_package import colour_term
 
     ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
@@ -378,9 +376,8 @@ def star_spectral_moments(
     )
     valid = np.isfinite(s_val)
     s_clip_b = np.clip(np.where(valid, s_val, 1.0), _OWN_STAR_S_KNOTS[0], _OWN_STAR_S_KNOTS[-1])
-    s_clip_v = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
     b_ln = np.where(valid, np.interp(s_clip_b, _OWN_STAR_S_KNOTS, _OWN_STAR_BLN), colour_term.MEAN_STAR_BLN_644)
-    v_dcr = np.where(valid, np.interp(s_clip_v, _PICKLES_S, _PICKLES_VDCR), colour_term.MEAN_STAR_VDCR)
+    v_dcr = np.where(valid, np.interp(b_ln, colour_term.STAR_BLN_VDCR_KNOTS, colour_term.STAR_BLN_VDCR), colour_term.MEAN_STAR_VDCR)
     return b_ln, v_dcr
 
 
@@ -419,18 +416,75 @@ def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np
     return float(bp_rp[0]) if scalar else bp_rp.reshape(b.shape)
 
 
-def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> tuple[float, float, float]:
+# Subaru's PSF and color -----------------------------------------------------------------------------------------------
+
+# Reference wavelengths of ``b_ln = -<ln(lam / lam_ref)>`` [nm] in Subaru g (as ShapePipe's LAM_REF_HSC_G_NM) and z.
+SUBARU_LAM_REF_NM = {"g": 480.0, "z": 890.0}
+# Mean ``b_ln`` of 4,701 DESI star spectra by Gaia BP - RP.
+_STAR_BP_RP = np.array(
+    [
+        0.658, 0.734, 0.839, 0.946, 1.051, 1.144, 1.267, 1.433,
+        1.593, 1.786, 1.997, 2.207, 2.385, 2.598, 2.930,
+    ],
+    dtype=np.float64,
+)
+_STAR_BLN_SUBARU = {
+    "g": np.array(
+        [
+            -0.00146, -0.00342, -0.00687, -0.00976, -0.01239, -0.01470, -0.01743, -0.02070,
+            -0.02435, -0.02851, -0.03156, -0.03405, -0.03599, -0.03841, -0.04256,
+        ],
+        dtype=np.float64,
+    ),
+    "z": np.array(
+        [
+            -0.00029, -0.00037, -0.00054, -0.00066, -0.00081, -0.00089, -0.00103, -0.00120,
+            -0.00130, -0.00150, -0.00174, -0.00202, -0.00233, -0.00272, -0.00335,
+        ],
+        dtype=np.float64,
+    ),
+}
+# The color term of Subaru z: 87,429 single stars of G = 18 to 19.5 in 624 coadds against ShapePipe's `HscCoaddPsf`.
+# Its slope near 1 is 2.5 times the atmosphere's and falls with seeing, so it belongs to the optics or the detector.
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_P_SEE = 0.158
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_DT_OPT_ARCSEC2 = 0.136
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_BLN_REF = -0.00158
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+HSC_Z_OFFSET = 0.00084
+
+
+def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
+    """``b_ln`` in Subaru ``band`` of stars with Gaia ``bp_rp``, from DESI star spectra; NaN where the color is."""
+    return np.interp(np.asarray(bp_rp, dtype=np.float64), _STAR_BP_RP, _STAR_BLN_SUBARU[band])
+
+
+# @sc [decision:images_and_psf.subaru_chromatic_psf]
+def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray) -> np.ndarray:
+    """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
+
+    In `g` it is what ShapePipe stretches the model by (``colour_term.hsc_g_dlnT``). In `z` it is the same form,
+    fitted on single stars; ShapePipe has no such term. An object without a color takes that of the reference stars.
+    """
+    from shapepipe.modules.jax_psf_package import colour_term
+
+    b = np.asarray(b_ln, dtype=np.float64)
+    t = np.asarray(t_psf_arcsec2, dtype=np.float64)
+    if band == "g":
+        return np.expm1(colour_term.hsc_g_dlnT(np.where(np.isfinite(b), b, colour_term.HSC_G_BLN_REF), t))
+    slope = HSC_Z_P_SEE + HSC_Z_DT_OPT_ARCSEC2 / t
+    return np.expm1(HSC_Z_OFFSET + slope * np.where(np.isfinite(b), b - HSC_Z_BLN_REF, 0.0))
+
+
+def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = PIXEL_SCALE) -> tuple[float, float, float]:
     """Adaptive moments ``(g1, g2, T_arcsec2)`` of a chip PSF stamp via ShapePipe's ``star_field.moments``."""
     from shapepipe.modules.psfex_reg_package import star_field
 
     g1, g2, t_pix = star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0]
     t = max(float(t_pix) * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
     return (float(g1) if np.isfinite(g1) else 0.0), (float(g2) if np.isfinite(g2) else 0.0), t
-
-
-def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
-    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] via ShapePipe's ``star_field.moments``."""
-    return chip_psf_moments(stamp, pixel_scale=pixel_scale)[2]
 
 
 # @sc [decision:images_and_psf.megacam_chromatic_psf]

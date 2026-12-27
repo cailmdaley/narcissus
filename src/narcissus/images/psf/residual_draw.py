@@ -94,7 +94,7 @@ class ResidualPrior:
         return self.noise0 + self.noise_snr / np.maximum(np.asarray(snr, float), 1.0) ** 2
 
 
-def chip_polynomials(x1, y1, nx: int | None = None, ny: int | None = None) -> np.ndarray:
+def _chip_polynomials(x1, y1, nx: int | None = None, ny: int | None = None) -> np.ndarray:
     """The six polynomials of total degree <= 2, orthonormal over a chip, at 1-based pixels: ``(N, 6)``."""
     from shapepipe.modules.psfex_reg_package import psfex_reg
 
@@ -126,7 +126,7 @@ class _Points:
         for c in np.unique(self.ccd):
             m = self.ccd == c
             self.uv[m] = chip_uv[c](np.asarray(x1)[m], np.asarray(y1)[m])
-        self.poly = chip_polynomials(x1, y1)
+        self.poly = _chip_polynomials(x1, y1)
 
 
 def _matern(a: np.ndarray, b: np.ndarray, length: float) -> np.ndarray:
@@ -168,7 +168,7 @@ def _unit_covariances(
     unit-variance chip polynomials."""
     nx1, ny1 = _projection_nodes()
     n_proj = len(nx1)
-    q = chip_polynomials(nx1, ny1) / n_proj  # node weights of each polynomial's coefficient
+    q = _chip_polynomials(nx1, ny1) / n_proj  # node weights of each polynomial's coefficient
     ca, cb = np.unique(a.ccd), np.unique(b.ccd)
     na, nb = len(ca), len(cb)
     node_a = np.concatenate(
@@ -322,7 +322,7 @@ def draw_residual_grids(
     xg = psfex_reg.XC + psfex_reg.LX * np.linspace(-1.0, 1.0, nx)
     yg = psfex_reg.YC + psfex_reg.LY * np.linspace(-1.0, 1.0, ny)
     X, Y = (a.ravel() for a in np.meshgrid(xg, yg))
-    basis = chip_polynomials(X, Y)
+    basis = _chip_polynomials(X, Y)
     trapz = np.outer(*(np.r_[0.5, np.ones(n - 2), 0.5] / (n - 1) for n in (ny, nx))).ravel()
     node_uv = {c: chip_uv[c](X, Y) for c in ccds}
     all_uv = np.concatenate(list(node_uv.values()))
@@ -333,7 +333,7 @@ def draw_residual_grids(
     n_star = len(stars["ccd"])
     pts = _Points(stars["x1"], stars["y1"], stars["ccd"], chip_uv) if n_star else None
     nx1, ny1 = _projection_nodes()
-    q_proj = chip_polynomials(nx1, ny1) / len(nx1)
+    q_proj = _chip_polynomials(nx1, ny1) / len(nx1)
     proj_uv = {c: chip_uv[c](nx1, ny1) for c in ccds} if n_star else {}
     star_ccds = np.unique(stars["ccd"]) if n_star else np.empty(0, int)
     star_masks = {int(c): stars["ccd"] == c for c in star_ccds}

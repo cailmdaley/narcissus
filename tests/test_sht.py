@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
+from astropy.io import fits
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -72,26 +74,6 @@ def test_alm2map_adjoint_identity(spin: int):
     adj = sht.adjoint_alm2map(m, lmax, spin=spin)
     rhs = sht.alm_inner_product(alm, adj, lmax=lmax)
     np.testing.assert_allclose(float(lhs), float(rhs), rtol=1e-13, atol=1e-13)
-
-
-@pytest.mark.parametrize("spin", [0, 2])
-@pytest.mark.parametrize("niter", [0, 3])
-def test_map2alm_adjoint_identity(spin: int, niter: int):
-    nside, lmax = 16, 32
-    rng = np.random.default_rng(300 + spin * 10 + niter)
-    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
-    npix = sht.nside2npix(nside)
-    m_shape = (npix,) if spin == 0 else (2, npix)
-    m = jnp.asarray(rng.standard_normal(m_shape))
-    # Test with non-uniform positive quadrature weights as well
-    weights = jnp.asarray((4.0 * np.pi / npix) * (1.0 + 0.05 * rng.standard_normal(npix)))
-
-    lhs = sht.alm_inner_product(
-        sht.map2alm(m, lmax, spin=spin, niter=niter, weights=weights), alm, lmax=lmax
-    )
-    adj = sht.adjoint_map2alm(alm, nside, lmax=lmax, spin=spin, niter=niter, weights=weights)
-    rhs = jnp.sum(m * adj)
-    np.testing.assert_allclose(float(lhs), float(rhs), rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("spin", [0, 2])
@@ -275,7 +257,8 @@ def test_async_sht_teardown_exits_cleanly():
         "for _ in range(4):\n"
         "    _ = sht.synthesis_points(alm_j, ra, dec, lmax=lmax, spin=0, nthreads=2)\n"
     )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    env = {**os.environ, "JAX_PLATFORMS": "cpu"}  # `ducc0`'s queued calls are what can abort at exit
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env)
     assert proc.returncode == 0, f"rc={proc.returncode} stderr={proc.stderr!r}"
 
 
@@ -291,28 +274,28 @@ def test_gl_shape_fits_shtns_and_stays_exact():
     np.testing.assert_allclose(back, alm, atol=1e-12)
 
 
-def test_shtns_backend_matches_ducc0_with_exact_adjoints():
-    pytest.importorskip("shtns")
-    lmax = 64
-    ntheta, nphi = sht.gl_shape(lmax)
-    rng = np.random.default_rng(7)
-    alm = jnp.asarray(_random_alm(rng, lmax))
-    m = jnp.asarray(rng.standard_normal((ntheta, nphi)))
-    for fn in (
-        lambda be: sht.alm2map_gl(alm, lmax, backend=be),
-        lambda be: sht.map2alm_gl(m, lmax, backend=be),
-        lambda be: sht.adjoint_alm2map_gl(m, lmax, backend=be),
-        lambda be: sht.adjoint_map2alm_gl(alm, ntheta, nphi, lmax, backend=be),
-    ):
-        ref, got = np.asarray(fn("ducc0")), np.asarray(fn("shtns"))
-        assert np.max(np.abs(got - ref)) < 1e-10 * np.max(np.abs(ref))
+@pytest.mark.parametrize("nside", [32, 256])
+def test_load_pixel_weights_matches_astropy(nside: int):
+    path = sht._find_pixel_weights_file(nside)
+    if path is None:
+        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
+    w_pure = sht.load_pixel_weights(nside)
+    with fits.open(path) as hdul:
+        pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
+    w_ref = sht._expand_pixel_weights(nside, pw_comp)
+    np.testing.assert_array_equal(w_pure, w_ref)
 
-    # Reverse mode through a nonlinearity uses the SHTns adjoints; compare with ducc0.
-    def loss(a, be):
-        return jnp.sum(jnp.expm1(0.1 * sht.alm2map_gl(a, lmax, backend=be)) ** 2)
 
-    g_ref = jax.grad(loss)(alm, "ducc0")
-    g_shtns = jax.grad(loss)(alm, "shtns")
-    np.testing.assert_allclose(g_shtns, g_ref, rtol=1e-9, atol=1e-12 * float(jnp.max(jnp.abs(g_ref))))
-    with pytest.raises(ValueError):
-        sht.alm2map_gl(jnp.stack([alm, alm]), lmax, spin=2, backend="shtns")
+@pytest.mark.parametrize("spin", [0, 2])
+@pytest.mark.parametrize("oversample", [1.0, 1.25])
+def test_gl_roundtrip(spin: int, oversample: float):
+    lmax = 48
+    rng = np.random.default_rng(3000 + spin * 10 + int(oversample * 100))
+    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
+    ntheta, nphi = sht.gl_shape(lmax, oversample=oversample)
+
+    # Exact 1-pass roundtrip
+    m_gl = jax.jit(lambda a: sht.alm2map_gl(a, lmax=lmax, spin=spin, oversample=oversample))(alm)
+    assert m_gl.shape == ((ntheta, nphi) if spin == 0 else (2, ntheta, nphi))
+    alm_back = jax.jit(lambda m: sht.map2alm_gl(m, lmax, spin=spin))(m_gl)
+    np.testing.assert_allclose(np.asarray(alm_back), np.asarray(alm), rtol=1e-13, atol=1e-13)

@@ -27,7 +27,7 @@ from jaxtyping import ArrayLike
 import numpy as np
 from scipy.spatial import cKDTree
 
-from ..cosmology.theory import C_KMS, Cosmology
+from ..cosmology.theory import RHO_CRIT_H2, Cosmology
 from . import nbody
 
 __all__ = [
@@ -39,7 +39,6 @@ __all__ = [
     "emulator_lightcone_halos",
 ]
 
-_RHO_CRIT_H2 = 2.77536627e11  # Msun / Mpc^3 / h^2
 
 try:
     import numba as _numba
@@ -106,8 +105,8 @@ class LightconeHaloCatalog:
         Comoving distance from the observer in Mpc.
     m200m, r200m, m200c, r200c, mass_fof, n_part
         Halo masses (`M_sun`), comoving radii (`Mpc`), and FoF particle counts.
-    v_rad
-        Line-of-sight peculiar velocity `v_r / c` (positive away from observer), or `None`.
+    v_los
+        Line-of-sight peculiar velocity in km/s (positive away from the observer), or `None`.
     shell
         0-indexed lightcone shell each halo belongs to.
     """
@@ -122,7 +121,7 @@ class LightconeHaloCatalog:
     r200c: np.ndarray
     mass_fof: np.ndarray
     n_part: np.ndarray
-    v_rad: np.ndarray | None
+    v_los: np.ndarray | None
     shell: np.ndarray
 
     @property
@@ -816,7 +815,7 @@ def find_halos(
     h = float(cosmo.h)
     om = float(cosmo.omega_m)
     w0 = float(cosmo.w0)
-    rho_crit_0 = _RHO_CRIT_H2 * h * h
+    rho_crit_0 = RHO_CRIT_H2 * h * h
     rho_m_com = om * rho_crit_0
     e2_z = om * (1.0 + float(z)) ** 3 + (1.0 - om) * (1.0 + float(z)) ** (3.0 * (1.0 + w0))
     rho_c_com = rho_crit_0 * e2_z / (1.0 + float(z)) ** 3
@@ -1049,7 +1048,7 @@ def tile_halos_lightcone(
             cols["shell"].append(np.full(chi_s.size, s, dtype=np.int32))
             if has_vel:
                 if cat.vel is not None:
-                    vr = np.sum(r_s * cat.vel[sel], axis=1) / (np.maximum(chi_s, 1e-12) * C_KMS)
+                    vr = np.sum(r_s * cat.vel[sel], axis=1) / np.maximum(chi_s, 1e-12)
                 else:
                     vr = np.zeros(chi_s.size, dtype=np.float64)
                 v_parts.append(vr)
@@ -1059,7 +1058,7 @@ def tile_halos_lightcone(
         return LightconeHaloCatalog(
             ra=empty, dec=empty, z=empty, chi=empty, m200m=empty, r200m=empty,
             m200c=empty, r200c=empty, mass_fof=empty, n_part=np.empty(0, dtype=np.int32),
-            v_rad=empty if has_vel else None, shell=np.empty(0, dtype=np.int32),
+            v_los=empty if has_vel else None, shell=np.empty(0, dtype=np.int32),
         )
 
     return LightconeHaloCatalog(
@@ -1073,7 +1072,7 @@ def tile_halos_lightcone(
         r200c=np.concatenate(cols["r200c"]),
         mass_fof=np.concatenate(cols["mass_fof"]),
         n_part=np.concatenate(cols["n_part"]),
-        v_rad=np.concatenate(v_parts) if has_vel else None,
+        v_los=np.concatenate(v_parts) if has_vel else None,
         shell=np.concatenate(cols["shell"]),
     )
 

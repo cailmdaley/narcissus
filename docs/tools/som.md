@@ -6,7 +6,6 @@ A self-organizing map (SOM) is a two-dimensional grid of cells, each with its ow
 `narcissus` uses the maps for two jobs:
 
 - [`observe.selection.organised_visibility`](selection.md) groups sky pixels with similar observing conditions.
-- The [selection optimization study](../studies/selection-optimisation.md) places emulated galaxies in the tomographic bins that DES Y6 defined on its own map.
 
 To calibrate the redshift distribution of a measured sample with a map, call `sp_validation.nz.calibration`.
 

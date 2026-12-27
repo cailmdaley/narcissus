@@ -27,19 +27,6 @@ outputs:
       command: >-
         narcissus-validate validate_alignments.py --artifact validation/results/alignments_validation.json --out {output}
 
-  ia_higher_order_fig:
-    label: Higher-order intrinsic alignment statistics study figure
-    type: figure
-    format: png
-    description: >-
-      Compares peak counts and higher-order statistics across NLA, delta-NLA,
-      halo IA, and shell-product TT (`docs/figures/ia_higher_order.png`).
-    decisions:
-      - ia_field_model
-    recipe:
-      command: >-
-        narcissus-validate plot_ia_higher_order.py --artifact docs/figures/ia_higher_order.png --out {output}
-
   baryons_validation:
     label: BCemu2025, HMcode, and A_mod baryonic feedback validation
     type: metric
@@ -99,45 +86,12 @@ outputs:
       command: >-
         narcissus-validate validate_extragalactic.py --artifact validation/results/extragalactic_xgpaint.json --out {output} -- xgpaint
 
-  mm_foreground_bias:
-    label: Millimeter foreground bias on CMB lensing cross galaxy clustering
-    type: metric
-    format: json
-    description: >-
-      Quantifies 150 GHz CIB, tSZ, and radio foreground bias on kappa_TT x g
-      and its reduction under point-source bias hardening
-      (`validation/results/extragalactic_bias.json`).
-    inputs:
-      - root.websky_catalog
-      - extragalactic_parity
-    decisions:
-      - cmb_lensing_estimator
-      - mm_foreground_model
-    recipe:
-      command: >-
-        narcissus-validate study_mm_foreground_bias.py --artifact validation/results/extragalactic_bias.json --out {output} -- plot
-
-  mm_foreground_bias_fig:
-    label: Millimeter foreground bias study figure
-    type: figure
-    format: png
-    tags:
-      - overview
-    description: >-
-      Headline figure for `docs/studies/mm-foreground-bias.md`
-      (`docs/figures/extragalactic_bias.png`).
-    inputs:
-      - mm_foreground_bias
-    recipe:
-      command: >-
-        narcissus-validate study_mm_foreground_bias.py --artifact docs/figures/extragalactic_bias.png --out {output} -- plot
-
 decisions:
   ia_field_model:
     label: Intrinsic alignment field model and CCL/DES amplitude normalization
     rationale: >-
       `fields.alignments` normalizes NLA and TATT using the CCL/DES convention
-      (`C1_RHO_CRIT = 5e-14 * 2.77536627e11`, `z_pivot = 0.62`), while
+      (`theory.C1_RHO_CRIT`, `z_pivot = 0.62`), while
       `galaxies.halo_alignments` implements Gatti (2026) halo IA with
       `z_pivot = 0.67` and `minimum_axis_ratio = 0.15` for elliptical NFW
       satellite orbits. Values: alignments.py#nla_amplitude::z_pivot = 0.62;
@@ -216,11 +170,3 @@ findings:
     evidence:
       - artifact: baryons_validation#committed
       - artifact: alignments_validation#committed
-  mm_foreground_bias_hardening:
-    claim: >-
-      At 150 GHz, combined WebSky CIB, tSZ, and radio foregrounds bias
-      kappa_TT x g by -1.9 +/- 0.4% across 100 <= L < 1000, and point-source
-      bias hardening reduces the bias to -0.3 +/- 0.4%.
-    evidence:
-      - artifact: mm_foreground_bias#committed
-      - artifact: mm_foreground_bias_fig#committed

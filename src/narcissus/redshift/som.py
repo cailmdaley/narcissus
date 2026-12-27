@@ -42,6 +42,10 @@ class SOM:
         ``"euclidean"`` or ``"asinh"``.
     wrap : bool
         Whether the 2D grid has toroidal (periodic) boundary conditions.
+    min_error, ln_scale_sigma, ln_scale_step, max_sigma : float
+        Parameters of the asinh distance: fractional error floor, prior width of the
+        log flux scale of each object, grid spacing in it, and half-range in units of
+        the width. With ``ln_scale_sigma=0`` the scale is fixed to 1.
     """
 
     code: jax.Array
@@ -50,19 +54,24 @@ class SOM:
     scale: jax.Array
     metric: str = "euclidean"
     wrap: bool = False
+    min_error: float = 0.01
+    ln_scale_sigma: float = 0.4
+    ln_scale_step: float = 0.02
+    max_sigma: float = 3.0
 
     @property
     def n_cells(self) -> int:
         return int(self.shape[0] * self.shape[1])
 
     def tree_flatten(self):
-        return (self.code, self.center, self.scale), (self.shape, self.metric, self.wrap)
+        distance = (self.min_error, self.ln_scale_sigma, self.ln_scale_step, self.max_sigma)
+        return (self.code, self.center, self.scale), (self.shape, self.metric, self.wrap, *distance)
 
     @classmethod
     def tree_unflatten(cls, aux, children):
         code, center, scale = children
-        shape, metric, wrap = aux
-        return cls(code=code, shape=shape, center=center, scale=scale, metric=metric, wrap=wrap)
+        shape, *rest = aux
+        return cls(code, shape, center, scale, *rest)
 
 
 def _scale_grid(
@@ -198,10 +207,6 @@ def assign_som(
     features: jax.Array | np.ndarray,
     *,
     errors: jax.Array | np.ndarray | None = None,
-    min_error: float = 0.0,
-    ln_scale_sigma: float = 0.4,
-    ln_scale_step: float = 0.02,
-    max_sigma: float = 3.0,
     batch_size: int | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Nearest cell of each object, and the squared distance to it.
@@ -209,15 +214,11 @@ def assign_som(
     Parameters
     ----------
     som : SOM
-        Trained map, or one built from given cell prototypes.
+        Trained map, or one built from given cell prototypes; it holds the distance.
     features : (n_obj, n_features) array
         Feature vectors (or fluxes when ``som.metric == "asinh"``).
     errors : (n_obj, n_features) array, optional
         Flux uncertainties, required when ``som.metric == "asinh"``.
-    min_error, ln_scale_sigma, ln_scale_step, max_sigma : float
-        Parameters of the asinh distance: fractional error floor, prior width of the
-        log flux scale of each object, grid spacing in it, and half-range in units of
-        the width. With ``ln_scale_sigma=0`` the scale is fixed to 1.
     batch_size : int, optional
         Chunk size along the object axis for bounded-memory evaluation on large
         catalogues. Defaults to 16384 (Euclidean) or 256 (asinh).
@@ -238,11 +239,11 @@ def assign_som(
             return _euclid_chunk(code, _chunk(features, start, size, dtype), center, scale)
     elif som.metric == "asinh":
         size = min(n, batch_size or 256)
-        scales = _scale_grid(ln_scale_sigma, ln_scale_step, max_sigma, dtype)
+        scales = _scale_grid(som.ln_scale_sigma, som.ln_scale_step, som.max_sigma, dtype)
 
         def nearest(start):
             fluxes, errs = _chunk(features, start, size, dtype), _chunk(errors, start, size, dtype, fill=1.0)
-            return _asinh_chunk(code, fluxes, errs, *scales, min_error)
+            return _asinh_chunk(code, fluxes, errs, *scales, som.min_error)
     else:
         raise ValueError(f"Unknown SOM metric {som.metric!r}")
 
@@ -356,7 +357,7 @@ def train_som(
     key : jax.Array, optional
         PRNG key for random jitter (``"pca"``) or random initialisation.
     min_error, ln_scale_sigma, ln_scale_step, max_sigma : float
-        Noise-aware metric parameters for ``metric="asinh"``.
+        Parameters of the asinh distance, kept on the map (see `SOM`).
     batch_size : int, optional
         Chunk size for the assignment within each epoch.
     """
@@ -422,18 +423,16 @@ def train_som(
             log_next = jnp.where(den > 1e-12, num / jnp.where(den > 1e-12, den, 1.0), jnp.log(code_cur))
             return jnp.exp(log_next)
 
+        def as_som(code):
+            return SOM(code, (ny, nx), zero_c, one_s, "asinh", wrap, min_error, ln_scale_sigma, ln_scale_step, max_sigma)
+
         for sigma in sigmas:
-            tmp_som = SOM(code=code, shape=(ny, nx), center=zero_c, scale=one_s, metric="asinh", wrap=wrap)
-            cells_idx, _ = assign_som(
-                tmp_som, x_raw, errors=ee, min_error=0.0,
-                ln_scale_sigma=ln_scale_sigma, ln_scale_step=ln_scale_step,
-                max_sigma=max_sigma, batch_size=batch_size,
-            )
+            cells_idx, _ = assign_som(as_som(code), x_raw, errors=err_raw, batch_size=batch_size)
             ky = _gaussian_1d_matrix(ny, float(sigma), wrap, dtype)
             kx = _gaussian_1d_matrix(nx, float(sigma), wrap, dtype)
             code = _asinh_update(code, cells_idx, ky, kx)
 
-        return SOM(code=code, shape=(ny, nx), center=zero_c, scale=one_s, metric="asinh", wrap=wrap)
+        return as_som(code)
 
     raise ValueError(f"Unknown metric={metric!r}; expected 'euclidean' or 'asinh'.")
 

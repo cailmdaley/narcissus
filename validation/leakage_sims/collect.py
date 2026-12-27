@@ -34,7 +34,7 @@ from block import K, NX, NY, chip_header
 from narcissus.images.chip import ChipDrawer, pin_worker
 from narcissus.images.fast_jax import render_batch_psf_basis
 from narcissus.images.psf.star_residuals import interp_grid
-from truth import ARMS
+from narcissus.images.five_band.truth import ARMS
 
 SIDE, BATCH = 51, 128
 

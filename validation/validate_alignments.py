@@ -101,7 +101,7 @@ chi_src = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z_nz))) / d_h
 w_born = np.asarray(lensing.born_source_weights(
     jnp.asarray(nz), z_eff, w_lens, chi, e_z, OM, chi_sources=jnp.asarray(chi_src)
 ))  # (B, S)
-p_ia = np.asarray(alignments.shell_nz_weights(shells, z_nz, jnp.asarray(nz)))  # (B, S)
+p_ia = np.asarray(theory.partition_nz(z_nz, jnp.asarray(nz), shells, method="restrict", normalize=True).T)  # (B, S)
 
 ell = np.arange(LMAX + 1)
 ks2 = np.asarray(lensing.kappa_to_shear_factor(LMAX)) ** 2
@@ -268,7 +268,7 @@ z_a = z_eff
 f_narc = np.asarray(alignments.nla_amplitude(cosmo, jnp.asarray(z_a), a_ia=1.0))
 f_ccl = -5e-14 * ccl.physical_constants.RHO_CRITICAL * OM / ccl.growth_factor(cosmo_ccl, 1 / (1 + z_a))
 f_glass = np.array([_kappa_ia_nla(1.0, z, 1.0, glass_cosmo) for z in z_a])
-f_brt = brt_ia.F_nla(z_a, OM, 1.0, alignments.C1_RHO_CRIT)
+f_brt = brt_ia.F_nla(z_a, OM, 1.0, theory.C1_RHO_CRIT)
 f_ufa = np.array([probe_weights.F_NLA_model(z, 1.0, 0.0, 0.0, astro) for z in z_a])
 amp = {name: dict(max_rel_dev=float(np.max(np.abs(f / f_ccl - 1))), mean_ratio=float(np.mean(f / f_ccl)))
        for name, f in [("narcissus", f_narc), ("GLASS 2026.5", f_glass), ("BornRaytrace", f_brt), ("UFalcon 2.0.0", f_ufa)]}

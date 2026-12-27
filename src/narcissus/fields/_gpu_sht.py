@@ -42,9 +42,17 @@ def _find_libnvrtc() -> str | None:
     return None
 
 
-@functools.lru_cache(maxsize=1)
 def gpu_available() -> bool:
-    """Return True when JAX has a CUDA GPU device and `libcuda`/`libnvrtc` can load."""
+    """Whether the CUDA kernels can run: JAX puts its arrays on a CUDA GPU, and `libcuda`/`libnvrtc` load.
+
+    Under `jax.default_device(cpu)` the arrays are in host memory, which the kernels cannot read.
+    """
+    default = jax.config.jax_default_device
+    return getattr(default, "platform", default) != "cpu" and _cuda_loads()
+
+
+@functools.lru_cache(maxsize=1)
+def _cuda_loads() -> bool:
     try:
         devs = jax.devices()
     except (RuntimeError, ValueError, OSError):
@@ -58,19 +66,27 @@ def gpu_available() -> bool:
     return _find_libnvrtc() is not None
 
 
-def resolve_device(device: DeviceOption = "auto") -> Literal["cpu", "gpu"]:
-    """Resolve `device` (`"auto"`, `"cpu"`, or `"gpu"`) to `"cpu"` or `"gpu"`."""
+def resolve_device(device: DeviceOption = "auto", *arrays, unsupported: str = "") -> Literal["cpu", "gpu"]:
+    """Where a computation on `arrays` runs: `"gpu"` if it can, for `"auto"` and `"gpu"`, else `"cpu"`.
+
+    The kernels need a CUDA GPU and concrete arrays. `unsupported` names what else rules them out,
+    if anything does. When they cannot run, `"auto"` gives `"cpu"` and `"gpu"` raises.
+    """
     if device not in ("auto", "cpu", "gpu"):
         raise ValueError(f"device must be 'auto', 'cpu', or 'gpu', got {device!r}")
     if device == "cpu":
         return "cpu"
-    if device == "gpu":
-        if not gpu_available():
-            raise RuntimeError(
-                "device='gpu' requested, but no CUDA GPU with libnvrtc is available"
-            )
+    if any(isinstance(x, jax.core.Tracer) for x in arrays):
+        reason = "arrays traced by jit, grad, or vmap run on the CPU only"
+    elif unsupported:
+        reason = f"{unsupported} run on the CPU only"
+    elif not gpu_available():
+        reason = "no CUDA GPU with libnvrtc is available"
+    else:
         return "gpu"
-    return "gpu" if gpu_available() else "cpu"
+    if device == "gpu":
+        raise RuntimeError(f"device='gpu' requested, but {reason}")
+    return "cpu"
 
 
 _CUDA_SRC = r"""
@@ -1207,24 +1223,20 @@ def _fourier_to_gl_map(fr: jax.Array, fi: jax.Array, *, ntheta: int, nphi: int, 
     return jnp.fft.irfft(fc, n=nphi, axis=-1, norm="forward")
 
 
-@functools.partial(jax.jit, static_argnames=("ntheta", "lmax", "use_weights"))
+@functools.partial(jax.jit, static_argnames=("ntheta", "lmax"))
 def _gl_map_to_fourier(
-    maps_b: jax.Array, w_half: jax.Array, *, ntheta: int, lmax: int, use_weights: bool
+    maps_b: jax.Array, w_half: jax.Array, *, ntheta: int, lmax: int
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Convert `(B, ntheta, nphi)` real maps to `(B, lmax+1, nhalf)` even/odd Fourier rings."""
+    """Convert `(B, ntheta, nphi)` real maps to `(B, lmax+1, nhalf)` even/odd Fourier rings, times the quadrature weights."""
     nhalf = (ntheta + 1) // 2
     g = jnp.fft.rfft(maps_b, axis=-1)[:, :, : lmax + 1]  # (B, ntheta, lmax+1)
     gn = g[:, :nhalf, :]
     gs = g[:, ::-1, :][:, :nhalf, :]
     gp = gn + gs
     gm = gn - gs
-    if use_weights:
-        wf = w_half.astype(maps_b.dtype)[None, :, None]
-        gp = gp * wf
-        gm = gm * wf
-    elif (ntheta % 2) == 1:
-        # Adjoint (unweighted): equator appears in both gn and gs, so halve it.
-        gp = gp.at[:, nhalf - 1, :].multiply(0.5)
+    wf = w_half.astype(maps_b.dtype)[None, :, None]
+    gp = gp * wf
+    gm = gm * wf
     gp = gp.transpose(0, 2, 1)  # (B, lmax+1, nhalf)
     gm = gm.transpose(0, 2, 1)
     return jnp.asarray(gp.real), jnp.asarray(gp.imag), jnp.asarray(gm.real), jnp.asarray(gm.imag)
@@ -1347,9 +1359,9 @@ def alm2map_gl_gpu(
 
 
 def map2alm_gl_spin0_batch_gpu(
-    maps_b: jax.Array, *, lmax: int, adjoint: bool = False
+    maps_b: jax.Array, *, lmax: int
 ) -> jax.Array:
-    """Exact GL analysis (or adjoint synthesis when `adjoint=True`) of `(B, ntheta, nphi)` maps on GPU."""
+    """Exact GL analysis of `(B, ntheta, nphi)` maps on GPU."""
     mod = _get_module()
     maps_b = jnp.asarray(maps_b)
     B, ntheta, nphi = maps_b.shape
@@ -1367,7 +1379,7 @@ def map2alm_gl_spin0_batch_gpu(
         sub = maps_b[start : start + 4]
         nb = sub.shape[0]
         gpr, gpi, gmr, gmi = _gl_map_to_fourier(
-            sub, w_nh, ntheta=ntheta, lmax=lmax, use_weights=not adjoint
+            sub, w_nh, ntheta=ntheta, lmax=lmax
         )
         alm_re = jnp.zeros((nb, nalm), dtype=rdtype)
         alm_im = jnp.zeros((nb, nalm), dtype=rdtype)
@@ -1404,11 +1416,11 @@ def map2alm_gl_spin0_batch_gpu(
     return jnp.concatenate(out_chunks, axis=0)
 
 
-def map2alm_gl_gpu(m: jax.Array, *, lmax: int, spin: int, adjoint: bool = False) -> jax.Array:
-    """Exact GL analysis (or adjoint synthesis when `adjoint=True`) for spin-0 `(ntheta, nphi)` or spin-2 `(2, ntheta, nphi)`."""
+def map2alm_gl_gpu(m: jax.Array, *, lmax: int, spin: int) -> jax.Array:
+    """Exact GL analysis for spin-0 `(ntheta, nphi)` or spin-2 `(2, ntheta, nphi)`."""
     m = jnp.asarray(m)
     if spin == 0:
-        return map2alm_gl_spin0_batch_gpu(m[None, :, :], lmax=lmax, adjoint=adjoint)[0]
+        return map2alm_gl_spin0_batch_gpu(m[None, :, :], lmax=lmax)[0]
     if spin != 2:
         raise ValueError(f"GPU GL SHT supports spin=0 or spin=2, got spin={spin}")
 
@@ -1422,10 +1434,10 @@ def map2alm_gl_gpu(m: jax.Array, *, lmax: int, spin: int, adjoint: bool = False)
     l2cm, moff = _cached_m_tables(lmax)
 
     qpr, qpi, qmr, qmi = _gl_map_to_fourier(
-        m[0:1], w_nh, ntheta=ntheta, lmax=lmax, use_weights=not adjoint
+        m[0:1], w_nh, ntheta=ntheta, lmax=lmax
     )
     upr, upi, umr, umi = _gl_map_to_fourier(
-        m[1:2], w_nh, ntheta=ntheta, lmax=lmax, use_weights=not adjoint
+        m[1:2], w_nh, ntheta=ntheta, lmax=lmax
     )
     e_re = jnp.zeros(nalm, dtype=rdtype)
     e_im = jnp.zeros(nalm, dtype=rdtype)

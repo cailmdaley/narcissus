@@ -4,11 +4,13 @@ Every transform is a JAX function backed by `ducc0` through `jaxbind`, with its 
 adjoint registered as the derivative, so it works under `jax.jit`, `jax.grad` and
 `jax.vmap` in `float64`/`complex128` and `float32`/`complex64`. Spin 0 and spin 2.
 
-- Full-sky HEALPix (RING): `alm2map`, `map2alm` and their adjoints; pixel weights from
-  `load_pixel_weights`.
-- Iso-latitude ring subsets of HEALPix (partial sky): `healpix_ring_subset`, `alm2map_rings`.
+Transforms with a `device` argument also have kernels for a CUDA GPU. `"auto"` uses them
+where they can run (arrays not traced, spin 0 or 2) and `ducc0` elsewhere; `"gpu"` raises
+where they cannot; `"cpu"` is always `ducc0`.
+
+- HEALPix (RING): `alm2map`, `adjoint_alm2map`, `map2alm`; pixel weights from `load_pixel_weights`.
 - Gauss-Legendre grids, where analysis is exact in one pass: `gl_shape`, `alm2map_gl`,
-  `map2alm_gl` and their adjoints.
+  `map2alm_gl`.
 - Arbitrary positions (galaxies): `synthesis_points`, `adjoint_synthesis_points`, and the
   two-step `prepare_synthesis_points` / `eval_prepared_points`.
 - Harmonic-space helpers: `almxfl`, `cosine_taper`, `alm2cl`, `alm_inner_product`, and the
@@ -34,12 +36,11 @@ and JAX differentiates the operator actually evaluated, at `niter + 1` syntheses
 
 from __future__ import annotations
 
-from functools import lru_cache, partial
+from functools import lru_cache
 import math
 import os
 from pathlib import Path
 import pickle
-import threading
 
 import ducc0
 import jax
@@ -57,20 +58,12 @@ __all__ = [
     "alm2map",
     "map2alm",
     "adjoint_alm2map",
-    "adjoint_map2alm",
     "load_pixel_weights",
     "has_pixel_weights",
-    "expand_pixel_weights",
-    "expand_ring_weights",
     "gl_shape",
     "gl_weights",
     "alm2map_gl",
     "map2alm_gl",
-    "adjoint_alm2map_gl",
-    "adjoint_map2alm_gl",
-    "healpix_ring_subset",
-    "alm2map_rings",
-    "adjoint_alm2map_rings",
     "synthesis_points",
     "adjoint_synthesis_points",
     "prepare_synthesis_points",
@@ -91,56 +84,53 @@ __all__ = [
 ]
 
 
-def _enable_jaxbind_ffi_effect() -> None:
-    """Mark jaxbind FFI calls side-effecting so JAX's atexit barrier drains them.
+def _register_ducc0_lowerings() -> None:
+    """Set how JAX calls the `ducc0` transforms on each platform.
 
-    JAX executes pure FFI calls without runtime tokens, so `wait_for_tokens` at
-    shutdown does not wait for queued `cpu_pycall` callbacks. An XLA worker
-    thread calling `PyGILState_Ensure` after `Py_FinalizeEx` begins triggers
-    `PyThread_exit_thread` -> `pthread_exit` -> `_Unwind_ForcedUnwind` across a
-    `noexcept` frame, aborting with `terminate called without an active exception`.
+    On the CPU, jaxbind's FFI call, marked side-effecting so that JAX's atexit barrier drains it.
+    JAX executes pure FFI calls without runtime tokens, so `wait_for_tokens` at shutdown does not
+    wait for queued `cpu_pycall` callbacks. An XLA worker thread calling `PyGILState_Ensure` after
+    `Py_FinalizeEx` begins triggers `PyThread_exit_thread` -> `pthread_exit` ->
+    `_Unwind_ForcedUnwind` across a `noexcept` frame, aborting with `terminate called without an
+    active exception`.
+
+    On a GPU, for which jaxbind names an FFI target but registers none, a host callback: JAX copies
+    the arrays to the host and the result back.
     """
 
-    def _exec_abstract_eff(*args, _func, **kwargs):
+    def kwargs_with_axes(_func, kwargs):
+        return {**kwargs, "batch_axes": _func.batch_axes} if _func.can_batch else kwargs
+
+    def abstract(*args, _func, **kwargs):
         return _jb._exec_abstract(*args, _func=_func, **kwargs), {_jax_ffi._FfiEffect}
 
-    def _ffi_func_se(*args, _func, _platform="cpu", **kwargs):
+    def on_cpu(*args, _func, **kwargs):
         out_type = _jb._exec_abstract(*args, _func=_func, **kwargs)
-        if _func.can_batch:
-            assert "batch_axes" not in kwargs
-            kwargs["batch_axes"] = _func.batch_axes
-        kwargs_serial = np.frombuffer(pickle.dumps(kwargs), dtype=np.uint8)
-        return jax.ffi.ffi_call(_platform + "_pycall", out_type, has_side_effect=True)(
-            kwargs_serial, *args, id_func=id(_func.f)
+        dump = np.frombuffer(pickle.dumps(kwargs_with_axes(_func, kwargs)), dtype=np.uint8)
+        return jax.ffi.ffi_call("cpu_pycall", out_type, has_side_effect=True)(dump, *args, id_func=id(_func.f))
+
+    def on_gpu(*args, _func, **kwargs):
+        out_type = tuple(
+            jax.ShapeDtypeStruct(t.shape, t.dtype) for t in _jb._exec_abstract(*args, _func=_func, **kwargs)
         )
+        dump = np.frombuffer(pickle.dumps(kwargs_with_axes(_func, kwargs)), dtype=np.uint8)
 
-    _jb._prim.def_effectful_abstract_eval(_exec_abstract_eff)
-    lowering = _mlir.lower_fun(_ffi_func_se, multiple_results=True)
-    for platform in ("cpu", "gpu"):
-        _mlir.register_lowering(_jb._prim, partial(lowering, _platform=platform), platform=platform)
+        def host(*xs):
+            out = tuple(np.empty(t.shape, t.dtype) for t in out_type)
+            _func.f(out, tuple(np.asarray(x) for x in xs), dump)
+            return out
 
+        return jax.pure_callback(host, out_type, *args)
 
-_enable_jaxbind_ffi_effect()
-
-
-def expand_ring_weights(nside: int, ring_weights: np.ndarray) -> np.ndarray:
-    """Expand HEALPix `2 * nside` northern ring weights into full `(npix,)` quadrature weights."""
-    ring_weights = np.asarray(ring_weights, dtype=np.float64).ravel()
-    if ring_weights.shape[0] != 2 * nside:
-        raise ValueError(f"Expected {2 * nside} ring weights, got {ring_weights.shape[0]}")
-    npix = nside2npix(nside)
-    om = 4.0 * math.pi / npix
-    hpx = _hpx_sht_info(nside)
-    nrings = len(hpx["ringstart"])
-    out = np.empty(npix, dtype=np.float64)
-    for r in range(nrings):
-        idx = min(r, nrings - 1 - r)
-        s, nphi = int(hpx["ringstart"][r]), int(hpx["nphi"][r])
-        out[s : s + nphi] = om * (1.0 + ring_weights[idx])
-    return out
+    _jb._prim.def_effectful_abstract_eval(abstract)
+    for platform, call in (("cpu", on_cpu), ("gpu", on_gpu)):
+        _mlir.register_lowering(_jb._prim, _mlir.lower_fun(call, multiple_results=True), platform=platform)
 
 
-def expand_pixel_weights(nside: int, compressed_weights: np.ndarray) -> np.ndarray:
+_register_ducc0_lowerings()
+
+
+def _expand_pixel_weights(nside: int, compressed_weights: np.ndarray) -> np.ndarray:
     """Expand HEALPix 1/8th-octant compressed pixel weights into full `(npix,)` quadrature weights."""
     pw_comp = np.asarray(compressed_weights, dtype=np.float64).ravel()
     npix = nside2npix(nside)
@@ -255,7 +245,7 @@ def has_pixel_weights(nside: int, datapath: str | os.PathLike | None = None) -> 
 @lru_cache(maxsize=2)
 def _load_pixel_weights_cached(nside: int, path_str: str) -> np.ndarray:
     pw_comp = _read_fits_1d_f64_bintable(Path(path_str))
-    out = expand_pixel_weights(nside, pw_comp)
+    out = _expand_pixel_weights(nside, pw_comp)
     out.setflags(write=False)
     return out
 
@@ -755,285 +745,6 @@ def map2alm(
     return alm
 
 
-def adjoint_map2alm(
-    alm: jax.Array,
-    nside: int,
-    lmax: int | None = None,
-    *,
-    spin: int = 0,
-    niter: int = 3,
-    weights: jax.Array | None = None,
-    nthreads: int = 1,
-) -> jax.Array:
-    """Exact adjoint of `map2alm` with respect to `<., .>_alm` and `<., .>_pix`.
-
-    Satisfies `<map2alm(m), a>_alm == <m, adjoint_map2alm(a)>_pix` to machine precision.
-    """
-    _check_spin(spin)
-    alm = jnp.asarray(alm)
-    if lmax is None:
-        lmax = alm_size_to_lmax(alm.shape[-1])
-    npix = nside2npix(nside)
-    rdtype = _real_dtype(alm.dtype)
-    w = _resolve_weights(npix, rdtype, weights)
-
-    # M_k = sum_{j=0}^{niter} R^j Y^T W  =>  M_k^T = W Y sum_{j=0}^{niter} R^j
-    # where R = I - Y^T W Y is self-adjoint under <., .>_alm.
-    r = alm
-    acc = alm
-    for _ in range(niter):
-        proj = alm2map(r, nside, lmax=lmax, spin=spin, nthreads=nthreads)
-        r = r - adjoint_alm2map(proj * w, lmax, spin=spin, nthreads=nthreads)
-        acc = acc + r
-    return alm2map(acc, nside, lmax=lmax, spin=spin, nthreads=nthreads) * w
-
-
-# ---------------------------------------------------------------------------
-# Arbitrary iso-latitude ring-subset SHTs (e.g. UNIONS / Euclid footprints)
-# ---------------------------------------------------------------------------
-
-
-def _rings_syn_impl(out, args, kwargs_dump):
-    theta, phi0, nphi, ringstart, alm = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.synthesis(
-        alm=alm,
-        map=out[0],
-        theta=np.ascontiguousarray(theta, dtype=np.float64),
-        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
-        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
-        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        nthreads=kw["nthreads"],
-    )
-
-
-def _rings_syn_T_impl(out, args, kwargs_dump):
-    theta, phi0, nphi, ringstart, maps = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.adjoint_synthesis(
-        map=maps,
-        alm=out[0],
-        theta=np.ascontiguousarray(theta, dtype=np.float64),
-        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
-        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
-        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        nthreads=kw["nthreads"],
-    )
-    _scale_and_conj_2_inplace(out[0], lmax)
-
-
-def _rings_adj_impl(out, args, kwargs_dump):
-    theta, phi0, nphi, ringstart, maps = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    ducc0.sht.adjoint_synthesis(
-        map=maps,
-        alm=out[0],
-        theta=np.ascontiguousarray(theta, dtype=np.float64),
-        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
-        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
-        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        nthreads=kw["nthreads"],
-    )
-
-
-def _rings_adj_T_impl(out, args, kwargs_dump):
-    theta, phi0, nphi, ringstart, alm = args
-    kw = load_kwargs(kwargs_dump)
-    lmax = kw["lmax"]
-    alm_in = _scale_and_conj_half(alm, lmax)
-    ducc0.sht.synthesis(
-        alm=alm_in,
-        map=out[0],
-        theta=np.ascontiguousarray(theta, dtype=np.float64),
-        phi0=np.ascontiguousarray(phi0, dtype=np.float64),
-        nphi=np.ascontiguousarray(nphi, dtype=np.uint64),
-        ringstart=np.ascontiguousarray(ringstart, dtype=np.uint64),
-        spin=kw["spin"],
-        lmax=lmax,
-        mmax=lmax,
-        nthreads=kw["nthreads"],
-    )
-
-
-def _rings_syn_abstract(*args, **kwargs):
-    _, _, _, _, alm = args
-    ncomp = 1 if kwargs["spin"] == 0 else 2
-    return (((ncomp, kwargs["npix"]), _real_dtype(alm.dtype)),)
-
-
-def _rings_adj_abstract(*args, **kwargs):
-    _, _, _, _, maps = args
-    ncomp = 1 if kwargs["spin"] == 0 else 2
-    lmax = kwargs["lmax"]
-    return (((ncomp, nalm(lmax)), _complex_dtype(maps.dtype)),)
-
-
-_rings_syn_prim = get_linear_call(
-    _rings_syn_impl,
-    _rings_syn_T_impl,
-    _rings_syn_abstract,
-    _rings_adj_abstract,
-    first_n_args_fixed=4,
-)
-_rings_adj_prim = get_linear_call(
-    _rings_adj_impl,
-    _rings_adj_T_impl,
-    _rings_adj_abstract,
-    _rings_syn_abstract,
-    first_n_args_fixed=4,
-)
-
-
-def healpix_ring_subset(
-    nside: int,
-    *,
-    theta_min: float = 0.0,
-    theta_max: float = math.pi,
-    ring_mask: np.ndarray | None = None,
-) -> dict[str, np.ndarray | int]:
-    """Select a subset of HEALPix RING iso-latitude rings and build compact buffer indexing.
-
-    Returns a dict with keys `theta`, `nphi`, `phi0`, `ringstart`, `npix`, and
-    `pix_indices` (mapping compact buffer indices back to full-sky RING pixel indices).
-    """
-    hpx = _hpx_sht_info(nside)
-    theta_all = hpx["theta"]
-    if ring_mask is None:
-        mask = (theta_all >= theta_min) & (theta_all <= theta_max)
-    else:
-        mask = np.asarray(ring_mask, dtype=bool)
-        if mask.shape != theta_all.shape:
-            raise ValueError(f"ring_mask shape {mask.shape} != nrings {theta_all.shape}")
-
-    theta = np.ascontiguousarray(theta_all[mask], dtype=np.float64)
-    nphi = np.ascontiguousarray(hpx["nphi"][mask], dtype=np.uint64)
-    phi0 = np.ascontiguousarray(hpx["phi0"][mask], dtype=np.float64)
-    ringstart = np.zeros_like(nphi)
-    if nphi.size > 1:
-        ringstart[1:] = np.cumsum(nphi[:-1], dtype=np.uint64)
-    npix_sub = int(np.sum(nphi))
-
-    orig_starts = hpx["ringstart"][mask]
-    pix_indices = np.empty(npix_sub, dtype=np.int64)
-    pos = 0
-    for s_orig, n_p in zip(orig_starts, nphi, strict=True):
-        s_i, n_i = int(s_orig), int(n_p)
-        pix_indices[pos : pos + n_i] = np.arange(s_i, s_i + n_i, dtype=np.int64)
-        pos += n_i
-
-    return {
-        "theta": theta,
-        "nphi": nphi,
-        "phi0": phi0,
-        "ringstart": ringstart,
-        "npix": npix_sub,
-        "pix_indices": pix_indices,
-    }
-
-
-def _pack_ring_geom(
-    theta: np.ndarray | jax.Array,
-    nphi: np.ndarray | jax.Array,
-    phi0: np.ndarray | jax.Array,
-    ringstart: np.ndarray | jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, int]:
-    """Validate ring geometry and return JAX arrays plus concrete buffer size `npix`."""
-    fdt = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
-    idt = jnp.uint64 if jax.config.jax_enable_x64 else jnp.uint32
-    nphi_np = np.asarray(nphi, dtype=np.uint64)
-    rs_np = np.asarray(ringstart, dtype=np.uint64)
-    npix = int(np.max(rs_np + nphi_np)) if nphi_np.size > 0 else 0
-    return (
-        jnp.asarray(theta, dtype=fdt),
-        jnp.asarray(phi0, dtype=fdt),
-        jnp.asarray(nphi_np, dtype=idt),
-        jnp.asarray(rs_np, dtype=idt),
-        npix,
-    )
-
-
-def alm2map_rings(
-    alm: jax.Array,
-    theta: np.ndarray | jax.Array,
-    nphi: np.ndarray | jax.Array,
-    phi0: np.ndarray | jax.Array,
-    ringstart: np.ndarray | jax.Array,
-    lmax: int | None = None,
-    *,
-    spin: int = 0,
-    nthreads: int = 1,
-) -> jax.Array:
-    """Synthesize complex `alm` onto an arbitrary subset of iso-latitude rings with exact JVP/VJP."""
-    ncomp = _check_spin(spin)
-    alm = jnp.asarray(alm)
-    if lmax is None:
-        lmax = alm_size_to_lmax(alm.shape[-1])
-    squeeze = spin == 0 and alm.ndim == 1
-    alm_2d = alm[None, :] if squeeze else alm
-    if alm_2d.shape != (ncomp, nalm(lmax)):
-        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
-
-    th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
-    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
-    (maps,) = _rings_syn_prim(
-        th_j,
-        ph_j,
-        nphi_j,
-        rs_j,
-        alm_2d,
-        lmax=int(lmax),
-        spin=int(spin),
-        npix=npix,
-        nthreads=int(nthreads),
-    )
-    return maps[0] if squeeze else maps
-
-
-def adjoint_alm2map_rings(
-    maps: jax.Array,
-    theta: np.ndarray | jax.Array,
-    nphi: np.ndarray | jax.Array,
-    phi0: np.ndarray | jax.Array,
-    ringstart: np.ndarray | jax.Array,
-    lmax: int,
-    *,
-    spin: int = 0,
-    nthreads: int = 1,
-) -> jax.Array:
-    """Exact spherical-harmonic adjoint of `alm2map_rings`."""
-    ncomp = _check_spin(spin)
-    maps = jnp.asarray(maps)
-    squeeze = spin == 0 and maps.ndim == 1
-    maps_2d = maps[None, :] if squeeze else maps
-    th_j, ph_j, nphi_j, rs_j, npix = _pack_ring_geom(theta, nphi, phi0, ringstart)
-    if maps_2d.shape != (ncomp, npix):
-        raise ValueError(f"Expected map shape {(ncomp, npix)}, got {maps_2d.shape}")
-    (alm,) = _rings_adj_prim(
-        th_j,
-        ph_j,
-        nphi_j,
-        rs_j,
-        maps_2d,
-        lmax=int(lmax),
-        spin=int(spin),
-        npix=npix,
-        nthreads=int(nthreads),
-    )
-    return alm[0] if squeeze else alm
-
-
 # ---------------------------------------------------------------------------
 # Gauss-Legendre 2D grid SHTs (exact 1-pass analysis and exact JVP/VJP)
 # ---------------------------------------------------------------------------
@@ -1045,8 +756,9 @@ def gl_shape(lmax: int, oversample: float = 1.0) -> tuple[int, int]:
 
     `ntheta` is the smallest multiple of four at least `max(lmax + 1, ceil(oversample * lmax) + 1)`,
     and `nphi` the smallest even FFT-friendly length (`ducc0.fft.good_size`) at least
-    `max(2 * lmax + 1, 2 * ntheta - 1)`. Quadrature stays exact; the rounding lets SHTns run
-    the same grid (its GPU transforms need a multiple of four rings and an even `nphi`).
+    `max(2 * lmax + 1, 2 * ntheta - 1)`. Quadrature stays exact. SHTns, which
+    `validation/bench_sht.py` compares with, needs a multiple of four rings and an even `nphi`
+    on a GPU.
     """
     if oversample < 1.0:
         raise ValueError(f"oversample must be >= 1.0, got {oversample}")
@@ -1070,46 +782,13 @@ def gl_weights(ntheta: int, nphi: int) -> np.ndarray:
     return w
 
 
-def _check_gl_backend(spin: int, backend: str) -> tuple[int, str]:
-    ncomp = _check_spin(spin)
-    if backend not in ("ducc0", "shtns", "gpu", "auto"):
-        raise ValueError(
-            f"backend must be 'ducc0', 'shtns', 'gpu', or 'auto', got {backend!r}"
-        )
-    if backend == "shtns" and spin != 0:
-        raise ValueError("the SHTns backend runs spin-0 transforms only")
-    if backend == "gpu":
-        if spin not in (0, 2):
-            raise ValueError(f"the GPU GL backend runs spin-0 and spin-2 transforms only, got spin={spin}")
-        if not _gpu_sht.gpu_available():
-            raise RuntimeError("backend='gpu' requested, but no CUDA GPU with libnvrtc is available")
-        return ncomp, "gpu"
-    if backend == "auto":
-        if spin in (0, 2) and _gpu_sht.gpu_available():
-            return ncomp, "gpu"
-        return ncomp, "ducc0"
-    return ncomp, backend
-
-
-@lru_cache(maxsize=8)
-def _shtns_plan(lmax: int, ntheta: int, nphi: int):
-    """An SHTns spin-0 plan on the `(ntheta, nphi)` Gauss grid (GPU when available), and its lock."""
-    import shtns
-
-    plan = shtns.sht(lmax, lmax, 1, shtns.sht_orthonormal, 0)
-    plan.set_grid(
-        ntheta, nphi, flags=shtns.sht_gauss | shtns.SHT_PHI_CONTIGUOUS | shtns.SHT_ALLOW_GPU, polar_opt=0
-    )
-    return plan, threading.Lock()
+def _gl_runs_on_gpu(device: str, spin: int, x: jax.Array) -> bool:
+    unsupported = "" if spin in (0, 2) else f"transforms of spin {spin}"
+    return _gpu_sht.resolve_device(device, x, unsupported=unsupported) == "gpu"
 
 
 def _gl_synthesis(alm: np.ndarray, out: np.ndarray, kw: dict) -> None:
-    """`out = Y alm` on the GL grid (`ducc0`, or SHTns for spin 0)."""
-    if kw["backend"] == "shtns":
-        plan, lock = _shtns_plan(kw["lmax"], kw["ntheta"], kw["nphi"])
-        with lock:
-            out[0] = plan.synth(np.ascontiguousarray(alm[0], dtype=np.complex128))
-        return
+    """`out = Y alm` on the GL grid."""
     ducc0.sht.synthesis_2d(
         alm=alm, map=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL",
         ntheta=kw["ntheta"], nphi=kw["nphi"], nthreads=kw["nthreads"],
@@ -1117,34 +796,21 @@ def _gl_synthesis(alm: np.ndarray, out: np.ndarray, kw: dict) -> None:
 
 
 def _gl_analysis(maps: np.ndarray, out: np.ndarray, kw: dict) -> None:
-    """`out = Y^T W maps`, the exact GL analysis (`ducc0`, or SHTns for spin 0)."""
-    if kw["backend"] == "shtns":
-        plan, lock = _shtns_plan(kw["lmax"], maps.shape[1], maps.shape[2])
-        with lock:
-            out[0] = plan.analys(np.ascontiguousarray(maps[0], dtype=np.float64))
-        return
+    """`out = Y^T W maps`, the exact GL analysis."""
     ducc0.sht.analysis_2d(
         map=maps, alm=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL", nthreads=kw["nthreads"]
     )
 
 
 def _gl_adjoint_synthesis(maps: np.ndarray, out: np.ndarray, kw: dict) -> None:
-    """`out = Y^T maps`; with SHTns, the analysis of `maps / W`."""
-    if kw["backend"] == "shtns":
-        w = gl_weights(maps.shape[1], maps.shape[2])[:, None]
-        _gl_analysis(maps / w, out, kw)
-        return
+    """`out = Y^T maps`."""
     ducc0.sht.adjoint_synthesis_2d(
         map=maps, alm=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL", nthreads=kw["nthreads"]
     )
 
 
 def _gl_adjoint_analysis(alm: np.ndarray, out: np.ndarray, kw: dict) -> None:
-    """`out = W Y alm`; with SHTns, the synthesis weighted by the pixel areas."""
-    if kw["backend"] == "shtns":
-        _gl_synthesis(alm, out, kw)
-        out *= gl_weights(kw["ntheta"], kw["nphi"])[:, None]
-        return
+    """`out = W Y alm`."""
     ducc0.sht.adjoint_analysis_2d(
         alm=alm, map=out, spin=kw["spin"], lmax=kw["lmax"], mmax=kw["lmax"], geometry="GL",
         ntheta=kw["ntheta"], nphi=kw["nphi"], nthreads=kw["nthreads"],
@@ -1163,17 +829,6 @@ def _gl_syn_2d_T_impl(out, args, kwargs_dump):
     _scale_and_conj_2_inplace(out[0], kw["lmax"])
 
 
-def _gl_adj_syn_2d_impl(out, args, kwargs_dump):
-    (maps,) = args
-    _gl_adjoint_synthesis(maps, out[0], load_kwargs(kwargs_dump))
-
-
-def _gl_adj_syn_2d_T_impl(out, args, kwargs_dump):
-    (alm,) = args
-    kw = load_kwargs(kwargs_dump)
-    _gl_synthesis(_scale_and_conj_half(alm, kw["lmax"]), out[0], kw)
-
-
 def _gl_ana_2d_impl(out, args, kwargs_dump):
     (maps,) = args
     _gl_analysis(maps, out[0], load_kwargs(kwargs_dump))
@@ -1183,18 +838,6 @@ def _gl_ana_2d_T_impl(out, args, kwargs_dump):
     (alm,) = args
     kw = load_kwargs(kwargs_dump)
     _gl_adjoint_analysis(_scale_and_conj_half(alm, kw["lmax"]), out[0], kw)
-
-
-def _gl_adj_ana_2d_impl(out, args, kwargs_dump):
-    (alm,) = args
-    _gl_adjoint_analysis(alm, out[0], load_kwargs(kwargs_dump))
-
-
-def _gl_adj_ana_2d_T_impl(out, args, kwargs_dump):
-    (maps,) = args
-    kw = load_kwargs(kwargs_dump)
-    _gl_analysis(maps, out[0], kw)
-    _scale_and_conj_2_inplace(out[0], kw["lmax"])
 
 
 def _gl_2d_map_abstract(*args, **kwargs):
@@ -1213,17 +856,9 @@ def _gl_2d_alm_abstract(*args, **kwargs):
 _gl_syn_2d_prim = get_linear_call(
     _gl_syn_2d_impl, _gl_syn_2d_T_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
 )
-_gl_adj_syn_2d_prim = get_linear_call(
-    _gl_adj_syn_2d_impl, _gl_adj_syn_2d_T_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
-)
 _gl_ana_2d_prim = get_linear_call(
     _gl_ana_2d_impl, _gl_ana_2d_T_impl, _gl_2d_alm_abstract, _gl_2d_map_abstract
 )
-_gl_adj_ana_2d_prim = get_linear_call(
-    _gl_adj_ana_2d_impl, _gl_adj_ana_2d_T_impl, _gl_2d_map_abstract, _gl_2d_alm_abstract
-)
-
-
 def alm2map_gl(
     alm: jax.Array,
     lmax: int | None = None,
@@ -1233,15 +868,13 @@ def alm2map_gl(
     nphi: int | None = None,
     oversample: float = 1.0,
     nthreads: int = 1,
-    backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Synthesize complex `alm` onto a 2D Gauss-Legendre grid `(ntheta, nphi)` (or `(2, ntheta, nphi)`).
 
-    `backend` selects `"ducc0"` (default CPU), `"gpu"` (zero-dependency NVRTC CUDA kernel for
-    spin 0 and 2), `"auto"` (`"gpu"` when CUDA + `libnvrtc` are available, else `"ducc0"`),
-    or `"shtns"` (spin-0 SHTns).
+    `device` is `"auto"`, `"cpu"` or `"gpu"`, as the module's docstring says.
     """
-    ncomp, resolved = _check_gl_backend(spin, backend)
+    ncomp = _check_spin(spin)
     alm = jnp.asarray(alm)
     if lmax is None:
         lmax = alm_size_to_lmax(alm.shape[-1])
@@ -1256,23 +889,10 @@ def alm2map_gl(
         nphi = np_def if nphi is None else int(nphi)
 
     alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
-    if not isinstance(alm_2d, jax.core.Tracer):
-        if resolved == "gpu":
-            inp = alm_2d[0] if spin == 0 else alm_2d
-            res = _gpu_sht.alm2map_gl_gpu(inp, lmax=int(lmax), spin=int(spin), ntheta=int(ntheta), nphi=int(nphi))
-            return res if squeeze or spin != 0 else res[None, :, :]
-        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
-            maps_np = ducc0.sht.synthesis_2d(
-                alm=np.asarray(alm_2d),
-                lmax=int(lmax),
-                mmax=int(lmax),
-                spin=int(spin),
-                geometry="GL",
-                ntheta=int(ntheta),
-                nphi=int(nphi),
-                nthreads=int(nthreads),
-            )
-            return jnp.asarray(maps_np[0] if squeeze else maps_np)
+    if _gl_runs_on_gpu(device, spin, alm_2d):
+        inp = alm_2d[0] if spin == 0 else alm_2d
+        res = _gpu_sht.alm2map_gl_gpu(inp, lmax=int(lmax), spin=int(spin), ntheta=int(ntheta), nphi=int(nphi))
+        return res if squeeze or spin != 0 else res[None, :, :]
     (maps,) = _gl_syn_2d_prim(
         alm_2d,
         lmax=int(lmax),
@@ -1280,52 +900,8 @@ def alm2map_gl(
         ntheta=int(ntheta),
         nphi=int(nphi),
         nthreads=int(nthreads),
-        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return maps[0] if squeeze else maps
-
-
-def adjoint_alm2map_gl(
-    maps: jax.Array,
-    lmax: int,
-    *,
-    spin: int = 0,
-    nthreads: int = 1,
-    backend: str = "ducc0",
-) -> jax.Array:
-    """Exact spherical-harmonic adjoint of `alm2map_gl` (`ducc0.sht.adjoint_synthesis_2d`)."""
-    ncomp, resolved = _check_gl_backend(spin, backend)
-    maps = jnp.asarray(maps)
-    squeeze = spin == 0 and maps.ndim == 2
-    maps_3d = maps[None, :, :] if squeeze else maps
-    if maps_3d.ndim != 3 or maps_3d.shape[0] != ncomp:
-        raise ValueError(f"Expected GL map shape {(ncomp, 'ntheta', 'nphi')}, got {maps_3d.shape}")
-    ntheta, nphi = int(maps_3d.shape[1]), int(maps_3d.shape[2])
-    if not isinstance(maps_3d, jax.core.Tracer):
-        if resolved == "gpu":
-            inp = maps_3d[0] if spin == 0 else maps_3d
-            res = _gpu_sht.map2alm_gl_gpu(inp, lmax=int(lmax), spin=int(spin), adjoint=True)
-            return res if squeeze or spin != 0 else res[None, :]
-        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
-            alm_np = ducc0.sht.adjoint_synthesis_2d(
-                map=np.asarray(maps_3d),
-                lmax=int(lmax),
-                mmax=int(lmax),
-                spin=int(spin),
-                geometry="GL",
-                nthreads=int(nthreads),
-            )
-            return jnp.asarray(alm_np[0] if squeeze else alm_np)
-    (alm,) = _gl_adj_syn_2d_prim(
-        maps_3d,
-        lmax=int(lmax),
-        spin=int(spin),
-        ntheta=ntheta,
-        nphi=nphi,
-        nthreads=int(nthreads),
-        backend=resolved if resolved != "gpu" else "ducc0",
-    )
-    return alm[0] if squeeze else alm
 
 
 def map2alm_gl(
@@ -1334,15 +910,14 @@ def map2alm_gl(
     *,
     spin: int = 0,
     nthreads: int = 1,
-    backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Exact single-pass Gauss-Legendre spherical harmonic analysis (`ducc0.sht.analysis_2d`).
 
     Inverts `alm2map_gl` to machine precision in one pass (requires `ntheta >= lmax + 1`
     and `nphi >= 2 * lmax + 1`), with exact single-pass VJP via `ducc0.sht.adjoint_analysis_2d`.
-    `backend` as in `alm2map_gl`.
     """
-    ncomp, resolved = _check_gl_backend(spin, backend)
+    ncomp = _check_spin(spin)
     maps = jnp.asarray(maps)
     squeeze = spin == 0 and maps.ndim == 2
     maps_3d = maps[None, :, :] if squeeze else maps
@@ -1354,21 +929,10 @@ def map2alm_gl(
             f"GL grid {(ntheta, nphi)} too small for exact analysis at lmax={lmax} "
             f"(need ntheta >= {lmax + 1}, nphi >= {2 * lmax + 1})"
         )
-    if not isinstance(maps_3d, jax.core.Tracer):
-        if resolved == "gpu":
-            inp = maps_3d[0] if spin == 0 else maps_3d
-            res = _gpu_sht.map2alm_gl_gpu(inp, lmax=int(lmax), spin=int(spin), adjoint=False)
-            return res if squeeze or spin != 0 else res[None, :]
-        if resolved == "ducc0" and jax.devices()[0].platform == "gpu":
-            alm_np = ducc0.sht.analysis_2d(
-                map=np.asarray(maps_3d),
-                lmax=int(lmax),
-                mmax=int(lmax),
-                spin=int(spin),
-                geometry="GL",
-                nthreads=int(nthreads),
-            )
-            return jnp.asarray(alm_np[0] if squeeze else alm_np)
+    if _gl_runs_on_gpu(device, spin, maps_3d):
+        inp = maps_3d[0] if spin == 0 else maps_3d
+        res = _gpu_sht.map2alm_gl_gpu(inp, lmax=int(lmax), spin=int(spin))
+        return res if squeeze or spin != 0 else res[None, :]
     (alm,) = _gl_ana_2d_prim(
         maps_3d,
         lmax=int(lmax),
@@ -1376,51 +940,8 @@ def map2alm_gl(
         ntheta=ntheta,
         nphi=nphi,
         nthreads=int(nthreads),
-        backend=resolved if resolved != "gpu" else "ducc0",
     )
     return alm[0] if squeeze else alm
-
-
-def adjoint_map2alm_gl(
-    alm: jax.Array,
-    ntheta: int,
-    nphi: int,
-    lmax: int | None = None,
-    *,
-    spin: int = 0,
-    nthreads: int = 1,
-    backend: str = "ducc0",
-) -> jax.Array:
-    """Exact adjoint of `map2alm_gl` (`ducc0.sht.adjoint_analysis_2d`).
-
-    Satisfies `<map2alm_gl(m), a>_alm == <m, adjoint_map2alm_gl(a)>_pix` to machine precision.
-    """
-    ncomp, resolved = _check_gl_backend(spin, backend)
-    alm = jnp.asarray(alm)
-    if lmax is None:
-        lmax = alm_size_to_lmax(alm.shape[-1])
-    squeeze = spin == 0 and alm.ndim == 1
-    alm_2d = alm[None, :] if squeeze else alm
-    if alm_2d.shape != (ncomp, nalm(lmax)):
-        raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
-
-    alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
-    if resolved == "gpu" and not isinstance(alm_2d, jax.core.Tracer):
-        inp = alm_2d[0] if spin == 0 else alm_2d
-        syn = _gpu_sht.alm2map_gl_gpu(inp, lmax=int(lmax), spin=int(spin), ntheta=int(ntheta), nphi=int(nphi))
-        w = jnp.asarray(gl_weights(int(ntheta), int(nphi)), dtype=syn.dtype)
-        res = syn * (w[:, None] if spin == 0 else w[None, :, None])
-        return res if squeeze or spin != 0 else res[None, :, :]
-    (maps,) = _gl_adj_ana_2d_prim(
-        alm_2d,
-        lmax=int(lmax),
-        spin=int(spin),
-        ntheta=int(ntheta),
-        nphi=int(nphi),
-        nthreads=int(nthreads),
-        backend=resolved if resolved != "gpu" else "ducc0",
-    )
-    return maps[0] if squeeze else maps
 
 
 # ---------------------------------------------------------------------------
@@ -1553,14 +1074,15 @@ def synthesis_points(
     spin: int = 0,
     epsilon: float | None = None,
     nthreads: int = 1,
-    device: str = "cpu",
+    device: str = "auto",
 ) -> jax.Array:
     """Evaluate spin-0 or spin-2 `alm` at arbitrary `(ra, dec)` positions in degrees.
 
-    Backed by `ducc0.sht.synthesis_general` on CPU (with exact JVP/VJP via
-    `ducc0.sht.adjoint_synthesis_general`) or the footprint-restricted NVRTC GPU
-    kernel (`device="gpu"` / `"auto"` for `float32` / `complex64`), with no
-    HEALPix pixel window.
+    Backed by `ducc0.sht.synthesis_general` on the CPU (with exact JVP/VJP via
+    `ducc0.sht.adjoint_synthesis_general`) or by a CUDA kernel restricted to the
+    footprint, with no HEALPix pixel window. The kernel needs single precision
+    (`complex64`) and `epsilon` of at least 1e-5; `device` chooses as the module's
+    docstring says.
 
     For `spin=0`, `alm` has shape `(nalm,)` (returning `(N,)`) or `(1, nalm)`
     (returning `(1, N)`). For `spin=2`, `alm` has shape `(2, nalm)` (`[E, B]`)
@@ -1575,16 +1097,14 @@ def synthesis_points(
     if alm_2d.shape != (ncomp, nalm(lmax)):
         raise ValueError(f"Expected alm shape {(ncomp, nalm(lmax))}, got {alm_2d.shape}")
 
-    resolved_dev = _gpu_sht.resolve_device(device)
-    is_traced = any(isinstance(x, jax.core.Tracer) for x in (alm_2d, ra, dec))
     rdtype = _real_dtype(alm_2d.dtype)
-    if (
-        resolved_dev == "gpu"
-        and not is_traced
-        and spin in (0, 2)
-        and rdtype == jnp.float32
-        and (epsilon is None or float(epsilon) >= 1e-5)
-    ):
+    if spin not in (0, 2):
+        unsupported = f"transforms of spin {spin}"
+    elif rdtype != jnp.float32 or (epsilon is not None and float(epsilon) < 1e-5):
+        unsupported = "positions in double precision (or with epsilon below 1e-5)"
+    else:
+        unsupported = ""
+    if _gpu_sht.resolve_device(device, alm_2d, ra, dec, unsupported=unsupported) == "gpu":
         if spin == 0:
             k_out, _, _ = _gpu_sht.synthesis_points_kqu_gpu(
                 alm_2d[0], None, ra, dec, lmax=int(lmax)
@@ -1604,17 +1124,6 @@ def synthesis_points(
 
     eps = _default_epsilon(rdtype, epsilon)
     alm_2d = alm_2d.astype(_complex_dtype(alm_2d.dtype))
-    if not is_traced and jax.devices()[0].platform == "gpu":
-        vals_np = ducc0.sht.synthesis_general(
-            alm=np.asarray(alm_2d),
-            spin=int(spin),
-            lmax=int(lmax),
-            mmax=int(lmax),
-            loc=np.asarray(loc, dtype=np.float64),
-            epsilon=eps,
-            nthreads=int(nthreads),
-        )
-        return jnp.asarray(vals_np[0] if squeeze else vals_np)
     (values,) = _general_sht_prim(
         loc,
         alm_2d,

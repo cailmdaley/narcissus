@@ -2,11 +2,12 @@
 
 SKiLLS galaxies (`r < 27`) keep their own clustering: their patch is moved onto the block's tiles.
 By default their magnitudes are shifted to the deep-field counts in each redshift slice
-(`cosmos2020_candels_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
-moments). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
+(`deep_counts_and_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
+moments, and the colors of real stars). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
 1 mas. A block with `ebv` (SFD E(B-V), mag) dims and reddens its galaxies by the Milky Way's dust
 (`milky_way_dust`); every `gal_` magnitude and spectral moment is then as observed. Stars are
-uniform at the block's density, with TRILEGAL magnitudes and five-band colors.
+uniform at the block's density, with TRILEGAL magnitudes and the colors of real stars, and a few in a hundred
+are close pairs.
 """
 
 from __future__ import annotations
@@ -23,17 +24,22 @@ import numpy as np
 from astropy.wcs import WCS
 from scipy.special import ndtr, ndtri
 
-from narcissus.images.morphology import bulge_disk_parameters, shear_ellipticity
+from narcissus.galaxies.shapes import compose_ellipticity
+from narcissus.images.morphology import bulge_disk_parameters
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 from narcissus.images.psf.chromatic import (
+    SUBARU_LAM_REF_NM,
     chromatic_psf_moments,
     load_bandpass,
     star_bp_rp_from_bln,
     star_spectral_moments,
+    subaru_star_moments,
 )
 from narcissus.survey.skymaps.foregrounds import extinction_coefficient, fitzpatrick99
 
-R_ANCHOR, R_MAX = 24.5, 27.0
+# @sc [decision:images_and_psf.sheared_groups]
+R_ANCHOR = 26.0  # neighbors move together under a shear if one is brighter than this
+R_MAX = 27.0
 SLICES = (0.10, 0.38, 0.55, 0.75, 1.20)  # true-redshift edges; slice 0 lies below them, slice 5 above
 N_SLICES = len(SLICES) + 1
 SHEAR = 0.025  # per component
@@ -42,10 +48,21 @@ COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
+# @sc [decision:images_and_psf.star_colors]
+STAR_COLOR_NEIGHBORS = 1000  # a star takes the colors of one of so many real stars nearest to it in r
+# Pairs per star, per magnitude of difference and unit of ln(separation), at 1 arcsec and its power of the separation.
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_RATE = 0.0035
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_SLOPE = -0.4
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_SEPARATIONS = (0.15, 3.0)  # arcsec
+# @sc [decision:images_and_psf.unresolved_binaries]
+PAIR_MAX_DMAG = 3.0
 
 DUST_BANDS = {"u": "cfht_megacam-u", "g": "hsc2017-g", "r": "cfht_megacam-r", "i": "panstarrs-i", "z": "hsc2017-z"}
 MAUNAKEA_AIR = {"pressure_kpa": 61.5, "temp_k": 275.0, "h2o_pressure_kpa": 0.25}
-DEFAULT_COUNTS_NAMES = ("cosmos2020_candels_colors.npz", "cosmos2020_candels_shift.npz")
+DEFAULT_COUNTS_NAME = "deep_counts_and_colors.npz"
 
 
 def tangent_plane(ra: float, dec: float) -> WCS:
@@ -139,7 +156,9 @@ def like_deep_colors(
     table: Any,
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
-    """Match each galaxy in ``(z, r)`` to COSMOS2020 UNIONS five-band colors and ``(b_ln, V_DCR)``.
+    """Match each galaxy in ``(z, r)`` to COSMOS2020 UNIONS five-band colors and spectral moments.
+
+    The moments are ``(b_ln, V_DCR)`` of `r`, and ``b_ln`` of Subaru `g` and `z` where the table has them.
 
     Within each ``(z, r)`` cell, pairs galaxies to COSMOS2020 templates via a Gaussian copula
     between Sérsic index ``n`` and ``g - i`` color (correlation ``COLOR_MORPH_RHO``), preserving
@@ -203,33 +222,56 @@ def like_deep_colors(
         "MAG_z": (r - table["col_rz"][pick]).astype("f4"),
         "B_LN": table["col_bln"][pick].astype("f4"),
         "V_DCR": table["col_vdcr"][pick].astype("f4"),
-    }
+    } | {f"B_LN_HSC_{b}": table[f"col_bln_hsc_{b.lower()}"][pick].astype("f4") for b in "GZ" if f"col_bln_hsc_{b.lower()}" in table}
 
 
 # @sc [decision:galaxies_and_survey.galactic_extinction_law]
-def milky_way_dust(ebv: float) -> tuple[dict[str, float], float, float]:
-    """Extinction in each band (mag), and the shifts of the r-band ``(b_ln, V_DCR)``, behind an SFD reddening ``ebv``.
+def milky_way_dust(ebv: float) -> tuple[dict[str, float], dict[str, float]]:
+    """Extinction in each band (mag), and the shifts of the spectral moments, behind an SFD reddening ``ebv``.
 
-    For a spectrum flat in ``f_lambda``, whose ``b_ln`` in MegaCam r (0.0048) is that of the mean UNIONS shear galaxy.
+    The moments are named as in the truth file: ``B_LN`` and ``V_DCR`` of `r`, ``B_LN_HSC_G``, and ``B_LN_HSC_Z``.
+    They are those of a spectrum flat in ``f_lambda``, whose ``b_ln`` in MegaCam r (0.0048) is that of the mean
+    UNIONS shear galaxy.
     """
     extinction: dict[str, float] = {}
-    moments: dict[str, np.ndarray] = {}
+    shifts: dict[str, float] = {}
+    one_micron = extinction_coefficient(np.array([9999.0, 10001.0]), np.ones(2))
     for band, curve in DUST_BANDS.items():
         lam, trans = load_bandpass(curve)
         extinction[band] = ebv * float(extinction_coefficient(10 * lam, trans, ebv_sfd=ebv))
+        if band not in "rgz":
+            continue
+        grid = np.linspace(lam[0], lam[-1], 400)
+        clear = grid * np.interp(grid, lam, trans)
+        dusty = clear * 10 ** (-0.4 * ebv * np.asarray(one_micron * fitzpatrick99(10 * grid) / fitzpatrick99(1e4)))
+        change = dusty / dusty.sum() - clear / clear.sum()
+        shifts["B_LN" if band == "r" else f"B_LN_HSC_{band.upper()}"] = float(-np.sum(change * np.log(grid)))
         if band == "r":
-            grid = np.linspace(lam[0], lam[-1], 400)
-            photons = grid * np.interp(grid, lam, trans)
-            one_micron = extinction_coefficient(np.array([9999.0, 10001.0]), np.ones(2))
-            dimming = 10 ** (-0.4 * ebv * np.asarray(one_micron * fitzpatrick99(10 * grid) / fitzpatrick99(1e4)))
-            for name, w in (("clear", photons), ("dusty", photons * dimming)):
-                w = w / w.sum()
-                m = chromatic_psf_moments(
-                    grid, w, fwhm_ref_arcsec=1.0, lam_ref_nm=644.20, zenith_deg=45.0, **MAUNAKEA_AIR
-                )
-                moments[name] = np.array([-np.sum(w * np.log(grid / 644.20)), m.dcr_var_arcsec2])
-    d_bln, d_vdcr = moments["dusty"] - moments["clear"]
-    return extinction, float(d_bln), float(d_vdcr)
+            v_dcr = [
+                chromatic_psf_moments(
+                    grid, w / w.sum(), fwhm_ref_arcsec=1.0, lam_ref_nm=644.20, zenith_deg=45.0, **MAUNAKEA_AIR
+                ).dcr_var_arcsec2
+                for w in (clear, dusty)
+            ]
+            shifts["V_DCR"] = float(v_dcr[1] - v_dcr[0])
+    return extinction, shifts
+
+
+# @sc [decision:images_and_psf.star_colors]
+def like_real_stars(mag_r: np.ndarray, table: Any, rng: np.random.Generator) -> dict[str, np.ndarray]:
+    """``u``, ``g``, ``i`` and ``z`` of stars, each with the colors of a real star of nearly its `r` magnitude.
+
+    ``table`` holds ``star_r``, sorted, and ``star_ur``, ``star_gr``, ``star_ri`` and ``star_rz``. Stars fainter than all
+    of it take the colors of its faintest.
+    """
+    n = len(table["star_r"])
+    k = np.searchsorted(table["star_r"], mag_r) + rng.integers(-STAR_COLOR_NEIGHBORS // 2, STAR_COLOR_NEIGHBORS // 2, len(mag_r))
+    faintest = rng.integers(n - STAR_COLOR_NEIGHBORS, n, len(mag_r))
+    k = np.where(mag_r > table["star_r"][-1], faintest, np.clip(k, 0, n - 1))
+    return {
+        "u": mag_r + table["star_ur"][k], "g": mag_r + table["star_gr"][k],
+        "i": mag_r - table["star_ri"][k], "z": mag_r - table["star_rz"][k],
+    }
 
 
 def sample_stars(
@@ -238,8 +280,13 @@ def sample_stars(
     rng: np.random.Generator,
     *,
     with_colors: bool = False,
+    real: Any = None,
 ) -> tuple[str, dict[str, np.ndarray]]:
-    """Sample stars from the matching TRILEGAL field, adding five-band colors and ``(b_ln, V_DCR)`` when ``with_colors``."""
+    """Sample stars from the matching TRILEGAL field, adding five-band colors and spectral moments when ``with_colors``.
+
+    With the table ``real``, colors are those of real stars (`like_real_stars`) and not TRILEGAL's, whose red dwarfs are
+    too blue and too few.
+    """
     pops = np.load(cfg["star_magnitudes"])
     pop = min(pops.files, key=lambda k: abs(len(pops[k]) / 10 - cfg["star_density"]))
     if with_colors:
@@ -252,8 +299,11 @@ def sample_stars(
             keep = (r_all >= 17.5) & (r_all < 26.0)
             idx = rng.integers(0, int(keep.sum()), count)
             u, g, r, i, z = (t[c].to_numpy()[keep][idx].astype("f4") for c in ("u", "g", "r", "i", "Z"))
+            if real is not None and "star_r" in real:
+                u, g, i, z = (m.astype("f4") for m in like_real_stars(r, real, np.random.default_rng([cfg["seed"], 6])).values())
             b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
-            bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)
+            bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)  # as Gaia measures it, biased for faint stars
+            true_bp_rp = star_bp_rp_from_bln(b_ln)
             return pop, {
                 "MAG": r,
                 "MAG_u": u,
@@ -263,8 +313,37 @@ def sample_stars(
                 "BP_RP": bp_rp.astype("f4"),
                 "B_LN": b_ln.astype("f4"),
                 "V_DCR": v_dcr.astype("f4"),
-            }
+            } | {f"B_LN_HSC_{b.upper()}": subaru_star_moments(b, true_bp_rp).astype("f4") for b in SUBARU_LAM_REF_NM}
     return pop, {"MAG": rng.choice(pops[pop], count).astype("f4")}
+
+
+# @sc [decision:images_and_psf.unresolved_binaries]
+def split_into_pairs(
+    x: np.ndarray, y: np.ndarray, stars: dict[str, np.ndarray], rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Make some stars two, at the rate of close pairs in Gaia DR4, and append the fainter ones.
+
+    ``x`` and ``y`` are in arcsec. A pair keeps the star's light in every band and its center, and both stars have
+    its color. ``PAIR`` is the row of a star's companion, or -1.
+    """
+    near, far = np.power(PAIR_SEPARATIONS, PAIR_SLOPE)
+    i = np.flatnonzero(rng.uniform(size=len(x)) < PAIR_RATE * PAIR_MAX_DMAG * (far - near) / PAIR_SLOPE)
+    separation = rng.uniform(far, near, len(i)) ** (1 / PAIR_SLOPE)
+    angle = rng.uniform(0, 2 * np.pi, len(i))
+    fainter = 1 / (1 + 10 ** (0.4 * rng.uniform(0, PAIR_MAX_DMAG, len(i))))  # its share of the light
+    pair = np.full(len(x) + len(i), -1)
+    pair[i], pair[len(x) :] = np.arange(len(x), len(pair)), i
+    moved = []
+    for at, step in ((x, separation * np.cos(angle)), (y, separation * np.sin(angle))):
+        at = np.append(at, at[i] + (1 - fainter) * step)
+        at[i] -= fainter * step
+        moved.append(at)
+    out = {k: np.append(v, v[i]) for k, v in stars.items()}
+    for k in out:
+        if k.startswith("MAG"):
+            out[k][i] -= 2.5 * np.log10(1 - fainter)
+            out[k][len(x) :] -= 2.5 * np.log10(fainter)
+    return *moved, out | {"PAIR": pair}
 
 
 def quarter_turns(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
@@ -289,10 +368,10 @@ def slices(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
         moved = shear_in_groups(x, y, e1, e2, flux, group, g, g)
         columns |= {f"{k}_{name}": v for k, v in zip(("X", "Y", "G1", "G2"), moved)}
         if disk is not None:
-            dg1, dg2 = shear_ellipticity(disk[0], disk[1], g, g)
+            dg1, dg2 = compose_ellipticity(disk[0], disk[1], g, g)
             columns |= {f"DISK_G1_{name}": dg1, f"DISK_G2_{name}": dg2}
         if bulge is not None:
-            bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], g, g)
+            bg1, bg2 = compose_ellipticity(bulge[0], bulge[1], g, g)
             columns |= {f"BG1_{name}": bg1, f"BG2_{name}": bg2}
         layers |= {f"{s}{name}": ([f"X_{name}", f"Y_{name}", f"G1_{name}", f"G2_{name}"], s) for s in n}
     layers |= {f"{s}0": (["X0", "Y0", "G1", "G2"], s) for s in n}
@@ -308,10 +387,10 @@ def shears(x, y, e1, e2, flux, mag, z, disk=None, bulge=None):
         names = [f"{k}_{arm}" for k in ("X", "Y", "G1", "G2")]
         columns |= dict(zip(names, shear_in_groups(x, y, e1, e2, flux, group, *g)))
         if disk is not None:
-            dg1, dg2 = shear_ellipticity(disk[0], disk[1], *g)
+            dg1, dg2 = compose_ellipticity(disk[0], disk[1], *g)
             columns |= {f"DISK_G1_{arm}": dg1, f"DISK_G2_{arm}": dg2}
         if bulge is not None:
-            bg1, bg2 = shear_ellipticity(bulge[0], bulge[1], *g)
+            bg1, bg2 = compose_ellipticity(bulge[0], bulge[1], *g)
             columns |= {f"BG1_{arm}": bg1, f"BG2_{arm}": bg2}
         layers[arm] = (names, None)
     return group, columns, layers, {arm: ([arm], 1) for arm in layers}
@@ -341,14 +420,10 @@ def resolve_counts_path(
     if cfg.get("counts"):
         p = Path(cfg["counts"])
         return str(p if p.is_absolute() else kit / p)
-    for name in DEFAULT_COUNTS_NAMES:
-        cand = kit / name
-        if cand.is_file():
-            return str(cand)
-    raise FileNotFoundError(
-        f"Default deep-counts table not found in {kit} (tried {', '.join(DEFAULT_COUNTS_NAMES)}); "
-        "pass counts=TABLE or no_counts=True."
-    )
+    table = kit / DEFAULT_COUNTS_NAME
+    if table.is_file():
+        return str(table)
+    raise FileNotFoundError(f"No table of deep counts and colors at {table}; pass counts=TABLE or no_counts=True.")
 
 
 def build_truth(
@@ -360,6 +435,7 @@ def build_truth(
     counts: str | Path | None = None,
     colors: str | Path | None = None,
     bulge_disk: bool = True,
+    binaries: bool = True,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 
@@ -381,6 +457,8 @@ def build_truth(
         Optional separate COSMOS2020 color table ``.npz`` path.
     bulge_disk
         Whether to decompose galaxies into band-dependent redder bulge + bluer disk components.
+    binaries
+        Whether some stars are close pairs (`split_into_pairs`); the others stay the same.
     """
     if make_arms is None:
         if mode not in _ARM_MODES:
@@ -451,9 +529,9 @@ def build_truth(
         gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]))
     ebv = cfg.get("ebv", 0.0)
     if ebv:
-        extinction, d_bln, d_vdcr = milky_way_dust(ebv)
-        shift = {"MAG": extinction["r"], "B_LN": d_bln, "V_DCR": d_vdcr} | {f"MAG_{b}": extinction[b] for b in "ugiz"}
-        gal |= {k: gal[k] + v for k, v in shift.items()}
+        extinction, moments = milky_way_dust(ebv)
+        shift = {"MAG": extinction["r"]} | moments | {f"MAG_{b}": extinction[b] for b in "ugiz"}
+        gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
         print(f"Milky Way dust E(B-V) = {ebv}: " + ", ".join(f"{k} {v:+.3g}" for k, v in shift.items()))
     gal = {k: v.astype("i4" if v.dtype.kind == "i" else "f4") for k, v in gal.items()}
 
@@ -461,7 +539,10 @@ def build_truth(
     n = rng.poisson(cfg["star_density"] * (2 * half) ** 2)
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
-    pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None)
+    pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None, real=color_table)
+    sx, sy = 3600 * sx[on], 3600 * sy[on]
+    if binaries:
+        sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))
 
     out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -471,8 +552,8 @@ def build_truth(
         arms=json.dumps({"layers": layers, "arms": arms}),
         centre=centre,
         ebv=ebv,
-        star_X=(sx[on] * 3600).astype("f4"),
-        star_Y=(sy[on] * 3600).astype("f4"),
+        star_X=sx.astype("f4"),
+        star_Y=sy.astype("f4"),
         **{f"star_{k}": v for k, v in star_cols.items()},
     )
     tags = []
@@ -485,12 +566,12 @@ def build_truth(
     suffix = f" [{', '.join(tags)}]" if tags else ""
     print(
         f"{len(x)} galaxies ({(size > 1).mean():.2f} in groups, largest {size.max()}); "
-        f"{on.sum()} stars from {pop}; arms {' '.join(arms)}{suffix}"
+        f"{on.sum()} stars from {pop}, {len(sx) - on.sum()} of them close pairs; arms {' '.join(arms)}{suffix}"
     )
     return {
         "out": out_path,
         "n_galaxies": len(x),
-        "n_stars": int(on.sum()),
+        "n_stars": len(sx),
         "star_pop": pop,
         "arms": list(arms),
     }

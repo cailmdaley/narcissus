@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from narcissus.cosmology import theory
-from narcissus.fields import alignments, lensing, lognormal, sht
+from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import sources
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +60,7 @@ def compute_fullsky_bmodes(summary: dict) -> dict:
     # Exact UNIONS n(z), c_mag(z) -> alpha(z), and effective source bias b_s(z)
     z_nz = np.array(summary["nz_cen"])
     nz = np.array(summary["baseline"]["nz"])[None, :]
-    p = alignments.shell_nz_weights(shells, z_nz, jnp.asarray(nz))  # (1, S)
+    p = theory.partition_nz(z_nz, jnp.asarray(nz), shells, method="restrict", normalize=True).T  # (1, S)
 
     z_bins = summary["magnification_response"]["z_bins"]
     z_b_cen = np.array([0.5 * (b["z_lo"] + b["z_hi"]) for b in z_bins])

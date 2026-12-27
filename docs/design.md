@@ -19,7 +19,7 @@ Four rules keep those layers composable:
 4. **A learned shortcut shares the signature of the path it replaces and ships with a closure test.** Matching signatures let you swap between an oracle and an emulator in `cond`, and the closure test licenses that swap before production runs.
 
 We wrote the lightcone engine in JAX, instead of wrapping GLASS, so you can differentiate through it.
-Every spherical harmonic transform calls `ducc0` (or optionally SHTns on a GPU) through a JAX primitive with an exact adjoint ([`sht`](tools/sht.md)).
+Every spherical harmonic transform calls `ducc0` through a JAX primitive with an exact adjoint; on a CUDA GPU, transforms on Gauss-Legendre grids and at galaxy positions can run on built-in kernels instead ([`sht`](tools/sht.md)).
 `cloelib` (`cailmdaley/cloelib@cmbx`) computes matter power spectra, [`theory`](tools/theory.md) projects them onto thin shells without the Limber approximation, and [`spectra`](tools/spectra.md) computes tomographic 3×2pt and 6×2pt theory vectors.
 We validate every lightcone tool against GLASS ([benchmarks](benchmarks.md)).
 
@@ -96,13 +96,13 @@ Once a closure test validates the emulator against its oracle, you run the emula
 | `contracts` | Convention tags, Parquet boundary validation, and pixel-path Arrow tables | `conditions`, `truth` |
 | `cosmology` | Cosmological parameters to matter and angular power spectra | `theory`, `spectra` |
 | `fields` | Matter shells, lensing, alignments, baryons, CMB lensing, and transforms | `sht`, `lognormal`, `gptg`, `extend`, `nbody`, `halos`, `condition`, `lensing`, `raytrace`, `alignments`, `baryons`, `baryonify`, `cmb`, `extragalactic` |
-| `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `catalog` |
+| `galaxies` | Positions, properties, shapes, and maps of objects on the lightcone | `clustering`, `population`, `sources`, `halo_alignments`, `shapes`, `catalog` |
 | `survey` | Observing-condition maps and survey-specific loaders that build `cond` | `skymaps`, `surveys` |
-| `images` | True PSFs, chip drawing, injection, coaddition, exposures as delivered, and five-band UNIONS forward modeling | `psf`, `sampling`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `delivered`, `morphology`, `five_band` |
+| `images` | True PSFs, chip drawing, injection, coaddition, exposures as delivered, and five-band UNIONS forward modeling | `psf`, `pairing`, `fast_jax`, `chip`, `bright_stars`, `injection`, `coaddition`, `swarp`, `delivered`, `morphology`, `five_band` |
 | `measure` | ShapePipe on simulated images, a stand-in for quick tests, truth matching, and undeblended companions | `shapepipe`, `sep`, `match`, `neighbours` |
 | `observe` | True catalog to measured catalog under one signature, plus selection and closure | `analytic`, `emulated`, `pixels`, `transfer`, `psf_leakage`, `selection`, `closure` |
 | `redshift` | Photometric redshifts of simulated galaxies, and self-organizing maps | `frostz`, `som` |
-| `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `mocks`, `joint` |
+| `fullshape` | 3D redshift-space galaxy clustering | `eft`, `window`, `estimators`, `covariance`, `lensing`, `mocks` |
 | `inference` | Optional samplers (NUTS, MCLMC, Nautilus), box transforms, and NPE | `transforms`, `sample`, `posterior` |
 
 Import modules from their stage subpackage (`from narcissus.fields import lensing, sht`).

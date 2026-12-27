@@ -40,7 +40,7 @@ import numpy as np
 
 from ..contracts.truth import Spin2Convention
 from ..cosmology.theory import RadialWindow
-from . import catalog, clustering, population
+from . import catalog, clustering, population, shapes
 
 __all__ = ["SourceShear", "source_shear_maps", "SourceCatalog", "sample_sources"]
 
@@ -85,7 +85,7 @@ def source_shear_maps(
         HEALPix spin-2 convention.
     weights
         Fraction of each bin's sources in each shell, `(B, S)`
-        (`alignments.shell_nz_weights`).
+        (`theory.partition_nz(..., normalize=True).T`).
     reduced_shear
         Use $g = \\gamma/(1-\\kappa)$ (default) or $\\gamma$.
     delta_shells, bias
@@ -177,7 +177,7 @@ class SourceCatalog:
     weight: np.ndarray
     n_parent: int
     spin2: Spin2Convention
-    composition: catalog.Composition
+    composition: shapes.Composition
     reduced_shear: bool
     source_clustering: bool
     deflection: bool
@@ -194,7 +194,7 @@ def _empty_source_catalog(
     n_parent: int,
     *,
     spin2: Spin2Convention,
-    composition: catalog.Composition,
+    composition: shapes.Composition,
     reduced_shear: bool,
     source_clustering: bool,
     deflection: bool,
@@ -258,7 +258,7 @@ def sample_sources(
     magnification: bool = True,
     magnify_size: bool = True,
     reduced_shear: bool = True,
-    composition: catalog.Composition = "seitz_schneider",
+    composition: shapes.Composition = "seitz_schneider",
     spin2: Spin2Convention | str = Spin2Convention.IAU,
     shape_noise: bool = True,
     visibility: np.ndarray | jax.Array | None = None,
@@ -298,7 +298,7 @@ def sample_sources(
        and `select`.
     5. **Shear composition:** composes intrinsic ellipticities (plus optional
        per-shell `ia_alm`) with the per-galaxy reduced shear `gamma / (1 - kappa)`
-       (or `gamma`) via `catalog.compose_ellipticity` in the declared `spin2`
+       (or `gamma`) via `shapes.compose_ellipticity` in the declared `spin2`
        convention.
 
     Because the PRNG sub-keys for parent draws, intrinsic properties, and
@@ -397,7 +397,6 @@ def sample_sources(
     """
     conv = Spin2Convention.parse(spin2)
     sign = -1.0 if conv is Spin2Convention.IAU else 1.0
-    catalog._check_composition(composition)
     gal_params = population.default_params().galaxies if params is None else params
     det_idx = tables.bands.index(detection_band)
     n_bands = len(tables.bands)
@@ -606,7 +605,7 @@ def sample_sources(
         e1_comp = e1_int_sel
         e2_comp = e2_int_sel
 
-    e1_obs, e2_obs = catalog.compose_ellipticity(
+    e1_obs, e2_obs = shapes.compose_ellipticity(
         jnp.asarray(e1_comp),
         jnp.asarray(e2_comp),
         jnp.asarray(g1_sel),

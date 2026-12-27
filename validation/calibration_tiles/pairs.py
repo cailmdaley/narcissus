@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from block import K, part
-from truth import tangent_plane
+from narcissus.images.five_band.truth import tangent_plane
 
 SKILLS_RA, SKILLS_DEC = (211.5, 223.5), (-4.5, 4.5)
 WITHOUT_Z = 15  # pairs of each half

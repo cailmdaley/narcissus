@@ -7,7 +7,6 @@ clustering multipoles (ell = 0, 2, 4):
   varying-nbar(z) FKP surveys `(I22, I44, I34, I24)`.
 - Supersample covariance `ssc_pk_covariance` from survey background-mode variance
   `sigma_b^2` and beat-coupling/dilation/local-average response `d P_l / d delta_b`.
-- Survey window-coupled covariance `window_coupled_pk_covariance`.
 - Configuration-space multipole covariance `gaussian_xi_covariance` via exact Grieb et al.
   (2016) bin-averaged spherical Bessel integration with analytic pure-shot-noise diagonal
   (eliminating high-k Bessel ringing), plus general double-Hankel transform
@@ -24,16 +23,15 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
 
+from ._math import legendre, spherical_bessel_j
+from .window import WindowMatrix
+
 __all__ = [
     "MultipoleCovariance",
     "fkp_covariance_integrals",
-    "pk_from_multipoles",
     "sigma_b_sq_sphere",
     "gaussian_pk_covariance",
     "ssc_pk_covariance",
-    "window_coupled_pk_covariance",
-    "spherical_bessel_j",
-    "bin_averaged_spherical_bessel",
     "gaussian_xi_covariance",
     "pk_cov_to_xi_cov",
     "multipole_covariance",
@@ -48,7 +46,7 @@ class MultipoleCovariance(NamedTuple):
     x
         `(n_x,)` bin centers (`k` or `s`).
     x_edges
-        `(n_x + 1,)` bin edges.
+        `(n_x + 1,)` bin edges, or `None` behind a window, whose output wavenumbers are `x`.
     ells
         Tuple of multipole orders (e.g. `(0, 2, 4)`).
     cov
@@ -62,7 +60,7 @@ class MultipoleCovariance(NamedTuple):
     """
 
     x: jax.Array
-    x_edges: jax.Array
+    x_edges: jax.Array | None
     ells: tuple[int, ...]
     cov: jax.Array
     blocks: jax.Array
@@ -75,18 +73,7 @@ class MultipoleCovariance(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _legendre(ell: int, mu: jax.Array) -> jax.Array:
-    if ell == 0:
-        return jnp.ones_like(mu)
-    if ell == 2:
-        return 0.5 * (3.0 * mu * mu - 1.0)
-    if ell == 4:
-        mu2 = mu * mu
-        return 0.125 * (35.0 * mu2 * mu2 - 30.0 * mu2 + 3.0)
-    raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
-
-
-def pk_from_multipoles(
+def _pk_from_multipoles(
     poles: ArrayLike,
     mu: ArrayLike,
     ells: Sequence[int] = (0, 2, 4),
@@ -96,7 +83,7 @@ def pk_from_multipoles(
     mu = jnp.asarray(mu)
     out = jnp.zeros(poles.shape[1:] + mu.shape, dtype=poles.dtype)
     for i, ell in enumerate(ells):
-        out = out + poles[i][..., None] * _legendre(int(ell), mu)
+        out = out + poles[i][..., None] * legendre(int(ell), mu)
     return out
 
 
@@ -145,10 +132,10 @@ def _sigma2_ell1_ell2(
     mu = jnp.asarray(mu_np, dtype=dtype)
     w_mu = jnp.asarray(0.5 * w_np, dtype=dtype)  # (1/2) int_{-1}^1 d mu
 
-    pk_mu = pk_from_multipoles(poles, mu, ells)  # (n_k, n_mu)
+    pk_mu = _pk_from_multipoles(poles, mu, ells)  # (n_k, n_mu)
     integrand = c_sig * (pk_mu * pk_mu) + 2.0 * c_cross * pk_mu + c_shot  # (n_k, n_mu)
 
-    leg = jnp.stack([_legendre(e, mu) for e in ells], axis=0)  # (n_ells, n_mu)
+    leg = jnp.stack([legendre(e, mu) for e in ells], axis=0)  # (n_ells, n_mu)
     pref = jnp.asarray([2 * e + 1 for e in ells], dtype=dtype)
     # (n_ells, n_ells, n_mu) * (n_k, n_mu) -> (n_ells, n_ells, n_k)
     ker = 2.0 * jnp.einsum("am,bm,m,km->abk", leg, leg, w_mu, integrand)
@@ -308,70 +295,12 @@ def ssc_pk_covariance(
     return cov, blocks
 
 
-def window_coupled_pk_covariance(
-    cov_pk: ArrayLike,
-    window_matrix: ArrayLike,
-) -> jax.Array:
-    """Propagate a survey window mixing matrix `M` onto a P_l(k) covariance: `M @ C @ M^T`."""
-    M = jnp.asarray(window_matrix)
-    C = jnp.asarray(cov_pk, dtype=M.dtype)
-    return M @ C @ M.T
-
-
 # ---------------------------------------------------------------------------
 # Configuration-space xi_l(s) covariance via double-Hankel transform
 # ---------------------------------------------------------------------------
 
 
-def spherical_bessel_j(ell: int, x: ArrayLike) -> jax.Array:
-    """Exact spherical Bessel function `j_l(x)` for `ell in (0, 2, 4)` with safe small-x expansion."""
-    x = jnp.asarray(x)
-    x2 = x * x
-
-    if ell == 0:
-        small = jnp.abs(x) < 0.05
-        xs = jnp.where(small, 1.0, x)
-        taylor = 1.0 - x2 / 6.0 + (x2 * x2) / 120.0 - (x2 ** 3) / 5040.0
-        exact = jnp.sin(xs) / xs
-        return jnp.where(small, taylor, exact)
-    if ell == 2:
-        small = jnp.abs(x) < 0.2
-        xs = jnp.where(small, 1.0, x)
-        xs2 = xs * xs
-        taylor = (
-            x2 / 15.0
-            - (x2 * x2) / 210.0
-            + (x2 ** 3) / 7560.0
-            - (x2 ** 4) / 498960.0
-            + (x2 ** 5) / 51891840.0
-        )
-        exact = ((3.0 / xs2 - 1.0) * jnp.sin(xs) - (3.0 / xs) * jnp.cos(xs)) / xs
-        return jnp.where(small, taylor, exact)
-    if ell == 4:
-        # Use Taylor expansion below |x| = 0.5 to avoid 1/x^5 catastrophic cancellation
-        small = jnp.abs(x) < 0.5
-        xs = jnp.where(small, 1.0, x)
-        xs2 = xs * xs
-        xs3 = xs2 * xs
-        xs4 = xs2 * xs2
-        # j_4(x) = sum_{k=0}^inf (-1)^k x^{4+2k} / (2^k k! (2k + 9)!!)
-        taylor = (
-            (x2 * x2) / 945.0
-            - (x2 ** 3) / 20790.0
-            + (x2 ** 4) / 1081080.0
-            - (x2 ** 5) / 97297200.0
-            + (x2 ** 6) / 13232419200.0
-            - (x2 ** 7) / 2514159648000.0
-        )
-        exact = (
-            ((105.0 / xs4 - 45.0 / xs2 + 1.0) * jnp.sin(xs) - (105.0 / xs3 - 10.0 / xs) * jnp.cos(xs))
-            / xs
-        )
-        return jnp.where(small, taylor, exact)
-    raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
-
-
-def bin_averaged_spherical_bessel(
+def _bin_averaged_spherical_bessel(
     ell: int,
     k: ArrayLike,
     s_edges: ArrayLike | Sequence[float],
@@ -471,7 +400,7 @@ def gaussian_xi_covariance(
 
     # Bin-averaged spherical Bessel matrices: (n_ells, n_s, n_k)
     jbar = jnp.stack(
-        [bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad) for ell in ells_tuple],
+        [_bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad) for ell in ells_tuple],
         axis=0,
     )
 
@@ -535,7 +464,7 @@ def pk_cov_to_xi_cov(
     t_list = []
     for ell in ells_tuple:
         sign = (-1.0) ** (ell // 2)
-        jb = bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad)
+        jb = _bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad)
         t_list.append(sign * jb * k2dk[None, :])
     T = jnp.stack(t_list, axis=0)  # (n_ells, n_s, n_k)
 
@@ -557,13 +486,14 @@ def multipole_covariance(
     n_modes: ArrayLike | None = None,
     sigma_b_sq: ArrayLike | None = None,
     ssc_response: ArrayLike | None = None,
-    window_matrix: ArrayLike | None = None,
+    window_matrix: WindowMatrix | None = None,
     local_average: bool = True,
 ) -> MultipoleCovariance:
     """High-level analytic covariance builder for `P_l(k)` or `xi_l(s)` multipoles.
 
     Combines Gaussian covariance with optional supersample covariance (`sigma_b_sq`)
-    and optional survey window coupling (`window_matrix`).
+    and optional survey window coupling. `window_matrix` takes the multipoles `ells` in the bins `edges`
+    (its `k_in`) to its own `ells_out` at its own `k_out`, which the result carries.
     """
     ells_tuple = tuple(int(e) for e in ells)
     edges_arr = jnp.asarray(edges)
@@ -591,11 +521,11 @@ def multipole_covariance(
 
         cov_tot = cov_g + cov_s
         if window_matrix is not None:
-            cov_g = window_coupled_pk_covariance(cov_g, window_matrix)
-            cov_s = window_coupled_pk_covariance(cov_s, window_matrix)
+            mixing = window_matrix.as_2d()
+            cov_g, cov_s = mixing @ cov_g @ mixing.T, mixing @ cov_s @ mixing.T
             cov_tot = cov_g + cov_s
-            n_x = cov_tot.shape[0] // n_ells
-            x_centers = x_centers[:n_x]
+            x_centers, edges_arr, ells_tuple = window_matrix.k_out, None, window_matrix.ells_out
+            n_ells, n_x = len(ells_tuple), x_centers.shape[0]
 
     elif space == "xi":
         if k is None:

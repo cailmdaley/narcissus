@@ -14,7 +14,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
+from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, GAIN, READ_NOISE
 
 __all__ = ["CEILING", "as_delivered", "cosmic_rays", "paired_sky_noise", "pixel_noise", "sky_level", "sky_photon_noise"]
 
@@ -22,9 +22,9 @@ CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's
 _COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
 
 
-def sky_level(rms: float) -> float:
+def sky_level(rms: float, gain: float = GAIN) -> float:
     """Sky [ADU] whose photon noise, with the read noise, gives blank pixels the noise ``rms`` [ADU]."""
-    return GAIN * rms**2 - READ_NOISE**2 / GAIN
+    return gain * rms**2 - READ_NOISE**2 / gain
 
 
 def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:
@@ -82,7 +82,7 @@ def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np
     return start, size_sorted, order, smin, smax
 
 
-def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, shape: tuple[int, int] = (4612, 2048)) -> np.ndarray:
+def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, shape: tuple[int, int] = (CCD_NY, CCD_NX)) -> np.ndarray:
     """One chip's cosmic rays at random pixels, in units of the sky noise.
 
     ``library`` holds patches cut around real cosmic rays, one after the other: their ``light``,
