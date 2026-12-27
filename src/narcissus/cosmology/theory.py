@@ -43,9 +43,10 @@ _OMEGA_GAMMA_H2_REF = 2.47282e-5
 _NU_FACTOR = 0.22710731766
 # m_nu [eV] / (Omega_nu * h^2) for a single massive neutrino species
 _MNU_TO_OMEGAH2 = 93.14
+RHO_CRIT_H2 = 2.77536627e11  # critical density today, h^2 Msun Mpc^-3
 # C_1 rho_crit of the nonlinear-alignment model: C_1 = 5e-14 h^-2 Msun^-1 Mpc^3 (Brown et al.
-# 2002) times rho_crit = 2.77536627e11 h^2 Msun Mpc^-3, dimensionless; CCL's and GLASS's value
-C1_RHO_CRIT = 5e-14 * 2.77536627e11
+# 2002) times rho_crit, dimensionless; CCL's and GLASS's value
+C1_RHO_CRIT = 5e-14 * RHO_CRIT_H2
 
 
 # @sc [decision:theory_and_spectra.background_neutrino_model]
@@ -419,6 +420,9 @@ def partition_nz(
         `"nnls"` (default, integral-constrained non-negative least squares matching
         `glass.partition(..., method="nnls")`), `"lstsq"` (unconstrained least squares),
         or `"restrict"` (trapezoidal integral of `W_s(z) * nz(z)`, differentiable in JAX).
+        The least-squares weights rebuild `nz` from the windows, `sum_s x_s W_s(z)`; the
+        restricted ones say what fraction of the galaxies each shell holds, for windows that
+        sum to one, and are what `galaxies.clustering` draws and lensing averages use.
     sumtol
         Integral-preservation tolerance for `"nnls"` and `"lstsq"` (floored at `1e-4`).
     normalize

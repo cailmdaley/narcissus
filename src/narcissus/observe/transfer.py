@@ -728,6 +728,14 @@ def fit_shapes(
     return Shapes(params=_unwhiten(params, whiten), mean=mean, scale=scale, additive=c, input_names=names)
 
 
+def reduced_shear(
+    gamma: Float[ArrayLike, "n 2"], kappa: Float[ArrayLike, " n"] | None = None
+) -> Float[Array, "n 2"]:
+    """Reduced shear ``g = gamma / (1 - kappa)``; ``gamma`` itself without ``kappa``."""
+    g = jnp.asarray(gamma)
+    return g if kappa is None else g / (1.0 - jnp.asarray(kappa, dtype=g.dtype))[:, None]
+
+
 def lensed_ellipticity(
     e_int: Float[ArrayLike, "n 2"],
     gamma: Float[ArrayLike, "n 2"],
@@ -740,9 +748,7 @@ def lensed_ellipticity(
     Differentiable with respect to ``e_int``, ``gamma``, and ``kappa``.
     """
     e = jnp.asarray(e_int)
-    g = jnp.asarray(gamma, dtype=e.dtype)
-    if kappa is not None:
-        g = g / (1.0 - jnp.asarray(kappa, dtype=e.dtype))[:, None]
+    g = reduced_shear(jnp.asarray(gamma, dtype=e.dtype), kappa)
     e1, e2 = e[:, 0], e[:, 1]
     g1, g2 = g[:, 0], g[:, 1]
     nr, ni = e1 + g1, e2 + g2

@@ -11,7 +11,7 @@ import pytest
 
 from narcissus.cosmology import theory
 from narcissus.fields import _gpu_sht, lensing, lognormal, sht
-from narcissus.galaxies import catalog, clustering
+from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
 
@@ -549,57 +549,3 @@ def test_paint_sources_gpu_vs_cpu_parity():
         g = np.asarray(getattr(out_gpu, field))
         rel = np.linalg.norm(g - c) / max(np.linalg.norm(c), 1e-12)
         assert rel < 5e-5, f"{field}: rel={rel}"
-
-
-def test_clustering_shell_weights_stein_and_sample_galaxies_from_alm():
-    zb = np.linspace(0.0, 1.0, 11)
-    shells = theory.linear_windows(zb, dz=1e-3)
-    z = np.linspace(0.0, 1.0, 501)
-    nz = np.exp(-0.5 * ((z - 0.5) / 0.15) ** 2)
-    sw = np.asarray(clustering.shell_weights(shells, z, nz, ngal=10.0))
-    assert sw.shape == (len(shells),)
-    np.testing.assert_allclose(np.sum(sw), 10.0, rtol=1e-12)
-
-    # Stein bias correction: b <= 1 unchanged; b > 1 lifts raw bias to hit target linear bias
-    rng = np.random.default_rng(31)
-    g = rng.normal(0.0, 0.7, size=200_000)
-    delta = np.expm1(g - 0.5 * np.var(g))
-    assert clustering.stein_bias_correction(delta, 0.9) == 0.9
-    b_raw_full = clustering.stein_bias_correction(delta, 2.0, damping=1.0)
-    b_raw_damped = clustering.stein_bias_correction(delta, 2.0, damping=0.85)
-    assert 2.0 < b_raw_damped < b_raw_full
-    w_clip = np.maximum(1.0 + b_raw_full * delta, 0.0)
-    b_eff = float(np.cov(w_clip, g)[0, 1] / (np.mean(w_clip) * np.var(g)))
-    assert abs(b_eff - 2.0) < 0.02
-
-    # Off-grid Poisson sampling from delta_alm with visibility mask
-    lmax = 32
-    nalm = sht.nalm(lmax)
-    ell, _ = sht.alm_ell_m(lmax)
-    d_alm = ((rng.normal(size=nalm) + 1j * rng.normal(size=nalm)) * 0.05 / (ell + 4.0)).astype(np.complex64)
-    d_alm[: lmax + 1] = d_alm[: lmax + 1].real
-    d_alm[0] = 0.0
-
-    # North-cap visibility mask at nside=16
-    nside = 16
-    npix = sht.nside2npix(nside)
-    import healpy as hp
-    th_pix, _ = hp.pix2ang(nside, np.arange(npix))
-    vis = (th_pix < math.radians(60.0)).astype(np.float64)
-
-    ra_c, dec_c, over_c = clustering.sample_galaxies_from_alm(
-        d_alm, ngal=0.002, key=jax.random.PRNGKey(55), visibility=vis,
-        lmax=lmax, nthreads=2, device="cpu", return_over=True,
-    )
-    assert over_c == 0
-    assert ra_c.size > 1000
-    assert np.all(dec_c >= 25.0)
-
-    if _HAS_GPU:
-        ra_g, dec_g, over_g = clustering.sample_galaxies_from_alm(
-            d_alm, ngal=0.002, key=jax.random.PRNGKey(55), visibility=vis,
-            lmax=lmax, nthreads=2, device="gpu", return_over=True,
-        )
-        assert over_g == 0
-        assert abs(ra_g.size - ra_c.size) / ra_c.size < 1e-4
-        assert np.all(dec_g >= 25.0)

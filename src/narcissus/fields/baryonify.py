@@ -67,7 +67,6 @@ __all__ = [
 _G_SI = 6.6743e-11
 _MSUN_KG = 1.988409871e30
 _MPC_M = 3.085677581491367e22
-_RHO_CRIT0_H2 = 277536627203.6856  # h^2 Msun Mpc^-3
 _G = _G_SI / _MPC_M**3 * _MSUN_KG  # Mpc^3 Msun^-1 s^-2
 _SIGMA_T = 6.652458e-29  # m^2
 _M_E = 9.10938e-31  # kg
@@ -314,7 +313,7 @@ class HaloPairs:
 
 def r200c(cosmo: theory.Cosmology, M: jax.Array, z: jax.Array) -> jax.Array:
     """Comoving radius in Mpc enclosing 200 times the critical density, for `M_200c` in solar masses."""
-    rho_c = _RHO_CRIT0_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
+    rho_c = theory.RHO_CRIT_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
     return (3.0 * M / (800.0 * math.pi * rho_c)) ** (1.0 / 3.0) * (1.0 + z)
 
 
@@ -390,7 +389,7 @@ def _sigma_m(cosmo, M, z, n_k=2048):
     """RMS linear density in a top hat of mass `M`, shape `(nz, nM)`."""
     k = jnp.geomspace(1e-5, 1e2, n_k)
     pk = theory.linear_matter_power(cosmo, k, z)
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3 * M / (4 * math.pi * rho_m)) ** (1.0 / 3.0)
     return jnp.sqrt(jax.vmap(lambda p: jax.vmap(lambda rr: theory._sigma_r_sq(k, p, rr))(R))(pk))
 
@@ -454,7 +453,7 @@ def _profiles_s19(p, cosmo, z, M, c, r, xi, sigma):
     factor = _interp_uniform(at_100, x0, dx, m_dm)[0] / m_dmb_100[0]
     m_1h = factor * (m_clm + m_cga + m_gas)
 
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     nu = _DELTA_C / sigma
     qnu2 = p["q"] * nu**2
     bias = 1 + (qnu2 - 1) / _DELTA_C + 2 * p["p"] / _DELTA_C / (1 + qnu2 ** p["p"])
@@ -558,7 +557,7 @@ def _profiles_s25(p, cosmo, z, M, c, r, xi, sigma):
     factor = _interp_uniform(at_100, x0, dx, m_dm)[0] / m_dmb_100[0]
     m_1h = factor * (m_clm + m_cga + m_gas)
 
-    rho_m = cosmo.omega_m * _RHO_CRIT0_H2 * cosmo.h**2
+    rho_m = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     qnu2 = p["q"] * nu**2
     bias = 1.0 + (qnu2 - 1.0) / _DELTA_C + 2.0 * p["p"] / _DELTA_C / (1.0 + qnu2 ** p["p"])
     f_excl = 1.0 - jnp.exp(-p["alpha_excl"] * jnp.clip(r / R, 0.0, 30.0))
@@ -615,7 +614,7 @@ def _profiles_battaglia(p, cosmo, z, M, r):
     f_bar = cosmo.omega_b / cosmo.omega_m
     R_com = r200c(cosmo, M, z)
     R_phys = R_com / (1.0 + z)
-    rho_c = _RHO_CRIT0_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
+    rho_c = theory.RHO_CRIT_H2 * cosmo.h**2 * theory.hubble_e(cosmo, z) ** 2
     x = r / R_com
     m14 = M / 1e14
     zp = 1.0 + z
@@ -1205,7 +1204,7 @@ def linear_velocity_rms(
         disp_rms = jnp.sqrt(jnp.trapezoid(k * pk0, lnk) / (6.0 * math.pi**2))
     else:
         M_arr = jnp.asarray(M, dtype=dtype)
-        rho_m0 = jnp.asarray(cosmo.omega_m, dtype=dtype) * _RHO_CRIT0_H2 * jnp.asarray(cosmo.h, dtype=dtype) ** 2
+        rho_m0 = jnp.asarray(cosmo.omega_m, dtype=dtype) * theory.RHO_CRIT_H2 * jnp.asarray(cosmo.h, dtype=dtype) ** 2
         R_L = (3.0 * M_arr / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
         # Tabulate disp_rms(R) on a 128-node log grid spanning 1e-2..100 Mpc (M ~ 1e8..1e17 Msun)
         # so memory stays O(1) for millions of haloes while keeping exact smoothness in M.

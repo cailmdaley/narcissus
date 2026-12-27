@@ -111,7 +111,7 @@ def b12_pressure(x, M, z):
 
 
 def rho_crit(z):
-    return bfy._RHO_CRIT0_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, jnp.asarray(z))) ** 2
+    return theory.RHO_CRIT_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, jnp.asarray(z))) ** 2
 
 
 def project_1d(shape_fn, X, cut):

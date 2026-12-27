@@ -26,7 +26,7 @@ def test_r200c_and_duffy08_concentration():
     M = jnp.array([1e13, 1e14, 5e14])
     R_com = np.asarray(bfy.r200c(COSMO, M, z))
     R_phys = R_com / (1.0 + np.asarray(z))
-    rho_c = bfy._RHO_CRIT0_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, z)) ** 2
+    rho_c = theory.RHO_CRIT_H2 * COSMO.h**2 * np.asarray(theory.hubble_e(COSMO, z)) ** 2
     M_back = (4.0 / 3.0) * math.pi * R_phys**3 * 200.0 * rho_c
     np.testing.assert_allclose(M_back, np.asarray(M), rtol=1e-12)
 
@@ -68,7 +68,7 @@ def test_halo_table_s19_s25_and_battaglia():
     zi, Mi = 0.5, 5e14
     R_com = float(bfy.r200c(COSMO, jnp.asarray(Mi), jnp.asarray(zi)))
     R_phys = R_com / (1.0 + zi)
-    rho_c = bfy._RHO_CRIT0_H2 * COSMO.h**2 * float(theory.hubble_e(COSMO, jnp.asarray(zi))) ** 2
+    rho_c = theory.RHO_CRIT_H2 * COSMO.h**2 * float(theory.hubble_e(COSMO, jnp.asarray(zi))) ** 2
     f_b = COSMO.omega_b / COSMO.omega_m
     idx_r = int(np.argmin(np.abs(r - 0.5)))
     R_proj = float(r[idx_r])
@@ -264,7 +264,7 @@ def test_linear_velocity_rms_lagrangian_filter_and_grads():
     # Check exact agreement with direct top-hat W_TH^2(k R_L) integral
     k = np.geomspace(2e-5, 40.0, 2048)
     pk0 = np.asarray(theory.linear_matter_power(COSMO, jnp.asarray(k), jnp.array([0.0]))[0])
-    rho_m0 = COSMO.omega_m * bfy._RHO_CRIT0_H2 * COSMO.h**2
+    rho_m0 = COSMO.omega_m * theory.RHO_CRIT_H2 * COSMO.h**2
     R_L = (3.0 * 3e14 / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
     x = k * R_L
     w_th = np.where(x < 1e-3, 1.0 - 0.1 * x**2, 3.0 * (np.sin(x) - x * np.cos(x)) / np.maximum(x, 1e-12) ** 3)

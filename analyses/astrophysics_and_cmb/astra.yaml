@@ -137,7 +137,7 @@ decisions:
     label: Intrinsic alignment field model and CCL/DES amplitude normalization
     rationale: >-
       `fields.alignments` normalizes NLA and TATT using the CCL/DES convention
-      (`C1_RHO_CRIT = 5e-14 * 2.77536627e11`, `z_pivot = 0.62`), while
+      (`theory.C1_RHO_CRIT`, `z_pivot = 0.62`), while
       `galaxies.halo_alignments` implements Gatti (2026) halo IA with
       `z_pivot = 0.67` and `minimum_axis_ratio = 0.15` for elliptical NFW
       satellite orbits. Values: alignments.py#nla_amplitude::z_pivot = 0.62;

@@ -579,8 +579,7 @@ def test_emulated_observe_preserves_input_weight_and_prelensed_e():
         np.testing.assert_allclose(np.asarray(out_weighted["weight"]), np.asarray(w_in * out_unit["weight"]), rtol=1e-12, atol=1e-12)
         np.testing.assert_array_equal(np.asarray(out_weighted["weight"])[np.asarray(w_in) == 0.0], 0.0)
 
-    # When `c` already carries pre-lensed `c['e']` (e.g. from `paint_catalog(..., reduced_shear=True)` where
-    # `c['gamma']` is reduced shear g = gamma / (1 - kappa)), `_build_inputs` must use `c['e']` directly.
+    # When `c` already carries the lensed shape `c['e']`, `_build_inputs` uses it as it is.
     det_e = transfer.Detection(
         params=transfer._init_mlp(jax.random.key(12), (4, 8, 1)),
         mean=jnp.array([22.5, 0.5, 0.1, 0.0], dtype=jnp.float64),

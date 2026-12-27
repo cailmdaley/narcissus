@@ -75,7 +75,7 @@ def camb_spectra(lmax):
 def tinker_tables(log10_mass, z_halo):
     """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
     h = float(COSMO.h)
-    rho_m = float(COSMO.omega_m) * clustering._RHO_CRIT_H2 * h**2
+    rho_m = float(COSMO.omega_m) * theory.RHO_CRIT_H2 * h**2
     k = np.geomspace(1e-4, 100.0, 4000)
     lnm = np.log(10**log10_mass)
     radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)

@@ -25,7 +25,7 @@ import numpy as np
 from scipy.special import j0, j1
 
 from ..cosmology.spectra import WeakLensing, _interp_cubic, angular_cls, one_loop_pk
-from ..cosmology.theory import C_KMS, Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
+from ..cosmology.theory import C_KMS, RHO_CRIT_H2, Cosmology, comoving_distance, linear_matter_power, nonlinear_matter_power
 from .eft import EFTParams
 
 __all__ = [
@@ -36,7 +36,7 @@ __all__ = [
     "pk_delta_sigma_covariance",
 ]
 
-_RHO_CRIT = 0.277536627  # critical density today, 2.775e11 h^2 Msun / Mpc^3, as h Msun / pc^2 per Mpc/h of depth
+_RHO_CRIT = 1e-12 * RHO_CRIT_H2  # critical density today, 2.775e11 h^2 Msun / Mpc^3, as h Msun / pc^2 per Mpc/h of depth
 _LOOP_K = np.geomspace(1e-4, 100.0, 480)  # Mpc^-1, fine enough to interpolate the BAO
 _ELL = np.unique(np.geomspace(2, 2e5, 120).astype(int))
 

@@ -51,7 +51,7 @@ def test_nla_amplitude_sign_growth_and_redshift_scaling():
     f = np.asarray(alignments.nla_amplitude(COSMO, z, a_ia=2.0))
     d = np.asarray(theory.linear_growth(COSMO, z))
     assert np.all(f < 0.0)
-    np.testing.assert_allclose(f, -2.0 * alignments.C1_RHO_CRIT * 0.31 / d, rtol=1e-12)
+    np.testing.assert_allclose(f, -2.0 * theory.C1_RHO_CRIT * 0.31 / d, rtol=1e-12)
     f_eta = np.asarray(alignments.nla_amplitude(COSMO, z, a_ia=2.0, eta=1.5, z_pivot=0.5))
     np.testing.assert_allclose(f_eta / f, ((1.0 + np.asarray(z)) / 1.5) ** 1.5, rtol=1e-12)
 
@@ -62,22 +62,26 @@ def test_tatt_amplitudes_reduce_to_nla():
     np.testing.assert_allclose(c1, alignments.nla_amplitude(COSMO, z, a_ia=0.8), rtol=1e-12)
     np.testing.assert_allclose(cd, 1.5 * np.asarray(c1), rtol=1e-12)
     d = np.asarray(theory.linear_growth(COSMO, z))
-    np.testing.assert_allclose(c2, -5.0 * alignments.C1_RHO_CRIT * 0.31 / d**2, rtol=1e-12)
+    np.testing.assert_allclose(c2, -5.0 * theory.C1_RHO_CRIT * 0.31 / d**2, rtol=1e-12)
 
 
-def test_shell_nz_weights_partition_and_gradient():
+def _weights(shells, z, nz):
+    return theory.partition_nz(z, nz, shells, method="restrict", normalize=True).T
+
+
+def test_restricted_partition_sums_to_one_and_gradient():
     shells = _shells()
     z = np.linspace(0.0, 1.5, 301)
     nz = jnp.asarray(np.exp(-0.5 * ((z - 0.6) / 0.15) ** 2))
-    w = np.asarray(alignments.shell_nz_weights(shells, z, nz))
+    w = np.asarray(_weights(shells, z, nz))
     assert w.shape == (len(shells),)
     np.testing.assert_allclose(w.sum(), 1.0, rtol=1e-12)
     assert np.argmax(w) == int(np.argmin([abs(s.zeff - 0.6) for s in shells]))
-    w2 = alignments.shell_nz_weights(shells, z, jnp.stack([nz, 2.0 * nz]))
+    w2 = _weights(shells, z, jnp.stack([nz, 2.0 * nz]))
     np.testing.assert_allclose(w2[0], w2[1], rtol=1e-12)
 
     pert = jnp.asarray(np.sin(7.0 * z) ** 2)
-    f = lambda t: alignments.shell_nz_weights(shells, z, nz + t * pert)[2]
+    f = lambda t: _weights(shells, z, nz + t * pert)[2]
     fd = (f(1e-5) - f(-1e-5)) / 2e-5
     np.testing.assert_allclose(jax.grad(f)(0.0), fd, rtol=1e-6)
 

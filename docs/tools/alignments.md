@@ -13,9 +13,10 @@ Both are differentiable in their amplitudes, and TATT also in the linear power s
 ## Usage
 
 ```python
+from narcissus.cosmology import theory
 from narcissus.fields import alignments
 
-p = alignments.shell_nz_weights(shells, z, nz)                     # (B, S): bin fraction in each shell
+p = theory.partition_nz(z, nz, shells, method="restrict", normalize=True).T  # (B, S): bin fraction in each shell
 f = alignments.nla_amplitude(cosmo, z_eff, a_ia=1.0, eta=0.0)      # (S,) NLA coefficient C_1(z)
 ia_alm = alignments.intrinsic_shear_alm(delta_alm, f, weights=p)   # (B, 2, nalm), one field per bin
 
@@ -36,6 +37,7 @@ To get lensing and intrinsic convergence from one streaming pass, stack the NLA 
 For density-weighted NLA and tidal torquing as products of the shell maps (Harnois-Déraps et al. 2026, arXiv:2509.25166), call `infusion_intrinsic_shear`:
 
 ```python
+from narcissus.cosmology import theory
 import jax.numpy as jnp
 from narcissus.fields import lensing
 

@@ -388,7 +388,7 @@ def nfw_u(k, mass, z, h):
     from scipy.special import sici
 
     c = clustering._duffy_concentration(mass, z, h)
-    rho_m = COSMO.omega_m * clustering._RHO_CRIT_H2 * h**2
+    rho_m = COSMO.omega_m * theory.RHO_CRIT_H2 * h**2
     r200 = (3.0 * mass / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
     x = k * r200 / c
     si1, ci1 = sici((1.0 + c) * x)
@@ -400,7 +400,7 @@ def nfw_u(k, mass, z, h):
 def tinker_tables(log10_mass, z_halo):
     """Tinker et al. (2008) `dn/dlog10 M` (Mpc^-3) and Tinker et al. (2010) bias for `M_200m`, shape `(Z, M)`."""
     h = float(COSMO.h)
-    rho_m = float(COSMO.omega_m) * clustering._RHO_CRIT_H2 * h**2
+    rho_m = float(COSMO.omega_m) * theory.RHO_CRIT_H2 * h**2
     k = np.geomspace(1e-4, 100.0, 4000)
     lnm = np.log(10**log10_mass)
     radius = (3 * np.exp(lnm) / (4 * math.pi * rho_m)) ** (1 / 3)
@@ -650,7 +650,7 @@ def section_magnification():
             "deflection_only": point_alm(lensed.ra, lensed.dec, lmax) - point_alm(cat.ra, cat.dec, lmax),
         }
         cat_m = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm,
-                                         kappa_shells=kappa, mag_alpha=alpha, nthreads=NTHREADS)
+                                         kappa=kappa, mag_alpha=alpha, nthreads=NTHREADS)
         cat_0 = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep * cut**-alpha, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         maps["counts_level"] = point_alm(cat_m.ra, cat_m.dec, lmax) - point_alm(cat_0.ra, cat_0.dec, lmax)
         ckk = cl(k_eff)

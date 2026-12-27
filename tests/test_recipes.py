@@ -337,7 +337,7 @@ def test_shear_linear_transpose_adjoint():
     z_nz = jnp.asarray(cond["z_nz"], dtype=jnp.float64)
     nz = jnp.asarray(cond["nz"], dtype=jnp.float64)
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=jnp.float64)
-    p_bs = alignments.shell_nz_weights(shells, np.asarray(cond["z_nz"]), nz)
+    p_bs = theory.partition_nz(np.asarray(cond["z_nz"]), nz, shells, method="restrict", normalize=True).T
     f_ia = alignments.nla_amplitude(cosmo, z_eff, a_ia=theta["a_ia"])
     n_gal = cond["ra"].size
     zeros_gal = jnp.zeros(n_gal, dtype=jnp.float64)
@@ -354,12 +354,12 @@ def test_shear_linear_transpose_adjoint():
         shear_alm = jnp.stack([lensing.kappa_alm_to_shear_alm(a, lmax=lmax) for a in kappa_alm], axis=0)
         ia_alm = jnp.stack([lensing.kappa_to_shear_alm(k, lmax=lmax, niter=1, weights="uniform") for k in kappa_ia], axis=0)
         gamma_ia = alignments.intrinsic_shear_at(cond["ra"], cond["dec"], ia_alm, index=tomo_bin)
-        c = catalog.paint_catalog(
+        c = catalog.paint_sources(
             cond["ra"], cond["dec"], zeros_gal, weight=cond["weight"], kappa_alm=kappa_alm,
             shear_alm=shear_alm, tomo_bin=tomo_bin, rotation_angle=zeros_gal,
             intrinsic_shear=gamma_ia, reduced_shear=False, composition="linear",
             spin2="IAU", lmax=lmax,
-        )
+        ).as_dict()
         c_hat = analytic.observe(c, {**cond, "m": theta["m"]}, zero_obs)
         f_hat, _ = catalog.weighted_shear_maps(
             cond["ra"], cond["dec"], c_hat["e"], c_hat["weight"], cond["tomo_bin"],

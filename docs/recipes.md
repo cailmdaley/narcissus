@@ -34,7 +34,8 @@ log_density(theta, latents, data, cond) -> scalar
 | `f_hat` | Observed or reconstructed map (`(npix,)`, `(n_bins, 2, npix)`, or `{"lens": (n_lens, npix), "shear": (n_src, 2, npix)}`) | Yes | Yes | Yes |
 | `d` | Summary data vector (pseudo-$C_\ell$ bandpowers; `{"gg", "gs", "ss"}` dict in `threextwopt`) | Yes | Yes | Yes |
 
-The `c` and `c_hat` dicts use one shared schema across `galaxies.catalog.paint_catalog`, `observe.analytic`, `observe.emulated`, and `observe.pixels`.
+In `c`, `gamma` is the shear; observers form the reduced shear `gamma / (1 - kappa)` themselves.
+The `c` and `c_hat` dicts use one shared schema across `galaxies.catalog.paint_sources(...).as_dict()`, `observe.analytic`, `observe.emulated`, and `observe.pixels`.
 
 ## Usage
 
@@ -82,7 +83,7 @@ latents = shear.draw_latents(jax.random.key(0), cond)
 trace = jax.jit(lambda th, z: shear.simulate(th, z, cond))(theta, latents)
 ```
 
-`shear` shifts `nz` by `theta["dz"]`, projects Born tomographic convergence with `lensing.born_tomographic_convergence` and NLA alignments with `fields.alignments`, paints galaxies at the conditioned `(ra, dec)` positions with `catalog.paint_catalog`, runs `cond["observe"]`, bins weighted shear maps with `catalog.weighted_shear_maps`, and measures tomographic E-mode bandpowers with `sht.pseudo_cl_bandpowers`.
+`shear` shifts `nz` by `theta["dz"]`, projects Born tomographic convergence with `lensing.born_tomographic_convergence` and NLA alignments with `fields.alignments`, paints galaxies at the conditioned `(ra, dec)` positions with `catalog.paint_sources`, runs `cond["observe"]`, bins weighted shear maps with `catalog.weighted_shear_maps`, and measures tomographic E-mode bandpowers with `sht.pseudo_cl_bandpowers`.
 To swap in the transfer-function emulator without changing the recipe, set `"observe": emulated.observe`, `"draw_observe_latents": emulated.draw_latents`, and `"transfer": model` in `cond`.
 
 ### 3×2pt (`narcissus.recipes.threextwopt`)

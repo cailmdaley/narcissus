@@ -27,7 +27,7 @@ from jaxtyping import ArrayLike
 import numpy as np
 from scipy.spatial import cKDTree
 
-from ..cosmology.theory import Cosmology
+from ..cosmology.theory import RHO_CRIT_H2, Cosmology
 from . import nbody
 
 __all__ = [
@@ -39,7 +39,6 @@ __all__ = [
     "emulator_lightcone_halos",
 ]
 
-_RHO_CRIT_H2 = 2.77536627e11  # Msun / Mpc^3 / h^2
 
 try:
     import numba as _numba
@@ -816,7 +815,7 @@ def find_halos(
     h = float(cosmo.h)
     om = float(cosmo.omega_m)
     w0 = float(cosmo.w0)
-    rho_crit_0 = _RHO_CRIT_H2 * h * h
+    rho_crit_0 = RHO_CRIT_H2 * h * h
     rho_m_com = om * rho_crit_0
     e2_z = om * (1.0 + float(z)) ** 3 + (1.0 - om) * (1.0 + float(z)) ** (3.0 * (1.0 + w0))
     rho_c_com = rho_crit_0 * e2_z / (1.0 + float(z)) ** 3

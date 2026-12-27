@@ -1173,7 +1173,7 @@ def _build_case(name: str) -> GradCase:
     # -----------------------------------------------------------------------
     # 6. catalog primitives
     # -----------------------------------------------------------------------
-    if name == "catalog.rotate_and_compose_ellipticity":
+    if name == "catalog.compose_ellipticity":
         n_pts = 64
         em0 = jnp.asarray(rng.uniform(0.05, 0.45, n_pts))
         ang0 = jnp.asarray(rng.uniform(0.0, 2.0 * math.pi, n_pts))
@@ -1182,7 +1182,7 @@ def _build_case(name: str) -> GradCase:
         p0 = (em0, ang0, g1_0, g2_0)
         dp = (_unit_dir(rng, (n_pts,), 0.05), _unit_dir(rng, (n_pts,), 0.1), _unit_dir(rng, (n_pts,), 0.02), _unit_dir(rng, (n_pts,), 0.02))
         def fn(p):
-            e1n, e2n = catalog.rotate_ellipticity(p[0], rotation_angle=p[1])
+            e1n, e2n = p[0] * jnp.cos(p[1]), p[0] * jnp.sin(p[1])
             ss1, ss2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="seitz_schneider")
             ln1, ln2 = catalog.compose_ellipticity(e1n, e2n, p[2], p[3], composition="linear")
             return (ss1, ss2, ln1, ln2)
@@ -1521,7 +1521,7 @@ ALL_PRIMITIVES = [
     "cmb.observe_cmb[shared_mask]",
     "cmb.observe_cmb[alm_separate_noise_mask]",
     # catalog
-    "catalog.rotate_and_compose_ellipticity",
+    "catalog.compose_ellipticity",
     "catalog.paint_sources[seitz_schneider,IAU]",
     "catalog.paint_sources[linear,HEALPix,shear_alm]",
     "catalog.inject_systematics",

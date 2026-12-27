@@ -25,6 +25,8 @@ e1_obs, e2_obs, e1_inj, e2_inj = catalog.inject_systematics(
 
 Set `spin2="IAU"` for the convention of ShapePipe, metadetect, TreeCorr, and GalSim ($e_2 = -\gamma_2^{\rm HEALPix}$), or `spin2="HEALPix"` for that of `healpy`, GLASS, and `ducc0`.
 Use `composition` to choose the exact $(\epsilon + g)/(1 + g^* \epsilon)$ or the linear $\epsilon + g$.
+`painted.as_dict()` is the catalog that the observers in [`observe`](observe.md) take: its `gamma` is the shear, and `painted.g1_true` and `painted.g2_true` are the reduced shear applied to the shapes.
+For a large catalog, set `block_size` to bound the memory; the orientations drawn from `key` stay the same.
 `paint_sources` evaluates shear at the positions you pass, and those are the positions in the output.
 For a catalog at observed positions, paint at the observed positions.
 Don't paint at true positions and then move the galaxies: that raises shear power by 1–2% at $\ell \approx 1000$–3000 (see the [Born versus ray-tracing study](../studies/born-vs-raytrace.md)).

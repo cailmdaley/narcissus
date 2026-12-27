@@ -35,16 +35,24 @@ from jaxtyping import ArrayLike
 import numpy as np
 
 from ..contracts.truth import Spin2Convention
-from ..cosmology.theory import C_KMS, Cosmology, RadialWindow, comoving_distance, growth_rate, hubble_e, linear_growth
-from ..fields import _gpu_sht, sht
+from ..cosmology.theory import (
+    C_KMS,
+    RHO_CRIT_H2,
+    Cosmology,
+    RadialWindow,
+    comoving_distance,
+    growth_rate,
+    hubble_e,
+    linear_growth,
+    partition_nz,
+)
+from ..fields import sht
 
 __all__ = [
     "ARCMIN2_SPHERE",
     "GalaxyCatalog",
     "LensedGalaxies",
     "restrict_nz",
-    "shell_weights",
-    "effective_bias",
     "shell_average",
     "project_shells",
     "linear_bias",
@@ -53,11 +61,9 @@ __all__ = [
     "hybrid_bias",
     "fit_hybrid_bias",
     "bias_closure",
-    "stein_bias_correction",
     "tidal_field",
     "expected_counts",
     "sample_galaxies",
-    "sample_galaxies_from_alm",
     "sample_redshifts",
     "sample_uniform_randoms",
     "shell_velocities",
@@ -198,29 +204,6 @@ def restrict_nz(
     return z_union, nz_union * w_union
 
 
-def effective_bias(
-    z: np.ndarray | jax.Array,
-    bz: np.ndarray | jax.Array,
-    shell: RadialWindow,
-    *,
-    nz: np.ndarray | jax.Array | None = None,
-) -> float:
-    """Window-averaged (and optionally `n(z)`-weighted) bias of a shell (`glass.effective_bias`)."""
-    z_arr = np.asarray(z, dtype=np.float64)
-    bz_arr = np.asarray(bz, dtype=np.float64)
-    if nz is None:
-        nz = np.ones_like(z_arr)
-        za = np.asarray(shell.za, dtype=np.float64)
-        z_arr = np.unique(np.concatenate([za, z_arr]))
-        bz_arr = np.interp(z_arr, np.asarray(z, dtype=np.float64), bz_arr)
-        nz = np.ones_like(z_arr)
-    z_u, w_u = restrict_nz(z_arr, np.asarray(nz, dtype=np.float64), shell)
-    norm = float(np.trapezoid(w_u, z_u))
-    if norm <= 0.0:
-        return float(np.interp(float(shell.zeff), z_arr, bz_arr))
-    return float(np.trapezoid(np.interp(z_u, z_arr, bz_arr) * w_u, z_u) / norm)
-
-
 def shell_average(
     param: ShellParam,
     shells: Sequence[RadialWindow],
@@ -260,27 +243,7 @@ def _shell_densities(
     ngal: float | jax.Array,
 ) -> jax.Array:
     """Surface density per shell `ngal * int n_s / sum_s int n_s` in arcmin^-2, shape `(S,)`."""
-    nz_j = jnp.asarray(nz)
-    weights = []
-    for sh in shells:
-        z_s, nz_s = restrict_nz(z_nz, nz_j, sh)
-        weights.append(jnp.trapezoid(nz_s, z_s))
-    w = jnp.stack(weights)
-    return jnp.asarray(ngal) * w / jnp.sum(w)
-
-
-def shell_weights(
-    shells: Sequence[RadialWindow],
-    z_nz: np.ndarray | jax.Array,
-    nz: np.ndarray | jax.Array,
-    ngal: float | jax.Array = 1.0,
-) -> jax.Array:
-    """Normalised shell weights `ngal * int W_s(z) n(z) dz / sum_s int W_s(z) n(z) dz`, shape `(S,)`.
-
-    Differentiable with respect to `nz` and `ngal`. For overlapping triangular shells where
-    deconvolving the triangle kernel matters, prefer `cosmology.theory.partition_nz(..., method="nnls")`.
-    """
-    return _shell_densities(shells, z_nz, nz, ngal)
+    return jnp.asarray(ngal) * partition_nz(z_nz, jnp.asarray(nz), shells, method="restrict", normalize=True)
 
 
 # @sc [decision:galaxies_and_survey.galaxy_bias_model,label:ordering] project-before-linear-bias
@@ -606,7 +569,7 @@ def tidal_field(
     `gamma_lm = -sqrt((l + 2)(l - 1) / (l (l + 1))) delta_lm`.
     Differentiable with respect to `delta_alm` (shape `(nalm,)`).
     """
-    from ..fields import lensing, sht
+    from ..fields import lensing
 
     if lmax is None:
         lmax = sht.alm_size_to_lmax(delta_alm.shape[-1])
@@ -939,7 +902,7 @@ def sample_galaxies(
     bias: ShellParam | tuple[ShellParam, ...] = 1.0,
     bias_model: BiasModel = "linear",
     tidal: np.ndarray | None = None,
-    kappa_shells: np.ndarray | jax.Array | None = None,
+    kappa: np.ndarray | jax.Array | None = None,
     mag_alpha: ShellParam | None = None,
     visibility: np.ndarray | jax.Array | None = None,
     remove_monopole: bool = False,
@@ -963,13 +926,10 @@ def sample_galaxies(
 
     Parameters
     ----------
-    deltas, shells, z_nz, nz, ngal, bias, bias_model, tidal, visibility, remove_monopole
+    deltas, shells, z_nz, nz, ngal, bias, bias_model, tidal, kappa, mag_alpha, visibility, remove_monopole
         As in `expected_counts`.
     key
         JAX PRNG key.
-    kappa_shells, mag_alpha
-        Convergence maps `(S, npix)` and magnification slope, as `kappa` and
-        `mag_alpha` in `expected_counts`.
     delta_alm
         Harmonic coefficients of `deltas`, shape `(S, nalm)`. When given, the
         matter field is evaluated at each candidate's exact position (the
@@ -990,7 +950,7 @@ def sample_galaxies(
             raise ValueError("exact positions (`delta_alm`) run on the CPU only")
         return _sample_galaxies_device(
             deltas, shells, z_nz, nz, ngal, key, device, bias=bias, bias_model=bias_model, tidal=tidal,
-            kappa_shells=kappa_shells, mag_alpha=mag_alpha, visibility=visibility, remove_monopole=remove_monopole,
+            kappa=kappa, mag_alpha=mag_alpha, visibility=visibility, remove_monopole=remove_monopole,
         )
     deltas_np = np.asarray(deltas)
     n_shells, npix = deltas_np.shape
@@ -1000,7 +960,7 @@ def sample_galaxies(
     params = np.asarray(_bias_params(bias, shells, z_nz, nz))
     model = _resolve_bias_model(bias_model)
     c_mag = None if mag_alpha is None else 2.0 * (np.asarray(shell_average(mag_alpha, shells, z_nz, nz)) - 1.0)
-    kappa_np = None if kappa_shells is None else np.asarray(kappa_shells)
+    kappa_np = None if kappa is None else np.asarray(kappa)
     vis_np = None if visibility is None else np.asarray(visibility)
     tidal_np = None if tidal is None else np.asarray(tidal)
     alm_np = None if delta_alm is None else np.asarray(delta_alm)
@@ -1098,10 +1058,6 @@ def _draw_catalogue(rates, tables, npix: int, words, nthreads: int):
     return ra, dec, z, shell, shell_counts
 
 
-def _alm_lmax(nalm: int) -> int:
-    return int(round((math.sqrt(8 * nalm + 1) - 3) / 2))
-
-
 def _shell_means(model, delta, params, s2, remove_monopole: bool, nthreads: int):
     """Full-sky means the bias model subtracts, computed in threaded chunks."""
 
@@ -1133,7 +1089,7 @@ def _thin_to_field(lam_pix, factor, nbar, alm, npix, table, words, s, nthreads):
     d_pts = ducc0.sht.synthesis_general(
         alm=np.asarray(alm, dtype=np.complex128)[None],
         spin=0,
-        lmax=_alm_lmax(alm.shape[-1]),
+        lmax=sht.alm_size_to_lmax(alm.shape[-1]),
         loc=loc,
         epsilon=1e-7,
         nthreads=nthreads,
@@ -1254,7 +1210,7 @@ def _bucket(n: float) -> int:
     return int(math.ceil(n / 2**k)) * 2**k
 
 
-def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias, bias_model, tidal, kappa_shells,
+def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias, bias_model, tidal, kappa,
                             mag_alpha, visibility, remove_monopole) -> GalaxyCatalog:
     """`sample_galaxies` on a JAX device, one shell at a time: same expected counts, JAX random numbers."""
     n_shells, npix = deltas.shape
@@ -1285,7 +1241,7 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
             continue
         d_s = np.asarray(deltas[s])
         s2_s = None if tidal is None else np.asarray(tidal[s])
-        k_s = None if kappa_shells is None else np.asarray(kappa_shells[s])
+        k_s = None if kappa is None else np.asarray(kappa[s])
         v_s = None if vis is None else (vis[s] if vis.ndim == 2 else vis)
         if model is quadratic_bias:
             m_d2 = sum(
@@ -1406,7 +1362,7 @@ def _synthesis_at(alm: np.ndarray, spin: int, ra: np.ndarray, dec: np.ndarray, n
     return ducc0.sht.synthesis_general(
         alm=np.ascontiguousarray(alm, dtype=np.complex128),
         spin=spin,
-        lmax=_alm_lmax(alm.shape[-1]),
+        lmax=sht.alm_size_to_lmax(alm.shape[-1]),
         loc=loc,
         epsilon=1e-7,
         nthreads=nthreads,
@@ -1649,13 +1605,13 @@ def lens_galaxies(
 
     Not differentiable (evaluation at discrete positions).
     """
-    from ..fields import lensing, sht
+    from ..fields import lensing
 
     conv = Spin2Convention.parse(spin2)
     ra = np.asarray(ra, dtype=np.float64)
     dec = np.asarray(dec, dtype=np.float64)
     k_np = np.asarray(kappa_alm)
-    lmax = _alm_lmax(k_np.shape[-1])
+    lmax = sht.alm_size_to_lmax(k_np.shape[-1])
     ell_idx, _ = sht.alm_ell_m(lmax)
     ell = np.arange(lmax + 1, dtype=np.float64)
     shear_fl = np.asarray(lensing.kappa_to_shear_factor(lmax))[ell_idx]
@@ -1701,7 +1657,6 @@ def lens_galaxies(
 # Halo occupation on the shells
 # ---------------------------------------------------------------------------
 
-_RHO_CRIT_H2 = 2.77536627e11  # critical density today in Msun / Mpc^3 / h^2
 _G_MPC_KMS2 = 4.30091727e-9  # Newton's constant in Mpc (km/s)^2 / Msun
 
 
@@ -1781,7 +1736,7 @@ def populate_halos_hod(
         mh = mass[host]
         chi_h = np.interp(zh, z_tab, chi_tab)
         hc_h = np.interp(zh, z_tab, hc_tab)
-        rho_m = float(cosmo.omega_m) * _RHO_CRIT_H2 * float(cosmo.h) ** 2
+        rho_m = float(cosmo.omega_m) * RHO_CRIT_H2 * float(cosmo.h) ** 2
         conc = concentration or (lambda m, zz: _duffy_concentration(m, zz, float(cosmo.h)))
         r200 = (3.0 * mh / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
         c = np.asarray(conc(mh, zh), dtype=np.float64)
@@ -1839,14 +1794,8 @@ def sample_halo_galaxies(
 
     Haloes of each mass bin are a Poisson sample of the shells with linear bias
     `b_h(M, z)` and comoving density `dn/dlog10 M` (`sample_galaxies`, so
-    positions are exact when `delta_alm` is given). Each halo hosts a central
-    with probability `<N_c> = [1 + erf((log10 M - log10_m_min) / sigma_log10_m)] / 2`
-    and, if it has one, a Poisson number of satellites with mean
-    `((M - M_0) / M_1)^alpha_sat` (Zheng et al. 2007). Satellites follow an NFW
-    profile truncated at `r_200m` (concentration `c_200m(M, z)`, Duffy et al.
-    2008 by default) in three dimensions, which displaces them on the sky and
-    in redshift, and carry a Gaussian line-of-sight velocity of dispersion
-    `sqrt(G M / (2 r_200m))`.
+    positions are exact when `delta_alm` is given), and `populate_halos_hod`
+    puts the galaxies in them.
 
     Not differentiable (discrete draws).
 
@@ -1875,290 +1824,37 @@ def sample_halo_galaxies(
     -------
     HaloGalaxyCatalog
     """
-    from scipy.special import erf, lambertw
-
     z_halo = np.asarray(z_halo, dtype=np.float64)
     log10_mass = np.asarray(log10_mass, dtype=np.float64)
+    halo_density = np.asarray(halo_density, dtype=np.float64)
+    halo_bias = np.asarray(halo_bias, dtype=np.float64)
     dlog = float(np.mean(np.diff(log10_mass))) if log10_mass.size > 1 else 1.0
     chi, _, _, h_over_c = _background(cosmo, z_halo)
-    sr_to_arcmin2 = (180.0 * 60.0 / math.pi) ** 2
-    rho_m = float(cosmo.omega_m) * _RHO_CRIT_H2 * float(cosmo.h) ** 2
-    conc = concentration or (lambda m, z: _duffy_concentration(m, z, float(cosmo.h)))
-    words = _seed_words(key)
+    arcmin2_per_sr = ARCMIN2_SPHERE / (4.0 * math.pi)
 
-    parts = []
-    n_haloes = 0
-    for m, lgm in enumerate(log10_mass):
-        nz_bin = np.asarray(halo_density, dtype=np.float64)[:, m] * dlog * chi**2 / h_over_c
-        ngal = 0.0
-        for sh in shells:
-            z_s, nz_s = restrict_nz(z_halo, nz_bin, sh)
-            ngal += float(np.trapezoid(nz_s, z_s)) / sr_to_arcmin2
-        if ngal <= 0.0:
-            continue
-        b_m = np.asarray(halo_bias, dtype=np.float64)[:, m]
-        haloes = sample_galaxies(
-            deltas,
-            shells,
-            z_halo,
-            nz_bin,
-            ngal,
-            jax.random.fold_in(key, m),
-            bias=lambda z, _b=b_m: np.interp(z, z_halo, _b),
-            visibility=visibility,
-            delta_alm=delta_alm,
-            nthreads=nthreads,
-        )
-        nh = haloes.size
-        if nh == 0:
-            continue
-        mass = 10.0**lgm
-        rng = _generator(words, 1, m)
-        p_cen = 0.5 * (1.0 + erf((lgm - log10_m_min) / sigma_log10_m))
-        has_cen = rng.random(nh) < p_cen
-        lam_sat = ((mass - 10.0**log10_m0) / 10.0**log10_m1) ** alpha_sat if mass > 10.0**log10_m0 else 0.0
-        n_sat = np.where(has_cen, rng.poisson(lam_sat, size=nh), 0)
-
-        host = np.repeat(np.arange(nh), n_sat)
-        zh = haloes.z[host]
-        chi_h = np.interp(zh, z_halo, chi)
-        hc_h = np.interp(zh, z_halo, h_over_c)
-        r200 = (3.0 * mass / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)
-        c = np.asarray(conc(np.full(host.size, mass), zh), dtype=np.float64)
-        m_c = np.log1p(c) - c / (1.0 + c)
-        q = rng.random(host.size) * m_c
-        x = -1.0 / np.real(lambertw(-np.exp(-q - 1.0))) - 1.0
-        r = x * r200 / c
-        mu = rng.uniform(-1.0, 1.0, host.size)
-        phi = rng.uniform(0.0, 2.0 * math.pi, host.size)
-        r_perp = r * np.sqrt(1.0 - mu * mu) / chi_h
-        ra_s, dec_s = _displace(haloes.ra[host], haloes.dec[host], r_perp * np.cos(phi), r_perp * np.sin(phi))
-        z_s = zh + r * mu * hc_h
-        sigma = math.sqrt(_G_MPC_KMS2 * mass / (2.0 * r200)) * np.sqrt(1.0 + zh)
-        v_s = sigma * rng.standard_normal(host.size)
-
-        cen = np.flatnonzero(has_cen)
-        parts.append(
-            dict(
-                ra=np.concatenate([haloes.ra[cen], ra_s]),
-                dec=np.concatenate([haloes.dec[cen], dec_s]),
-                z=np.concatenate([haloes.z[cen], z_s]),
-                shell=np.concatenate([haloes.shell[cen], haloes.shell[host]]),
-                central=np.concatenate([np.ones(cen.size, bool), np.zeros(host.size, bool)]),
-                halo=n_haloes + np.concatenate([cen, host]),
-                halo_mass=np.full(cen.size + host.size, mass),
-                v_los=np.concatenate([np.zeros(cen.size), v_s]),
-                host_ra=np.concatenate([haloes.ra[cen], haloes.ra[host]]),
-                host_dec=np.concatenate([haloes.dec[cen], haloes.dec[host]]),
-            )
-        )
-        n_haloes += nh
-
-    cols = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]} if parts else None
-    if cols is None:
-        empty = np.empty(0)
-        cols = dict(ra=empty, dec=empty, z=empty, shell=np.empty(0, np.int32), central=np.empty(0, bool),
-                    halo=np.empty(0, np.int64), halo_mass=empty, v_los=empty, host_ra=empty, host_dec=empty)
-    return HaloGalaxyCatalog(
-        shell_counts=np.bincount(cols["shell"], minlength=len(shells)).astype(np.int64),
-        **cols,
+    haloes = []
+    for m in range(log10_mass.size):
+        nz = halo_density[:, m] * dlog * chi**2 / h_over_c
+        ngal = float(np.sum(partition_nz(z_halo, nz, shells, method="restrict"))) / arcmin2_per_sr
+        if ngal > 0.0:
+            haloes.append((m, sample_galaxies(
+                deltas,
+                shells,
+                z_halo,
+                nz,
+                ngal,
+                jax.random.fold_in(key, m),
+                bias=lambda z, _b=halo_bias[:, m]: np.interp(z, z_halo, _b),
+                visibility=visibility,
+                delta_alm=delta_alm,
+                nthreads=nthreads,
+            )))
+    ra, dec, z, shell = (
+        np.concatenate([getattr(h, name) for _, h in haloes]) if haloes else np.empty(0) for name in ("ra", "dec", "z", "shell")
     )
-
-
-def stein_bias_correction(delta: ArrayLike, b_target: float, *, damping: float = 0.85) -> float:
-    """Invert Stein's lemma on a lognormal overdensity map so clipped `1 + b_raw * delta`
-    realises target linear-scale bias `b_target`.
-
-    For `b_target <= 1.0`, `1 + b * delta > 0` everywhere on a lognormal shell (no clipping),
-    so `b_raw == b_target`.
-    """
-    b_t = float(b_target)
-    if b_t <= 1.0:
-        return b_t
-    arr = np.asarray(delta).ravel()
-    step = max(1, arr.size // 250_000)
-    d = arr[::step].astype(np.float64)
-
-    def b_lin(br: float) -> float:
-        x = 1.0 + br * d
-        pos = x > 0.0
-        den = float(np.mean(np.where(pos, x, 0.0)))
-        if den <= 0.0:
-            return br
-        raw_lin = br * float(np.mean((1.0 + d) * pos)) / den
-        return br + damping * (raw_lin - br)
-
-    lo, hi = b_t, b_t * 2.5
-    while b_lin(hi) < b_t and hi < 12.0:
-        hi *= 1.5
-    if b_lin(hi) < b_t:
-        return hi
-    for _ in range(20):
-        mid = 0.5 * (lo + hi)
-        if b_lin(mid) < b_t:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
-def _uniform_points_in_footprint(
-    visibility: np.ndarray | None,
-    n: int,
-    rng: np.random.Generator,
-    *,
-    subpixel_depth: int = 6,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Draw `n` positions proportional to a HEALPix RING `visibility` map (or full-sky if `None`)."""
-    if n <= 0:
-        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
-    if visibility is None:
-        ra = rng.uniform(0.0, 360.0, size=n)
-        dec = np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=n)))
-        return ra, dec
-    vis = np.asarray(visibility, dtype=np.float64)
-    nside = sht.npix2nside(vis.shape[0])
-    inside = np.flatnonzero(vis > 0.0)
-    if inside.size == 0:
-        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
-    p = vis[inside]
-    p = p / np.sum(p)
-    hpx_coarse = ducc0.healpix.Healpix_Base(nside, "RING")
-    parent_ring = rng.choice(inside, size=n, p=p)
-    parent_nest = hpx_coarse.ring2nest(parent_ring)
-    scale = 1 << int(subpixel_depth)
-    sub = parent_nest.astype(np.int64) * (scale * scale) + rng.integers(0, scale * scale, size=n)
-    hpx_fine = ducc0.healpix.Healpix_Base(nside * scale, "NEST")
-    ang = hpx_fine.pix2ang(sub)  # (n, 2) (theta, phi)
-    return np.degrees(ang[:, 1]), 90.0 - np.degrees(ang[:, 0])
-
-
-def sample_galaxies_from_alm(
-    delta_alm: ArrayLike,
-    ngal: float,
-    key: jax.Array,
-    *,
-    visibility: ArrayLike | None = None,
-    region_map: ArrayLike | None = None,
-    region_weights: ArrayLike | None = None,
-    lmax: int | None = None,
-    envelope_margin: float = 1.2,
-    subpixel_depth: int = 6,
-    epsilon: float | None = None,
-    nthreads: int = 1,
-    device: str = "auto",
-    return_over: bool = False,
-) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, int]:
-    """Sample off-grid Poisson galaxy positions from a harmonic overdensity field `delta_alm`.
-
-    Draws candidates at uniform intensity `top * nbar` inside `visibility` (or full sky)
-    and thins each candidate with probability `clip(1 + delta(ra, dec), 0, inf) * r(ra, dec) / top`
-    using exact off-grid spherical harmonic evaluation (zero HEALPix pixel window).
-
-    Parameters
-    ----------
-    delta_alm
-        Spin-0 complex harmonic coefficients `(nalm,)` of the galaxy overdensity field `delta_g`.
-    ngal
-        Mean galaxy surface density in `arcmin^-2` over the full-coverage sky.
-    key
-        Explicit JAX PRNG key.
-    visibility
-        Optional 1D HEALPix RING coverage map in `[0, 1]` (or nonnegative weights).
-    region_map, region_weights
-        Optional HEALPix RING integer region index map and per-region density multiplier array
-        (e.g. imaging-survey depth steps).
-    lmax
-        Band limit (inferred from `delta_alm` if omitted).
-    envelope_margin
-        Safety factor multiplying the grid maximum of `1 + delta` for the thinning envelope.
-    subpixel_depth
-        HEALPix nested sub-pixel depth (`4^subpixel_depth` sub-pixels per visibility pixel).
-    epsilon
-        Accuracy target for CPU `ducc0.sht.synthesis_general`.
-    nthreads
-        CPU threads for `ducc0`.
-    device
-        `"auto"` (GPU when available, else CPU), `"cpu"`, or `"gpu"`.
-    return_over
-        If `True`, return `(ra, dec, n_over)` where `n_over` counts candidates whose local
-        intensity exceeded the thinning envelope `top`.
-    """
-    alm_j = jnp.asarray(delta_alm)
-    if alm_j.ndim != 1:
-        raise ValueError(f"Expected 1D delta_alm (nalm,), got shape {alm_j.shape}")
-    lmax_val = sht.alm_size_to_lmax(alm_j.shape[0]) if lmax is None else int(lmax)
-    resolved_dev = _gpu_sht.resolve_device(device)
-
-    # Estimate upper bound of (1 + delta) via fast GL synthesis at lmax
-    nt, nph = sht.gl_shape(lmax_val, oversample=1.0)
-    if resolved_dev == "gpu":
-        d_grid = _gpu_sht.alm2map_gl_gpu(alm_j, lmax=lmax_val, spin=0, ntheta=nt, nphi=nph)
-        d_max = float(jnp.max(d_grid))
-        del d_grid
-    else:
-        alm_np = np.asarray(alm_j)
-        d_grid = ducc0.sht.synthesis_2d(
-            alm=alm_np[None, :], spin=0, lmax=lmax_val, mmax=lmax_val,
-            geometry="GL", ntheta=nt, nphi=nph, nthreads=int(nthreads),
-        )[0]
-        d_max = float(np.max(d_grid))
-        del d_grid
-
-    if region_weights is not None:
-        if region_map is None:
-            raise ValueError("region_weights requires region_map")
-        step = np.asarray(region_weights, dtype=np.float64)
-        reg_max = float(np.max(step))
-    else:
-        step = None
-        reg_max = 1.0
-
-    top = float(envelope_margin) * reg_max * max(1.0 + d_max, 1e-6)
-    vis_np = None if visibility is None else np.asarray(visibility, dtype=np.float64)
-    if vis_np is None:
-        area_arcmin2 = ARCMIN2_SPHERE
-    else:
-        area_arcmin2 = float(np.mean(vis_np)) * ARCMIN2_SPHERE
-
-    seed_words = np.asarray(jax.random.bits(key, (4,), dtype=jnp.uint32), dtype=np.uint32)
-    rng = np.random.default_rng(seed_words)
-    n_cand = int(rng.poisson(max(top * float(ngal) * area_arcmin2, 0.0)))
-    if n_cand == 0:
-        empty = np.empty(0, dtype=np.float64)
-        return (empty, empty, 0) if return_over else (empty, empty)
-
-    ra_c, dec_c = _uniform_points_in_footprint(vis_np, n_cand, rng, subpixel_depth=subpixel_depth)
-    if resolved_dev == "gpu":
-        delta_c_j, _, _ = _gpu_sht.synthesis_points_kqu_gpu(
-            alm_j.astype(jnp.complex64), None, ra_c, dec_c, lmax=lmax_val
-        )
-        delta_c = np.asarray(delta_c_j, dtype=np.float64)
-    else:
-        alm_np = np.asarray(alm_j)
-        eps = sht._default_epsilon(sht._real_dtype(alm_j.dtype), epsilon)
-        loc = np.empty((n_cand, 2), dtype=np.float64)
-        np.subtract(90.0, dec_c, out=loc[:, 0])
-        np.deg2rad(loc[:, 0], out=loc[:, 0])
-        np.mod(ra_c, 360.0, out=loc[:, 1])
-        np.deg2rad(loc[:, 1], out=loc[:, 1])
-        delta_c = ducc0.sht.synthesis_general(
-            alm=alm_np[None, :], spin=0, lmax=lmax_val, mmax=lmax_val,
-            loc=loc, epsilon=eps, nthreads=int(nthreads),
-        )[0].astype(np.float64, copy=False)
-
-    mu = 1.0 + delta_c
-    if step is not None and region_map is not None:
-        rmap = np.asarray(region_map)
-        r_nside = sht.npix2nside(rmap.shape[0])
-        hpx_r = ducc0.healpix.Healpix_Base(r_nside, "RING")
-        loc_r = np.column_stack([np.radians(90.0 - dec_c), np.radians(np.mod(ra_c, 360.0))])
-        mu = mu * step[rmap[hpx_r.ang2pix(loc_r)]]
-
-    n_over = int(np.sum(mu > top))
-    keep = rng.uniform(0.0, top, size=n_cand) < mu
-    ra_out = ra_c[keep]
-    dec_out = dec_c[keep]
-    if return_over:
-        return ra_out, dec_out, n_over
-    return ra_out, dec_out
+    mass = np.repeat([10.0 ** log10_mass[m] for m, _ in haloes], [h.size for _, h in haloes])
+    return populate_halos_hod(
+        ra, dec, z, mass, cosmo, key,
+        log10_m_min=log10_m_min, sigma_log10_m=sigma_log10_m, log10_m0=log10_m0, log10_m1=log10_m1,
+        alpha_sat=alpha_sat, shell=shell, n_shells=len(shells), concentration=concentration,
+    )

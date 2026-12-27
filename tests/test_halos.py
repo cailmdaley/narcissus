@@ -39,7 +39,7 @@ def test_find_halos_analytic_nfw_and_periodic_boundary():
     including one straddling a periodic box corner."""
     box = 100.0
     n_bg = 32**3  # background density sets particle mass
-    rho_m = float(COSMO.omega_m) * halos._RHO_CRIT_H2 * float(COSMO.h) ** 2
+    rho_m = float(COSMO.omega_m) * theory.RHO_CRIT_H2 * float(COSMO.h) ** 2
     n_h1, n_h2 = 800, 300
     n_tot = n_bg + n_h1 + n_h2
     m_part = rho_m * box**3 / n_tot
@@ -88,7 +88,7 @@ def test_subhalo_pruning():
     box = 100.0
     rng = np.random.default_rng(7)
     n_bg = 24**3
-    rho_m = float(COSMO.omega_m) * halos._RHO_CRIT_H2 * float(COSMO.h) ** 2
+    rho_m = float(COSMO.omega_m) * theory.RHO_CRIT_H2 * float(COSMO.h) ** 2
     n_big, n_sub = 600, 120
     m_part = rho_m * box**3 / (n_bg + n_big + n_sub)
     r_big = (3.0 * n_big * m_part / (4.0 * math.pi * 200.0 * rho_m)) ** (1.0 / 3.0)

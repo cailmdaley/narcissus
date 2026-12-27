@@ -52,7 +52,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays; [`contr
 - [`population`](tools/population.md): differentiable multi-band galaxy, star, and quasar population model with photometric noise and spectroscopic selection.
 - [`sources`](tools/sources.md): higher-order source-sample shear effects (reduced shear, magnification bias, source clustering, density-dependent shear bias).
 - [`halo_alignments`](tools/halo_alignments.md): intrinsic alignments of central and satellite galaxies from their halos.
-- [`catalog`](tools/catalog.md): off-grid shear painting (`paint_catalog`, `paint_sources`) and weighted shear maps.
+- [`catalog`](tools/catalog.md): off-grid shear painting (`paint_sources`) and weighted shear maps.
 
 **Survey** (`narcissus.survey`): observing conditions and loaders that build `cond`.
 

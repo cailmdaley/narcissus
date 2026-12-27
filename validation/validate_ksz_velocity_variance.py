@@ -107,7 +107,7 @@ def tinker08_dndlog10M_200c(cosmo: theory.Cosmology, M: np.ndarray, z: float) ->
     k = np.geomspace(1e-5, 1e2, 2048)
     pk = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), jnp.array([z]))[0])
     lnk = np.log(k)
-    rho_m0 = cosmo.omega_m * bfy._RHO_CRIT0_H2 * cosmo.h**2
+    rho_m0 = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3.0 * M / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
     kr = R[:, None] * k[None, :]
     w = 3.0 * (np.sin(kr) - kr * np.cos(kr)) / np.maximum(kr, 1e-12) ** 3
@@ -136,7 +136,7 @@ def tinker10_bias_200c(cosmo: theory.Cosmology, M: np.ndarray, z: float) -> np.n
     k = np.geomspace(1e-5, 1e2, 2048)
     pk = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), jnp.array([z]))[0])
     lnk = np.log(k)
-    rho_m0 = cosmo.omega_m * bfy._RHO_CRIT0_H2 * cosmo.h**2
+    rho_m0 = cosmo.omega_m * theory.RHO_CRIT_H2 * cosmo.h**2
     R = (3.0 * M / (4.0 * math.pi * rho_m0)) ** (1.0 / 3.0)
     kr = R[:, None] * k[None, :]
     w = np.where(kr < 1e-3, 1.0 - 0.1 * kr**2, 3.0 * (np.sin(kr) - kr * np.cos(kr)) / np.maximum(kr, 1e-12) ** 3)

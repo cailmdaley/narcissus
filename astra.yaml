@@ -189,7 +189,7 @@ decisions:
       boundaries.
       Values: Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
       ExposureMetadata.spin2 = Spin2Convention.IAU;
-      paint_catalog::spin2 = Spin2Convention.IAU;
+      paint_sources::spin2 = Spin2Convention.IAU;
       lens_galaxies::spin2 = Spin2Convention.IAU;
       truth_catalog::spin2 = Spin2Convention.IAU.
     options:
@@ -201,7 +201,7 @@ decisions:
         label: HEALPix spin-2 on catalogs and exposures as well
         description: >-
           Selectable per catalog via `Spin2Convention.HEALPIX` and
-          `paint_catalog(spin2="HEALPix")`; reverses the `e2` sign on sky
+          `paint_sources(spin2="HEALPix")`; reverses the `e2` sign on sky
           tangent planes relative to GalSim/ShapePipe/metadetect.
 
 prior_insights:

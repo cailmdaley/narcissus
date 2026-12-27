@@ -42,7 +42,7 @@ For the full options, see the [API reference](../api/galaxies.md).
 - **Angular spectra** (`nside=256`, $\ell = 400$–$512$, 10 skies): with exact positions, $C_\ell^{g\delta}/(b C_\ell^{\delta\delta}) = 1.000 \pm 0.002$ and $(C_\ell^{gg} - 1/\bar n)/(b^2 C_\ell^{\delta\delta}) = 1.001$. Uniform-in-pixel positions match GLASS and the pixel window ($0.859 \pm 0.002$ vs $w_\ell = 0.860$).
 - **Real-space $w(\theta)$** (`nside=256`, pixel $13.74\ \text{arcmin}$): exact positions agree with the input field to within $\sim 1\%$ from $2.5$ to $30\ \text{arcmin}$. Uniform-in-pixel positions are $\sim 10\%$ low at $6$–$10\ \text{arcmin}$.
 - **Non-linear and tidal bias** (`nside=512`, $\ell = 300$–$600$): the ratios of field-level spectra to exact predictions are $0.9995 \pm 0.0006$ ($b_2$), $0.9998 \pm 0.0006$ ($b_{s^2}$), and $1.0001 \pm 0.0006$ (both).
-- **HOD draw** ($0.3 < z < 0.5$): the number density differs from the analytic halo model by $+0.03\%$. The one-halo spectrum ratio is $1.003$ at $\ell = 100$–$300$ and $0.998$ at $\ell = 1000$–$3000$.
+- **HOD draw** ($0.3 < z < 0.5$): the number density differs from the analytic halo model by $+0.05\%$. The one-halo spectrum ratio is $1.009$ at $\ell = 100$–$300$ and $1.002$ at $\ell = 1000$–$3000$.
 - **Redshift-space distortions** (20 Mpc shells, $\ell = 20$–$100$): $C_\ell(z_{\rm obs})/C_\ell(z_{\rm true})$ matches the discrete-shell linear prediction within $0.4$–$1.5\%$ in all three bins.
 - **Magnification** ($\alpha=2.5$, $2.23 \times 10^7$ galaxies): the cross-spectrum response with deflection and flux cut is $3.002 \pm 0.008$ (expected $3.0$).
 

@@ -70,7 +70,7 @@ def test_sample_redshifts_exact_moments():
     assert abs(np.var(z_draw) - var_exact) < 5e-4
 
 
-def test_restrict_and_effective_bias_match_glass():
+def test_restrict_and_shell_average_match_glass():
     shells = theory.linear_windows(np.linspace(0.0, 1.2, 7))
     z = np.linspace(0.0, 1.5, 300)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.2) ** 2)
@@ -80,7 +80,8 @@ def test_restrict_and_effective_bias_match_glass():
         zg, fg = glass.restrict(z, nz, gw)
         zn, fn = clustering.restrict_nz(z, nz, sh)
         assert np.isclose(np.trapezoid(fn, zn), np.trapezoid(fg, zg), rtol=1e-12)
-        assert np.isclose(clustering.effective_bias(z, bz, sh), float(glass.effective_bias(z, bz, gw)), rtol=1e-12)
+        ours = clustering.shell_average(lambda zz: np.interp(zz, z, bz), [sh], z, np.ones_like(z))[0]
+        assert np.isclose(float(ours), float(glass.effective_bias(z, bz, gw)), rtol=1e-12)
 
 
 def test_sample_galaxies_reproducible_across_threads_and_masked():
@@ -110,7 +111,7 @@ def test_expected_counts_matches_draw_and_gradients(lightcone):
     lam = clustering.expected_counts(deltas, shells, z, nz, 0.3, **kw)
     cat = clustering.sample_galaxies(
         deltas, shells, z, nz, 0.3, jax.random.key(1),
-        bias=kw["bias"], kappa_shells=lightcone["kappa"], mag_alpha=2.0,
+        bias=kw["bias"], kappa=lightcone["kappa"], mag_alpha=2.0,
     )
     expected = np.asarray(jnp.sum(lam, axis=1))
     assert np.all(np.abs(cat.shell_counts - expected) < 5.0 * np.sqrt(expected))

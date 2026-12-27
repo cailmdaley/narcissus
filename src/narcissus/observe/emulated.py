@@ -4,8 +4,9 @@ Catalogue schema
 ----------------
 - ``c``: length-``n`` arrays ``mag``, ``hlr`` (arcsec), optional ``kappa``,
   ``ra``, ``dec``, ``e_int`` ``(n, 2)`` (required with a shapes layer),
-  ``gamma`` ``(n, 2)`` (required with a shear-response or shear-coupling layer,
-  which act on it as given, so pass reduced shear), and any extra input columns used by the model (e.g. ``blend_flux``, ``blend_dmag``,
+  ``gamma`` ``(n, 2)`` (the shear; required with a shear-response or
+  shear-coupling layer, which act on ``gamma / (1 - kappa)``), and any extra
+  input columns used by the model (e.g. ``blend_flux``, ``blend_dmag``,
   ``blend_dist``).
 - ``cond``: ``transfer`` (`TransferModel`), optional ``selection`` mapping
   column names to ``(lo, hi)`` or ``(lo, hi, width)``, ``e_psf`` ``(2,)`` or
@@ -155,11 +156,11 @@ def _run(
     e_int = jnp.asarray(c_lensed["e_int"], dtype=dtype) if model.shapes is not None else None
     e_psf = jnp.broadcast_to(jnp.asarray(cond["e_psf"], dtype=dtype), (n, 2)) if model.shapes is not None else None
     needs_gamma = model.shapes is not None and (model.response is not None or model.coupling is not None)
-    gamma = jnp.asarray(c_lensed["gamma"], dtype=dtype) if needs_gamma else None
+    g = transfer.reduced_shear(c_lensed["gamma"], c_lensed.get("kappa")).astype(dtype) if needs_gamma else None
 
     raw = transfer.apply(
         model, inputs, latents, selection="sample" if sampled else "expected",
-        e_int=e_int, e_psf=e_psf, gamma=gamma,
+        e_int=e_int, e_psf=e_psf, gamma=g,
     )
     c_hat: dict[str, Array] = {k: c_lensed[k] for k in ("ra", "dec") if k in c_lensed}
     c_hat["p_det"] = raw["p_det"]

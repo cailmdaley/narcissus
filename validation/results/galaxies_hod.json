@@ -20,18 +20,18 @@
     "mass_function": "Tinker08",
     "halo_bias": "Tinker10"
   },
-  "nbar_galaxies_per_sr_predicted": 1672568.837318081,
-  "nbar_galaxies_per_sr_measured": 1673042.9887191523,
-  "one_halo_measured_over_predicted_ell_100_300": 1.0034709546092246,
-  "one_halo_measured_over_predicted_ell_300_1000": 1.0029953884351337,
-  "one_halo_measured_over_predicted_ell_1000_3000": 0.9980454897370733,
-  "satellite_fraction": 0.17337208182914746,
+  "nbar_galaxies_per_sr_predicted": 1672568.8373180802,
+  "nbar_galaxies_per_sr_measured": 1673411.770616664,
+  "one_halo_measured_over_predicted_ell_100_300": 1.0085904742635192,
+  "one_halo_measured_over_predicted_ell_300_1000": 1.0027849297044764,
+  "one_halo_measured_over_predicted_ell_1000_3000": 1.0015168029711514,
+  "satellite_fraction": 0.17337208182914735,
   "large_scale_bias_measured": [
-    1.290075167158805,
-    1.3223799040222362
+    1.2811726496705849,
+    1.3248651963857538
   ],
   "large_scale_bias_predicted": [
-    NaN,
-    NaN
+    1.3077088076460726,
+    1.345093919536286
   ]
 }
