@@ -825,7 +825,7 @@ def inject_arms(
 
         has_bright = bool(bright_stars) and (not dark)
         if renderer is Renderer.BATCHED and (any(len(i) for i in drawn.values()) or has_bright):
-            from narcissus.images.bright_stars import add_stars
+            from narcissus.images.bright_stars import JOIN, add_stars
             from narcissus.images.chip import ChipDrawer, stamp_index
             from narcissus.images.psf.wings import smooth_wings
 
@@ -885,17 +885,17 @@ def inject_arms(
                         & (y > -BRIGHT_MARGIN)
                         & (y < ny + BRIGHT_MARGIN)
                     )
-                    bright_idx = np.flatnonzero(is_bright_truth)
-                    if len(bright_idx):
-                        add_stars(
-                            syn_bufs[name], drawer, x[bright_idx], y[bright_idx], c["flux"][bright_idx],
-                            wing, halo, (float(center[0]), float(center[1])),
-                        )
-                        for oi in bright_idx:
-                            if 0.5 <= x[oi] <= nx + 0.5 and 0.5 <= y[oi] <= ny + 0.5:
-                                arm_hits[name][oi] += 1
-                                n_rendered[name] += 1
-                        stars = stars[star_mags[stars] >= BRIGHT_STAR_MAG_CUT]
+                    for oi in np.flatnonzero(is_bright_truth):
+                        light = np.zeros((ny, nx))
+                        add_stars(light, drawer, x[[oi]], y[[oi]], c["flux"][[oi]], wing, halo, (float(center[0]), float(center[1])))
+                        ix, iy = int(round(x[oi])) - 1, int(round(y[oi])) - 1
+                        reach = int(JOIN[1])  # the PSF's part of the star; its wide light goes beyond
+                        core = (slice(max(iy - reach, 0), max(iy + reach + 1, 0)), slice(max(ix - reach, 0), max(ix + reach + 1, 0)))
+                        if light[core].size:
+                            deposit(name, int(oi), core, light[core])
+                            light[core] = 0.0
+                        syn_bufs[name] += light
+                    stars = stars[star_mags[stars] >= BRIGHT_STAR_MAG_CUT]
                 for i, stamp, sersic in (
                     (stars, np.zeros(len(stars), int), None),
                     (galaxies, size[galaxies], tuple(c[k][galaxies] for k in ("hlr", "n", "g1", "g2"))),
@@ -1035,7 +1035,7 @@ def inject_arms(
                     from narcissus.images.bright_stars import bleed
                     from narcissus.images.delivered import sky_level
 
-                    sky = sky_level(np.sqrt(var_0)) if var_0 > 0.0 else 0.0
+                    sky = sky_level(np.sqrt(var_0), gain) if var_0 > 0.0 else 0.0
                     syn = bleed(syn + sky) - sky
                 if apply_noise:
                     if nc_mode in (NoiseCancellation.COMMON, NoiseCancellation.INVERT):

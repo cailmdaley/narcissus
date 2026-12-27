@@ -22,9 +22,9 @@ CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's
 _COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
 
 
-def sky_level(rms: float) -> float:
+def sky_level(rms: float, gain: float = GAIN) -> float:
     """Sky [ADU] whose photon noise, with the read noise, gives blank pixels the noise ``rms`` [ADU]."""
-    return GAIN * rms**2 - READ_NOISE**2 / GAIN
+    return gain * rms**2 - READ_NOISE**2 / gain
 
 
 def pixel_noise(light: np.ndarray, rms: float) -> np.ndarray:

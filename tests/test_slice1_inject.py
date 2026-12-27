@@ -39,7 +39,8 @@ from narcissus.images import (
     inject,
     inject_arms,
 )
-from narcissus.images.delivered import pixel_noise
+from narcissus.images.bright_stars import FULL_WELL
+from narcissus.images.delivered import pixel_noise, sky_level
 from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
 from narcissus.images.injection import InjectedExposure, InjectionMask, NoiseCancellation
 from narcissus.survey.surveys.stars import gaia_r_mag
@@ -1081,6 +1082,39 @@ def test_inject_bright_stars_draws_wings_and_bleeds():
     img_ext = inject(truth_faint, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=ext).get_ccd(9000001, 0, BAND_R).science
     assert float(img_ext[127, 190]) > 5.0
     assert int(np.sum(img_ext[:, 127] >= 32759.0)) > 20
+
+
+@pytest.mark.parametrize("mag, saturates", [(10.0, True), (16.0, False)])
+def test_bright_star_of_the_truth_is_recorded_like_any_other(mag, saturates):
+    """Drawn with its wide light or as a plain stamp, a star has the same flags and core mask."""
+    model, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.70, stamp_size=65)
+    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, noise_var=16.0, zp=30.0, psf_model=model)
+    ra, dec = wcs.all_pix2world([128.0], [128.0], 1)
+    star = TruthCatalog.from_dict(
+        dict(ra=ra, dec=dec, mag=[mag], z_true=[0.0], hlr=[0.0], sersic_n=[1.0], e_int=[[0.0, 0.0]], gamma=[[0.0, 0.0]],
+             object_type=[int(ObjectType.STAR)], morph_type=[int(MorphType.POINT)]),
+        band=BAND_R,
+    )
+    wide, plain = (inject(star, cond, bg="synthetic", band=BAND_R, add_noise=False, renderer="batched", bright_stars=b) for b in (True, False))
+    assert wide.injected[0] and wide.injection_flags[0] == plain.injection_flags[0] == (InjectionFlag.SATURATED if saturates else 0)
+    core = lambda s: (s.get_ccd(9000001, 0, BAND_R).injection_mask & InjectionMask.INJECTED_CORE) > 0
+    assert core(plain).any()
+    np.testing.assert_array_equal(core(wide), core(plain))
+
+
+def test_bled_charge_follows_the_exposures_gain():
+    """The sky that fills the pixels under a star is `gain * variance`, so a higher gain leaves less room and a longer trail."""
+    model, _ = _make_synthetic_psfex_model(fwhm_arcsec=0.70, stamp_size=65)
+    trail = []
+    for gain in (1.0, 8.0):
+        cond, wcs = _make_synthetic_conditions(nx=128, ny=512, noise_var=1e4, gain=gain, saturation_adu=np.inf, zp=30.0, psf_model=model)
+        ra, dec = wcs.all_pix2world([64.0], [256.0], 1)
+        faint = _make_truth(ra, dec, np.array([1e-6]), hlr=np.array([0.3]))
+        image = inject(faint, cond, bg="synthetic", add_noise=False, renderer="batched",
+                       bright_stars=dict(ra=ra, dec=dec, star_r=np.array([12.0]))).get_ccd(9000001, 0, BAND_R).science
+        assert image.max() == pytest.approx(FULL_WELL - sky_level(100.0, gain), rel=1e-6)
+        trail.append(int(np.sum(image[:, 63] > 0.999 * image.max())))
+    assert trail[1] > 1.5 * trail[0]
 
 
 def _shifted_in_ra(header: str, ra0: float) -> str:
