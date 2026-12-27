@@ -10,7 +10,8 @@ $$\gamma^I = A\left(\frac{1+z}{1+z_p}\right)^{\eta}(1 + b\,\delta)\,u,\qquad z_p
 with separate $(A, \eta, b)$ for centrals ($u_c$ is the projected halo ellipticity) and satellites ($u_s$ is the radial orientation toward the host).
 In the four-parameter model, Gatti fixes $\eta = b = 0$ and populates halos by abundance matching, with the central completeness $f_c$ and the satellite fraction $f_{\rm sat}$ as parameters.
 A positive amplitude means radial alignment, which has the sign of NLA with $A_{\rm IA} > 0$.
-`halo_alignments` uses the shear convention of [`lensing`](lensing.md), which is also Gatti's.
+Its ellipticities and shears are in the HEALPix convention, as in [`lensing`](lensing.md) and in Gatti's code.
+In an IAU catalog, the default of [`catalog`](catalog.md), $e_2$ has the opposite sign; `paint_sources` converts it for you.
 
 Halos in `narcissus` have no shapes, so `tidal_central_unit` builds a **substitute central template**.
 It draws the major axis of each halo around the stretching axis of the local tidal field: $u_c = e\,\hat t\,e^{i\Psi}$, with $\hat t = -\gamma[\delta]/|\gamma[\delta]|$ and $\Psi$ wrapped Cauchy of mean resultant length $\rho$, so $\langle u_c\mid\hat t\rangle = e\rho\,\hat t$.

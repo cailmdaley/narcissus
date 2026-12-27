@@ -21,18 +21,15 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike, Float, Int
 import numpy as np
 
+from ..contracts import Spin2Convention
 from ..fields import _gpu_sht, lensing, sht
 
-Spin2Convention = Literal["IAU", "HEALPix"]
 Composition = Literal["seitz_schneider", "linear"]
 
 
-def _spin2_sign(spin2: Spin2Convention) -> float:
-    if not isinstance(spin2, str) or spin2 not in ("IAU", "HEALPix"):
-        raise ValueError(
-            f"spin2 must be 'IAU' or 'HEALPix', got {spin2!r} ({type(spin2).__name__})"
-        )
-    return -1.0 if spin2 == "IAU" else 1.0
+def _spin2_sign(spin2: Spin2Convention | str) -> float:
+    """Sign of the second component relative to HEALPix."""
+    return -1.0 if Spin2Convention.parse(spin2) is Spin2Convention.IAU else 1.0
 
 
 def _check_composition(composition: Composition) -> None:
@@ -370,7 +367,7 @@ def paint_sources(
     rotation_angle: ArrayLike | None = None,
     reduced_shear: bool = True,
     composition: Composition = "seitz_schneider",
-    spin2: Spin2Convention = "IAU",
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
     lmax: int | None = None,
     epsilon: float | None = None,
     nthreads: int = 1,
@@ -437,6 +434,7 @@ def paint_sources(
         the HEALPix convention (`alignments.intrinsic_shear_at`), added to the
         rotated shape noise before the lensing shear is composed with it.
     """
+    spin2 = Spin2Convention.parse(spin2)
     sign = _spin2_sign(spin2)
     _check_composition(composition)
     if (key is None) == (rotation_angle is None):
@@ -1001,7 +999,7 @@ def paint_catalog(
     weight: ArrayLike | None = None,
     reduced_shear: bool = True,
     composition: Composition = "seitz_schneider",
-    spin2: Spin2Convention = "IAU",
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
     lmax: int | None = None,
     nthreads: int = 1,
     device: str = "auto",
@@ -1051,7 +1049,7 @@ def weighted_shear_maps(
     n_bins: int,
     *,
     response: ArrayLike = 1.0,
-    spin2: Spin2Convention = "IAU",
+    spin2: Spin2Convention | str = Spin2Convention.IAU,
 ) -> tuple[Float[Array, "n_bins 2 npix"], Float[Array, "n_bins"]]:
     """Bin catalogue ellipticities `e` `(n_gal, 2)` into HEALPix RING spin-2 shear maps.
 

@@ -199,7 +199,7 @@ decisions:
       boundaries.
       Values: Spin2Convention.IAU = "IAU"; Spin2Convention.HEALPIX = "HEALPix";
       ExposureMetadata.spin2 = Spin2Convention.IAU;
-      paint_catalog::spin2 = "IAU";
+      paint_catalog::spin2 = Spin2Convention.IAU;
       lens_galaxies::spin2 = Spin2Convention.IAU;
       truth_catalog::spin2 = Spin2Convention.IAU.
     options:
