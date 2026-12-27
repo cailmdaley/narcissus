@@ -680,13 +680,7 @@ def main():
     )
     h_over_h0_200 = np.asarray(theory.hubble_e(cosmo_fid, jnp.asarray(z_eff_200)))
     wmat_born = np.asarray(
-        lensing.born_weights_matrix(
-            jnp.asarray(z_eff_200),
-            jnp.asarray(w_lens_200),
-            jnp.asarray(chi_dimless),
-            jnp.asarray(h_over_h0_200),
-            cosmo_fid.omega_m,
-        )
+        lensing.born_weights(jnp.asarray(chi_dimless), jnp.asarray(z_eff_200), jnp.asarray(w_lens_200), jnp.asarray(chi_dimless), jnp.asarray(h_over_h0_200), cosmo_fid.omega_m, quadrature=False)
     )
     t_kappa = src_w @ wmat_born  # (n_s200,) linear transfer from matter shells to projected kappa
 

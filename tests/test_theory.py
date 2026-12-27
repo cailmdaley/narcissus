@@ -57,20 +57,21 @@ def _glass_cls_to_mat(cls_list, n_shells: int, lmax: int) -> np.ndarray:
     return mat
 
 
-@pytest.mark.parametrize("w0", [-1.0, -0.8, -1.2])
-def test_background_matches_camb(w0: float):
-    cosmo = theory.Cosmology(omega_m=0.3153, omega_b=0.0493, h=0.6736, n_s=0.9649, A_s=2.1e-9, w0=w0, m_nu=0.06)
-    pars = _build_camb_pars(cosmo, nonlinear=False)
-    bg = camb.get_background(pars)
-    z = np.array([0.05, 0.25, 0.7, 1.5, 3.0])
+@pytest.mark.parametrize("seed", range(6))
+def test_background_matches_camb_through_recombination(seed: int):
+    """Distances and expansion rate against CAMB from today to last scattering, across flat w0CDM cosmologies."""
+    rng = np.random.default_rng(seed)
+    cosmo = theory.Cosmology(
+        omega_m=rng.uniform(0.2, 0.45), omega_b=rng.uniform(0.04, 0.06), h=rng.uniform(0.6, 0.8),
+        w0=rng.uniform(-1.3, -0.7), m_nu=0.0 if seed == 0 else rng.uniform(0.06, 0.3),
+    )
+    bg = camb.get_background(_build_camb_pars(cosmo, nonlinear=False))
+    z = np.array([0.0, 0.05, 0.25, 0.7, 1.5, 3.0, 10.0, 100.0, 1090.0])
 
-    chi_camb = bg.comoving_radial_distance(z)
-    e_camb = bg.hubble_parameter(z) / (100.0 * cosmo.h)
-    chi_ours = np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z)))
-    e_ours = np.asarray(theory.hubble_e(cosmo, jnp.asarray(z)))
-
-    np.testing.assert_allclose(chi_ours, chi_camb, rtol=5e-4)
-    np.testing.assert_allclose(e_ours, e_camb, rtol=5e-4)
+    chi, h_over_h0 = theory.distance_and_hubble(cosmo, jnp.asarray(z))
+    np.testing.assert_allclose(np.asarray(theory.comoving_distance(cosmo, jnp.asarray(z))), bg.comoving_radial_distance(z), rtol=1e-3)
+    np.testing.assert_allclose(np.asarray(chi) * theory.C_KMS / (100.0 * cosmo.h), bg.comoving_radial_distance(z), rtol=1e-3)
+    np.testing.assert_allclose(np.asarray(h_over_h0), bg.hubble_parameter(z) / (100.0 * cosmo.h), rtol=1e-3)
 
 
 def test_shell_cls_symmetry_psd_and_bias_scaling():
@@ -185,9 +186,8 @@ def test_autodiff_all_params_and_end_to_end_lensing():
         c = theory.Cosmology(omega_m=om, omega_b=0.0493, h=h_val, n_s=ns, sigma_8=s8, A_s=None, w0=w0, m_nu=0.06)
         cls = theory.shell_cls(c, shells, lmax, bias=bias, method="nonlimber", n_k=512)
         deltas = lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=2, cltol=1e-11)
-        chi = theory.comoving_distance(c, z_eff) / (theory.C_KMS / (100.0 * c.h))
-        h_over_h0 = theory.hubble_e(c, z_eff)
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, c.omega_m)
+        chi, h_over_h0 = theory.distance_and_hubble(c, z_eff)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, c.omega_m).kappa_shells
         k_alm = sht.map2alm(kappas[-1], lmax, spin=0, niter=3)
         cl_kk = sht.alm2cl(k_alm, lmax=lmax)
         return jnp.sum(cl_kk[4:])

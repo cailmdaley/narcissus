@@ -536,8 +536,8 @@ def _build_case(name: str) -> GradCase:
     w_lens0 = jnp.asarray([0.25, 0.3, 0.35, 0.4], dtype=jnp.float64)
     om0 = jnp.asarray(0.315, dtype=jnp.float64)
     ok0 = jnp.asarray(0.01, dtype=jnp.float64)
-    chi0, h0 = lensing.flat_lcdm_background(z_eff0, om0, omega_r0=9.2e-5)
-    chi_cmb0, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0, omega_r0=9.2e-5)
+    chi0, h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff0)
+    chi_cmb0, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     nz_w0 = jnp.asarray([[0.0, 0.25, 0.5, 0.25], [0.0, 0.0, 0.35, 0.65]], dtype=jnp.float64)
 
     if name == "lensing.shell_lensing_weight":
@@ -549,27 +549,7 @@ def _build_case(name: str) -> GradCase:
         fn = lambda p: lensing.shell_lensing_weight(p[0], p[1], p[2])
         return GradCase(fn, (za0, wa0, ze0), (dza, dwa, jnp.asarray(0.005)), step=1e-4)
 
-    if name == "lensing.flat_lcdm_background":
-        z0 = jnp.asarray([0.1, 0.6, 2.5, 1090.0])
-        p0 = (z0, jnp.asarray(0.315), jnp.asarray(0.6849), jnp.asarray(9.2e-5))
-        dp = (_unit_dir(rng, (4,), 0.02), jnp.asarray(0.05), jnp.asarray(-0.04), jnp.asarray(1e-5))
-        fn = lambda p: lensing.flat_lcdm_background(p[0], p[1], omega_de0=p[2], omega_r0=p[3])
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_recurrence_coeffs":
-        p0 = (z_eff0, w_lens0, chi0, h0, om0, ok0)
-        dp = (
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            _unit_dir(rng, (4,), 0.02),
-            jnp.asarray(0.03),
-            jnp.asarray(0.005),
-        )
-        fn = lambda p: lensing.born_recurrence_coeffs(p[0], p[1], p[2], p[3], p[4], omega_k0=p[5])
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_convergence":
+    if name == "lensing.born_lensing[point]":
         d0 = jnp.asarray(0.2 * rng.standard_normal((4, npix)))
         p0 = (d0, z_eff0, w_lens0, chi0, h0, om0, ok0)
         dp = (
@@ -581,10 +561,10 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.03),
             jnp.asarray(0.005),
         )
-        fn = lambda p: lensing.born_convergence(p[0], p[1], p[2], p[3], p[4], p[5], omega_k0=p[6])
+        fn = lambda p: lensing.born_lensing(p[0], p[1], p[2], p[3], p[4], p[5], omega_k0=p[6], quadrature=False).kappa_shells
         return GradCase(fn, p0, dp, step=1e-4)
 
-    if name == "lensing.born_weights_matrix_and_source_cmb":
+    if name == "lensing.born_source_weights[cmb]":
         p0 = (nz_w0, z_eff0, w_lens0, chi0, h0, chi_cmb0, om0, ok0)
         dp = (
             _unit_dir(rng, nz_w0.shape, 0.05),
@@ -597,16 +577,16 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.005),
         )
         fn = lambda p: (
-            lensing.born_weights_matrix(p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
+            lensing.born_weights(p[3], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7], quadrature=False),
             lensing.born_source_weights(p[0], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
-            lensing.born_cmb_weights(p[1], p[2], p[3], p[4], p[5], p[6], omega_k0=p[7]),
+            lensing.born_weights(p[5], p[1], p[2], p[3], p[4], p[6], omega_k0=p[7]),
         )
         return GradCase(fn, p0, dp, step=5e-5)
 
     if name == "lensing.shell_cells":
         return GradCase(lensing.shell_cells, chi0, _unit_dir(rng, (4,), 0.02), step=1e-2)
 
-    if name == "lensing.born_quadrature_weights":
+    if name == "lensing.born_weights[cells]":
         edges0 = lensing.shell_cells(chi0)
         chi_s0 = jnp.asarray([
             0.5 * float(edges0[1]),
@@ -625,9 +605,7 @@ def _build_case(name: str) -> GradCase:
             jnp.asarray(0.005),
             _unit_dir(rng, edges0.shape, 0.01).at[0].set(0.0),
         )
-        fn = lambda p: lensing.born_quadrature_weights(
-            p[0], p[1], p[2], p[3], p[4], omega_k0=p[5], chi_edges=p[6]
-        )
+        fn = lambda p: lensing.born_weights(p[0], p[1], jnp.ones_like(p[2]), p[2], p[3], p[4], omega_k0=p[5], chi_edges=p[6])
         return GradCase(fn, p0, dp, step=5e-5)
 
     if name == "lensing.born_weights[point]":
@@ -670,32 +648,6 @@ def _build_case(name: str) -> GradCase:
         )
         fn = lambda p: lensing.born_source_weights(
             p[0], p[2], w_lens0, p[3], p[4], p[5], omega_k0=p[6], chi_sources=p[1], chi_edges=p[7]
-        )
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_cmb_convergence[healpix]":
-        d0 = jnp.asarray(0.2 * rng.standard_normal((4, npix)))
-        ell = np.arange(lmax + 1, dtype=np.float64)
-        cl_t0 = jnp.asarray(np.where(ell >= 2, 1e-6 / (ell + 5.0) ** 2, 0.0))
-        zt0 = jnp.asarray(rng.standard_normal(n_real))
-        dcl_t = _prop_tangent(rng, cl_t0, 0.05)
-        p0 = (d0, om0, cl_t0, zt0)
-        dp = (_unit_dir(rng, (4, npix), 0.2), jnp.asarray(0.03), dcl_t, _unit_dir(rng, (n_real,), 0.5))
-        fn = lambda p: lensing.born_cmb_convergence(
-            p[0], z_eff0, w_lens0, chi0, h0, chi_cmb0, p[1], cl_tail=p[2], tail_latents=p[3], lmax=lmax
-        )
-        return GradCase(fn, p0, dp, step=5e-5)
-
-    if name == "lensing.born_cmb_convergence[GL]":
-        d0 = jnp.asarray(0.2 * rng.standard_normal((4, ntheta, nphi)))
-        ell = np.arange(lmax + 1, dtype=np.float64)
-        cl_t0 = jnp.asarray(np.where(ell >= 2, 1e-6 / (ell + 5.0) ** 2, 0.0))
-        zt0 = jnp.asarray(rng.standard_normal(n_real))
-        dcl_t = _prop_tangent(rng, cl_t0, 0.05)
-        p0 = (d0, om0, cl_t0, zt0)
-        dp = (_unit_dir(rng, (4, ntheta, nphi), 0.2), jnp.asarray(0.03), dcl_t, _unit_dir(rng, (n_real,), 0.5))
-        fn = lambda p: lensing.born_cmb_convergence(
-            p[0], z_eff0, w_lens0, chi0, h0, chi_cmb0, p[1], cl_tail=p[2], tail_latents=p[3], lmax=lmax
         )
         return GradCase(fn, p0, dp, step=5e-5)
 
@@ -803,7 +755,7 @@ def _build_case(name: str) -> GradCase:
         a_r0 = jnp.asarray(0.05 * rng.standard_normal((4, nr_gen)))
         var0 = jnp.asarray([0.02, 0.03, 0.025, 0.02], dtype=jnp.float64)
         cls_np = _toy_shell_cls(4, l_out)
-        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        w_cmb_ref = np.asarray(lensing.born_weights(chi_cmb0, z_eff0, w_lens0, chi0, h0, om0))
         cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
         ell_out = np.arange(l_out + 1, dtype=np.float64)
         cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
@@ -869,7 +821,7 @@ def _build_case(name: str) -> GradCase:
         nr_out = (l_out + 1) ** 2
         gls_np = _toy_shell_cls(4, l_gen)
         cls_np = _toy_shell_cls(4, l_out)
-        w_cmb_ref = np.asarray(lensing.born_cmb_weights(z_eff0, w_lens0, chi0, h0, chi_cmb0, om0))
+        w_cmb_ref = np.asarray(lensing.born_weights(chi_cmb0, z_eff0, w_lens0, chi0, h0, om0))
         cl_sh = np.einsum("i,j,ijl->l", w_cmb_ref, w_cmb_ref, cls_np)
         ell_out = np.arange(l_out + 1, dtype=np.float64)
         cl_full0 = jnp.asarray(np.where(ell_out >= 2, 1.8 * cl_sh, -1e-6))
@@ -1303,7 +1255,7 @@ def _build_case(name: str) -> GradCase:
     # 7. theory primitives (analytic JAX background, growth, P(k,z), shell_cls, cloelib)
     # -----------------------------------------------------------------------
     if name == "theory.background_and_growth":
-        z0 = jnp.asarray([0.1, 0.5, 1.2, 2.5])
+        z0 = jnp.asarray([0.1, 0.5, 2.5, 1090.0])
         p0 = (jnp.asarray(0.3153), jnp.asarray(0.0493), jnp.asarray(0.6736), jnp.asarray(-0.95), jnp.asarray(0.06), z0)
         dp = (jnp.asarray(0.02), jnp.asarray(0.005), jnp.asarray(0.02), jnp.asarray(0.05), jnp.asarray(0.01), _unit_dir(rng, (4,), 0.05))
         def fn(p):
@@ -1531,16 +1483,12 @@ ALL_PRIMITIVES = [
     "lognormal.lognormal_shells[gen_lmax,GL]",
     # lensing
     "lensing.shell_lensing_weight",
-    "lensing.flat_lcdm_background",
-    "lensing.born_recurrence_coeffs",
-    "lensing.born_convergence",
-    "lensing.born_weights_matrix_and_source_cmb",
+    "lensing.born_lensing[point]",
+    "lensing.born_source_weights[cmb]",
     "lensing.shell_cells",
-    "lensing.born_quadrature_weights",
+    "lensing.born_weights[cells]",
     "lensing.born_weights[point]",
     "lensing.born_source_weights[chi_sources]",
-    "lensing.born_cmb_convergence[healpix]",
-    "lensing.born_cmb_convergence[GL]",
     "lensing.born_lensing[healpix]",
     "lensing.born_lensing[GL,return_shells=False]",
     "lensing.stream_born_convergence[healpix]",

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import transformcl
 
+from narcissus.cosmology import theory
 from narcissus.fields import lognormal, sht
 
 pytestmark = [pytest.mark.decision("lightcone_engine.matter_field_model"), pytest.mark.decision("lightcone_engine.lognormal_oversampling")]
@@ -422,8 +423,8 @@ def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid
     z_eff = jnp.asarray([0.25, 0.65, 1.15])
     w_lens = jnp.asarray([0.3, 0.35, 0.4])
     om0 = jnp.asarray(0.31)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     nz_w = jnp.asarray([[0.1, 0.5, 0.4], [0.0, 0.3, 0.7]])
 
     for dtype, rtol, atol in [(jnp.float64, 1e-12, 1e-13), (jnp.float32, 1e-5, 1e-6)]:

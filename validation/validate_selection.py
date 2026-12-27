@@ -565,7 +565,7 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
 
     om0 = (0.02242 + 0.11933) / 0.6766**2
     zeff = np.array([s.zeff for s in shells])
-    chi, hz = lensing.flat_lcdm_background(jnp.asarray(zeff), om0)
+    chi, hz = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(zeff))
     w_lens = np.array([float(lensing.shell_lensing_weight(s.za, s.wa, s.zeff)) for s in shells])
 
     def source_weights(nz_shell):
@@ -574,7 +574,7 @@ def _shell_setup(lmax: int, zmax: float = 2.0, nshell: int = 20) -> dict:
 
     def born_at(z):
         """Born weights `(len(z), S)` of sources at redshifts `z`."""
-        chi_z, _ = lensing.flat_lcdm_background(jnp.asarray(z), om0)
+        chi_z, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(z))
         return np.asarray(lensing.born_weights(chi_z, jnp.asarray(zeff), jnp.asarray(w_lens), chi, hz, om0))
 
     return dict(shells=shells, cls=cls, source_weights=source_weights, born_at=born_at)

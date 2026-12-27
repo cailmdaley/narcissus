@@ -32,7 +32,7 @@ kappa_obs = cmb.observe_cmb(res.kappa_cmb, nside=nside, lmax=lmax,
 ```
 
 If you pass `cl_cmb_full` and `shell_cls`, with the `ncorr` settings you drew the shells with, `born_lensing` or `stream_born_lensing` computes the power-matched tail; `cl_tail` overrides it.
-`chi_cmb` is the comoving distance to last scattering in units of $c/H_0$; get it from `lensing.flat_lcdm_background`.
+`chi_cmb` is the comoving distance to last scattering in units of $c/H_0$; get it from `theory.distance_and_hubble`.
 To apply a separate envelope to the noise alone, such as an SPT- or ACT-like noise map, pass `noise_mask=`.
 `observe_cmb` applies no pixel window unless you put it in `response_ell`.
 To keep the correlation between the last shells and the matter beyond them, use [`extend`](extend.md) instead of the tail.

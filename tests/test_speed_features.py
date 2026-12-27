@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from narcissus.cosmology import theory
 from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import catalog
 
@@ -212,7 +213,7 @@ def test_gl_end_to_end_lightcone_grad_and_offgrid_painting():
     z_eff = jnp.asarray([0.2, 0.6, 1.1])
     w_lens = jnp.asarray([0.3, 0.35, 0.4])
     om0 = jnp.asarray(0.31)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
     ra = jnp.asarray(rng.uniform(0.0, 360.0, size=256))
     dec = jnp.asarray(np.degrees(np.arcsin(rng.uniform(-1.0, 1.0, size=256))))
     e_mod = jnp.asarray(rng.uniform(0.05, 0.3, size=256))
@@ -223,7 +224,7 @@ def test_gl_end_to_end_lightcone_grad_and_offgrid_painting():
         deltas_gl = lognormal.lognormal_shells(
             amp * cls0, z, lmax=lmax, ncorr=2, grid="GL", cltol=1e-12
         )
-        kappas_gl = lensing.born_convergence(deltas_gl, z_eff, w_lens, chi, h_over_h0, om0)
+        kappas_gl = lensing.born_lensing(deltas_gl, z_eff, w_lens, chi, h_over_h0, om0).kappa_shells
         kappa_alm = lensing.kappa_to_alm(kappas_gl[-1], lmax=lmax)
         shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm, lmax=lmax)
         gamma_hp = sht.alm2map(shear_alm, nside, lmax=lmax, spin=2)
@@ -266,12 +267,12 @@ def test_gl_vs_healpix_spectrum_and_skewness_parity():
     z_eff = jnp.asarray([0.2, 0.6, 1.1])
     w_lens = jnp.asarray([0.3, 0.35, 0.4])
     om0 = jnp.asarray(0.31)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
 
     deltas_hp = lognormal.lognormal_shells(cls, z, nside, lmax=lmax, ncorr=2, grid="healpix")
     deltas_gl = lognormal.lognormal_shells(cls, z, lmax=lmax, ncorr=2, grid="GL")
-    kappas_hp = lensing.born_convergence(deltas_hp, z_eff, w_lens, chi, h_over_h0, om0)
-    kappas_gl = lensing.born_convergence(deltas_gl, z_eff, w_lens, chi, h_over_h0, om0)
+    kappas_hp = lensing.born_lensing(deltas_hp, z_eff, w_lens, chi, h_over_h0, om0).kappa_shells
+    kappas_gl = lensing.born_lensing(deltas_gl, z_eff, w_lens, chi, h_over_h0, om0).kappa_shells
 
     kalm_hp = lensing.kappa_to_alm(kappas_hp[-1], lmax=lmax, weights="pixel", niter=1)
     kalm_gl = lensing.kappa_to_alm(kappas_gl[-1], lmax=lmax)
@@ -283,7 +284,7 @@ def test_gl_vs_healpix_spectrum_and_skewness_parity():
     deltas_gl15 = lognormal.lognormal_shells(
         cls, z, lmax=lmax, ncorr=2, grid="GL", gl_oversample=1.5
     )
-    kappas_gl15 = lensing.born_convergence(deltas_gl15, z_eff, w_lens, chi, h_over_h0, om0)
+    kappas_gl15 = lensing.born_lensing(deltas_gl15, z_eff, w_lens, chi, h_over_h0, om0).kappa_shells
     cl_gl15 = np.asarray(sht.alm2cl(lensing.kappa_to_alm(kappas_gl15[-1], lmax=lmax), lmax=lmax))
     np.testing.assert_allclose(cl_gl15[2:96], cl_hp[2:96], rtol=1e-3)
 
@@ -316,13 +317,13 @@ def test_float32_end_to_end_dtype_and_accuracy(grid: str):
     z_eff = jnp.asarray([0.2, 0.6, 1.1], dtype=jnp.float64)
     w_lens = jnp.asarray([0.3, 0.35, 0.4], dtype=jnp.float64)
     om0 = 0.31
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
 
     def run(z_in, dt):
         deltas = lognormal.lognormal_shells(
             cls, z_in, nside, lmax=lmax, ncorr=2, grid=grid, dtype=dt
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, om0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, om0).kappa_shells
         kappa_alm = lensing.kappa_to_alm(kappas[-1], lmax=lmax)
         shear_alm = lensing.kappa_alm_to_shear_alm(kappa_alm, lmax=lmax)
         gamma_hp = sht.alm2map(shear_alm, nside, lmax=lmax, spin=2)

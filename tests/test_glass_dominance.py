@@ -40,7 +40,7 @@ def _flat_geometry(n_shells: int, chi_max: float = 1.6, omega_m0: float = 0.31):
     edges = jnp.linspace(0.0, chi_max, n_shells + 1, dtype=jnp.float64)
     chi = 0.5 * (edges[:-1] + edges[1:])
     z_grid = jnp.linspace(0.0, 4.0, 2001, dtype=jnp.float64)
-    chi_grid, h_grid = lensing.flat_lcdm_background(z_grid, omega_m0)
+    chi_grid, h_grid = theory.distance_and_hubble(theory.Cosmology(omega_m=omega_m0), z_grid)
     z_eff = jnp.interp(chi, chi_grid, z_grid)
     h = jnp.interp(chi, chi_grid, h_grid)
     w_lens = (edges[1:] - edges[:-1]) * h
@@ -411,13 +411,13 @@ def test_stream_born_return_alm_cpu_and_traced_parity(dtype, ncorr_cfg):
     gls = jnp.asarray(_toy_cls(n_shells, lmax), dtype=jnp.float64)
     shifts = jnp.linspace(0.9, 1.1, n_shells, dtype=jnp.float64)
     z_eff, w_lens, chi, h, om0 = _flat_geometry(n_shells)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     chi_src = jnp.linspace(0.1, float(chi[-1]) * 0.95, 20)
     nz = jnp.stack([
         jnp.exp(-0.5 * ((chi_src - 0.4 * chi[-1]) / (0.18 * chi[-1])) ** 2),
         jnp.exp(-0.5 * ((chi_src - 0.75 * chi[-1]) / (0.20 * chi[-1])) ** 2),
     ])
-    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h, chi_cmb, om0)
+    w_cmb = lensing.born_weights(chi_cmb, z_eff, w_lens, chi, h, om0)
     cl_sh = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, gls)
     ell = jnp.arange(lmax + 1, dtype=jnp.float64)
     cl_cmb_full = jnp.where(ell >= 2, 1.6 * cl_sh, 0.0)

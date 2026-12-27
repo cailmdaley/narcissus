@@ -228,22 +228,27 @@ def hubble_e(cosmo: Cosmology, z: ArrayLike) -> jax.Array:
     return jnp.sqrt(e2)
 
 
-def comoving_distance(cosmo: Cosmology, z: ArrayLike, *, n_quad: int = 32) -> jax.Array:
-    """Radial comoving distance `chi(z)` in Mpc via Gauss-Legendre quadrature."""
+def distance_and_hubble(cosmo: Cosmology, z: ArrayLike) -> tuple[jax.Array, jax.Array]:
+    """Comoving distance in units of `c / H_0`, and `E(z) = H(z) / H_0`: the `chi` and `h_over_h0` of `fields.lensing`.
+
+    The distance is accurate from `z = 0` through recombination: 32-node Gauss-Legendre
+    quadrature in `u = (1 + z)^(-1/2)`, in which the integrand `2 / (u^3 E)` is smooth and
+    bounded at every redshift.
+    """
     z = jnp.asarray(z)
     dtype = jnp.result_type(z, jnp.asarray(cosmo.omega_m))
     z = z.astype(dtype)
-    h = jnp.asarray(cosmo.h, dtype=dtype)
-    d_h = jnp.asarray(C_KMS / 100.0, dtype=dtype) / h
+    nodes, weights = (jnp.asarray(a, dtype=dtype) for a in _leggauss_cached(32))
+    half_width = -0.5 * jnp.expm1(-0.5 * jnp.log1p(z))
+    u = 1.0 - half_width[..., None] * (1.0 - nodes)
+    integrand = 2.0 / (u**3 * hubble_e(cosmo, 1.0 / (u * u) - 1.0))
+    return half_width * jnp.sum(weights * integrand, axis=-1), hubble_e(cosmo, z)
 
-    nodes, weights = _leggauss_cached(n_quad)
-    nodes_j = jnp.asarray(nodes, dtype=dtype)
-    weights_j = jnp.asarray(weights, dtype=dtype)
 
-    half_z = 0.5 * z[..., None]
-    z_grid = half_z * (nodes_j + 1.0)
-    integral = jnp.sum(weights_j / hubble_e(cosmo, z_grid), axis=-1) * (0.5 * z)
-    return d_h * integral
+def comoving_distance(cosmo: Cosmology, z: ArrayLike) -> jax.Array:
+    """Radial comoving distance `chi(z)` in Mpc; see `distance_and_hubble`."""
+    chi, _ = distance_and_hubble(cosmo, z)
+    return C_KMS / 100.0 / jnp.asarray(cosmo.h, dtype=chi.dtype) * chi
 
 
 @lru_cache(maxsize=32)

@@ -193,8 +193,8 @@ def stage_fields(seed):
     cls = np.asarray(theory.shell_cls(COSMO, shells, lmax=LMAX_SH))
     z_eff = np.array([float(w.zeff) for w in shells])
     w_lens = np.array([float(lensing.shell_lensing_weight(w.za, w.wa, w.zeff)) for w in shells])
-    chi, hz = lensing.flat_lcdm_background(jnp.asarray(z_eff), float(COSMO.omega_m))
-    chi_cmb = float(lensing.flat_lcdm_background(jnp.asarray(1090.0), float(COSMO.omega_m))[0])
+    chi, hz = theory.distance_and_hubble(COSMO, jnp.asarray(z_eff))
+    chi_cmb = float(theory.distance_and_hubble(COSMO, jnp.asarray(1090.0))[0])
     lat = lognormal.white_noise_latents(k_lat, LMAX_SH, shape=(len(shells),))
     deltas = lognormal.lognormal_shells(cls, lat, NSIDE, lmax=LMAX_SH, ncorr=3, nthreads=NT, dtype=jnp.float32)
     del lat

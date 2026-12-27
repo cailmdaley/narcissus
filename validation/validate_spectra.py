@@ -730,10 +730,8 @@ def part_mocks(store: dict, *, n_real: int = 48, nside: int = 256, lmax: int = 5
     w_lens, w_src = shell_weights(lens), shell_weights(src)
     z_eff = jnp.array([s.zeff for s in shells])
     w_l = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    d_h = theory.C_KMS / (100.0 * cosmo.h)
-    chi = theory.comoving_distance(cosmo, z_eff) / d_h
-    h_over_h0 = theory.hubble_e(cosmo, z_eff)
-    chi_cmb = float(theory.comoving_distance(cosmo, jnp.asarray(spectra.Z_CMB), n_quad=512)) / d_h
+    chi, h_over_h0 = theory.distance_and_hubble(cosmo, z_eff)
+    chi_cmb = float(theory.distance_and_hubble(cosmo, jnp.asarray(spectra.Z_CMB))[0])
 
     ells = np.arange(lmax + 1)
     theory_tracers = [

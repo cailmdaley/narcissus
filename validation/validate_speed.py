@@ -138,7 +138,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, nside, lmax=lmax, grid="healpix", nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, weights="pixel", niter=1, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -149,7 +149,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.0, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -160,7 +160,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.25, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -171,7 +171,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
             deltas = lognormal.gaussian_alms_to_lognormal_shells(
                 alms, variances, lmax=lmax, grid="GL", gl_oversample=1.0, nthreads=nthreads
             )
-            kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+            kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
             kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
             salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
             return deltas, kappas[-1], kalm, salm
@@ -218,7 +218,7 @@ def validate_gl_and_f32_spectra_skewness(nthreads: int = 8) -> dict:
                     skews_kappa[key].append(_skewness_unweighted(k_np))
 
         # Theoretical Born kappa C_ell = w_born^T C_shells w_born
-        w_born = np.asarray(lensing.born_weights_matrix(z_eff, w_lens, chi, h_over_h0, omega_m0))[-1]
+        w_born = np.asarray(lensing.born_weights(chi, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False))[-1]
         cl_kk_theory = np.einsum("i,j,ijl->l", w_born, w_born, np.asarray(cls_mat))
 
         mean_kk = {k: np.mean(v, axis=0) for k, v in cl_kk.items()}
@@ -304,7 +304,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.lognormal_shells(
             amp * cls_mat, z, lmax=lmax, ncorr=ncorr, grid="GL", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(kappas[-1], lmax=lmax, nside=nside, nthreads=nthreads)
         g_alm = sht.map2alm(gamma * mask[None, :], lmax, spin=2, niter=1, weights=w_pix, nthreads=nthreads)
         return jnp.sum(band * sht.alm2cl(g_alm[0], lmax=lmax))
@@ -313,7 +313,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.lognormal_shells(
             amp * cls_mat, z, nside, lmax=lmax, ncorr=ncorr, grid="healpix", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         gamma = lensing.kappa_to_shear(
             kappas[-1], lmax=lmax, weights="pixel", niter=1, nthreads=nthreads
         )
@@ -362,7 +362,7 @@ def validate_gradients(nthreads: int = 8) -> dict:
         deltas = lognormal.gaussian_alms_to_lognormal_shells(
             alms, variances, lmax=lmax, grid="GL", nthreads=nthreads
         )
-        kappas = lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        kappas = lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, omega_m0, quadrature=False).kappa_shells
         kalm = lensing.kappa_to_alm(kappas[-1], lmax=lmax, nthreads=nthreads)
         salm = lensing.kappa_alm_to_shear_alm(kalm, lmax=lmax)
         cl_ee = sht.alm2cl(salm[0], lmax=lmax)

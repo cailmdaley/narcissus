@@ -96,13 +96,7 @@ def setup_planck_shells(lmax: int, n_shells: int = 5, ncorr: int = 3, z_source: 
     )
     h_over_h0 = np.array([cosmo.H_over_H0(z) for z in z_eff], dtype=np.float64)
     wmat = np.asarray(
-        lensing.born_weights_matrix(
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            float(cosmo.Omega_m0),
-        )
+        lensing.born_weights(jnp.asarray(chi), jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), float(cosmo.Omega_m0), quadrature=False)
     )
     born_weights = wmat[-1, :n_shells].copy()
 

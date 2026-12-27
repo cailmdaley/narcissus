@@ -41,9 +41,9 @@ def lightcone():
     deltas = np.asarray(lognormal.lognormal_shells(cls, latents, nside, lmax=lmax, ncorr=3))
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    chi, h_over_h0 = theory.distance_and_hubble(cosmo, z_eff)
     kappa = np.asarray(
-        lensing.born_convergence(jnp.asarray(deltas), z_eff, w_lens, chi, theory.hubble_e(cosmo, z_eff), cosmo.omega_m)
+        lensing.born_lensing(jnp.asarray(deltas), z_eff, w_lens, chi, h_over_h0, cosmo.omega_m).kappa_shells
     )
     return dict(nside=nside, lmax=lmax, cosmo=cosmo, shells=shells, deltas=deltas, kappa=kappa)
 

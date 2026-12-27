@@ -15,6 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from narcissus.cosmology import theory
 from narcissus.fields import lensing, lognormal, sht
 
 pytestmark = [pytest.mark.decision("lightcone_engine.born_integration"), pytest.mark.decision("theory_and_spectra.camb_matter_species"), pytest.mark.decision("spin2_convention")]
@@ -22,86 +23,36 @@ pytestmark = [pytest.mark.decision("lightcone_engine.born_integration"), pytest.
 jax.config.update("jax_enable_x64", True)
 
 
-def _camb_cosmo_and_shells(n_shells: int = 5):
+@pytest.mark.parametrize("seed", range(5))
+def test_point_weights_match_glass_in_any_cosmology(seed: int):
+    """`quadrature=False` is GLASS's multi-plane sum, as a matrix and on maps, for any density, curvature and shells."""
+    rng = np.random.default_rng(seed)
     pars = camb.set_params(
-        H0=67.4, ombh2=0.0224, omch2=0.120, mnu=0.06, omk=0.0, ns=0.965, As=2.1e-9
+        H0=rng.uniform(60.0, 80.0), ombh2=0.0224, omch2=rng.uniform(0.09, 0.15), mnu=rng.uniform(0.0, 0.2),
+        omk=rng.uniform(-0.03, 0.03),
     )
     cosmo = Cosmology(camb.get_background(pars))
-    zb = glass.distance_grid(cosmo, 0.0, 1.5, num=n_shells + 1)
-    shells = glass.linear_windows(zb)
-    z_eff = np.array([w.zeff for w in shells], dtype=np.float64)
-    w_lens = np.array(
-        [float(lensing.shell_lensing_weight(w.za, w.wa, w.zeff)) for w in shells],
-        dtype=np.float64,
+    shells = glass.linear_windows(glass.distance_grid(cosmo, 0.0, rng.uniform(0.8, 3.0), num=int(rng.integers(4, 12))))
+    z_eff = np.array([w.zeff for w in shells])
+    geometry = (
+        jnp.asarray(z_eff),
+        jnp.asarray([float(lensing.shell_lensing_weight(w.za, w.wa, w.zeff)) for w in shells]),
+        jnp.asarray([cosmo.transverse_comoving_distance(z) / cosmo.hubble_distance for z in z_eff]),
+        jnp.asarray([cosmo.H_over_H0(z) for z in z_eff]),
+        cosmo.Omega_m0,
     )
-    chi = np.array(
-        [cosmo.transverse_comoving_distance(z) / cosmo.hubble_distance for z in z_eff],
-        dtype=np.float64,
-    )
-    h_over_h0 = np.array([cosmo.H_over_H0(z) for z in z_eff], dtype=np.float64)
-    return cosmo, shells, z_eff, w_lens, chi, h_over_h0
-
-
-def test_born_convergence_and_matrix_match_glass():
-    cosmo, shells, z_eff, w_lens, chi, h_over_h0 = _camb_cosmo_and_shells(n_shells=6)
-    rng = np.random.default_rng(42)
-    npix = sht.nside2npix(16)
-    delta = rng.standard_normal((len(shells), npix))
-
-    # GLASS MultiPlaneConvergence
-    mpc = glass.MultiPlaneConvergence(cosmo)
-    kappas_glass = []
+    delta = rng.standard_normal((len(shells), sht.nside2npix(8)))
+    planes = glass.MultiPlaneConvergence(cosmo)
+    kappa_glass = []
     for d, w in zip(delta, shells, strict=True):
-        mpc.add_window(d.copy(), w)
-        kappas_glass.append(mpc.kappa.copy())
-    kappas_glass = np.stack(kappas_glass, axis=0)
+        planes.add_window(d.copy(), w)
+        kappa_glass.append(planes.kappa.copy())
 
-    # narcissus born_convergence
-    kappas_ours = np.asarray(
-        jax.jit(lensing.born_convergence)(
-            jnp.asarray(delta),
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            cosmo.Omega_m0,
-        )
-    )
-    # Matches to ~1e-12 (CAMB's angular_diameter_distance2 spline vs flat chi(z2) - chi(z1))
-    np.testing.assert_allclose(kappas_ours, kappas_glass, rtol=1e-11, atol=1e-11)
-
-    # Matrix form matches glass.multi_plane_matrix and recurrence
-    wmat_glass = np.asarray(glass.multi_plane_matrix(shells, cosmo))
-    wmat_ours = np.asarray(
-        lensing.born_weights_matrix(
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            cosmo.Omega_m0,
-        )
-    )
-    np.testing.assert_allclose(wmat_ours, wmat_glass, rtol=1e-11, atol=1e-11)
-    np.testing.assert_allclose(wmat_ours @ delta, kappas_ours, rtol=1e-13, atol=1e-14)
-    # Closed-form point weights at the shell planes are the same matrix
-    wmat_closed = lensing.born_weights(
-        jnp.asarray(chi), jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0),
-        cosmo.Omega_m0, quadrature=False,
-    )
-    np.testing.assert_allclose(np.asarray(wmat_closed), wmat_ours, rtol=1e-12, atol=1e-15)
-
-
-def test_flat_lcdm_background_matches_camb():
-    pars = camb.set_params(H0=70.0, ombh2=0.0245, omch2=0.1225, mnu=0.0, omk=0.0)
-    # Remove radiation by comparing at low-z or checking agreement within radiation contribution
-    cosmo = Cosmology(camb.get_background(pars))
-    z = np.array([0.1, 0.5, 1.0, 2.0])
-    chi_ours, e_ours = lensing.flat_lcdm_background(jnp.asarray(z), cosmo.Omega_m0)
-    chi_camb = np.array([cosmo.transverse_comoving_distance(zi) / cosmo.hubble_distance for zi in z])
-    e_camb = np.array([cosmo.H_over_H0(zi) for zi in z])
-    # Flat LCDM without radiation agrees with CAMB (which includes photons/neutrinos) to ~1e-4 at z<=2
-    np.testing.assert_allclose(np.asarray(chi_ours), chi_camb, rtol=5e-4)
-    np.testing.assert_allclose(np.asarray(e_ours), e_camb, rtol=5e-4)
+    weights = lensing.born_weights(geometry[2], *geometry, cosmo.Omega_k0, quadrature=False)
+    kappa = lensing.born_lensing(jnp.asarray(delta), *geometry, omega_k0=cosmo.Omega_k0, quadrature=False).kappa_shells
+    # CAMB splines the distance between two planes; ours is exact
+    np.testing.assert_allclose(np.asarray(weights), glass.multi_plane_matrix(shells, cosmo), rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(kappa), np.stack(kappa_glass), rtol=1e-9, atol=1e-9)
 
 
 @pytest.mark.parametrize("discretized", [False, True])
@@ -236,8 +187,8 @@ def test_lensing_end_to_end_grad_vs_fd():
     band = jnp.asarray(((ell >= 6) & (ell <= 18)).astype(np.float64))
 
     def bandpower(delta, omega_m0):
-        chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, omega_m0)
-        kappas = lensing.born_convergence(delta, z_eff, w_lens, chi, h_over_h0, omega_m0)
+        chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=omega_m0), z_eff)
+        kappas = lensing.born_lensing(delta, z_eff, w_lens, chi, h_over_h0, omega_m0).kappa_shells
         gamma = lensing.kappa_to_shear(kappas[-1], lmax=lmax, niter=3)
         masked_gamma = gamma * mask[None, :]
         g_alm = sht.map2alm(masked_gamma, lmax, spin=2, niter=3)
@@ -321,8 +272,6 @@ def test_camb_matter_shell_cls_total_matter_removes_cdm_and_neutrino_bias():
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     """Verify checkpointed streaming Born matches stacked born_lensing in value and gradients."""
-    from narcissus.fields import lognormal
-
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
     base = np.zeros(lmax + 1, dtype=np.float64)
@@ -340,8 +289,8 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
     z_eff = jnp.asarray([0.2, 0.5, 0.85, 1.3], dtype=jnp.float64)
     w_lens = jnp.asarray([0.25, 0.3, 0.35, 0.4], dtype=jnp.float64)
     om0 = jnp.asarray(0.31, dtype=jnp.float64)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     nz_bins = jnp.asarray(
         [
             [0.0, 0.2, 0.5, 0.3],
@@ -415,7 +364,7 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
         deltas = lognormal.gaussian_alms_to_lognormal_shells(
             alms, variances, nside, lmax=lmax, grid=grid
         )
-        return lensing.born_convergence(deltas, z_eff, w_lens, chi, h_over_h0, om0)[-1]
+        return lensing.born_lensing(deltas, z_eff, w_lens, chi, h_over_h0, om0, quadrature=False).kappa_shells[-1]
 
     np.testing.assert_allclose(
         np.asarray(jax.jit(streamed_last)(z0)), np.asarray(jax.jit(stacked_last)(z0)), rtol=rtol, atol=atol
@@ -439,37 +388,37 @@ def test_stream_born_lensing_matches_stacked_and_grads(grid: str, dtype):
 def _flat_shells(n_shells: int, z_max: float, om0: float = 0.31):
     """Top-hat shells uniform in distance to `z_max` in flat LCDM: edges, centres, z, E."""
     z_tab = jnp.linspace(0.0, z_max * 1.2 + 0.5, 4001)
-    chi_tab, _ = lensing.flat_lcdm_background(z_tab, om0)
-    chi_max, _ = lensing.flat_lcdm_background(jnp.asarray(z_max), om0)
+    chi_tab, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_tab)
+    chi_max, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(z_max))
     edges = jnp.linspace(0.0, chi_max, n_shells + 1)
     chi_mid = 0.5 * (edges[1:] + edges[:-1])
     z_eff = jnp.interp(chi_mid, chi_tab, z_tab)
     for _ in range(3):
-        chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+        chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
         z_eff = z_eff - (chi - chi_mid) * h_over_h0
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
     return edges, chi, z_eff, h_over_h0, (chi_tab, z_tab)
 
 
-def test_born_quadrature_weights():
+def test_cell_weights():
     """16-node cell quadrature: exact against 512 nodes, truncation at the source, z(chi), thin-shell limit."""
     om0 = 0.31
     edges, chi, z_eff, h, (chi_tab, z_tab) = _flat_shells(4, 3.0, om0)  # ~1600 Mpc shells
     w_lens = jnp.ones_like(chi)  # unused by the quadrature
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     chi_src = jnp.asarray([0.0, 0.12, float(edges[1]), 0.48, float(edges[2]), 1.12, float(edges[-1]), float(chi_cmb)])
 
     # Default cells are the midpoints between centres, which here are the edges
     np.testing.assert_allclose(np.asarray(lensing.shell_cells(chi)), np.asarray(edges), rtol=1e-14, atol=1e-15)
 
     # 16 vs 512 nodes on ~1600 Mpc shells (~1e-8 from C^1 Hermite knot at the cell midpoint)
-    w16 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0)
-    w512 = lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, n_quad=512)
+    w16 = lensing.born_weights(chi_src, z_eff, w_lens, chi, h, om0)
+    w512 = lensing.born_weights(chi_src, z_eff, w_lens, chi, h, om0, n_quad=512)
     np.testing.assert_allclose(np.asarray(w16), np.asarray(w512), rtol=1e-7, atol=1e-15)
     for ok0 in (-0.02, 0.02):
         np.testing.assert_allclose(
-            np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0)),
-            np.asarray(lensing.born_quadrature_weights(chi_src, z_eff, chi, h, om0, ok0, n_quad=512)),
+            np.asarray(lensing.born_weights(chi_src, z_eff, w_lens, chi, h, om0, ok0)),
+            np.asarray(lensing.born_weights(chi_src, z_eff, w_lens, chi, h, om0, ok0, n_quad=512)),
             rtol=1e-7, atol=1e-15,
         )
 
@@ -485,30 +434,28 @@ def test_born_quadrature_weights():
     assert float(jnp.max(jnp.abs(z_q - jnp.interp(chi_q, chi_tab, z_tab)))) < 1e-6
     chi_src20 = jnp.asarray([0.1, 0.35, 0.65, float(edges20[-1]), float(chi_cmb)])
     np.testing.assert_allclose(
-        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0)),
-        np.asarray(lensing.born_quadrature_weights(chi_src20, z20, chi20, h20, om0, n_quad=512)),
+        np.asarray(lensing.born_weights(chi_src20, z20, jnp.ones_like(chi20), chi20, h20, om0)),
+        np.asarray(lensing.born_weights(chi_src20, z20, jnp.ones_like(chi20), chi20, h20, om0, n_quad=512)),
         rtol=1e-11, atol=1e-15,
     )
 
     # Thin shells: cell quadrature and point weights (w_lens = dz = E dchi) agree for the CMB plane to 0.3%
     w_lens20 = (edges20[1] - edges20[0]) * h20
-    w_pt = lensing.born_cmb_weights(z20, w_lens20, chi20, h20, chi_cmb, om0, quadrature=False)
-    w_q = lensing.born_cmb_weights(z20, w_lens20, chi20, h20, chi_cmb, om0)
+    w_pt = lensing.born_weights(chi_cmb, z20, w_lens20, chi20, h20, om0, quadrature=False)
+    w_q = lensing.born_weights(chi_cmb, z20, w_lens20, chi20, h20, om0)
     np.testing.assert_allclose(np.asarray(w_q)[1:], np.asarray(w_pt)[1:], rtol=3e-3)
 
     # Source bins on a distance grid contract the per-source weights
     chi_grid = jnp.linspace(0.05, 2.0, 80)
     nz = jnp.stack([jnp.exp(-0.5 * ((chi_grid - 0.8) / 0.2) ** 2), jnp.exp(-0.5 * ((chi_grid - 1.5) / 0.3) ** 2)])
     w_src = lensing.born_source_weights(nz, z_eff, w_lens, chi, h, om0, chi_sources=chi_grid)
-    w_ref = (nz / nz.sum(-1, keepdims=True)) @ lensing.born_quadrature_weights(chi_grid, z_eff, chi, h, om0)
+    w_ref = (nz / nz.sum(-1, keepdims=True)) @ lensing.born_weights(chi_grid, z_eff, w_lens, chi, h, om0)
     np.testing.assert_allclose(np.asarray(w_src), np.asarray(w_ref), rtol=1e-14, atol=1e-16)
 
 
 @pytest.mark.parametrize("grid", ["healpix", "GL"])
 def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
     """Quadrature weights give the same maps and gradients stacked and streamed, on HEALPix and GL."""
-    from narcissus.fields import lognormal
-
     n_shells, nside, lmax = 4, 16, 24
     ell = np.arange(lmax + 1, dtype=np.float64)
     base = np.zeros(lmax + 1, dtype=np.float64)
@@ -521,7 +468,7 @@ def test_born_quadrature_stacked_vs_streaming_both_grids(grid: str):
     om0 = 0.31
     edges, chi, z_eff, h, _ = _flat_shells(n_shells, 2.0, om0)
     w_lens = jnp.ones_like(chi)
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     chi_src = jnp.linspace(0.05, float(edges[-1]) * 0.98, 25)
     nz = jnp.stack([
         jnp.exp(-0.5 * ((chi_src - 0.35 * edges[-1]) / (0.15 * edges[-1])) ** 2),
@@ -586,8 +533,6 @@ def _latents_from_key(key: jax.Array, n_shells: int, lmax: int, dtype) -> jax.Ar
 @pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 10), (0, 0), (None, 0)])
 def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
     """Exact parity of `stream_born_lensing_from_key` against `correlate_latents` + `stream_born_lensing`."""
-    from narcissus.fields import lognormal
-
     ncorr, l_cut = ncorr_cfg
     n_shells, nside, lmax = 6, 16, 24
     gls = jnp.asarray(_toy_gls(n_shells, lmax), dtype=jnp.float64)
@@ -597,7 +542,7 @@ def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
     om0 = 0.31
     edges, chi, z_eff, h, _ = _flat_shells(n_shells, 2.0, om0)
     w_lens = (edges[1:] - edges[:-1]) * h
-    chi_cmb, _ = lensing.flat_lcdm_background(jnp.asarray(1090.0), om0)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
     chi_src = jnp.linspace(0.05, float(edges[-1]) * 0.98, 25)
     nz = jnp.stack([
         jnp.exp(-0.5 * ((chi_src - 0.35 * edges[-1]) / (0.15 * edges[-1])) ** 2),
@@ -606,7 +551,7 @@ def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
 
     # Power-matched CMB tail
     shell_cls = gls
-    w_cmb = lensing.born_cmb_weights(z_eff, w_lens, chi, h, chi_cmb, om0)
+    w_cmb = lensing.born_weights(chi_cmb, z_eff, w_lens, chi, h, om0)
     cl_sh = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, shell_cls)
     ell = jnp.arange(lmax + 1, dtype=jnp.float64)
     cl_cmb_full = jnp.where(ell >= 2, 1.8 * cl_sh, 0.0)
@@ -667,8 +612,6 @@ def test_stream_born_lensing_from_key_parity(grid: str, dtype, ncorr_cfg):
 @pytest.mark.parametrize("quadrature", [True, False])
 def test_stream_born_lensing_from_key_gen_lmax_and_quadrature(grid: str, quadrature: bool):
     """Parity for `gen_lmax > lmax`, `quadrature=True/False`, default last-shell mode, and 1D/2D convergence."""
-    from narcissus.fields import lognormal
-
     n_shells, nside, l_out, l_gen = 5, 16, 16, 24
     ncorr, l_cut = 2, 8
     gls = jnp.asarray(_toy_gls(n_shells, l_gen), dtype=jnp.float64)

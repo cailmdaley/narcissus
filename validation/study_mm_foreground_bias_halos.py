@@ -449,7 +449,7 @@ def main() -> None:
 
     # Born weights for CMB source at z = 1090
     d_h = theory.C_KMS / 100.0 / float(COSMO.h)
-    chi_cmb = float(lensing.flat_lcdm_background(jnp.asarray(1090.0), float(COSMO.omega_m))[0])
+    chi_cmb = float(theory.distance_and_hubble(COSMO, jnp.asarray(1090.0))[0])
     centres = 0.5 * (chi_edges[1:] + chi_edges[:-1])
     a_c = np.asarray(bg.a_of_chi(jnp.asarray(centres)))
     z_c = 1.0 / a_c - 1.0

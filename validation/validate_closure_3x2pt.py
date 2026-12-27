@@ -531,7 +531,7 @@ def cmd_mocks(start: int, count: int, *, run_pershell_ablation: bool = True) -> 
     # Precompute Born lensing weights & NLA amplitudes (fixed at fiducial cosmology)
     z_eff = jnp.array([s.zeff for s in shells])
     w_lens_s = jnp.array([lensing.shell_lensing_weight(s.za, s.wa, s.zeff) for s in shells])
-    chi_s = theory.comoving_distance(cosmo, z_eff) / (theory.C_KMS / (100.0 * cosmo.h))
+    chi_s = theory.distance_and_hubble(cosmo, z_eff)[0]
     h_s = theory.hubble_e(cosmo, z_eff)
     chi_z = theory.comoving_distance(cosmo, jnp.asarray(Z_GRID)) / (theory.C_KMS / (100.0 * cosmo.h))
 

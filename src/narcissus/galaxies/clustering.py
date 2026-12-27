@@ -1621,7 +1621,7 @@ def lens_galaxies(
     """Lens each galaxy by the convergence of its own source redshift.
 
     `kappa_alm[i]` is the Born convergence for sources at shell `i`'s effective
-    redshift (`lensing.born_convergence` maps, then `lensing.kappa_to_alm`);
+    redshift (`lensing.born_lensing(...).kappa_shells`, then `lensing.kappa_to_alm`);
     the fields at a galaxy are interpolated between shells with the radial
     basis of `shell_velocities`. The deflection `alpha = grad psi`, with
     `psi_lm = -2 kappa_lm / (l (l + 1))`, is a field on the image plane, so the

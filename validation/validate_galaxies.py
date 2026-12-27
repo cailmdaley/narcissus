@@ -617,7 +617,7 @@ def section_magnification():
     shells = theory.linear_windows(zb)
     z_eff = jnp.array([sh.zeff for sh in shells])
     w_lens = jnp.array([lensing.shell_lensing_weight(sh.za, sh.wa, sh.zeff) for sh in shells])
-    chi = theory.comoving_distance(COSMO, z_eff) / (theory.C_KMS / (100.0 * COSMO.h))
+    chi = theory.distance_and_hubble(COSMO, z_eff)[0]
     z_grid = np.linspace(0.0, 1.6, 1600)
     z0 = float(shells[4].zeff)
     nz = np.exp(-0.5 * ((z_grid - z0) / 0.04) ** 2)
@@ -629,7 +629,7 @@ def section_magnification():
     resp = {v: [] for v in variants}
     t_lens = []
     for r, (alm, d_band) in enumerate(lognormal_skies(shells, nside, lmax, n_real, 700)):
-        kappa = np.asarray(lensing.born_convergence(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m))
+        kappa = np.asarray(lensing.born_lensing(jnp.asarray(d_band), z_eff, w_lens, chi, theory.hubble_e(COSMO, z_eff), COSMO.omega_m, quadrature=False).kappa_shells)
         k_alm = np.stack([np.asarray(sht.map2alm(jnp.asarray(k), lmax, niter=3, nthreads=NTHREADS)) for k in kappa])
         cat = clustering.sample_galaxies(d_band, shells, z_grid, nz, n_deep, jax.random.key(r), delta_alm=alm, nthreads=NTHREADS)
         flux = np.random.default_rng(r).random(cat.size) ** (-1.0 / alpha)

@@ -19,6 +19,7 @@ import numpy as np
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.cosmology import theory
 from narcissus.fields import lensing, sht
 
 
@@ -77,7 +78,7 @@ def main() -> None:
 
     om0 = 0.315
     z_eff = jnp.linspace(0.03, 3.0, n_shells, dtype=jnp.float64)
-    chi, h_over_h0 = lensing.flat_lcdm_background(z_eff, om0)
+    chi, h_over_h0 = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), z_eff)
     edges = lensing.shell_cells(chi)
     w_lens = (edges[1:] - edges[:-1]) * h_over_h0
 

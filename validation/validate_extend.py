@@ -319,14 +319,7 @@ def check_cmb_ensemble() -> tuple[dict, dict]:
     chi_cmb = float(cosmo.transverse_comoving_distance(Z_CMB) / cosmo.hubble_distance)
     omega_m0 = float(cosmo.Omega_m0)
     w_cmb = np.asarray(
-        lensing.born_cmb_weights(
-            jnp.asarray(z_eff),
-            jnp.asarray(w_lens),
-            jnp.asarray(chi),
-            jnp.asarray(h_over_h0),
-            chi_cmb,
-            omega_m0,
-        )
+        lensing.born_weights(chi_cmb, jnp.asarray(z_eff), jnp.asarray(w_lens), jnp.asarray(chi), jnp.asarray(h_over_h0), omega_m0)
     )
 
     # Discrete Born theory spectra
