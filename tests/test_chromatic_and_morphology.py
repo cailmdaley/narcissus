@@ -353,6 +353,26 @@ def test_like_deep_colors_uses_faint_bin():
     np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)
 
 
+def test_like_deep_colors_ties_size_to_color_and_leaves_the_rest():
+    """At z = 1.4 redder galaxies of the same index are larger; color with index and the colors themselves stay."""
+    rng = np.random.default_rng(1)
+    n_t, n_g = 5000, 20000
+    gr = rng.normal(0.6, 0.3, n_t)
+    table = {k: np.zeros(n_t) for k in ("col_ur", "col_ri", "col_rz", "col_bln", "col_vdcr")}
+    table |= dict(col_r=np.full(n_t, 24.0), col_z=np.full(n_t, 1.4), col_gr=gr)
+    mag, z = np.full(n_g, 24.0), np.full(n_g, 1.4)
+    score_n, score_rest = rng.normal(size=(2, n_g))
+    index, hlr = np.exp(0.5 * score_n), np.exp(0.4 * (0.6 * score_n + 0.8 * score_rest))
+    color = {}
+    for name, size in {"without": None, "with": hlr}.items():
+        color[name] = truth.like_deep_colors(mag, z, index, table, np.random.default_rng(0), size)["MAG_g"] - mag
+        assert abs(np.corrcoef(color[name], score_n)[0, 1] - truth.COLOR_MORPH_RHO) < 0.02
+        assert abs(color[name].mean() - gr.mean()) < 0.01 and abs(color[name].std() - gr.std()) < 0.01
+    expected = truth.COLOR_SIZE_RHO[7] * np.sqrt(1 - truth.COLOR_MORPH_RHO**2)
+    assert abs(np.corrcoef(color["without"], score_rest)[0, 1]) < 0.02
+    assert abs(np.corrcoef(color["with"], score_rest)[0, 1] - expected) < 0.02
+
+
 class _OnePsf:
     """A coadd PSF model that is the same everywhere, as `HscPsf` hands it to the drawer."""
 

@@ -23,6 +23,7 @@ from typing import Any
 import numpy as np
 from astropy.wcs import WCS
 from scipy.special import ndtr, ndtri
+from scipy.stats import rankdata
 
 from narcissus.galaxies.shapes import compose_ellipticity
 from narcissus.images.morphology import bulge_disk_parameters
@@ -48,6 +49,8 @@ COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
+# The same between size and g - i at fixed n, for each bin of COLOR_Z_EDGES: from two Euclid Q1 tiles, tested on three others
+COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09, 0.09, 0.285, 0.285, 0.285, 0.285)
 # @sc [decision:images_and_psf.star_colors]
 STAR_COLOR_NEIGHBORS = 1000  # a star takes the colors of one of so many real stars nearest to it in r
 # Pairs per star, per magnitude of difference and unit of ln(separation), at 1 arcsec and its power of the separation.
@@ -155,6 +158,7 @@ def like_deep_colors(
     sersic_n: np.ndarray,
     table: Any,
     rng: np.random.Generator,
+    hlr: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Match each galaxy in ``(z, r)`` to COSMOS2020 UNIONS five-band colors and spectral moments.
 
@@ -163,6 +167,8 @@ def like_deep_colors(
     Within each ``(z, r)`` cell, pairs galaxies to COSMOS2020 templates via a Gaussian copula
     between Sérsic index ``n`` and ``g - i`` color (correlation ``COLOR_MORPH_RHO``), preserving
     the full joint 4D COSMOS2020 color distribution while keeping redder galaxies more concentrated.
+    With ``hlr``, color also goes with size at the same ``n``, with correlation ``COLOR_SIZE_RHO`` in each
+    redshift bin; the correlation with ``n`` stays as it is.
     """
     n_gal = len(mag_r)
     cr, cz = table["col_r"], table["col_z"]
@@ -209,7 +215,14 @@ def like_deep_colors(
             order = np.empty(len(gi), dtype=np.intp)
             order[perm] = np.arange(len(gi))
             u_n = (order + 0.5) / len(gi)
-            score = COLOR_MORPH_RHO * ndtri(u_n) + sqrt_one_minus_rho2 * rng.standard_normal(len(gi))
+            score_n, rest = ndtri(u_n), rng.standard_normal(len(gi))
+            if hlr is not None and len(gi) > 20:
+                score_size = ndtri((rankdata(hlr[gi], method="ordinal") - 0.5) / len(gi))
+                score_size -= score_n * (score_size @ score_n) / (score_n @ score_n)
+                score_size /= score_size.std()
+                rho = COLOR_SIZE_RHO[iz]
+                rest = rho * score_size + np.sqrt(1.0 - rho**2) * rest
+            score = COLOR_MORPH_RHO * score_n + sqrt_one_minus_rho2 * rest
             q = ndtr(score)
             idx = np.clip((q * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
             pick[gi] = ti_sorted[idx]
@@ -526,7 +539,7 @@ def build_truth(
         else (counts_table if (counts_table is not None and "col_r" in counts_table.files) else None)
     )
     if color_table is not None:
-        gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]))
+        gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]), hlr)
     ebv = cfg.get("ebv", 0.0)
     if ebv:
         extinction, moments = milky_way_dust(ebv)
