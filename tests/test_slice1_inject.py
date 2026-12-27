@@ -32,7 +32,6 @@ from narcissus.contracts import (
 )
 from narcissus.images import coaddition
 from narcissus.images import (
-    CoaddSet,
     coadd,
     default_gsparams,
     inject,
@@ -42,6 +41,7 @@ from narcissus.images.bright_stars import FULL_WELL
 from narcissus.images.delivered import pixel_noise, sky_level
 from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
 from narcissus.images.injection import InjectedExposure, InjectionMask
+from narcissus.images.swarp import run_swarp
 from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
@@ -690,24 +690,25 @@ def test_rung2_gate2_noiseless_blank_centroid_flux_and_shear() -> None:
 
 
 @pytest.mark.skipif(not HAS_SWARP, reason="SWarp binary not available on PATH")
-def test_swarp_coadd_synthetic_two_exposure(tmp_path: Path) -> None:
-    """Verify SWarp coadd wrapper on a 2-exposure synthetic scene."""
-    cond, wcs = _make_synthetic_conditions(nx=256, ny=256, n_exp=2, noise_var=0.0, saturation_adu=float("inf"))
+def test_swarp_agrees_with_the_numpy_stack(tmp_path: Path) -> None:
+    """On exposures that share the tile's pixels Lanczos-3 changes nothing, and each exposure's sky level comes out."""
+    cond, wcs = _make_synthetic_conditions(n_exp=2, saturation_adu=float("inf"))
     ra, dec = wcs.all_pix2world([128.4], [128.6], 1)
     truth = _make_truth(ra, dec, np.array([25.0]), hlr=np.array([0.45]), sersic_n=np.array([1.0]))
-    imset = inject(truth, cond, bg="synthetic", add_noise=False)
+    imset = inject(truth, cond, bg="synthetic")
+    stack = coadd(imset, cond, backend="python", workdir=tmp_path / "numpy")
+    swarped = coadd(imset, cond, workdir=tmp_path / "swarp", exp_outdir=tmp_path / "exposures", nthreads=2)
 
-    res = coadd(imset, cond, backend="swarp", workdir=tmp_path / "work", outdir=tmp_path / "out", nthreads=2)
-    assert isinstance(res, CoaddSet)
-    assert res.science_path.exists()
-    assert res.weight_path.exists()
-    sci = res.read_science()
-    wht = res.read_weight()
-    assert sci.shape == (256, 256)
-    assert wht.shape == (256, 256)
-    assert np.all(np.isfinite(sci))
-    assert float(sci.max()) > 100.0
-    assert float(np.median(wht)) > 0.0
+    levels, images = (300.0, 170.0), sorted((tmp_path / "exposures").glob("*image*"))
+    for path, level in zip(images, levels):
+        with fits.open(path, mode="update") as f:
+            f[1].data += np.float32(level)
+    with_sky, weight = tmp_path / "sky.fits", tmp_path / "sky-weight.fits"
+    run_swarp(images, sorted((tmp_path / "exposures").glob("*weight*")), with_sky, weight, swarped.read_header(), sky=levels)
+
+    for science, wht in ((swarped.read_science(), swarped.read_weight()), (fits.getdata(with_sky), fits.getdata(weight))):
+        np.testing.assert_allclose(science[4:-4, 4:-4], stack.read_science()[4:-4, 4:-4], atol=0.05)  # noise 7
+        np.testing.assert_allclose(wht[4:-4, 4:-4], stack.read_weight()[4:-4, 4:-4], rtol=0.05)  # SWarp scales weights to the noise it measures
 
 
 @pytest.mark.skipif(not HAS_NIBI_DATA, reason="Nibi g2-253-246 real data not available")

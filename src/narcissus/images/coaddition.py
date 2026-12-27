@@ -181,7 +181,7 @@ def _write_exposure_mefs(
                     hdr["FSCALE"] = float(10.0 ** (-0.4 * (float(hdr["PHOTZP"]) - zp_out)))
                 if "GAIN" not in hdr:
                     hdr["GAIN"] = float(gain_e)
-                if "SATURATE" not in hdr:
+                if "SATURATE" not in hdr and np.isfinite(sat_e):
                     hdr["SATURATE"] = float(sat_e)
                 if "CUNIT1" not in hdr:
                     hdr["CUNIT1"] = "deg"
