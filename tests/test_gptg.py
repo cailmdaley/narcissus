@@ -158,3 +158,20 @@ def test_fit_gptg_params_monotone_on_heavy_tailed_matter():
     assert np.all(np.diff(y_grid) > 0.0), "fitted GPTG transform must be strictly increasing"
     y_fit = np.asarray(gptg.transform(jnp.asarray(x), jnp.asarray(p5), scale=float(np.std(delta))))
     assert np.isclose(np.mean((y_fit / np.std(y_fit)) ** 3), np.mean((delta / np.std(delta)) ** 3), rtol=0.05)
+
+
+@pytest.mark.parametrize("grid", ["healpix", "GL"])
+def test_shells_generated_above_the_output_band_limit(grid):
+    """With lognormal parameters the shells are those of the lognormal transform, for a generation band limit above `lmax`."""
+    lmax, gen_lmax, nside = 24, 40, 16
+    shift, std = 0.7, 0.3
+    gls = jnp.asarray(_synthetic_cls(2, gen_lmax))
+    latents = jnp.stack([lognormal.white_noise_latents(k, gen_lmax, dtype=jnp.float64) for k in jax.random.split(jax.random.key(1), 2)])
+    alms = lognormal.correlate_latents(gls, latents, lmax=gen_lmax)
+    params = jnp.asarray(gptg.lognormal_params(shift, std))
+    alpha2 = float(params[0]) ** 2
+    var = lognormal.cl2var(jnp.diagonal(gls, axis1=0, axis2=1).T)
+    unit = alms / jnp.sqrt(var)[:, None]
+    ours = gptg.gaussian_alms_to_gptg_shells(unit, params, jnp.full(2, std), nside, lmax=lmax, grid=grid)
+    ref = lognormal.gaussian_alms_to_lognormal_shells(unit * float(params[0]), jnp.full(2, alpha2), nside, lmax=lmax, shifts=shift, grid=grid)
+    np.testing.assert_allclose(ours, ref, atol=1e-10)

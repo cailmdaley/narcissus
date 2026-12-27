@@ -422,7 +422,10 @@ def gaussian_alms_to_gptg_shells(
     """Synthesise correlated Gaussian `alm`s and apply the GPTG point transform.
 
     When `variances` is provided, each Gaussian map is divided by `sqrt(variances[i])`
-    before applying the transform so it has exact unit variance. Differentiable with
+    before applying the transform so it has exact unit variance. When the `alms` reach a
+    band limit `gen_lmax` above `lmax`, the transform is applied on a Gauss-Legendre grid
+    that holds `gen_lmax`, and the harmonics up to `lmax` are kept and synthesised onto the
+    output grid, as in `lognormal.gaussian_alms_to_lognormal_shells`. Differentiable with
     respect to `alms`, `params`, `scales`, and `variances`.
     """
     alms = jnp.asarray(alms)
@@ -446,18 +449,25 @@ def gaussian_alms_to_gptg_shells(
     if grid_key not in ("healpix", "gl"):
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
-    alms_list = [x[0] for x in jnp.split(alms, n_shells, axis=0)]
+    def synthesise(alm):
+        if grid_key == "gl":
+            return sht.alm2map_gl(
+                alm, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, backend=sht_backend
+            )
+        return sht.alm2map(alm, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
+
+    ntheta, nphi = lognormal._oversampled_gl_shape(lmax_eff, gen_lmax_eff, gl_oversample)
     shells = []
     for i in range(n_shells):
-        if grid_key == "gl":
+        point = partial(transform, params=params_arr[i], scale=scales_arr[i], n_quad=n_quad)
+        if gen_lmax_eff > lmax_eff:
             g_map = sht.alm2map_gl(
-                alms_list[i], lmax=lmax_eff, spin=0, oversample=gl_oversample,
-                nthreads=nthreads, backend=sht_backend,
+                alms[i], lmax=gen_lmax_eff, spin=0, ntheta=ntheta, nphi=nphi, nthreads=nthreads, backend=sht_backend
             )
+            alm = sht.map2alm_gl(point(g_map * inv_std[i]), lmax_eff, spin=0, nthreads=nthreads, backend=sht_backend)
+            shells.append(synthesise(alm))
         else:
-            g_map = sht.alm2map(alms_list[i], nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
-        x_map = g_map * inv_std[i]
-        shells.append(transform(x_map, params_arr[i], scale=scales_arr[i], n_quad=n_quad))
+            shells.append(point(synthesise(alms[i]) * inv_std[i]))
     return jnp.stack(shells, axis=0)
 
 

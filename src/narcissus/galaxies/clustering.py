@@ -1265,8 +1265,9 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
     c_mag = None if mag_alpha is None else 2.0 * (shell_average(mag_alpha, shells, z_nz, nz) - 1.0)
     put = partial(jax.device_put, device=device)
     vis = None if visibility is None else np.asarray(visibility)
-    tables = [_pdf_tables(*restrict_nz(z_nz, np.asarray(nz, dtype=np.float64), sh)) for sh in shells]
-    width = max(t[0].size for t in tables)
+    nz_np = np.asarray(nz, dtype=np.float64)
+    tables = [_pdf_tables(*restrict_nz(z_nz, nz_np, sh)) if n > 0 else None for sh, n in zip(shells, nbar)]
+    width = max((t[0].size for t in tables if t is not None), default=0)
     out = {"ra": [], "dec": [], "z": []}
     shell_counts = np.zeros(n_shells, dtype=np.int64)
 

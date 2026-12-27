@@ -355,3 +355,14 @@ def test_project_shells_eliminates_thin_shell_linear_bias_clipping_and_different
     assert np.isclose(float(g_d[3, 5]), fd_d, rtol=1e-5)
     fd_nz = float((loss(d_small, nz_j.at[100].add(eps)) - loss(d_small, nz_j.at[100].add(-eps))) / (2 * eps))
     assert np.isclose(float(g_nz[100]), fd_nz, rtol=1e-5)
+
+
+def test_device_sampler_skips_shells_outside_the_redshift_distribution(lightcone):
+    deltas, shells = lightcone["deltas"], lightcone["shells"]
+    z = np.linspace(0.0, 1.2, 601)
+    nz = np.exp(-0.5 * ((z - 0.45) / 0.03) ** 2) * (np.abs(z - 0.45) < 0.1)
+    cats = [clustering.sample_galaxies(deltas, shells, z, nz, 0.01, jax.random.key(4), device=d) for d in (None, jax.devices("cpu")[0])]
+    counts = [np.asarray(c.shell_counts) for c in cats]
+    assert np.all((counts[0] == 0) == (counts[1] == 0)) and np.any(counts[1] == 0)
+    assert abs(counts[0].sum() - counts[1].sum()) < 5 * np.sqrt(2 * counts[0].sum())
+    assert np.all(np.abs(np.asarray(cats[1].z) - 0.45) < 0.103)
