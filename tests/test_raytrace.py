@@ -218,3 +218,19 @@ def test_deflection_sign_against_a_dipole_plane():
     np.testing.assert_allclose(np.deg2rad(90.0 - res.dec[0]), expected, rtol=0, atol=1e-6 * xi * amplitude)
     np.testing.assert_allclose(res.ra[0], 30.0, atol=1e-9)
     np.testing.assert_allclose(res.kappa[0], xi * amplitude * np.cos(theta_obs), atol=1e-6 * xi * amplitude)
+
+
+def test_rays_through_the_poles_continue_their_neighbours():
+    """At a pole the fields are finite, those of rays 1e-4 deg away on the meridian phi = 0, and differentiable."""
+    deltas, z_eff, w_lens, chi, h_over_h0 = _shells(rms=0.05)
+    trace = lambda ra, dec: raytrace.raytrace(
+        deltas, z_eff, w_lens, chi, h_over_h0, 0.3, np.array([0.65]), lmax=LMAX, ra=ra, dec=dec)
+    zero = jnp.zeros(2)
+    at, near = trace(zero, jnp.array([90.0, -90.0])), trace(zero, jnp.array([90.0 - 1e-4, -90.0 + 1e-4]))
+    for name in ("kappa", "gamma1", "gamma2"):
+        a, b = np.asarray(getattr(at, name)), np.asarray(getattr(near, name))
+        assert np.all(np.isfinite(a)), name
+        np.testing.assert_allclose(a, b, atol=1e-3 * float(np.std(np.asarray(at.kappa)) + 1e-3))
+    theta, phi = jnp.array([0.0, 0.3]), jnp.zeros(2)
+    grad = jax.grad(lambda t: jnp.sum(raytrace._angles(raytrace._unit_vector(t, phi))[0]))(theta)
+    assert np.all(np.isfinite(grad))

@@ -746,9 +746,9 @@ def halo_table(
         lnr = jnp.log(r3j)
         dP = _G * m_1h * rho_gas / r3j
         P = jnp.concatenate([jnp.cumsum((0.5 * (dP[1:] + dP[:-1]) * (lnr[1] - lnr[0]))[::-1])[::-1], jnp.zeros(1)])
-        f_max = 6.0 ** -params["gamma_nt"] / params["alpha_nt"]
-        f_z = jnp.minimum((1 + zi) ** params["nu_nt"], (f_max - 1) * jnp.tanh(params["nu_nt"] * zi) + 1)
-        f_nt = jnp.clip(params["alpha_nt"] * f_z * (r3j / R) ** params["gamma_nt"], 0, 1)
+        alpha, gamma, nu = params["alpha_nt"], params["gamma_nt"], params["nu_nt"]
+        alpha_z = jnp.minimum(alpha * (1 + zi) ** nu, (6.0**-gamma - alpha) * jnp.tanh(nu * zi) + alpha)
+        f_nt = jnp.clip(alpha_z * (r3j / R) ** gamma, 0, 1)
         a3 = (1 + zi) ** 3
         y = (_SIGMA_T / (_M_E * _C**2) * _MSUN_KG * _PTH_TO_PE) * a3 * (K @ (P * (1 - f_nt)))
         tau = (_SIGMA_T / _MPC_M**2 / (_MU_E * _M_P / _MSUN_KG)) * (1 + zi) ** 2 * (K @ rho_gas)

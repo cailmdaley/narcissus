@@ -496,9 +496,17 @@ def _unit_vector(theta, phi):
     return jnp.stack([st * jnp.cos(phi), st * jnp.sin(phi), jnp.cos(theta)], axis=-1)
 
 
+def _axis_distance(n):
+    """Distance `rho` of `n` from the polar axis, and `(cos phi, sin phi)`; `phi = 0` at the poles."""
+    x, y = n[..., 0], n[..., 1]
+    pole = (x == 0.0) & (y == 0.0)
+    safe = jnp.hypot(jnp.where(pole, 1.0, x), y)
+    return jnp.where(pole, 0.0, safe), jnp.where(pole, 1.0, x / safe), jnp.where(pole, 0.0, y / safe)
+
+
 def _angles(n):
-    rho = jnp.hypot(n[..., 0], n[..., 1])
-    return jnp.arctan2(rho, n[..., 2]), jnp.mod(jnp.arctan2(n[..., 1], n[..., 0]), 2.0 * np.pi)
+    rho, cos_phi, sin_phi = _axis_distance(n)
+    return jnp.arctan2(rho, n[..., 2]), jnp.mod(jnp.arctan2(sin_phi, cos_phi), 2.0 * np.pi)
 
 
 def _loc(n):
@@ -507,11 +515,10 @@ def _loc(n):
 
 
 def _local_basis(n):
-    """Unit vectors `(e_theta, e_phi)` at positions `n` `(..., 3)`."""
-    x, y, z = n[..., 0], n[..., 1], n[..., 2]
-    rho = jnp.hypot(x, y)
-    e_theta = jnp.stack([x * z / rho, y * z / rho, -rho], axis=-1)
-    e_phi = jnp.stack([-y / rho, x / rho, jnp.zeros_like(rho)], axis=-1)
+    """Unit vectors `(e_theta, e_phi)` at positions `n` `(..., 3)`; at the poles, those of `phi = 0`."""
+    rho, cos_phi, sin_phi = _axis_distance(n)
+    e_theta = jnp.stack([cos_phi * n[..., 2], sin_phi * n[..., 2], -rho], axis=-1)
+    e_phi = jnp.stack([-sin_phi, cos_phi, jnp.zeros_like(rho)], axis=-1)
     return e_theta, e_phi
 
 

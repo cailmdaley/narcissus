@@ -513,3 +513,20 @@ def test_lognormal_shells_gen_lmax_oversampling_spectra_streaming_and_grads(grid
     fd_z = (loss_jit(1.0, z0 + eps * v) - loss_jit(1.0, z0 - eps * v)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_z), vjp_z, rtol=1e-12, atol=1e-13)
     np.testing.assert_allclose(vjp_z, float(fd_z), rtol=1e-6, atol=1e-10)
+
+
+def test_covariance_factor_is_the_same_under_jit():
+    """`L L^T` gives back rank-deficient, positive-definite and empty shells under `jit`; positive ones keep a gradient."""
+    rng = np.random.default_rng(0)
+    full, thin = rng.normal(size=(4, 4)), rng.normal(size=(4, 2))
+    good = full @ full.T + np.eye(4)
+    empty = good.copy()
+    empty[2], empty[:, 2] = 0.0, 0.0
+    g = jnp.asarray(np.stack([good, thin @ thin.T, empty, np.zeros((4, 4))], axis=-1))
+    factor = np.asarray(jax.jit(lognormal._safe_cholesky_per_ell)(g))
+    np.testing.assert_allclose(np.einsum("lik,ljk->ijl", factor, factor), g, atol=1e-12)
+    np.testing.assert_allclose(np.triu(factor, 1), 0.0, atol=1e-13)
+    np.testing.assert_allclose(factor[[0, 2]], np.asarray(lognormal._safe_cholesky_per_ell(g))[[0, 2]], atol=1e-13)
+    grad = jax.jit(jax.grad(lambda x: jnp.sum(lognormal._safe_cholesky_per_ell(x)[0])))(g)
+    alone = jax.grad(lambda x: jnp.sum(lognormal.batched_cholesky(x[None])))(g[..., 0])
+    np.testing.assert_allclose(grad[..., 0], alone, atol=1e-12)

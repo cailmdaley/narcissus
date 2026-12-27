@@ -1336,7 +1336,10 @@ def _single_thread_blas():
 
 
 def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
-    """Lower-triangular Cholesky factor `(nl, S, S)` of `gls` (`(S, S, nl)`), zero for empty shells."""
+    """Lower-triangular factor `(nl, S, S)` of `gls` (`(S, S, nl)`), zero for empty shells.
+
+    Cholesky where `gls` is positive definite; from its eigenvalues, clipped at zero, where it is only semi-definite.
+    """
     if not isinstance(gls, jax.core.Tracer):
         g_np = np.moveaxis(np.asarray(gls, dtype=np.float64), -1, 0)
         n_shells = g_np.shape[-1]
@@ -1371,8 +1374,23 @@ def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
     active2d = active[:, :, None] & active[:, None, :]
     eye = jnp.eye(n_shells, dtype=g.dtype)[None, :, :]
     g_safe = jnp.where(active2d, g, 0.0) + jnp.where(active[:, :, None], 0.0, eye)
-    chol_safe = batched_cholesky(g_safe)
+    failed = ~jnp.all(jnp.isfinite(batched_cholesky(jax.lax.stop_gradient(g_safe))), axis=(1, 2))[:, None, None]
+    chol_safe = batched_cholesky(jnp.where(failed, eye, g_safe))
+    distinct = jnp.diag(jnp.arange(1.0, n_shells + 1.0, dtype=g.dtype))  # keeps the unused eigenvalues non-degenerate
+    chol_safe = jax.lax.cond(
+        jnp.any(failed),
+        lambda: jnp.where(failed, _psd_factor(jnp.where(failed, g_safe, distinct)), chol_safe),
+        lambda: chol_safe,
+    )
     return jnp.where(active[:, :, None], chol_safe, 0.0)
+
+
+def _psd_factor(g: jax.Array) -> jax.Array:
+    """Lower-triangular `L` with `L L^T = g` for positive semi-definite `g` `(nl, S, S)`, eigenvalues clipped at zero."""
+    evals, evecs = jnp.linalg.eigh(g)
+    r = jnp.linalg.qr(jnp.swapaxes(evecs * jnp.sqrt(jnp.maximum(evals, 0.0))[:, None, :], 1, 2), mode="r")
+    signs = jnp.where(jnp.diagonal(r, axis1=1, axis2=2) < 0.0, -1.0, 1.0)
+    return jnp.swapaxes(r * signs[:, :, None], 1, 2)
 
 
 def _oversampled_gl_shape(lmax: int, gen_lmax: int, gl_oversample: float) -> tuple[int, int]:

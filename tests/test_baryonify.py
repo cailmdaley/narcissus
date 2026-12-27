@@ -452,3 +452,12 @@ def test_halo_velocities_full_linear_variance_and_grads():
     expected_m = float(np.sqrt(np.mean(np.asarray(bfy.linear_velocity_rms(COSMO, z_h, M=M_h)) ** 2)))
     assert abs(np.std(vf_m) / expected_m - 1.0) < 0.03
     assert expected_m < 0.92 * float(np.sqrt(expected_var))
+
+
+@pytest.mark.parametrize("model,params", [("s19", bfy.S19_TSZ_PARAMS), ("s25", bfy.S25_PARAMS)])
+def test_pressure_is_continuous_as_the_non_thermal_fraction_vanishes(model, params):
+    z, M, c, r = jnp.array([0.0, 0.5]), jnp.array([1e14, 5e14]), jnp.array([4.0]), np.geomspace(1e-2, 10.0, 16)
+    y = [np.asarray(bfy.halo_table({**params, "alpha_nt": a}, COSMO, z, M, c, proj_cutoff=50.0, model=model, r=r, n_grid=512).y)
+         for a in (0.0, 1e-8, 0.1)]
+    assert np.all(np.isfinite(y[0])) and np.all(y[0] > y[2])
+    np.testing.assert_allclose(y[0], y[1], rtol=1e-6)
