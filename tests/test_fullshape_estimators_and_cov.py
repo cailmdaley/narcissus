@@ -11,6 +11,7 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
+from narcissus.fullshape._math import legendre, spherical_bessel_j
 from narcissus.fullshape.covariance import (
     bin_averaged_spherical_bessel,
     fkp_covariance_integrals,
@@ -20,13 +21,11 @@ from narcissus.fullshape.covariance import (
     pk_cov_to_xi_cov,
     pk_from_multipoles,
     sigma_b_sq_sphere,
-    spherical_bessel_j,
     ssc_pk_covariance,
     window_coupled_pk_covariance,
 )
 from narcissus.fullshape.window import WindowMatrix
 from narcissus.fullshape.estimators import (
-    _legendre,
     _real_ylm_basis,
     correlation_multipoles,
     fkp_weights,
@@ -60,7 +59,7 @@ def test_real_ylm_addition_theorem(ell):
     assert len(bu) == 2 * ell + 1
     lhs = sum(a * b for a, b in zip(bu, bv))
     mu = jnp.sum(jnp.asarray(u) * jnp.asarray(v), axis=1)
-    rhs = _legendre(ell, mu)
+    rhs = legendre(ell, mu)
     np.testing.assert_allclose(lhs, rhs, atol=1e-14, rtol=1e-14)
 
 

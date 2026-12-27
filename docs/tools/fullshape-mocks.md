@@ -12,6 +12,7 @@ It uses the same units and cosmology as [`nbody`](nbody.md) and [`theory`](theor
 import jax, jax.numpy as jnp, numpy as np
 from narcissus.cosmology import theory
 from narcissus.fullshape import mocks
+from narcissus.fullshape.estimators import power_spectrum_multipoles
 
 cosmo = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.677, n_s=0.966, sigma_8=0.81, A_s=None, m_nu=0.0)
 k = jnp.geomspace(1e-4, 10.0, 256)
@@ -20,14 +21,12 @@ latents = jax.random.normal(jax.random.key(0), (64, 64, 64))
 
 cat = mocks.sample_box_catalog(cosmo, latents, k, pk0, box_size=1500.0, z=0.8, nbar=4e-4,
                                key=jax.random.key(1), model="2lpt", b1=1.8, sigma_z=0.01, f_cat=0.02)
-delta_s = mocks.paint_cic(cat.pos_rsd, box_size=1500.0, n_mesh=128)
-k_eff, pk_ells, _ = mocks.measure_pk_multipoles(delta_s, box_size=1500.0, k_edges=np.linspace(0.01, 0.20, 20),
-                                                shot_noise=1500.0**3 / cat.pos_rsd.shape[0])
+pk = power_spectrum_multipoles(cat.pos_rsd, k_edges=np.linspace(0.01, 0.20, 20), nmesh=128, boxsize=1500.0)
 ```
 
 Set `model` to `"za"`, `"2lpt"`, or `"pm"`, and `los` to an axis, a vector, or `"radial"` on a lightcone.
 Discrete catalogs aren't differentiable.
-For gradients, paint continuous weights with `lagrangian_bias_weights`, `sample_hod_galaxies`, or `apply_fiber_collisions(..., differentiable=True)`.
+For gradients, pass `power_spectrum_multipoles` continuous weights from `lagrangian_bias_weights`, `sample_hod_galaxies`, or `apply_fiber_collisions(..., differentiable=True)`.
 
 ## Validation
 

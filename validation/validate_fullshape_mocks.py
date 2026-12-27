@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import Sequence
 
 import jax
 import jax.numpy as jnp
@@ -23,10 +24,86 @@ import numpy as np
 from narcissus.cosmology import theory
 from narcissus.fields import nbody
 from narcissus.fullshape import mocks
+from narcissus.fullshape.estimators import power_spectrum_multipoles
+from narcissus.fullshape.window import sigma_r_from_sigma_nmad
 
 jax.config.update("jax_enable_x64", True)
 
 COSMO = theory.Cosmology(omega_m=0.31, omega_b=0.049, h=0.677, n_s=0.966, sigma_8=0.81, A_s=None, m_nu=0.0)
+
+
+def fit_kaiser_fsigma8(
+    k_eff: np.ndarray | jax.Array,
+    pk_ells: np.ndarray | jax.Array,
+    pk_lin_at_k: np.ndarray | jax.Array,
+    sigma8_z: float,
+    *,
+    pk_err: np.ndarray | jax.Array | None = None,
+    ells: Sequence[int] = (0, 2),
+    k_min: float = 0.0,
+    k_max: float = 0.12,
+    fit_fog: bool = False,
+    sigma_z_chi: float = 0.0,
+    f_cat: float = 0.0,
+    sigma_cat_chi: float = 0.0,
+) -> dict[str, float]:
+    """Fit Kaiser (+ optional FoG damping and known photo-z kernel) to recover `(b1 * sigma8, f * sigma8)`.
+
+    Uses SciPy nonlinear least squares on `k_min <= k_eff <= k_max`. Returns a
+    dictionary with `b1`, `f`, `b1_sigma8`, `f_sigma8`, `sigma_fog`, `chi2`,
+    and `ndof`.
+    """
+    from scipy.optimize import least_squares
+
+    k_np = np.asarray(k_eff, dtype=np.float64)
+    p_np = np.asarray(pk_ells, dtype=np.float64)
+    plin_np = np.asarray(pk_lin_at_k, dtype=np.float64)
+
+    sel = (k_np >= k_min) & (k_np <= k_max) & np.isfinite(k_np) & (k_np > 0)
+    k_use = k_np[sel]
+    p_use = p_np[: len(ells), sel]
+    plin_use = plin_np[sel]
+    if pk_err is None:
+        err_use = np.maximum(0.05 * np.abs(p_use[0])[None, :], 1.0)
+        err_use = np.broadcast_to(err_use, p_use.shape)
+    else:
+        err_use = np.asarray(pk_err, dtype=np.float64)[: len(ells), sel]
+
+    def residuals(theta):
+        b1_val, f_val = theta[0], theta[1]
+        sig_val = theta[2] if fit_fog else 0.0
+        model = np.asarray(
+            mocks.kaiser_pk_multipoles(
+                jnp.asarray(k_use),
+                jnp.asarray(plin_use),
+                b1_val,
+                f_val,
+                ells=ells,
+                sigma_fog=sig_val,
+                sigma_z_chi=sigma_z_chi,
+                f_cat=f_cat,
+                sigma_cat_chi=sigma_cat_chi,
+            )
+        )
+        return ((p_use - model) / err_use).ravel()
+
+    x0 = [1.5, 0.7, 3.0] if fit_fog else [1.5, 0.7]
+    bounds = ([0.1, 0.0, 0.0], [10.0, 3.0, 30.0]) if fit_fog else ([0.1, 0.0], [10.0, 3.0])
+    res = least_squares(residuals, x0=x0, bounds=bounds)
+    b1_hat = float(res.x[0])
+    f_hat = float(res.x[1])
+    sig_hat = float(res.x[2]) if fit_fog else 0.0
+    chi2 = float(np.sum(res.fun**2))
+    ndof = int(res.fun.size - len(res.x))
+    return {
+        "b1": b1_hat,
+        "f": f_hat,
+        "b1_sigma8": b1_hat * float(sigma8_z),
+        "f_sigma8": f_hat * float(sigma8_z),
+        "sigma_fog": sig_hat,
+        "chi2": chi2,
+        "ndof": ndof,
+    }
 
 
 def run_box_closure(
@@ -58,14 +135,13 @@ def run_box_closure(
     fs8_true = f_true * s8_z
     bs8_true = b1 * s8_z
 
-    sig_chi = float(mocks.photoz_comoving_sigma(COSMO, z, sigma_z)) if sigma_z > 0 else 0.0
-    sig_cat_chi = float(mocks.photoz_comoving_sigma(COSMO, z, sigma_cat)) if f_cat > 0 else 0.0
+    h_z = 100.0 * COSMO.h * theory.hubble_e(COSMO, z)
+    sig_chi = float(sigma_r_from_sigma_nmad(sigma_z, z, h_z)) if sigma_z > 0 else 0.0
+    sig_cat_chi = float(sigma_r_from_sigma_nmad(sigma_cat, z, h_z)) if f_cat > 0 else 0.0
 
     k_edges = np.linspace(0.01, 0.20, 20)
-    s_edges = np.linspace(15.0, 135.0, 13)
 
     pk_list = []
-    xi_list = []
     n_gal_list = []
     t0 = time.perf_counter()
 
@@ -75,7 +151,6 @@ def run_box_closure(
         latents = jax.random.normal(k_lat, (n_grid, n_grid, n_grid))
         # Average over all 3 Cartesian lines of sight (x, y, z) to reduce P_2 cosmic variance by sqrt(3).
         pk_3 = []
-        xi_3 = []
         for axis_idx, los_axis in enumerate(("x", "y", "z")):
             cat = mocks.sample_box_catalog(
                 COSMO,
@@ -98,33 +173,21 @@ def run_box_closure(
             n_gal = int(cat.pos_rsd.shape[0])
             if axis_idx == 0:
                 n_gal_list.append(n_gal)
-            shot = (box_size**3) / max(n_gal, 1)
-            delta_s = mocks.paint_cic(cat.pos_rsd, box_size, paint_mesh)
-            k_eff, pk_ells, _ = mocks.measure_pk_multipoles(
-                delta_s, box_size, k_edges, los=los_axis, ells=(0, 2, 4), shot_noise=shot, compensate_cic=True
+            pk = power_spectrum_multipoles(
+                cat.pos_rsd, k_edges=k_edges, nmesh=paint_mesh, boxsize=box_size, los=los_axis, ells=(0, 2, 4)
             )
-            pk_3.append(np.asarray(pk_ells))
-            if axis_idx == 0:
-                delta_s_xi = mocks.paint_cic(cat.pos_rsd, box_size, n_grid)
-                s_eff, xi_ells, _ = mocks.measure_xi_multipoles(
-                    delta_s_xi, box_size, s_edges, los=los_axis, ells=(0, 2), shot_noise=shot, compensate_cic=False
-                )
-                xi_3.append(np.asarray(xi_ells))
+            pk_3.append(np.asarray(pk.poles))
         pk_list.append(np.mean(pk_3, axis=0))
-        xi_list.append(xi_3[0])
 
     elapsed = time.perf_counter() - t0
     pk_arr = np.asarray(pk_list)  # (n_mocks, 3, nk)
-    xi_arr = np.asarray(xi_list)  # (n_mocks, 2, ns)
     pk_mean = np.mean(pk_arr, axis=0)
     pk_sem = np.std(pk_arr, axis=0, ddof=1) / np.sqrt(n_mocks)
-    xi_mean = np.mean(xi_arr, axis=0)
-    xi_sem = np.std(xi_arr, axis=0, ddof=1) / np.sqrt(n_mocks)
 
-    k_eff_np = np.asarray(k_eff)
+    k_eff_np = np.asarray(pk.k)
     pk_lin_z = (d1**2) * np.interp(k_eff_np, np.asarray(k_grid), np.asarray(pk0_grid))
 
-    fit = mocks.fit_kaiser_fsigma8(
+    fit = fit_kaiser_fsigma8(
         k_eff_np,
         pk_mean,
         pk_lin_z,
@@ -143,7 +206,7 @@ def run_box_closure(
     fs8_samples = []
     bs8_samples = []
     for i in range(n_mocks):
-        fi = mocks.fit_kaiser_fsigma8(
+        fi = fit_kaiser_fsigma8(
             k_eff_np,
             pk_arr[i],
             pk_lin_z,
@@ -216,9 +279,6 @@ def run_box_closure(
         "pk_mean": pk_mean.tolist(),
         "pk_sem": pk_sem.tolist(),
         "pk_theory": pk_theory.tolist(),
-        "s_eff": np.asarray(s_eff).tolist(),
-        "xi_mean": xi_mean.tolist(),
-        "xi_sem": xi_sem.tolist(),
     }
 
 
@@ -293,9 +353,7 @@ def run_autodiff_timing() -> dict:
                 pf = mocks.box_particles(c, d0, box_size=box, z=0.5, model=model, n_steps=5, mesh_factor=2)
                 w = mocks.lagrangian_bias_weights(pf.delta_lag, b1=b, positive_mode="softplus")
                 s = mocks.apply_rsd(pf.pos, pf.rsd_disp, los="z", box_size=box)
-                ds = mocks.paint_cic(s, box, n, weights=w)
-                _, pk_e, _ = mocks.measure_pk_multipoles(ds, box, k_edges, ells=(0, 2))
-                return jnp.sum(pk_e)
+                return jnp.sum(power_spectrum_multipoles(s, weights=w, k_edges=k_edges, nmesh=n, boxsize=box, ells=(0, 2)).poles)
 
             return jax.value_and_grad(loss, argnums=(0, 1, 2))(lat, om, b1)
 

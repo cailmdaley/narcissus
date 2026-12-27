@@ -26,6 +26,8 @@ from jaxtyping import ArrayLike
 import numpy as np
 from scipy.spatial import cKDTree
 
+from ._math import legendre
+
 __all__ = [
     "PowerSpectrumMultipoles",
     "CorrelationMultipoles",
@@ -218,17 +220,6 @@ def _as_los_vector(los: str | Sequence[float]) -> tuple[float, float, float]:
     if norm == 0.0:
         raise ValueError("los vector must be non-zero")
     return (float(v[0] / norm), float(v[1] / norm), float(v[2] / norm))
-
-
-def _legendre(ell: int, mu: ArrayLike) -> jax.Array | np.ndarray:
-    if ell == 0:
-        return jnp.ones_like(mu)
-    if ell == 2:
-        return 0.5 * (3.0 * mu * mu - 1.0)
-    if ell == 4:
-        mu2 = mu * mu
-        return 0.125 * (35.0 * mu2 * mu2 - 30.0 * mu2 + 3.0)
-    raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
 
 
 def _real_ylm_basis(ell: int, x: ArrayLike, y: ArrayLike, z: ArrayLike) -> list[jax.Array | np.ndarray]:
@@ -690,7 +681,7 @@ def power_spectrum_multipoles(
         p0_grid = (jnp.abs(f0_k) ** 2 / I_norm).ravel()
         mu_flat = mu_k.ravel()
         for ell in ells_tuple:
-            leg = _legendre(ell, mu_flat)
+            leg = legendre(ell, mu_flat)
             val = (2 * ell + 1) * p0_grid * leg
             p_sum = jnp.zeros(n_k + 1, dtype=dtype).at[safe_bin].add(w_valid * val)[:n_k]
             p_raw = jnp.where(n_modes > 0, p_sum / jnp.where(n_modes > 0, n_modes, 1.0), jnp.nan)
@@ -875,7 +866,7 @@ def window_multipoles(
             mu_i = np.einsum("ij,ij->i", d, r_sub[i]) / sep  # line of sight at either end
             mu_j = np.einsum("ij,ij->i", d, r_sub[j]) / sep
             for k_ell, ell in enumerate(ells_t):
-                val = ww * (_legendre(ell, mu_i) + _legendre(ell, mu_j))
+                val = ww * (legendre(ell, mu_i) + legendre(ell, mu_j))
                 sums[k_ell] += np.bincount(idx, weights=np.asarray(val), minlength=n_s + 1)
         shell_vol = 4.0 / 3.0 * np.pi * (edges[1:] ** 3 - edges[:-1] ** 3)
         for k_ell, ell in enumerate(ells_t):

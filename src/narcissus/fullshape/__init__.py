@@ -25,9 +25,9 @@ __getattr__, __dir__, __all__ = lazy_exports(
             "eft_pk_mu",
             "eft_xi_from_cosmology",
             "eft_xi_multipoles",
-            "pk_to_xi_multipoles",
             "split_wiggle_nowiggle",
             "xi_to_wp",
         ],
+        "window": ["pk_to_xi_multipoles"],
     },
 )

@@ -34,10 +34,10 @@ from narcissus.fullshape.eft import (
     eft_multipoles,
     eft_multipoles_from_cosmology,
     eft_xi_multipoles,
-    pk_to_xi_multipoles,
     split_wiggle_nowiggle,
     xi_to_wp,
 )
+from narcissus.fullshape.window import pk_to_xi_multipoles
 from narcissus.cosmology.spectra import coevolution_bias
 from narcissus.cosmology.theory import Cosmology, growth_rate, linear_matter_power
 

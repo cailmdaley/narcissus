@@ -24,6 +24,7 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
 
+from ._math import legendre, spherical_bessel_j
 from .window import WindowMatrix
 
 __all__ = [
@@ -34,7 +35,6 @@ __all__ = [
     "gaussian_pk_covariance",
     "ssc_pk_covariance",
     "window_coupled_pk_covariance",
-    "spherical_bessel_j",
     "bin_averaged_spherical_bessel",
     "gaussian_xi_covariance",
     "pk_cov_to_xi_cov",
@@ -77,17 +77,6 @@ class MultipoleCovariance(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def _legendre(ell: int, mu: jax.Array) -> jax.Array:
-    if ell == 0:
-        return jnp.ones_like(mu)
-    if ell == 2:
-        return 0.5 * (3.0 * mu * mu - 1.0)
-    if ell == 4:
-        mu2 = mu * mu
-        return 0.125 * (35.0 * mu2 * mu2 - 30.0 * mu2 + 3.0)
-    raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
-
-
 def pk_from_multipoles(
     poles: ArrayLike,
     mu: ArrayLike,
@@ -98,7 +87,7 @@ def pk_from_multipoles(
     mu = jnp.asarray(mu)
     out = jnp.zeros(poles.shape[1:] + mu.shape, dtype=poles.dtype)
     for i, ell in enumerate(ells):
-        out = out + poles[i][..., None] * _legendre(int(ell), mu)
+        out = out + poles[i][..., None] * legendre(int(ell), mu)
     return out
 
 
@@ -150,7 +139,7 @@ def _sigma2_ell1_ell2(
     pk_mu = pk_from_multipoles(poles, mu, ells)  # (n_k, n_mu)
     integrand = c_sig * (pk_mu * pk_mu) + 2.0 * c_cross * pk_mu + c_shot  # (n_k, n_mu)
 
-    leg = jnp.stack([_legendre(e, mu) for e in ells], axis=0)  # (n_ells, n_mu)
+    leg = jnp.stack([legendre(e, mu) for e in ells], axis=0)  # (n_ells, n_mu)
     pref = jnp.asarray([2 * e + 1 for e in ells], dtype=dtype)
     # (n_ells, n_ells, n_mu) * (n_k, n_mu) -> (n_ells, n_ells, n_k)
     ker = 2.0 * jnp.einsum("am,bm,m,km->abk", leg, leg, w_mu, integrand)
@@ -323,54 +312,6 @@ def window_coupled_pk_covariance(
 # ---------------------------------------------------------------------------
 # Configuration-space xi_l(s) covariance via double-Hankel transform
 # ---------------------------------------------------------------------------
-
-
-def spherical_bessel_j(ell: int, x: ArrayLike) -> jax.Array:
-    """Exact spherical Bessel function `j_l(x)` for `ell in (0, 2, 4)` with safe small-x expansion."""
-    x = jnp.asarray(x)
-    x2 = x * x
-
-    if ell == 0:
-        small = jnp.abs(x) < 0.05
-        xs = jnp.where(small, 1.0, x)
-        taylor = 1.0 - x2 / 6.0 + (x2 * x2) / 120.0 - (x2 ** 3) / 5040.0
-        exact = jnp.sin(xs) / xs
-        return jnp.where(small, taylor, exact)
-    if ell == 2:
-        small = jnp.abs(x) < 0.2
-        xs = jnp.where(small, 1.0, x)
-        xs2 = xs * xs
-        taylor = (
-            x2 / 15.0
-            - (x2 * x2) / 210.0
-            + (x2 ** 3) / 7560.0
-            - (x2 ** 4) / 498960.0
-            + (x2 ** 5) / 51891840.0
-        )
-        exact = ((3.0 / xs2 - 1.0) * jnp.sin(xs) - (3.0 / xs) * jnp.cos(xs)) / xs
-        return jnp.where(small, taylor, exact)
-    if ell == 4:
-        # Use Taylor expansion below |x| = 0.5 to avoid 1/x^5 catastrophic cancellation
-        small = jnp.abs(x) < 0.5
-        xs = jnp.where(small, 1.0, x)
-        xs2 = xs * xs
-        xs3 = xs2 * xs
-        xs4 = xs2 * xs2
-        # j_4(x) = sum_{k=0}^inf (-1)^k x^{4+2k} / (2^k k! (2k + 9)!!)
-        taylor = (
-            (x2 * x2) / 945.0
-            - (x2 ** 3) / 20790.0
-            + (x2 ** 4) / 1081080.0
-            - (x2 ** 5) / 97297200.0
-            + (x2 ** 6) / 13232419200.0
-            - (x2 ** 7) / 2514159648000.0
-        )
-        exact = (
-            ((105.0 / xs4 - 45.0 / xs2 + 1.0) * jnp.sin(xs) - (105.0 / xs3 - 10.0 / xs) * jnp.cos(xs))
-            / xs
-        )
-        return jnp.where(small, taylor, exact)
-    raise ValueError(f"Unsupported multipole ell={ell}; supported are (0, 2, 4)")
 
 
 def bin_averaged_spherical_bessel(
