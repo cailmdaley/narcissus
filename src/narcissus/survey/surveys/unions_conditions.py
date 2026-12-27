@@ -193,6 +193,12 @@ def _wcs_pixel_scale_arcsec(header: fits.Header) -> float:
     return 0.187
 
 
+def unwrap_ra(ra: np.ndarray) -> np.ndarray:
+    """Right ascensions [deg] of one small field, those above 180 shifted by -360 if the field crosses RA = 0."""
+    ra = np.asarray(ra, dtype=np.float64)
+    return np.where(ra > 180.0, ra - 360.0, ra) if np.ptp(ra) > 180.0 else ra
+
+
 def _sky_bbox_from_wcs(wcs: WCS, nx: int, ny: int) -> tuple[float, float, float, float]:
     corners = wcs.all_pix2world(
         np.array(
@@ -208,14 +214,9 @@ def _sky_bbox_from_wcs(wcs: WCS, nx: int, ny: int) -> tuple[float, float, float,
     )
     ra = np.mod(corners[:, 0], 360.0)
     dec = corners[:, 1]
-    if float(ra.max() - ra.min()) > 180.0:
-        # Box crosses RA = 0 / 360: represent as ra_min > ra_max matching ExposureTable.query.
-        ra_min = float(ra[ra > 180.0].min())
-        ra_max = float(ra[ra <= 180.0].max())
-    else:
-        ra_min = float(ra.min())
-        ra_max = float(ra.max())
-    return ra_min, ra_max, float(dec.min()), float(dec.max())
+    ra = unwrap_ra(ra)
+    # A box that crosses RA = 0 has ra_min > ra_max, as in ExposureTable.query.
+    return float(ra.min() % 360.0), float(ra.max() % 360.0), float(dec.min()), float(dec.max())
 
 
 def _bboxes_overlap(

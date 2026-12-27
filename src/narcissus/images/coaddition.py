@@ -29,7 +29,7 @@ from scipy.ndimage import map_coordinates
 
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
-from narcissus.survey.surveys.unions_conditions import GAIN
+from narcissus.survey.surveys.unions_conditions import GAIN, unwrap_ra
 
 __all__ = ["CoaddSet", "coadd", "coadd_psf_stamps", "resolve_swarp_launcher"]
 
@@ -319,7 +319,7 @@ def _union_tan_header(items: list[InjectedExposure], zp_out: float) -> fits.Head
             c = w.all_pix2world([[0, 0], [nx - 1, 0], [0, ny - 1], [nx - 1, ny - 1]], 0)
             ra_all.append(c[:, 0])
             dec_all.append(c[:, 1])
-    ra_cat, dec_cat = np.concatenate(ra_all), np.concatenate(dec_all)
+    ra_cat, dec_cat = unwrap_ra(np.concatenate(ra_all)), np.concatenate(dec_all)
     ra0 = 0.5 * float(ra_cat.min() + ra_cat.max())
     dec0 = 0.5 * float(dec_cat.min() + dec_cat.max())
     cos_d = max(float(np.cos(np.deg2rad(dec0))), 1e-6)
@@ -328,7 +328,7 @@ def _union_tan_header(items: list[InjectedExposure], zp_out: float) -> fits.Head
     return fits.Header([
         ("NAXIS", 2), ("NAXIS1", nx_out), ("NAXIS2", ny_out),
         ("EQUINOX", 2000.0), ("RADESYS", "ICRS"),
-        ("CTYPE1", "RA---TAN"), ("CUNIT1", "deg"), ("CRVAL1", ra0), ("CRPIX1", 0.5 * (nx_out + 1)),
+        ("CTYPE1", "RA---TAN"), ("CUNIT1", "deg"), ("CRVAL1", ra0 % 360.0), ("CRPIX1", 0.5 * (nx_out + 1)),
         ("CD1_1", -scale_deg), ("CD1_2", 0.0),
         ("CTYPE2", "DEC--TAN"), ("CUNIT2", "deg"), ("CRVAL2", dec0), ("CRPIX2", 0.5 * (ny_out + 1)),
         ("CD2_1", 0.0), ("CD2_2", scale_deg), ("PHOTZP", float(zp_out)),

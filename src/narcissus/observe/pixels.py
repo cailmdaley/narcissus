@@ -94,7 +94,8 @@ def _psf_stamp(survey: SurveyConditions, band: str) -> np.ndarray | None:
     for i in range(len(survey.exposures)):
         if "band" in names and str(t["band"][i].as_py()) != band:
             continue
-        ra_c = 0.5 * (float(t["ra_min"][i].as_py()) + float(t["ra_max"][i].as_py()))
+        ra_lo, ra_hi = float(t["ra_min"][i].as_py()), float(t["ra_max"][i].as_py())
+        ra_c = (ra_lo + 0.5 * ((ra_hi - ra_lo) % 360.0)) % 360.0  # ra_min > ra_max: the chip crosses RA = 0
         dec_c = 0.5 * (float(t["dec_min"][i].as_py()) + float(t["dec_max"][i].as_py()))
         psf = psf_field.eval(ra_c, dec_c, exp_id=int(t["exp_id"][i].as_py()), ccd_id=int(t["ccd_id"][i].as_py()), band=band)
         arr = np.asarray(psf.image, dtype=np.float64)

@@ -31,6 +31,7 @@ from narcissus.contracts import (
     SurveyConditions,
     TruthCatalog,
 )
+from narcissus.images import coaddition
 from narcissus.images import (
     CoaddSet,
     coadd,
@@ -40,7 +41,8 @@ from narcissus.images import (
 )
 from narcissus.images.delivered import pixel_noise
 from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
-from narcissus.images.injection import InjectionMask, NoiseCancellation
+from narcissus.images.injection import InjectedExposure, InjectionMask, NoiseCancellation
+from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
     GAIN,
@@ -51,6 +53,7 @@ from narcissus.survey.surveys.unions_conditions import (
     UnionsTileConditions,
     load_tile_conditions,
     psfex_terms,
+    unwrap_ra,
     usable_chips,
 )
 
@@ -1078,3 +1081,55 @@ def test_inject_bright_stars_draws_wings_and_bleeds():
     img_ext = inject(truth_faint, cond, bg=BackgroundMode.SYNTHETIC, band=BAND_R, add_noise=False, renderer="batched", bright_stars=ext).get_ccd(9000001, 0, BAND_R).science
     assert float(img_ext[127, 190]) > 5.0
     assert int(np.sum(img_ext[:, 127] >= 32759.0)) > 20
+
+
+def _shifted_in_ra(header: str, ra0: float) -> str:
+    hdr = fits.Header.fromstring(header, sep="\n")
+    hdr["CRVAL1"] = ra0
+    return hdr.tostring(sep="\n", endcard=False, padding=False)
+
+
+@pytest.mark.parametrize("ra0", [0.0, 359.999, 180.0])
+def test_coadd_header_covers_chips_on_either_side_of_ra_zero(ra0):
+    """Two chips 0.01 deg apart give a coadd as large, and centred as well, at RA = 0 as anywhere else."""
+    def union(centre):
+        plane = np.zeros((64, 64), dtype=np.float32)
+        items = [InjectedExposure(1, 0, BAND_R, plane, plane, plane, plane.astype(np.int32), _shifted_in_ra(_tan_wcs_header(64, 64), (centre + d) % 360))
+                 for d in (-0.005, 0.005)]
+        return coaddition._union_tan_header(items, 30.0)
+
+    here, reference = union(ra0), union(150.0)
+    assert abs(here["NAXIS1"] - reference["NAXIS1"]) <= 1 and here["NAXIS2"] == reference["NAXIS2"]
+    assert 0.0 <= here["CRVAL1"] < 360.0
+    assert abs((here["CRVAL1"] - ra0 + 180.0) % 360.0 - 180.0) < 1e-4
+
+
+def test_unwrapped_right_ascensions_are_contiguous():
+    rng = np.random.default_rng(2)
+    for centre in rng.uniform(0.0, 360.0, 50).tolist() + [0.0, 359.9, 0.1, 180.0]:
+        ra = (centre + rng.uniform(-1.0, 1.0, 20)) % 360.0
+        out = unwrap_ra(ra)
+        assert np.ptp(out) <= 2.0
+        np.testing.assert_allclose(out % 360.0, ra, atol=1e-12)
+
+
+def test_opposite_noise_cancels_between_a_common_and_an_inverted_call():
+    """Each arm's noise depends on the mode, never on its neighbours: the mean of the two calls is the noiseless arm."""
+    cond, wcs = _make_synthetic_conditions(nx=96, ny=96, noise_var=64.0)
+    ra, dec = wcs.all_pix2world([48.0], [48.0], 1)
+    truth = _make_truth(ra, dec, np.array([20.0]), hlr=np.array([0.45]))
+    arms = {"1p": truth.with_added_shear(0.02, 0.0), "1m": truth.with_added_shear(-0.02, 0.0)}
+    draw = lambda **kw: {k: v.get_ccd(9000001, 0, BAND_R).science for k, v in inject_arms(arms, cond, bg="synthetic", **kw).items()}
+    clean, plus, minus = draw(add_noise=False), draw(noise_cancellation="common"), draw(noise_cancellation="invert")
+    for arm in arms:
+        np.testing.assert_allclose(0.5 * (plus[arm] + minus[arm]), clean[arm], atol=1e-4)
+
+
+def test_bright_stars_from_a_gaia_table_are_drawn_at_their_r_magnitude():
+    cond, wcs = _make_synthetic_conditions(nx=128, ny=128, noise_var=0.0)
+    ra, dec = wcs.all_pix2world([64.0], [64.0], 1)
+    empty = _make_truth(*wcs.all_pix2world([20.0], [20.0], 1), np.array([1e-6]), hlr=np.array([0.3]))
+    g, bp_rp = np.array([15.0]), np.array([2.5])
+    draw = lambda stars: inject(empty, cond, bg="synthetic", add_noise=False, renderer="batched",
+                                bright_stars=dict(ra=ra, dec=dec, **stars)).get_ccd(9000001, 0, BAND_R).science
+    np.testing.assert_allclose(draw(dict(phot_g_mean_mag=g, bp_rp=bp_rp)), draw(dict(star_r=gaia_r_mag(g, bp_rp))))

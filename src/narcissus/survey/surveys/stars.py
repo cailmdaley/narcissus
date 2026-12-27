@@ -50,11 +50,13 @@ def fetch_gaia_dr3(
     The synchronous service returns at most 50,000 rows, so the box is queried in Dec strips of
     ``strip_deg``; a strip that hits the cap raises."""
     parts = []
+    lo, hi = ra_min % 360.0, ra_max % 360.0
+    in_ra = f"ra BETWEEN {lo} AND {hi}" if lo <= hi else f"(ra >= {lo} OR ra <= {hi})"
     for d0 in np.arange(dec_min, dec_max, strip_deg):
         d1 = min(d0 + strip_deg, dec_max)
         q = (
             f"SELECT {GAIA_COLUMNS} FROM gaiadr3.gaia_source "
-            f"WHERE ra BETWEEN {ra_min} AND {ra_max} AND dec >= {d0} AND dec < {d1} "
+            f"WHERE {in_ra} AND dec >= {d0} AND dec < {d1} "
             f"AND phot_g_mean_mag < {g_max}"
         )
         data = urllib.parse.urlencode(dict(REQUEST="doQuery", LANG="ADQL", FORMAT="csv", QUERY=q)).encode()

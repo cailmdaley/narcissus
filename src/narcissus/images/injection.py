@@ -52,7 +52,12 @@ from narcissus.contracts import (
 
 
 class NoiseCancellation(StrEnum):
-    """Paired-arm background/shot noise control mode for `images.inject`."""
+    """How the noise of one `images.inject_arms` call relates to that of others with the same exposures.
+
+    `COMMON` gives every arm the same noise, `INVERT` gives every arm the negative of it, and `NONE` seeds
+    each arm by its name. The noise of an arm never depends on the arms beside it, so noise cancels in the mean
+    of a `COMMON` call and an `INVERT` call, not between two arms of one `INVERT` call.
+    """
 
     NONE = "none"
     COMMON = "common"
@@ -123,6 +128,7 @@ class NoiseMetadata:
             corr = np.asarray(self.noise_corr)
             if corr.ndim != 2:
                 raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
+from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     PsfExField,
     trim_megacam_array,
@@ -847,7 +853,10 @@ def inject_arms(
                 if isinstance(bright_stars, Mapping):
                     bra = np.asarray(bright_stars["ra"] if "ra" in bright_stars else bright_stars["star_ra"], dtype=np.float64)
                     bdec = np.asarray(bright_stars["dec"] if "dec" in bright_stars else bright_stars["star_dec"], dtype=np.float64)
-                    bmag = np.asarray(bright_stars["star_r"] if "star_r" in bright_stars else bright_stars["phot_g_mean_mag"], dtype=np.float64)
+                    if "star_r" in bright_stars:
+                        bmag = np.asarray(bright_stars["star_r"], dtype=np.float64)
+                    else:  # a Gaia table
+                        bmag = gaia_r_mag(bright_stars["phot_g_mean_mag"], bright_stars["bp_rp"])
                     b_near_sky = (bra - ra_min + pad_ra) % 360.0 <= (ra_max - ra_min) % 360.0 + 2 * pad_ra  # also across RA = 0
                     b_near_sky &= (bdec >= dec_min - pad_dec) & (bdec <= dec_max + pad_dec) & np.isfinite(bmag)
                     if np.any(b_near_sky):
