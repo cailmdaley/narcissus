@@ -10,7 +10,7 @@ Supports three interchangeable `P(k, z)` sources, all explicitly parameterized
 by `matter_type` (`"total"` for CDM + baryons + neutrinos, the gravitational
 lensing default; `"cb"` for CDM + baryons, matching galaxy clustering and
 CAMB's `delta_nonu`; CAMB's `counts_density` shells are CDM alone):
-  1. `CloelibPowerSpectrum` / `make_cloelib_pk`: backed by `cailmdaley/cloelib@cmbx`
+  1. `make_cloelib_pk`: backed by `cailmdaley/cloelib@cmbx`
      (Euclid DR1 CosmoPower-JAX linear/nonlinear/Halofit emulators + JAX HMcode-2020
      baryonic feedback response), sharing one theory code with the likelihood.
   2. `PowerSpectrumCorrection` / `calibrate_pk_to_oracle`: fiducial CAMB-calibrated
@@ -953,10 +953,9 @@ def nonlinear_matter_power(
     k: ArrayLike,
     z: ArrayLike,
     *,
-    nonlinear: bool = True,
     matter_type: str = "total",
 ) -> jax.Array:
-    """Nonlinear (Takahashi+2012 Halofit) or linear matter power spectrum `P(k, z)` in Mpc^3.
+    """Nonlinear (Takahashi+2012 Halofit) matter power spectrum `P(k, z)` in Mpc^3.
 
     Parameters
     ----------
@@ -966,8 +965,6 @@ def nonlinear_matter_power(
         Wavenumbers in Mpc^-1, shape `(nk,)` (or `(nz, nk)` when evaluated per redshift).
     z
         Redshifts, scalar or shape `(nz,)`.
-    nonlinear
-        When False, returns linear power spectrum `P_lin(k, z)`.
     matter_type
         `"total"` (CDM + baryons + neutrinos, default for lensing) or `"cb"`
         (CDM + baryons, matching galaxy clustering and CAMB `counts_density`).
@@ -975,9 +972,6 @@ def nonlinear_matter_power(
     _validate_matter_type(matter_type)
     k = jnp.asarray(k)
     z = jnp.asarray(z)
-    if not nonlinear:
-        return linear_matter_power(cosmo, k, z, matter_type=matter_type)
-
     scalar_z = z.ndim == 0
     z_1d = z[None] if scalar_z else z
     dtype = jnp.result_type(k, z_1d, jnp.asarray(cosmo.omega_m))
@@ -1071,7 +1065,6 @@ def calibrate_pk_to_oracle(
     k_min: float = 1e-5,
     k_max: float = 30.0,
     n_k: int = 512,
-    nonlinear: bool = True,
     matter_type: str = "total",
 ) -> PowerSpectrumCorrection:
     """Build a `PowerSpectrumCorrection` matching `oracle_pk_fn(z_grid, k_grid) -> (nz, nk)`.
@@ -1088,7 +1081,6 @@ def calibrate_pk_to_oracle(
             cosmo_fid,
             jnp.asarray(k_grid),
             jnp.asarray(z_grid),
-            nonlinear=nonlinear,
             matter_type=matter_type,
         ),
         dtype=np.float64,
@@ -1233,7 +1225,7 @@ def _extend_logk2_k(
     return jnp.concatenate(parts, axis=1)
 
 
-class CloelibPowerSpectrum:
+class _CloelibPowerSpectrum:
     """Differentiable `P(k, z)` source backed by `cloelib`'s Euclid DR1 CosmoPower-JAX emulators.
 
     Loads the CosmoPower-JAX network weights once at construction via
@@ -1241,57 +1233,21 @@ class CloelibPowerSpectrum:
     so the class works identically under both `cloelib 0.11.x` (e.g. `sp_validation`)
     and `cailmdaley/cloelib@cmbx`, caches weights in memory across unjitted calls,
     and feeds `shell_cls_from_pk`'s exact-Mellin FFTLog + Extended Limber projector.
-
-    Parameters
-    ----------
-    z_max
-        Maximum redshift of the uniform emulator table (`<= 5.0`).
-    nonlinear_model
-        One of:
-        - `"mead2020_feedback"`: HMcode-2020 with AGN feedback (`log10_T_AGN`),
-          matching `cloelib`'s `CosmoPowerJAX*Perturbations.NonLinear`.
-        - `"mead2020"`: dark-matter-only HMcode-2020 obtained by dividing
-          `NonLinear(log10TAGN=7.8)` by `cloelib`'s JAX `FeedbackResponse`
-          (requires `cloelib@cmbx`; optionally plus a fiducial CAMB `ln_correction`
-          via `correction_reference`).
-        - `"halofit"`: Takahashi+2012 Halofit (`NonLinearHalofit`).
-        - `"linear"`: linear matter power spectrum (`Linear`).
-    matter_type
-        `"total"` (CDM + baryons + neutrinos, default — required for weak lensing /
-        convergence mocks) or `"cb"` (CDM + baryons, matching galaxy clustering and
-        CAMB `counts_density`).
-    model
-        `"wcdm"` (default; supports traced `w0` and `m_nu`) or `"lcdm"`.
-    log10_T_AGN
-        Default `log10(T_AGN / K)` for `"mead2020_feedback"` when `cosmo.log10_T_AGN`
-        is `None`.
-    n_mnu
-        Number of massive neutrino species (`0`, `1`, `2`, or `3`) selecting the
-        emulator family. When `n_mnu > 0`, `cosmo.m_nu` is traced differentiably.
-    n_z, n_k
-        Redshift and uniform `ln k` table sizes for 4-point Lagrange evaluation.
-    cast_float32
-        When `True`, evaluates the CosmoPower neural networks in `float32` (their
-        weight precision, as in `cloelib.cosmology.cosmopower_jax_traced`), then
-        promotes the log-spectrum table back to `float64`.
-    correction_reference
-        Optional fiducial `Cosmology` at which to tabulate CAMB's `ln[P_CAMB / P_cloe]`
-        once for `"mead2020"` (zero CAMB dependency when `None`).
     """
 
     def __init__(
         self,
         *,
-        z_max: float = 3.5,
-        nonlinear_model: str = "mead2020_feedback",
-        matter_type: str = "total",
-        model: str = "wcdm",
-        log10_T_AGN: float = 7.8,
-        n_mnu: int = 1,
-        n_z: int = 48,
-        n_k: int = 800,
-        cast_float32: bool = False,
-        correction_reference: Cosmology | None = None,
+        z_max: float,
+        nonlinear_model: str,
+        matter_type: str,
+        model: str,
+        log10_T_AGN: float,
+        n_mnu: int,
+        n_z: int,
+        n_k: int,
+        cast_float32: bool,
+        correction_reference: Cosmology | None,
     ):
         _validate_matter_type(matter_type)
         if nonlinear_model not in ("mead2020_feedback", "mead2020", "halofit", "linear"):
@@ -1317,7 +1273,7 @@ class CloelibPowerSpectrum:
             )
         except ImportError as exc:
             raise ImportError(
-                "CloelibPowerSpectrum requires `cloelib` together with `cosmopower-jax`."
+                "make_cloelib_pk requires `cloelib` together with `cosmopower-jax`."
             ) from exc
 
         self.z_max = float(z_max)
@@ -1533,7 +1489,7 @@ class CloelibPowerSpectrum:
         if self.n_mnu == 0 and not isinstance(cosmo.m_nu, jax.core.Tracer):
             if float(cosmo.m_nu) != 0.0:
                 raise ValueError(
-                    f"CloelibPowerSpectrum was configured with n_mnu=0 but cosmo.m_nu={cosmo.m_nu}; "
+                    f"make_cloelib_pk was called with n_mnu=0 but cosmo.m_nu={cosmo.m_nu}; "
                     "pass n_mnu=1 for massive neutrinos."
                 )
 
@@ -1623,9 +1579,46 @@ def make_cloelib_pk(
     n_k: int = 800,
     cast_float32: bool = False,
     correction_reference: Cosmology | None = None,
-) -> CloelibPowerSpectrum:
-    """Create a `cloelib@cmbx`-backed `P(k, z)` callable for `shell_cls_from_pk`."""
-    return CloelibPowerSpectrum(
+) -> _CloelibPowerSpectrum:
+    """Create a differentiable `P(k, z)` for `shell_cls_from_pk`, backed by `cloelib`'s Euclid DR1 emulators.
+
+    Parameters
+    ----------
+    z_max
+        Maximum redshift of the uniform emulator table (`<= 5.0`).
+    nonlinear_model
+        One of:
+        - `"mead2020_feedback"`: HMcode-2020 with AGN feedback (`log10_T_AGN`),
+          matching `cloelib`'s `CosmoPowerJAX*Perturbations.NonLinear`.
+        - `"mead2020"`: dark-matter-only HMcode-2020 obtained by dividing
+          `NonLinear(log10TAGN=7.8)` by `cloelib`'s JAX `FeedbackResponse`
+          (requires `cloelib@cmbx`; optionally plus a fiducial CAMB `ln_correction`
+          via `correction_reference`).
+        - `"halofit"`: Takahashi+2012 Halofit (`NonLinearHalofit`).
+        - `"linear"`: linear matter power spectrum (`Linear`).
+    matter_type
+        `"total"` (CDM + baryons + neutrinos, default — required for weak lensing /
+        convergence mocks) or `"cb"` (CDM + baryons, matching galaxy clustering and
+        CAMB `counts_density`).
+    model
+        `"wcdm"` (default; supports traced `w0` and `m_nu`) or `"lcdm"`.
+    log10_T_AGN
+        Default `log10(T_AGN / K)` for `"mead2020_feedback"` when `cosmo.log10_T_AGN`
+        is `None`.
+    n_mnu
+        Number of massive neutrino species (`0`, `1`, `2`, or `3`) selecting the
+        emulator family. When `n_mnu > 0`, `cosmo.m_nu` is traced differentiably.
+    n_z, n_k
+        Redshift and uniform `ln k` table sizes for 4-point Lagrange evaluation.
+    cast_float32
+        When `True`, evaluates the CosmoPower neural networks in `float32` (their
+        weight precision, as in `cloelib.cosmology.cosmopower_jax_traced`), then
+        promotes the log-spectrum table back to `float64`.
+    correction_reference
+        Optional fiducial `Cosmology` at which to tabulate CAMB's `ln[P_CAMB / P_cloe]`
+        once for `"mead2020"` (zero CAMB dependency when `None`).
+    """
+    return _CloelibPowerSpectrum(
         z_max=z_max,
         nonlinear_model=nonlinear_model,
         matter_type=matter_type,
@@ -1644,7 +1637,7 @@ class TabulatedPowerSpectrum:
 
     The table is resampled once by cubic splines in `(z, ln k)` onto a grid four times finer
     in `ln k` and spaced `dz` in redshift, and evaluated by four-point Lagrange interpolation
-    of `ln P` on that grid (as `CloelibPowerSpectrum`); beyond the tabulated `k` range
+    of `ln P` on that grid (as `make_cloelib_pk`); beyond the tabulated `k` range
     `ln P` continues linearly in `ln k`, and redshifts are clamped to the table. The
     resampling is linear in `ln P`, so the result is differentiable with respect to the
     table values (not with respect to `cosmo`, which is accepted and ignored).
@@ -2193,6 +2186,7 @@ def shell_cls_from_pk(
     return cl_full
 
 
+# @sc [decision:theory_and_spectra.matter_power_source]
 def shell_cls(
     cosmo: Cosmology,
     windows: Sequence,
@@ -2222,7 +2216,7 @@ def shell_cls(
     _validate_matter_type(matter_type)
 
     def pk_fn(c: Cosmology, k: jax.Array, z: jax.Array) -> jax.Array:
-        pk = nonlinear_matter_power(c, k, z, nonlinear=nonlinear, matter_type=matter_type)
+        pk = (nonlinear_matter_power if nonlinear else linear_matter_power)(c, k, z, matter_type=matter_type)
         if pk_correction is not None:
             pk = pk * pk_correction.eval_ratio(k, z)
         return pk

@@ -1,7 +1,7 @@
 # `sht`: spherical harmonic transforms
 
 `sht` transforms fields between harmonic coefficients $a_{\ell m}$ and the sphere, for spin 0 (density, convergence) and spin 2 (shear).
-It works on HEALPix maps (full or partial), Gauss-Legendre (GL) grids, and arbitrary positions such as real galaxies.
+It works on full-sky HEALPix maps, Gauss-Legendre (GL) grids, and arbitrary positions such as real galaxies.
 Each transform is a JAX function that calls `ducc0` on the CPU and registers the exact adjoint as its derivative.
 You can use every transform under `jax.jit`, `jax.grad`, and `jax.vmap`, in `float64` or `float32`.
 The other tools call `sht`; call it directly to make maps, measure spectra, or write your own transform-based statistic.
@@ -30,7 +30,7 @@ Two kinds of transform also have kernels for a CUDA GPU, which need only `jax[cu
 
 | Transform | Spins | Runs on the GPU when |
 |---|---|---|
-| `alm2map_gl`, `map2alm_gl`, and their adjoints | 0 and 2 | arrays aren't traced |
+| `alm2map_gl`, `map2alm_gl` | 0 and 2 | arrays aren't traced |
 | `synthesis_points` | 0 and 2 | arrays aren't traced and are in single precision |
 
 Choose with `device`, here and in `lensing`, `lognormal`, `gptg`, `extend`, and `catalog`:

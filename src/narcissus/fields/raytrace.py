@@ -46,7 +46,6 @@ from . import lensing, sht
 
 __all__ = [
     "RayTraceResult",
-    "lens_plane_weights",
     "raytrace",
     "deflect",
     "lens_positions",
@@ -73,7 +72,7 @@ class RayTraceResult(NamedTuple):
     dec: jax.Array | None
 
 
-def lens_plane_weights(
+def _lens_plane_weights(
     z_eff: ArrayLike,
     w_lens: ArrayLike,
     chi: ArrayLike,
@@ -131,7 +130,7 @@ def raytrace(
 
     with `eta_k = D_k D_{k-1,k+1} / (D_{k+1} D_{k-1,k})`, `xi_k = D_{k,k+1} / D_{k+1}`,
     `D` transverse comoving distances and `alpha_k = grad(psi_k)` the deflection of
-    plane `k` (`lens_plane_weights`). On the sphere the linear combination is taken
+    plane `k` (`_lens_plane_weights`). On the sphere the linear combination is taken
     in the tangent plane at `beta_k` (logarithmic and exponential maps). The
     distortion matrix obeys the same recurrence with `alpha_k` replaced by
     `Psi_k(beta_k) A_k`, carried in a frame parallel-transported along the ray.
@@ -202,7 +201,7 @@ def raytrace(
         phi = jnp.deg2rad(jnp.asarray(ra, dtype=jnp.float64))
     eps = sht._default_epsilon(map_dtype, epsilon)
 
-    weights = lens_plane_weights(z_eff, w_lens, chi, h_over_h0, omega_m0)
+    weights = _lens_plane_weights(z_eff, w_lens, chi, h_over_h0, omega_m0)
     chi_np = np.asarray(chi, dtype=np.float64)
     chi_src_np = np.asarray(chi_sources, dtype=np.float64)
     chi = jnp.asarray(chi_np, dtype=weights.dtype)

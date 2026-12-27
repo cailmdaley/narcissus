@@ -209,7 +209,7 @@ def test_deflection_sign_against_a_dipole_plane():
     delta = np.cos(theta)[None, :]
     z_eff, chi, h_over_h0, w_lens = np.array([0.3]), np.array([0.3]), np.array([1.2]), np.array([0.15])
     chi_src = np.array([0.6])
-    amplitude = float(raytrace.lens_plane_weights(z_eff, w_lens, chi, h_over_h0, 0.3)[0])
+    amplitude = float(raytrace._lens_plane_weights(z_eff, w_lens, chi, h_over_h0, 0.3)[0])
     xi = (chi_src[0] - chi[0]) / chi_src[0]
     theta_obs = np.deg2rad(np.array([10.0, 45.0, 80.0, 120.0, 170.0]))
     res = raytrace.raytrace(delta, z_eff, w_lens, chi, h_over_h0, 0.3, chi_src,

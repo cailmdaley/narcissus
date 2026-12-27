@@ -31,7 +31,7 @@ outputs:
     type: figure
     format: png
     description: >-
-      Figure comparing `CloelibPowerSpectrum` shell spectra against CAMB
+      Figure comparing `make_cloelib_pk` shell spectra against CAMB
       (`docs/figures/cloelib_vs_hybrid.png`).
     inputs:
       - theory_validation
@@ -147,10 +147,10 @@ decisions:
       analytic `nonlinear_matter_power` backend (EH98 transfer + EH99 neutrino
       suppression + Takahashi+2012/Bird+2012 Halofit, `nonlinear = True`,
       `matter_type = "total"`), requiring no external emulator weights. When
-      the optional `theory` extra is installed, `CloelibPowerSpectrum` provides
+      the optional `theory` extra is installed, `make_cloelib_pk` provides
       the Euclid DR1 CosmoPower-JAX HMcode-2020 emulator with baryonic feedback
       at default `log10_T_AGN = 7.8` for `shell_cls_from_pk`.
-      Values: nonlinear_matter_power::nonlinear = True;
+      Values: shell_cls::nonlinear = True;
       nonlinear_matter_power::matter_type = "total";
       _MEAD2020_LOG_T_AGN = 7.8.
     options:

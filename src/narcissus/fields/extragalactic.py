@@ -58,8 +58,6 @@ __all__ = [
     "radio_flux",
     "point_pixels",
     "paint_points",
-    "tsz_spectrum",
-    "dB_dT",
     "intensity_to_temperature",
     "y_to_temperature",
 ]
@@ -437,13 +435,13 @@ def paint_points(nside: int, pix: jax.Array, flux: jax.Array) -> jax.Array:
     return jnp.zeros(npix, jnp.result_type(flux)).at[jnp.asarray(pix)].add(flux) * (npix / (4 * math.pi))
 
 
-def tsz_spectrum(nu_ghz) -> jax.Array:
+def _tsz_spectrum(nu_ghz) -> jax.Array:
     """Nonrelativistic tSZ spectral function `f(x) = x coth(x / 2) - 4`, `x = h nu / k T_CMB`: `dT / T_CMB = f y`."""
     x = _H * jnp.asarray(nu_ghz) * 1e9 / (_K_B * T_CMB)
     return x / jnp.tanh(x / 2) - 4
 
 
-def dB_dT(nu_ghz) -> jax.Array:
+def _dB_dT(nu_ghz) -> jax.Array:
     """Derivative of the blackbody intensity at `T_CMB`, in Jy/sr per K."""
     nu = jnp.asarray(nu_ghz) * 1e9
     x = _H * nu / (_K_B * T_CMB)
@@ -452,9 +450,9 @@ def dB_dT(nu_ghz) -> jax.Array:
 
 def intensity_to_temperature(intensity, nu_ghz) -> jax.Array:
     """CMB thermodynamic temperature (K) of an intensity (Jy/sr) at `nu_ghz`."""
-    return intensity / dB_dT(nu_ghz)
+    return intensity / _dB_dT(nu_ghz)
 
 
 def y_to_temperature(y, nu_ghz) -> jax.Array:
     """tSZ temperature (K) of a Compton-y map at `nu_ghz`."""
-    return T_CMB * tsz_spectrum(nu_ghz) * y
+    return T_CMB * _tsz_spectrum(nu_ghz) * y

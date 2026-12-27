@@ -178,9 +178,9 @@ def check_parity(gex_sampler) -> dict:
     zg_narc = extend.scale_factor_grid(2.0, 1100.0, 50)
     zgrid_max_rel = float(np.max(np.abs(zg_narc - zg_gex) / zg_gex))
 
-    # Check window_sizes_from_chi against produce.py logic
+    # Check _window_sizes_from_chi against produce.py logic
     chi = np.linspace(100.0, 9000.0, 20)
-    ws = extend.window_sizes_from_chi(chi, n_base=5, delta_chi=1200.0)
+    ws = extend._window_sizes_from_chi(chi, n_base=5, delta_chi=1200.0)
 
     print(
         f"[parity] map rel_rms (via healpy alm2map)={rel_rms_hp:.3e}, "

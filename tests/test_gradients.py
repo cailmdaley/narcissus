@@ -202,46 +202,6 @@ def _build_case(name: str) -> GradCase:
         fn = lambda m: sht.complex_alm_to_real(sht.map2alm(m, lmax, spin=2, niter=1, weights=w), lmax)
         return GradCase(fn, m0, dm, step=1e-2)
 
-    if name == "sht.adjoint_map2alm[spin=0]":
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        w = jnp.asarray((4.0 * math.pi / npix) * (1.0 + 0.05 * rng.standard_normal(npix)))
-        fn = lambda x: sht.adjoint_map2alm(sht.real_to_complex_alm(x, lmax), nside, lmax=lmax, spin=0, niter=2, weights=w)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_map2alm[spin=2]":
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.adjoint_map2alm(sht.real_to_complex_alm(x, lmax), nside, lmax=lmax, spin=2, niter=2)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.alm2map_rings[spin=0]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 2.0)
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        fn = lambda x: sht.alm2map_rings(
-            sht.real_to_complex_alm(x, lmax), sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=0
-        )
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.alm2map_rings[spin=2]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.2, theta_max=2.4)
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.alm2map_rings(
-            sht.real_to_complex_alm(x, lmax), sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=2
-        )
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_alm2map_rings[spin=2]":
-        sub = sht.healpix_ring_subset(nside, theta_min=0.2, theta_max=2.4)
-        m0 = jnp.asarray(rng.standard_normal((2, sub["npix"])))
-        dm = _unit_dir(rng, (2, sub["npix"]))
-        fn = lambda m: sht.complex_alm_to_real(
-            sht.adjoint_alm2map_rings(m, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax, spin=2), lmax
-        )
-        return GradCase(fn, m0, dm, step=1e-2)
-
     if name == "sht.alm2map_gl[spin=0]":
         x0 = jnp.asarray(rng.standard_normal(n_real))
         dx = _unit_dir(rng, (n_real,))
@@ -254,18 +214,6 @@ def _build_case(name: str) -> GradCase:
         fn = lambda x: sht.alm2map_gl(sht.real_to_complex_alm(x, lmax), lmax=lmax, spin=2, oversample=1.25)
         return GradCase(fn, x0, dx, step=1e-2)
 
-    if name == "sht.adjoint_alm2map_gl[spin=0]":
-        m0 = jnp.asarray(rng.standard_normal((ntheta, nphi)))
-        dm = _unit_dir(rng, (ntheta, nphi))
-        fn = lambda m: sht.complex_alm_to_real(sht.adjoint_alm2map_gl(m, lmax, spin=0), lmax)
-        return GradCase(fn, m0, dm, step=1e-2)
-
-    if name == "sht.adjoint_alm2map_gl[spin=2]":
-        m0 = jnp.asarray(rng.standard_normal((2, ntheta, nphi)))
-        dm = _unit_dir(rng, (2, ntheta, nphi))
-        fn = lambda m: sht.complex_alm_to_real(sht.adjoint_alm2map_gl(m, lmax, spin=2), lmax)
-        return GradCase(fn, m0, dm, step=1e-2)
-
     if name == "sht.map2alm_gl[spin=0]":
         m0 = jnp.asarray(rng.standard_normal((ntheta, nphi)))
         dm = _unit_dir(rng, (ntheta, nphi))
@@ -277,18 +225,6 @@ def _build_case(name: str) -> GradCase:
         dm = _unit_dir(rng, (2, ntheta, nphi))
         fn = lambda m: sht.complex_alm_to_real(sht.map2alm_gl(m, lmax, spin=2), lmax)
         return GradCase(fn, m0, dm, step=1e-2)
-
-    if name == "sht.adjoint_map2alm_gl[spin=0]":
-        x0 = jnp.asarray(rng.standard_normal(n_real))
-        dx = _unit_dir(rng, (n_real,))
-        fn = lambda x: sht.adjoint_map2alm_gl(sht.real_to_complex_alm(x, lmax), ntheta, nphi, lmax=lmax, spin=0)
-        return GradCase(fn, x0, dx, step=1e-2)
-
-    if name == "sht.adjoint_map2alm_gl[spin=2]":
-        x0 = _zero_spin2_low_ell(jnp.asarray(rng.standard_normal((2, n_real))), lmax)
-        dx = _zero_spin2_low_ell(_unit_dir(rng, (2, n_real)), lmax)
-        fn = lambda x: sht.adjoint_map2alm_gl(sht.real_to_complex_alm(x, lmax), ntheta, nphi, lmax=lmax, spin=2)
-        return GradCase(fn, x0, dx, step=1e-2)
 
     if name == "sht.synthesis_points[spin=0]":
         n_pts = 80
@@ -362,23 +298,13 @@ def _build_case(name: str) -> GradCase:
         fn = lambda c: (lognormal.cl2corr(c), lognormal.corr2cl(lognormal.cl2corr(c)), lognormal.cl2var(c))
         return GradCase(fn, cl0, dcl, step=1e-2)
 
-    if name == "lognormal.gaussian_to_lognormal_spectrum":
+    if name == "lognormal.gaussian_to_lognormal_spectra":
         ell = np.arange(lmax + 1, dtype=np.float64)
         gl0 = jnp.asarray(np.where(ell >= 1, 3e-4 / (ell + 10.0) ** 1.3, 0.0))
         s1_0, s2_0 = jnp.asarray(0.95), jnp.asarray(1.15)
         dgl = _unit_dir(rng, (lmax + 1,), scale=1e-4)
-        fn = lambda p: lognormal.gaussian_to_lognormal_spectrum(p[0], p[1], p[2])
+        fn = lambda p: lognormal.gaussian_to_lognormal_spectra(jnp.broadcast_to(p[0], (2, 2, lmax + 1)), jnp.stack([p[1], p[2]]))
         return GradCase(fn, (gl0, s1_0, s2_0), (dgl, jnp.asarray(0.2), jnp.asarray(-0.15)), step=1e-5)
-
-    if name == "lognormal.solve_gaussian_spectrum":
-        lmax_s = 24
-        ell = np.arange(lmax_s + 1, dtype=np.float64)
-        cl0 = jnp.asarray(np.where(ell >= 1, 3e-4 / (ell + 10.0) ** 1.3, 0.0))
-        s1_0, s2_0 = jnp.asarray(1.1), jnp.asarray(0.9)
-        dcl = _unit_dir(rng, (lmax_s + 1,), scale=5e-5)
-        dcl = dcl.at[0].set(0.0)
-        fn = lambda p: lognormal.solve_gaussian_spectrum(p[0], p[1], p[2], cltol=1e-14, maxiter=40)
-        return GradCase(fn, (cl0, s1_0, s2_0), (dcl, jnp.asarray(0.1), jnp.asarray(-0.1)), step=2e-5)
 
     if name == "lognormal.solve_gaussian_spectra":
         n_s = 3
@@ -1438,26 +1364,17 @@ def _build_case(name: str) -> GradCase:
 
 
 ALL_PRIMITIVES = [
-    # sht (HEALPix, ring subsets, GL, off-grid points, harmonic filters)
+    # sht (HEALPix, GL, off-grid points, harmonic filters)
     "sht.alm2map[spin=0]",
     "sht.alm2map[spin=2]",
     "sht.adjoint_alm2map[spin=0]",
     "sht.adjoint_alm2map[spin=2]",
     "sht.map2alm[spin=0,uniform]",
     "sht.map2alm[spin=2,weighted]",
-    "sht.adjoint_map2alm[spin=0]",
-    "sht.adjoint_map2alm[spin=2]",
-    "sht.alm2map_rings[spin=0]",
-    "sht.alm2map_rings[spin=2]",
-    "sht.adjoint_alm2map_rings[spin=2]",
     "sht.alm2map_gl[spin=0]",
     "sht.alm2map_gl[spin=2]",
-    "sht.adjoint_alm2map_gl[spin=0]",
-    "sht.adjoint_alm2map_gl[spin=2]",
     "sht.map2alm_gl[spin=0]",
     "sht.map2alm_gl[spin=2]",
-    "sht.adjoint_map2alm_gl[spin=0]",
-    "sht.adjoint_map2alm_gl[spin=2]",
     "sht.synthesis_points[spin=0]",
     "sht.synthesis_points[spin=2]",
     "sht.adjoint_synthesis_points[spin=2]",
@@ -1466,8 +1383,7 @@ ALL_PRIMITIVES = [
     "sht.alm2cl",
     # lognormal
     "lognormal.cl2corr_corr2cl_cl2var",
-    "lognormal.gaussian_to_lognormal_spectrum",
-    "lognormal.solve_gaussian_spectrum",
+    "lognormal.gaussian_to_lognormal_spectra",
     "lognormal.solve_gaussian_spectra",
     "lognormal.solve_gaussian_spectra[hybrid]",
     "lognormal.ensure_positive_definite",

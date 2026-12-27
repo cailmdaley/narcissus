@@ -107,7 +107,7 @@ def test_kappa_to_shear_matches_glass(discretized: bool):
     if pw_path is not None and os.path.exists(pw_path):
         with fits.open(pw_path) as hdul:
             pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
-        w_pix = jnp.asarray(sht.expand_pixel_weights(nside, pw_comp))
+        w_pix = jnp.asarray(sht._expand_pixel_weights(nside, pw_comp))
         niter_match = 0
     else:
         w_pix = None

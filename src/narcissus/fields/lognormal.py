@@ -23,13 +23,13 @@ m-major triangular packing, maps in HEALPix RING order or on a Gauss-Legendre gr
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import ctypes
 from functools import lru_cache, partial
 import math
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import ducc0
 import jax
@@ -45,9 +45,7 @@ __all__ = [
     "iter_lognormal_shells",
     "white_noise_latents",
     "solve_gaussian_spectra",
-    "solve_gaussian_spectrum",
     "gaussian_to_lognormal_spectra",
-    "gaussian_to_lognormal_spectrum",
     "ensure_positive_definite",
     "correlate_latents",
     "iternorm_weights",
@@ -55,7 +53,6 @@ __all__ = [
     "cl2var",
     "cl2corr",
     "corr2cl",
-    "batched_cholesky",
 ]
 
 # Smallest eigenvalue allowed in the shells' Gaussian correlation matrix.
@@ -234,13 +231,18 @@ def solve_gaussian_spectra(
 ) -> jax.Array:
     """Solve for the symmetric matrix of Gaussian shell spectra.
 
-    Solves each shell pair `(i, j)` with `i - j <= ncorr` (all pairs when `ncorr` is
-    `None`) over all multipoles, with `solve_gaussian_spectrum`, and zeroes pairs beyond
-    `ncorr`. When `ncorr_full_below_ell > 0` and `ncorr` truncates, the distant pairs are
-    solved below `ncorr_full_below_ell`, so the low-multipole full Cholesky keeps their
+    The lognormal spectrum of a Gaussian spectrum `G` is `L^-1(lambda1 lambda2 expm1(L G))`,
+    with `L` the Legendre transform to the correlation function on a Gauss-Legendre grid
+    padded by `pad` multipoles. Each shell pair is inverted by Gauss-Newton iteration with a
+    backtracking line search, as `glass.grf.solve`.
+
+    Pairs with `i - j <= ncorr` (all when `ncorr` is `None`) are solved over all multipoles,
+    and pairs beyond `ncorr` are zero. When `ncorr_full_below_ell > 0` and `ncorr` truncates,
+    the distant pairs are solved below `ncorr_full_below_ell`, so the low-multipole full Cholesky keeps their
     (negative) correlations. Called eagerly, uses equator-symmetric batched Gauss-Legendre
     BLAS/cuBLAS DGEMM on CPU or GPU (`device="auto"`). Differentiable with respect to
-    `shell_cls` and `shifts`.
+    `shell_cls` and `shifts` by implicit differentiation: a derivative solves one symmetric
+    positive-definite linear system per pair instead of unrolling the iterations.
 
     Parameters
     ----------
@@ -250,8 +252,16 @@ def solve_gaussian_spectra(
         Lognormal shift of each shell, scalar or `(S,)`.
     ncorr, ncorr_full_below_ell
         Banding of the shell correlations, as in `lognormal_shells`.
-    pad, cltol, maxiter, fix_monopole, nthreads
-        Settings of `solve_gaussian_spectrum`.
+    pad
+        Extra multipoles in the Legendre transforms (default `2 nl`).
+    cltol
+        Relative tolerance on the reproduced spectra.
+    maxiter
+        Most Gauss-Newton steps.
+    fix_monopole
+        Hold the monopole at zero.
+    nthreads
+        Threads for the Legendre transforms.
     device
         `"auto"` (GPU cuBLAS when CUDA is available, else CPU BLAS), `"cpu"`, or `"gpu"`.
 
@@ -261,150 +271,24 @@ def solve_gaussian_spectra(
         Symmetric Gaussian spectra, shape `(S, S, nl)`.
     """
     shell_cls = jnp.asarray(shell_cls)
-    n_shells, _, n_ell = shell_cls.shape
-    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=shell_cls.dtype), (n_shells,))
-    if pad is None:
-        pad = 2 * n_ell
-    l_cut = max(0, min(int(ncorr_full_below_ell), n_ell))
-    max_lag = n_shells - 1 if ncorr is None or l_cut >= n_ell else min(int(ncorr), n_shells - 1)
-    tasks = [
-        (i, j, n_ell if i - j <= max_lag else l_cut)
-        for i in range(n_shells)
-        for j in range(i + 1)
-        if i - j <= max_lag or l_cut > 0
-    ]
+    shifts = jnp.broadcast_to(jnp.asarray(shifts, dtype=shell_cls.dtype), shell_cls.shape[:1])
+    solver = (float(cltol), int(maxiter), bool(fix_monopole))
+    if isinstance(shell_cls, jax.core.Tracer) or isinstance(shifts, jax.core.Tracer):
 
-    def _solve(cl, shift_prod, n, threads):
-        return _solve_single_cl_core(
-            cl, shift_prod, int(pad) if n == n_ell else 2 * n,
-            float(cltol), int(maxiter), bool(fix_monopole), threads,
-        )
+        def solve(cls, shift_prods, pad_n):
+            return jax.lax.map(lambda x: _solve_spectrum(_LOGNORMAL, *x, pad_n, *solver, int(nthreads)), (cls, shift_prods))
 
-    is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(shifts_arr, jax.core.Tracer)
-    resolved_dev = _gpu_sht.resolve_device(device, shell_cls, shifts_arr)
-    if not is_traced:
-        cls_np = np.asarray(shell_cls, dtype=np.float64)
-        shifts_np = np.asarray(shifts_arr, dtype=np.float64)
-        tasks = [t for t in tasks if np.any(cls_np[t[0], t[1], : t[2]] != 0.0)]
-        gls_np = np.zeros(cls_np.shape, dtype=np.float64)
-        for n in sorted({t[2] for t in tasks}):
-            group = [(i, j) for i, j, m in tasks if m == n]
-            pad_n = int(pad) if n == n_ell else 2 * n
-            cls_p = np.stack([cls_np[i, j, :n] for i, j in group], axis=0)
-            sp_p = np.array([shifts_np[i] * shifts_np[j] for i, j in group], dtype=np.float64)
-            if resolved_dev == "gpu":
-                gls_p = _solve_batched_gpu(
-                    cls_p, sp_p, pad_n, float(cltol), int(maxiter), bool(fix_monopole)
-                )
-            else:
-                gls_p = _solve_batched_cpu(
-                    cls_p, sp_p, pad_n, float(cltol), int(maxiter), bool(fix_monopole), int(nthreads)
-                )
-            for idx_p, (i, j) in enumerate(group):
-                gls_np[i, j, :n] = gls_p[idx_p]
-                gls_np[j, i, :n] = gls_p[idx_p]
-        return jnp.asarray(gls_np, dtype=shell_cls.dtype)
+    elif _gpu_sht.resolve_device(device, shell_cls, shifts) == "gpu":
 
-    # Traced: one jax.lax.map per group of equal length, so the solver compiles once per group.
-    gls = jnp.zeros_like(shell_cls)
-    for n in sorted({t[2] for t in tasks}):
-        ii = np.asarray([t[0] for t in tasks if t[2] == n], dtype=np.int32)
-        jj = np.asarray([t[1] for t in tasks if t[2] == n], dtype=np.int32)
-        gl = jax.lax.map(
-            lambda pair: _solve(pair[0], pair[1], n, int(nthreads)),
-            (shell_cls[ii, jj, :n], shifts_arr[ii] * shifts_arr[jj]),
-        )
-        gls = gls.at[ii, jj, :n].set(gl).at[jj, ii, :n].set(gl)
-    return gls
+        def solve(cls, shift_prods, pad_n):
+            return _solve_batched_gpu(cls, shift_prods, pad_n, *solver)
 
+    else:
 
-def solve_gaussian_spectrum(
-    cl: jax.Array,
-    shift1: float | jax.Array = 1.0,
-    shift2: float | jax.Array | None = None,
-    *,
-    pad: int | None = None,
-    cltol: float = 1e-10,
-    maxiter: int = 30,
-    fix_monopole: bool | None = None,
-    nthreads: int = 1,
-) -> jax.Array:
-    """Solve for the Gaussian spectrum whose lognormal transform reproduces `cl`.
+        def solve(cls, shift_prods, pad_n):
+            return _solve_batched_cpu(cls, shift_prods, pad_n, *solver, int(nthreads))
 
-    Gauss-Newton iteration with a backtracking line search, as `glass.grf.solve`: the
-    lognormal spectrum of a Gaussian spectrum `G` is `L^-1(lambda1 lambda2 expm1(L G))`,
-    with `L` the Legendre transform to the correlation function on a Gauss-Legendre
-    grid padded by `pad` multipoles. Differentiable with respect to `cl`, `shift1` and
-    `shift2` (forward and reverse mode) by implicit differentiation: a derivative solves
-    one symmetric positive-definite linear system instead of unrolling the iterations.
-
-    Parameters
-    ----------
-    cl
-        Target lognormal spectrum, shape `(nl,)`.
-    shift1, shift2
-        Lognormal shifts of the two fields (`shift2` defaults to `shift1`).
-    pad
-        Extra multipoles in the Legendre transforms (default `2 nl`).
-    cltol
-        Relative tolerance on the reproduced spectrum.
-    maxiter
-        Most Gauss-Newton steps.
-    fix_monopole
-        Hold the monopole at zero (default `True`).
-    nthreads
-        Threads for the Legendre transforms.
-
-    Returns
-    -------
-    jax.Array
-        Gaussian spectrum, shape `(nl,)`.
-    """
-    cl = jnp.asarray(cl)
-    n = cl.shape[0]
-    pad = 2 * n if pad is None else pad
-    shift2 = shift1 if shift2 is None else shift2
-    shift_prod = jnp.asarray(shift1, dtype=cl.dtype) * jnp.asarray(shift2, dtype=cl.dtype)
-    fix_monopole = True if fix_monopole is None else fix_monopole
-    return _solve_single_cl_core(
-        cl, shift_prod, int(pad), float(cltol), int(maxiter), bool(fix_monopole), int(nthreads)
-    )
-
-
-def gaussian_to_lognormal_spectrum(
-    gl: jax.Array,
-    shift1: float | jax.Array = 1.0,
-    shift2: float | jax.Array | None = None,
-    *,
-    pad: int | None = None,
-    nthreads: int = 1,
-) -> jax.Array:
-    """Lognormal spectrum realised by the Gaussian spectrum `gl`, the forward map of the solver.
-
-    Computes `L^-1(shift1 shift2 expm1(L gl))` with the padded Gauss-Legendre transforms
-    of `solve_gaussian_spectrum`. Differentiable.
-
-    Parameters
-    ----------
-    gl
-        Gaussian spectrum, shape `(nl,)`.
-    shift1, shift2
-        Lognormal shifts (`shift2` defaults to `shift1`).
-    pad, nthreads
-        As in `solve_gaussian_spectrum`.
-
-    Returns
-    -------
-    jax.Array
-        Lognormal spectrum, shape `(nl,)`.
-    """
-    gl = jnp.asarray(gl)
-    n = gl.shape[0]
-    pad = 2 * n if pad is None else pad
-    shift2 = shift1 if shift2 is None else shift2
-    shift_prod = jnp.asarray(shift1, dtype=gl.dtype) * jnp.asarray(shift2, dtype=gl.dtype)
-    gt = cl2corr(jnp.pad(gl, (0, int(pad))), nthreads=int(nthreads))
-    return corr2cl(shift_prod * jnp.expm1(gt), nthreads=int(nthreads))[:n]
+    return _map_shell_pairs(solve, shell_cls, shifts, ncorr, ncorr_full_below_ell, pad)
 
 
 def gaussian_to_lognormal_spectra(
@@ -419,60 +303,27 @@ def gaussian_to_lognormal_spectra(
 ) -> jax.Array:
     """Realised lognormal spectra `(S, S, nl)` of a symmetric matrix of Gaussian spectra `gls`.
 
-    Vectorized matrix counterpart to `gaussian_to_lognormal_spectrum`, using the
-    equator-symmetric batched Gauss-Legendre forward/backward transform on CPU or GPU
+    The forward map of `solve_gaussian_spectra`, with its arguments. Uses the equator-symmetric batched Gauss-Legendre forward/backward transform on CPU or GPU
     when called eagerly and `jax.lax.map` when traced.
     """
     gls = jnp.asarray(gls)
-    n_shells, _, n_ell = gls.shape
-    shifts_arr = jnp.broadcast_to(jnp.asarray(shifts, dtype=gls.dtype), (n_shells,))
-    if pad is None:
-        pad = 2 * n_ell
-    l_cut = max(0, min(int(ncorr_full_below_ell), n_ell))
-    max_lag = n_shells - 1 if ncorr is None or l_cut >= n_ell else min(int(ncorr), n_shells - 1)
-    tasks = [
-        (i, j, n_ell if i - j <= max_lag else l_cut)
-        for i in range(n_shells)
-        for j in range(i + 1)
-        if i - j <= max_lag or l_cut > 0
-    ]
+    shifts = jnp.broadcast_to(jnp.asarray(shifts, dtype=gls.dtype), gls.shape[:1])
+    if isinstance(gls, jax.core.Tracer) or isinstance(shifts, jax.core.Tracer):
 
-    is_traced = isinstance(gls, jax.core.Tracer) or isinstance(shifts_arr, jax.core.Tracer)
-    resolved_dev = _gpu_sht.resolve_device(device, gls, shifts_arr)
-    if not is_traced:
-        gls_np = np.asarray(gls, dtype=np.float64)
-        shifts_np = np.asarray(shifts_arr, dtype=np.float64)
-        tasks = [t for t in tasks if np.any(gls_np[t[0], t[1], : t[2]] != 0.0)]
-        cls_np = np.zeros(gls_np.shape, dtype=np.float64)
-        for n in sorted({t[2] for t in tasks}):
-            group = [(i, j) for i, j, m in tasks if m == n]
-            pad_n = int(pad) if n == n_ell else 2 * n
-            g_p = np.stack([gls_np[i, j, :n] for i, j in group], axis=0)
-            sp_p = np.array([shifts_np[i] * shifts_np[j] for i, j in group], dtype=np.float64)
-            if resolved_dev == "gpu":
-                Fe, Fo, BeT, BoT = _gpu_half_basis(n, n + pad_n)
-                c_p = _forward_lognormal_gpu(g_p, sp_p, Fe, Fo, BeT, BoT)
-            else:
-                Fe, Fo, BeT, BoT = _cpu_half_basis(n, n + pad_n)
-                c_p = _forward_lognormal_cpu(g_p, sp_p, Fe, Fo, BeT, BoT)
-            for idx_p, (i, j) in enumerate(group):
-                cls_np[i, j, :n] = c_p[idx_p]
-                cls_np[j, i, :n] = c_p[idx_p]
-        return jnp.asarray(cls_np, dtype=gls.dtype)
+        def forward(gls, shift_prods, pad_n):
+            return jax.lax.map(lambda x: _transformed_spectrum(_LOGNORMAL, *x, pad_n, int(nthreads)), (gls, shift_prods))
 
-    out = jnp.zeros_like(gls)
-    for n in sorted({t[2] for t in tasks}):
-        ii = np.asarray([t[0] for t in tasks if t[2] == n], dtype=np.int32)
-        jj = np.asarray([t[1] for t in tasks if t[2] == n], dtype=np.int32)
-        pad_n = int(pad) if n == n_ell else 2 * n
-        cl_g = jax.lax.map(
-            lambda pair, _pad=pad_n: gaussian_to_lognormal_spectrum(
-                pair[0], pair[1], 1.0, pad=_pad, nthreads=int(nthreads)
-            ),
-            (gls[ii, jj, :n], shifts_arr[ii] * shifts_arr[jj]),
-        )
-        out = out.at[ii, jj, :n].set(cl_g).at[jj, ii, :n].set(cl_g)
-    return out
+    elif _gpu_sht.resolve_device(device, gls, shifts) == "gpu":
+
+        def forward(gls, shift_prods, pad_n):
+            return _forward_lognormal_gpu(gls, shift_prods, *_gpu_half_basis(gls.shape[1], gls.shape[1] + pad_n))
+
+    else:
+
+        def forward(gls, shift_prods, pad_n):
+            return _forward_lognormal_cpu(gls, shift_prods, *_cpu_half_basis(gls.shape[1], gls.shape[1] + pad_n))
+
+    return _map_shell_pairs(forward, gls, shifts, ncorr, ncorr_full_below_ell, pad)
 
 
 def ensure_positive_definite(
@@ -1071,7 +922,7 @@ _R2C = {
 }
 
 
-def batched_cholesky(a: jax.Array) -> jax.Array:
+def _batched_cholesky(a: jax.Array) -> jax.Array:
     """Lower Cholesky factors of a stack of small symmetric positive-definite matrices.
 
     Works column by column, each step vectorised over the stack. For the shell counts of
@@ -1185,45 +1036,114 @@ def _pcg_spd(matvec, precond, b: jax.Array, tol: float = 1e-12, maxiter: int = 6
     return jax.lax.cond(b_norm == 0.0, lambda _: jnp.zeros_like(b), _solve, operand=None)
 
 
-@partial(jax.custom_jvp, nondiff_argnums=(2, 3, 4, 5, 6))
-def _solve_single_cl_core(
+def _shell_pairs(
+    cls: jax.Array | np.ndarray, ncorr: int | None, ncorr_full_below_ell: int, pad: int | None
+) -> list[tuple[np.ndarray, np.ndarray, int, int]]:
+    """Shell pairs `i >= j` to transform, grouped by the number of multipoles they keep.
+
+    Returns `(ii, jj, n, pad_n)` per group: pairs within `ncorr` keep every multipole,
+    the others those below `ncorr_full_below_ell`. Pairs whose spectrum is zero are
+    dropped when `cls` is a NumPy array.
+    """
+    n_shells, _, n_ell = cls.shape
+    n_low = max(0, min(int(ncorr_full_below_ell), n_ell))
+    ii, jj = np.tril_indices(n_shells)
+    near = ii - jj <= (n_shells if ncorr is None or n_low == n_ell else int(ncorr))
+    groups = []
+    for n, keep in ((n_low, ~near), (n_ell, near)):
+        if isinstance(cls, np.ndarray):
+            keep = keep & np.any(cls[ii, jj, :n] != 0.0, axis=-1)
+        if n > 0 and keep.any():
+            groups.append((ii[keep], jj[keep], n, 2 * n if n < n_ell or pad is None else int(pad)))
+    return groups
+
+
+def _map_shell_pairs(
+    fn: Callable, cls: jax.Array, shifts: jax.Array, ncorr: int | None, ncorr_full_below_ell: int, pad: int | None
+) -> jax.Array:
+    """Symmetric matrix of `fn(cls, shift_products, pad)`, called on each group of `_shell_pairs`.
+
+    Traced arrays stay in JAX; concrete ones go to `fn` as double-precision NumPy arrays.
+    """
+    if isinstance(cls, jax.core.Tracer) or isinstance(shifts, jax.core.Tracer):
+        out = jnp.zeros_like(cls)
+        for ii, jj, n, pad_n in _shell_pairs(cls, ncorr, ncorr_full_below_ell, pad):
+            new = fn(cls[ii, jj, :n], shifts[ii] * shifts[jj], pad_n)
+            out = out.at[ii, jj, :n].set(new).at[jj, ii, :n].set(new)
+        return out
+    dtype = cls.dtype
+    cls, shifts = np.asarray(cls, dtype=np.float64), np.asarray(shifts, dtype=np.float64)
+    out = np.zeros_like(cls)
+    for ii, jj, n, pad_n in _shell_pairs(cls, ncorr, ncorr_full_below_ell, pad):
+        out[ii, jj, :n] = out[jj, ii, :n] = fn(cls[ii, jj, :n], shifts[ii] * shifts[jj], pad_n)
+    return jnp.asarray(out, dtype=dtype)
+
+
+class _Transform(NamedTuple):
+    """How a pointwise transform of two Gaussian fields changes their correlation function.
+
+    `corr(xi, theta)` is the correlation function of the transformed fields and is linear
+    in `theta`; `slope(xi, theta)` is its derivative by `xi`, never zero; and
+    `guess(cl, theta, nthreads)` is a first Gaussian spectrum for the target `cl`.
+    """
+
+    corr: Callable
+    slope: Callable
+    guess: Callable
+
+
+def _lognormal_guess(cl: jax.Array, shift_prod: jax.Array, nthreads: int) -> jax.Array:
+    """Direct band-limited inverse, as `glass.grf.compute`."""
+    arg = jnp.maximum(1.0 + cl2corr(cl, nthreads=nthreads) / shift_prod, jnp.asarray(1e-12, dtype=cl.dtype))
+    return corr2cl(jnp.log(arg), nthreads=nthreads)
+
+
+# `theta` is the product of the two shifts.
+_LOGNORMAL = _Transform(
+    corr=lambda xi, shift_prod: shift_prod * jnp.expm1(xi),
+    slope=lambda xi, shift_prod: shift_prod * jnp.exp(xi),
+    guess=_lognormal_guess,
+)
+
+
+def _transformed_spectrum(transform: _Transform, gl: jax.Array, theta: jax.Array, pad: int, nthreads: int) -> jax.Array:
+    """Spectrum of the transformed fields whose Gaussian spectrum is `gl`."""
+    xi = cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads)
+    return corr2cl(transform.corr(xi, theta), nthreads=nthreads)[: gl.shape[0]]
+
+
+def _monopole_mask(cl: jax.Array, fix_monopole: bool) -> jax.Array:
+    """Ones, with a zero at the monopole when it is held at zero."""
+    return jnp.ones_like(cl).at[0].set(0.0 if fix_monopole else 1.0)
+
+
+def _gauss_newton(
+    transform: _Transform,
     cl: jax.Array,
-    shift_prod: jax.Array,
+    theta: jax.Array,
+    gl0: jax.Array,
+    mask: jax.Array,
     pad: int,
     cltol: float,
     maxiter: int,
-    fix_monopole: bool,
     nthreads: int,
 ) -> jax.Array:
-    """Gauss-Newton solve of `P_n L^-1(shift_prod expm1(L(Z_N G))) = cl`."""
+    """Solve `_transformed_spectrum(G) = cl` where `mask` is one, starting from `gl0`."""
     n = cl.shape[0]
-    dtype = cl.dtype
-    mask = jnp.ones(n, dtype=dtype)
-    if fix_monopole:
-        mask = mask.at[0].set(0.0)
-
-    # Direct band-limited inverse as the initial guess (as glass.grf.compute).
-    xi_init = cl2corr(cl, nthreads=nthreads)
-    arg = jnp.maximum(1.0 + xi_init / shift_prod, jnp.asarray(1e-12, dtype=dtype))
-    gl0 = corr2cl(jnp.log(arg), nthreads=nthreads) * mask
 
     def eval_residual(gl):
-        gt = cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads)
-        rl = corr2cl(shift_prod * jnp.expm1(gt), nthreads=nthreads)[:n]
-        fl = (rl - cl) * mask
-        return gt, fl, _scale_relerr(fl, cl)
-
-    gt0, fl0, err0 = eval_residual(gl0)
+        xi = cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads)
+        fl = (corr2cl(transform.corr(xi, theta), nthreads=nthreads)[:n] - cl) * mask
+        return xi, fl, _scale_relerr(fl, cl)
 
     def outer_cond(state):
         _, _, _, err, it, converged = state
         return (it < maxiter) & (err > cltol) & (~converged)
 
     def outer_body(state):
-        gl, gt, fl, err, it, _ = state
+        gl, xi, fl, err, it, _ = state
         ft = cl2corr(jnp.pad(fl, (0, pad)), nthreads=nthreads)
-        dt = shift_prod * jnp.exp(gt)
-        xl0 = -corr2cl(ft / dt, nthreads=nthreads)[:n] * mask
+        xl0 = -corr2cl(ft / transform.slope(xi, theta), nthreads=nthreads)[:n] * mask
 
         # Backtracking line search halving the Gauss-Newton step until the error decreases.
         def ls_cond(ls_state):
@@ -1232,63 +1152,76 @@ def _solve_single_cl_core(
 
         def ls_body(ls_state):
             xl, _, _, _, ls_it, _ = ls_state
-            gt_try, fl_try, err_try = eval_residual(gl + xl)
+            xi_try, fl_try, err_try = eval_residual(gl + xl)
             improved = err_try <= err
             xl_next = jnp.where(improved, xl, 0.5 * xl)
-            return (xl_next, gt_try, fl_try, err_try, ls_it + 1, improved)
+            return (xl_next, xi_try, fl_try, err_try, ls_it + 1, improved)
 
-        init_ls = (xl0, gt, fl, err, jnp.int32(0), jnp.bool_(False))
-        xl_acc, gt_new, fl_new, err_new, _, improved = jax.lax.while_loop(ls_cond, ls_body, init_ls)
+        init_ls = (xl0, xi, fl, err, jnp.int32(0), jnp.bool_(False))
+        xl_acc, xi_new, fl_new, err_new, _, improved = jax.lax.while_loop(ls_cond, ls_body, init_ls)
         gl_new = jnp.where(improved, gl + xl_acc, gl)
-        gt_new = jnp.where(improved, gt_new, gt)
+        xi_new = jnp.where(improved, xi_new, xi)
         fl_new = jnp.where(improved, fl_new, fl)
         err_new = jnp.where(improved, err_new, err)
         step_small = _scale_relerr(xl_acc, gl_new) <= cltol
-        return (gl_new, gt_new, fl_new, err_new, it + 1, (~improved) | step_small)
+        return (gl_new, xi_new, fl_new, err_new, it + 1, (~improved) | step_small)
 
-    init_state = (gl0, gt0, fl0, err0, jnp.int32(0), jnp.bool_(False))
-    gl_star, _, _, _, _, _ = jax.lax.while_loop(outer_cond, outer_body, init_state)
-    return gl_star
+    gl0 = gl0 * mask
+    init_state = (gl0, *eval_residual(gl0), jnp.int32(0), jnp.bool_(False))
+    return jax.lax.while_loop(outer_cond, outer_body, init_state)[0]
 
 
-@_solve_single_cl_core.defjvp
-def _solve_single_cl_jvp(pad, cltol, maxiter, fix_monopole, nthreads, primals, tangents):
-    cl, shift_prod = primals
-    cl_dot, shift_prod_dot = tangents
-    gl_star = _solve_single_cl_core(cl, shift_prod, pad, cltol, maxiter, fix_monopole, nthreads)
+def _gaussian_response(
+    transform: _Transform, gl: jax.Array, theta: jax.Array, mask: jax.Array, pad: int, nthreads: int
+) -> Callable[[jax.Array], jax.Array]:
+    """Function giving the change of the solution `gl` for a small change of its target spectrum."""
+    n = gl.shape[0]
+    sqrt_d = jnp.sqrt((2.0 * jnp.arange(n, dtype=gl.dtype) + 1.0) / (4.0 * math.pi))
+    w_gl = jnp.asarray(_gl_weights(n + pad), dtype=gl.dtype)
+    slope = transform.slope(cl2corr(jnp.pad(gl, (0, pad)), nthreads=nthreads), theta)
 
-    n = cl.shape[0]
-    dtype = cl.dtype
-    mask = jnp.ones(n, dtype=dtype)
-    if fix_monopole:
-        mask = mask.at[0].set(0.0)
-
-    ell_n = jnp.arange(n, dtype=dtype)
-    sqrt_d = jnp.sqrt((2.0 * ell_n + 1.0) / (4.0 * math.pi))
-    w_gl = jnp.asarray(_gl_weights(n + pad), dtype=dtype)
-
-    gt = cl2corr(jnp.pad(gl_star, (0, pad)), nthreads=nthreads)
-    fprime = shift_prod * jnp.exp(gt)
-    rl = corr2cl(shift_prod * jnp.expm1(gt), nthreads=nthreads)[:n]
-
-    # Implicit equation J_G dG = mask (cl_dot - (rl / shift_prod) shift_prod_dot), with
-    # J_G = D_n^{-1/2} S D_n^{1/2} and S symmetric positive definite:
-    #   S(y) = mask (S_GL^T (w_gl fprime S_GL(pad(mask y))))[:n] + (1 - mask) y
-    def s_matvec(y):
+    # The Jacobian is D^{-1/2} S D^{1/2}, with D = diag(sqrt_d^2) and S symmetric positive definite:
+    #   S(y) = mask (S_GL^T (w_gl slope S_GL(pad(mask y))))[:n] + (1 - mask) y
+    def weighted(weights, y):
         z = _gl_syn(jnp.pad(y * mask, (0, pad)), nthreads=nthreads)
-        out = _gl_adj(w_gl * fprime * z, nthreads=nthreads)[:n]
-        return out * mask + y * (1.0 - mask)
+        return _gl_adj(weights * z, nthreads=nthreads)[:n] * mask + y * (1.0 - mask)
 
-    def s_precond(r):
-        z = _gl_syn(jnp.pad(r * mask, (0, pad)), nthreads=nthreads)
-        out = _gl_adj((w_gl / fprime) * z, nthreads=nthreads)[:n]
-        return out * mask + r * (1.0 - mask)
+    def solve(dcl):
+        return jax.lax.custom_linear_solve(
+            partial(weighted, w_gl * slope),
+            sqrt_d * mask * dcl,
+            solve=lambda matvec, b: _pcg_spd(matvec, partial(weighted, w_gl / slope), b),
+            symmetric=True,
+        ) / sqrt_d
 
-    rhs = mask * (cl_dot - (rl / shift_prod) * shift_prod_dot)
-    y_sol = jax.lax.custom_linear_solve(
-        s_matvec, sqrt_d * rhs, solve=lambda mv, b: _pcg_spd(mv, s_precond, b), symmetric=True
-    )
-    return gl_star, y_sol / sqrt_d
+    return solve
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(0, 3, 4, 5, 6, 7))
+def _solve_spectrum(
+    transform: _Transform,
+    cl: jax.Array,
+    theta: jax.Array,
+    pad: int,
+    cltol: float,
+    maxiter: int,
+    fix_monopole: bool,
+    nthreads: int,
+) -> jax.Array:
+    """Gaussian spectrum that `transform` turns into `cl`, differentiable in `cl` and `theta`."""
+    mask = _monopole_mask(cl, fix_monopole)
+    gl0 = transform.guess(cl, theta, nthreads)
+    return _gauss_newton(transform, cl, theta, gl0, mask, pad, cltol, maxiter, nthreads)
+
+
+@_solve_spectrum.defjvp
+def _solve_spectrum_jvp(transform, pad, cltol, maxiter, fix_monopole, nthreads, primals, tangents):
+    cl, theta = primals
+    cl_dot, theta_dot = tangents
+    gl = _solve_spectrum(transform, cl, theta, pad, cltol, maxiter, fix_monopole, nthreads)
+    response = _gaussian_response(transform, gl, theta, _monopole_mask(cl, fix_monopole), pad, nthreads)
+    # `corr` is linear in `theta`, so its derivative along `theta_dot` is `corr` at `theta_dot`.
+    return gl, response(cl_dot - _transformed_spectrum(transform, gl, theta_dot, pad, nthreads))
 
 
 @contextmanager
@@ -1370,8 +1303,8 @@ def _safe_cholesky_per_ell(gls: jax.Array) -> jax.Array:
     active2d = active[:, :, None] & active[:, None, :]
     eye = jnp.eye(n_shells, dtype=g.dtype)[None, :, :]
     g_safe = jnp.where(active2d, g, 0.0) + jnp.where(active[:, :, None], 0.0, eye)
-    failed = ~jnp.all(jnp.isfinite(batched_cholesky(jax.lax.stop_gradient(g_safe))), axis=(1, 2))[:, None, None]
-    chol_safe = batched_cholesky(jnp.where(failed, eye, g_safe))
+    failed = ~jnp.all(jnp.isfinite(_batched_cholesky(jax.lax.stop_gradient(g_safe))), axis=(1, 2))[:, None, None]
+    chol_safe = _batched_cholesky(jnp.where(failed, eye, g_safe))
     distinct = jnp.diag(jnp.arange(1.0, n_shells + 1.0, dtype=g.dtype))  # keeps the unused eigenvalues non-degenerate
     chol_safe = jax.lax.cond(
         jnp.any(failed),

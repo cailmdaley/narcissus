@@ -440,7 +440,7 @@ def angular_cls(
         Nonlinear matter power spectrum `(cosmo, k, z) -> P(k, z)` in Mpc^3 for `k` in
         Mpc^-1, with the `theory.shell_cls_from_pk` contract (e.g. `theory.make_cloelib_pk`,
         whose `"mead2020_feedback"` model carries baryonic feedback through
-        `cosmo.log10_T_AGN`). If it has a `z_max` attribute (`theory.CloelibPowerSpectrum`,
+        `cosmo.log10_T_AGN`). If it has a `z_max` attribute (`theory.make_cloelib_pk`,
         `theory.TabulatedPowerSpectrum`), `P` above `z_max` is `P(k, z_max)` scaled by the
         linear growth squared.
     pk_lin_fn

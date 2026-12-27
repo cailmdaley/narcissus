@@ -21,7 +21,6 @@ from . import condition, lognormal, sht
 
 __all__ = [
     "scale_factor_grid",
-    "window_sizes_from_chi",
     "gaussianize_shells",
     "conditional_shell_weights",
     "extend_gaussian_alms",
@@ -50,7 +49,7 @@ def scale_factor_grid(z_min: float, z_max: float, n_shells: int) -> np.ndarray:
     return 1.0 / a_edges - 1.0
 
 
-def window_sizes_from_chi(
+def _window_sizes_from_chi(
     chi: np.ndarray | jax.Array,
     n_base: int,
     delta_chi: float,
@@ -251,7 +250,7 @@ def extend_gaussian_alms(
         `window_sizes` truncates (default `0`).
     window_sizes
         Explicit per-extension-shell conditioning window size of length `E` (e.g. from
-        `window_sizes_from_chi`).
+        `_window_sizes_from_chi`).
     ridge
         Relative diagonal stabilizer passed to `conditional_shell_weights` (default `0.0`).
 
@@ -394,7 +393,7 @@ def extend_shells(
         Banding of the Gaussian solve and conditional draw, as in `lognormal.lognormal_shells`.
     chi, delta_chi
         Optional comoving distances `(B + E,)` and correlation length for dynamic
-        per-shell conditioning windows (`window_sizes_from_chi`).
+        per-shell conditioning windows (`_window_sizes_from_chi`).
     ridge
         Relative diagonal stabilizer passed to `conditional_shell_weights` (default `0.0`).
     floor
@@ -438,7 +437,7 @@ def extend_shells(
     if delta_chi is not None:
         if chi is None:
             raise ValueError("chi is required when delta_chi is set")
-        window_sizes = window_sizes_from_chi(chi, n_base, float(delta_chi), max_window=ncorr)
+        window_sizes = _window_sizes_from_chi(chi, n_base, float(delta_chi), max_window=ncorr)
         solve_ncorr = max(window_sizes) if window_sizes else 0
 
     solve_dtype = jnp.float64 if jax.config.jax_enable_x64 else shell_cls.dtype

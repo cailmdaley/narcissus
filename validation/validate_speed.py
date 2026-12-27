@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import time
 
 import glass
 import healpy as hp
@@ -375,75 +374,11 @@ def validate_gradients(nthreads: int = 8) -> dict:
     return out
 
 
-def validate_ring_subset_speedup() -> dict:
-    """Measure exactness and speedup of ring-subset synthesis for UNIONS (theta<=60) and Euclid (|b|>=23)."""
-    out = {}
-    for nside in (1024, 2048):
-        lmax = 2 * nside
-        rng = np.random.default_rng(777 + nside)
-        nalm = sht.nalm(lmax)
-        alm = jnp.asarray((rng.standard_normal((2, nalm)) + 1j * rng.standard_normal((2, nalm))))
-        alm = alm.at[:, : lmax + 1].set(alm[:, : lmax + 1].real)
-
-        hpx = sht._hpx_sht_info(nside)
-        unions = sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 3.0)
-        euclid_mask = np.abs(0.5 * math.pi - hpx["theta"]) >= math.radians(23.0)
-        euclid = sht.healpix_ring_subset(nside, ring_mask=euclid_mask)
-
-        res_n = {}
-        for nt in (8, 32):
-            f_full = jax.jit(lambda a: sht.alm2map(a, nside, lmax=lmax, spin=2, nthreads=nt))
-            f_un = jax.jit(
-                lambda a: sht.alm2map_rings(
-                    a, unions["theta"], unions["nphi"], unions["phi0"], unions["ringstart"], lmax=lmax, spin=2, nthreads=nt
-                )
-            )
-            f_eu = jax.jit(
-                lambda a: sht.alm2map_rings(
-                    a, euclid["theta"], euclid["nphi"], euclid["phi0"], euclid["ringstart"], lmax=lmax, spin=2, nthreads=nt
-                )
-            )
-            m_full = f_full(alm); m_full.block_until_ready()
-            m_un = f_un(alm); m_un.block_until_ready()
-            m_eu = f_eu(alm); m_eu.block_until_ready()
-
-            def _t(fn):
-                ts = []
-                for _ in range(3):
-                    t0 = time.perf_counter()
-                    r = fn(alm); r.block_until_ready()
-                    ts.append(time.perf_counter() - t0)
-                return float(np.median(ts))
-
-            t_full = _t(f_full)
-            t_un = _t(f_un)
-            t_eu = _t(f_eu)
-            err_un = float(np.max(np.abs(np.asarray(m_un) - np.asarray(m_full)[:, unions["pix_indices"]])))
-            err_eu = float(np.max(np.abs(np.asarray(m_eu) - np.asarray(m_full)[:, euclid["pix_indices"]])))
-            res_n[str(nt)] = {
-                "full_s": t_full,
-                "unions_s": t_un,
-                "unions_speedup": t_full / t_un,
-                "unions_max_err": err_un,
-                "euclid_s": t_eu,
-                "euclid_speedup": t_full / t_eu,
-                "euclid_max_err": err_eu,
-            }
-            print(
-                f"[rings nside={nside} nt={nt}] full={t_full*1e3:.1f}ms "
-                f"UNIONS={t_un*1e3:.1f}ms ({t_full/t_un:.2f}x, err={err_un:.1e}) "
-                f"Euclid={t_eu*1e3:.1f}ms ({t_full/t_eu:.2f}x, err={err_eu:.1e})"
-            )
-        out[str(nside)] = res_n
-    return out
-
-
 def main():
     summary = {
         "kappa_to_shear_accuracy": validate_kappa_to_shear_accuracy(nthreads=8),
         "spectra_and_skewness": validate_gl_and_f32_spectra_skewness(nthreads=8),
         "gradients": validate_gradients(nthreads=8),
-        "ring_subset_speedup": validate_ring_subset_speedup(),
     }
     out_path = RESULTS / "speed_validation.json"
     out_path.write_text(json.dumps(summary, indent=2))

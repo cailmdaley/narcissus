@@ -28,7 +28,7 @@ def _synthetic_cls(n_shells: int, lmax: int, amp: float = 2e-3, rho: float = 0.5
 def test_hermite_orthonormality_and_lognormal_limit():
     shift, std = 0.65, 0.35
     p = jnp.asarray(gptg.lognormal_params(shift, std))
-    c = np.asarray(gptg.hermite_coefficients(p, order=32, n_quad=96))
+    c = np.asarray(gptg._hermite_coefficients(p, order=32, n_quad=96))
     # Sum of c_k^2 == 1 (unit variance)
     assert np.isclose(np.sum(c**2), 1.0, atol=1e-13)
     # Transform matches shifted lognormal exactly
@@ -50,12 +50,9 @@ def test_solve_matches_lognormal_exact():
     alphas = np.sqrt(var_ln)
     scales_ln = shifts * np.sqrt(np.expm1(var_ln))
     params = jnp.asarray([[a, a, 0.0, 1.0] for a in alphas], dtype=jnp.float64)
-    coeffs = jnp.asarray(scales_ln)[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
-    for i in range(2):
-        for j in range(i + 1):
-            gl_gp = gptg.solve_gptg_spectrum(cls[i, j], coeffs[i], coeffs[j], cltol=1e-11)
-            norm_ln = gls_ln[i, j] / (alphas[i] * alphas[j])
-            assert np.allclose(np.asarray(gl_gp), np.asarray(norm_ln), rtol=1e-9, atol=1e-11)
+    gls, scales = gptg.solve_gptg_spectra(cls, params, order=32, n_quad=96, cltol=1e-11)
+    np.testing.assert_allclose(scales, scales_ln, rtol=1e-9)
+    np.testing.assert_allclose(gls, gls_ln / (alphas[:, None, None] * alphas[None, :, None]), rtol=1e-8, atol=1e-11)
 
 
 def test_solve_roundtrip_two_tailed():
@@ -69,10 +66,10 @@ def test_solve_roundtrip_two_tailed():
         dtype=jnp.float64,
     )
     gls, scales = gptg.solve_gptg_spectra(cls, params, order=32, n_quad=96, cltol=1e-11)
-    c = scales[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
+    c = scales[:, None] * gptg._hermite_coefficients(params, order=32, n_quad=96)
     for i in range(2):
         for j in range(i + 1):
-            cl_rec = gptg.gaussian_to_gptg_spectrum(gls[i, j], c[i], c[j])
+            cl_rec = lognormal._transformed_spectrum(gptg._GPTG, gls[i, j], c[i] * c[j], 2 * (lmax + 1), 1)
             assert np.allclose(np.asarray(cl_rec[1:]), np.asarray(cls[i, j, 1:]), rtol=1e-9, atol=1e-12)
 
 
@@ -139,10 +136,10 @@ def test_solve_gptg_spectra_unit_variance_and_steep_shell():
     assert np.allclose(var_g, 1.0, atol=1e-9), f"expected unit variance, got {var_g}"
     sigma_bl = np.sqrt(np.asarray(lognormal.cl2var(jnp.diagonal(jnp.asarray(cls), axis1=0, axis2=1).T)))
     assert np.all(np.asarray(scales) > sigma_bl), "scales must exceed band-limited std when power leaks above lmax"
-    c = scales[:, None] * gptg.hermite_coefficients(params, order=32, n_quad=96)
+    c = scales[:, None] * gptg._hermite_coefficients(params, order=32, n_quad=96)
     for i in range(2):
         for j in range(i + 1):
-            cl_rec = gptg.gaussian_to_gptg_spectrum(gls[i, j], c[i], c[j])
+            cl_rec = lognormal._transformed_spectrum(gptg._GPTG, gls[i, j], c[i] * c[j], 2 * (lmax + 1), 1)
             assert np.allclose(np.asarray(cl_rec[1:]), cls[i, j, 1:], rtol=1e-8, atol=1e-12)
 
 

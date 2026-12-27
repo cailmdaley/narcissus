@@ -82,9 +82,14 @@ def test_gl_legendre_roundtrip_and_transformcl_agreement():
     np.testing.assert_allclose(rl_ours, rl_tcl, rtol=1e-12, atol=1e-16)
 
 
+def _solve_pair(cl, shift1, shift2, **kwargs):
+    """Gaussian cross-spectrum of two shells whose three spectra are all `cl`."""
+    return lognormal.solve_gaussian_spectra(jnp.broadcast_to(cl, (2, 2, len(cl))), jnp.stack([shift1, shift2]), **kwargs)[1, 0]
+
+
 @pytest.mark.parametrize("shift1,shift2", [(1.0, 1.0), (0.8, 1.2)])
 @pytest.mark.parametrize("fix_monopole", [True, False])
-def test_solve_gaussian_spectrum_matches_glass(shift1: float, shift2: float, fix_monopole: bool):
+def test_solve_gaussian_spectra_matches_glass(shift1: float, shift2: float, fix_monopole: bool):
     lmax = 96
     ell = np.arange(lmax + 1, dtype=np.float64)
     cl = np.zeros(lmax + 1)
@@ -108,16 +113,14 @@ def test_solve_gaussian_spectrum_matches_glass(shift1: float, shift2: float, fix
 
     gl_ours = np.asarray(
         jax.jit(
-            lambda c: lognormal.solve_gaussian_spectrum(
-                c, shift1, shift2, cltol=1e-10, fix_monopole=fix_monopole
-            )
+            lambda c: _solve_pair(c, jnp.asarray(shift1), jnp.asarray(shift2), cltol=1e-10, fix_monopole=fix_monopole)
         )(jnp.asarray(cl))
     )
     np.testing.assert_allclose(gl_ours, gl_glass, rtol=1e-8, atol=1e-14)
 
 
 @pytest.mark.parametrize("fix_monopole", [True, False])
-def test_solve_gaussian_spectrum_jvp_and_grad_vs_fd(fix_monopole: bool):
+def test_solve_gaussian_spectra_jvp_and_grad_vs_fd(fix_monopole: bool):
     lmax = 48
     ell = np.arange(lmax + 1, dtype=np.float64)
     cl0 = np.zeros(lmax + 1)
@@ -131,9 +134,7 @@ def test_solve_gaussian_spectrum_jvp_and_grad_vs_fd(fix_monopole: bool):
     w_loss = jnp.asarray(rng.standard_normal(lmax + 1))
 
     def loss(cl, s):
-        gl = lognormal.solve_gaussian_spectrum(
-            cl, s, 1.0, cltol=1e-12, fix_monopole=fix_monopole
-        )
+        gl = _solve_pair(cl, s, jnp.ones(()), cltol=1e-12, fix_monopole=fix_monopole)
         return jnp.sum(w_loss * gl)
 
     loss_jit = jax.jit(loss)
@@ -209,16 +210,10 @@ def test_end_to_end_lognormal_shells_grad_vs_fd(ncorr: int | None):
     np.testing.assert_allclose(float(jnp.sum(g_z * v)), float(fd_z), rtol=1e-6, atol=1e-9)
 
 
-def test_gaussian_to_lognormal_spectrum_roundtrip_and_public_iternorm():
-    """Verify forward gaussian_to_lognormal_spectrum inverts solve_gaussian_spectrum."""
+def test_iternorm_weights_of_a_hand_made_matrix():
     ell = np.arange(65, dtype=np.float64)
-    cl = np.where(ell >= 2, 1e-4 / (ell + 10.0) ** 2, 0.0)
-    gl = lognormal.solve_gaussian_spectrum(jnp.asarray(cl), shift1=1.0, shift2=1.0, fix_monopole=True)
-    rl = lognormal.gaussian_to_lognormal_spectrum(gl, shift1=1.0, shift2=1.0)
-    np.testing.assert_allclose(np.asarray(rl)[1:], cl[1:], rtol=1e-9, atol=1e-15)
-    # Public iternorm_weights matches private alias
-    gls = jnp.stack([jnp.stack([gl, 0.3 * gl], axis=0), jnp.stack([0.3 * gl, gl], axis=0)], axis=0)
-    ws = lognormal.iternorm_weights(gls, ncorr=1)
+    gl = jnp.asarray(np.where(ell >= 2, 1e-4 / (ell + 10.0) ** 2, 0.0))
+    ws = lognormal.iternorm_weights(jnp.asarray([[1.0, 0.3], [0.3, 1.0]])[..., None] * gl, ncorr=1)
     assert len(ws) == 2 and ws[1].shape == (65, 2)
 
 
@@ -330,7 +325,7 @@ def test_ncorr_full_below_ell_hybrid_parity_and_grads(grid: str):
                 )
             else:
                 np.testing.assert_array_equal(np.asarray(gls_hyb[i, j, l_switch:]), 0.0)
-                rl_back = np.asarray(lognormal.gaussian_to_lognormal_spectrum(gls_hyb[i, j]))
+                rl_back = np.asarray(lognormal.gaussian_to_lognormal_spectra(gls_hyb))[i, j]
                 np.testing.assert_allclose(rl_back[1:l_switch], cls[i, j, 1:l_switch], rtol=1e-8, atol=1e-14)
 
     n_real = 2 * sht.nalm(lmax) - lmax - 1
@@ -528,7 +523,7 @@ def test_covariance_factor_is_the_same_under_jit():
     np.testing.assert_allclose(np.triu(factor, 1), 0.0, atol=1e-13)
     np.testing.assert_allclose(factor[[0, 2]], np.asarray(lognormal._safe_cholesky_per_ell(g))[[0, 2]], atol=1e-13)
     grad = jax.jit(jax.grad(lambda x: jnp.sum(lognormal._safe_cholesky_per_ell(x)[0])))(g)
-    alone = jax.grad(lambda x: jnp.sum(lognormal.batched_cholesky(x[None])))(g[..., 0])
+    alone = jax.grad(lambda x: jnp.sum(lognormal._batched_cholesky(x[None])))(g[..., 0])
     np.testing.assert_allclose(grad[..., 0], alone, atol=1e-12)
 
 

@@ -48,15 +48,15 @@ def test_conversions_match_websky_table(nu):
     uK_per_MJy, uK_per_y = WEBSKY_CONVERSIONS[nu]
     np.testing.assert_allclose(float(eg.intensity_to_temperature(1e6, nu)) * 1e6, uK_per_MJy, rtol=1e-4)
     # the tSZ spectral function passes through zero near 217 GHz: compare f(x) with an absolute floor
-    np.testing.assert_allclose(float(eg.tsz_spectrum(nu)), uK_per_y / (T_CMB * 1e6), rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(float(eg.y_to_temperature(1.0, nu)), T_CMB * float(eg.tsz_spectrum(nu)), rtol=1e-14)
+    np.testing.assert_allclose(float(eg._tsz_spectrum(nu)), uK_per_y / (T_CMB * 1e6), rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(float(eg.y_to_temperature(1.0, nu)), T_CMB * float(eg._tsz_spectrum(nu)), rtol=1e-14)
 
 
 def test_dB_dT_is_the_derivative_of_the_planck_function():
     nu = np.array([30.0, 90.0, 150.0, 220.0, 280.0, 400.0, 857.0])
     dT = 1e-5
     numeric = (planck_jy_sr(nu, T_CMB + dT) - planck_jy_sr(nu, T_CMB - dT)) / (2 * dT)
-    np.testing.assert_allclose(np.asarray(eg.dB_dT(nu)), numeric, rtol=1e-8)
+    np.testing.assert_allclose(np.asarray(eg._dB_dT(nu)), numeric, rtol=1e-8)
     # a small temperature shift converts back to itself
     dI = planck_jy_sr(nu, T_CMB + 1e-8) - planck_jy_sr(nu, T_CMB)
     np.testing.assert_allclose(np.asarray(eg.intensity_to_temperature(dI, nu)), 1e-8, rtol=1e-6)
@@ -65,12 +65,12 @@ def test_dB_dT_is_the_derivative_of_the_planck_function():
 def test_tsz_spectrum_formula_sign_and_null():
     nu = np.geomspace(10.0, 1000.0, 50)
     x = H * nu * 1e9 / (K_B * T_CMB)
-    np.testing.assert_allclose(np.asarray(eg.tsz_spectrum(nu)), x * (np.exp(x) + 1) / np.expm1(x) - 4, rtol=1e-10,
+    np.testing.assert_allclose(np.asarray(eg._tsz_spectrum(nu)), x * (np.exp(x) + 1) / np.expm1(x) - 4, rtol=1e-10,
                                atol=1e-12)
-    np.testing.assert_allclose(float(eg.tsz_spectrum(1.0)), -2.0, rtol=1e-3)  # Rayleigh-Jeans: dT/T = -2 y
-    assert float(eg.tsz_spectrum(150.0)) < 0 < float(eg.tsz_spectrum(353.0))
+    np.testing.assert_allclose(float(eg._tsz_spectrum(1.0)), -2.0, rtol=1e-3)  # Rayleigh-Jeans: dT/T = -2 y
+    assert float(eg._tsz_spectrum(150.0)) < 0 < float(eg._tsz_spectrum(353.0))
     # x coth(x/2) = 4 at x = 3.830016
-    null = brentq(lambda v: float(eg.tsz_spectrum(v)), 200.0, 240.0, xtol=1e-10)
+    null = brentq(lambda v: float(eg._tsz_spectrum(v)), 200.0, 240.0, xtol=1e-10)
     np.testing.assert_allclose(null, 3.830016 * K_B * T_CMB / H / 1e9, rtol=1e-6)
     assert abs(null - 217.5) < 0.1
 

@@ -83,10 +83,6 @@ def test_gpu_gl_sht_parity_vs_ducc0(dtype, odd_ntheta):
     a_gpu = sht.map2alm_gl(m_gpu, lmax=lmax, spin=0, device="gpu")
     assert _rel_rms(a_gpu, a_cpu) < tol_rms
 
-    adj_cpu = sht.adjoint_alm2map_gl(m_cpu, lmax=lmax, spin=0, device="cpu")
-    adj_gpu = sht.adjoint_alm2map_gl(m_gpu, lmax=lmax, spin=0, device="gpu")
-    assert _rel_rms(adj_gpu, adj_cpu) < tol_rms
-
     # Spin-2
     alm2 = (rng.normal(size=(2, nalm)) + 1j * rng.normal(size=(2, nalm))).astype(np.complex128)
     alm2[:, : lmax + 1] = alm2[:, : lmax + 1].real
@@ -101,10 +97,6 @@ def test_gpu_gl_sht_parity_vs_ducc0(dtype, odd_ntheta):
     eb_cpu = sht.map2alm_gl(qu_cpu, lmax=lmax, spin=2, device="cpu")
     eb_gpu = sht.map2alm_gl(qu_gpu, lmax=lmax, spin=2, device="gpu")
     assert _rel_rms(eb_gpu, eb_cpu) < tol_rms
-
-    adj2_cpu = sht.adjoint_alm2map_gl(qu_cpu, lmax=lmax, spin=2, device="cpu")
-    adj2_gpu = sht.adjoint_alm2map_gl(qu_gpu, lmax=lmax, spin=2, device="gpu")
-    assert _rel_rms(adj2_gpu, adj2_cpu) < tol_rms
 
 
 @pytest.mark.parametrize(
@@ -150,13 +142,10 @@ def test_ducc0_runs_under_jit_grad_and_vmap_on_a_gpu(spin, cdtype):
     alm = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(cdtype)
     alm[..., : lmax + 1] = alm[..., : lmax + 1].real
     ra, dec = rng.uniform(0.0, 360.0, 300), rng.uniform(-90.0, 90.0, 300)
-    r = sht.healpix_ring_subset(nside, theta_min=0.5, theta_max=1.5)
-    rings = (r["theta"], r["nphi"], r["phi0"], r["ringstart"])
 
     transforms = {
         "HEALPix": lambda a: sht.alm2map(a, nside, lmax, spin=spin),
         "HEALPix analysis": lambda a: sht.map2alm(sht.alm2map(a, nside, lmax, spin=spin), lmax, spin=spin, niter=1),
-        "rings": lambda a: sht.alm2map_rings(a, *rings, lmax, spin=spin),
         "Gauss-Legendre": lambda a: sht.alm2map_gl(a, lmax, spin=spin),
         "positions": lambda a: sht.synthesis_points(a, ra, dec, lmax, spin=spin),
     }

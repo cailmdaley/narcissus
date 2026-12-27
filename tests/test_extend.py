@@ -35,7 +35,7 @@ def test_scale_factor_grid():
 
 def test_window_sizes_from_chi():
     chi = np.array([100.0, 200.0, 300.0, 400.0, 550.0, 1000.0, 2000.0])
-    sizes = extend.window_sizes_from_chi(chi, n_base=4, delta_chi=260.0)
+    sizes = extend._window_sizes_from_chi(chi, n_base=4, delta_chi=260.0)
     # s=4 (550): 400 (150), 300 (250) -> 2
     # s=5 (1000): none < 260 -> clamped to 1
     # s=6 (2000): none < 260 -> clamped to 1

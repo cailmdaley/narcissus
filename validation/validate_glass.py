@@ -101,7 +101,7 @@ def load_pixel_weights(nside: int) -> np.ndarray:
     path = os.path.join(dp, "full_weights", f"healpix_full_weights_nside_{nside:04d}.fits")
     with fits.open(path) as hdul:
         pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
-    return sht.expand_pixel_weights(nside, pw_comp)
+    return sht._expand_pixel_weights(nside, pw_comp)
 
 
 def skewness(x: np.ndarray) -> float:

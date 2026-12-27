@@ -154,7 +154,7 @@ def _safe_cholesky_batch(a: jax.Array) -> jax.Array:
     active_2d = active[:, :, None] & active[:, None, :]
     eye = jnp.eye(n, dtype=a.dtype)[None, :, :]
     a_safe = jnp.where(active_2d, a, 0.0) + jnp.where(active[:, :, None], 0.0, eye)
-    chol = lognormal.batched_cholesky(a_safe)
+    chol = lognormal._batched_cholesky(a_safe)
     return jnp.where(active[:, :, None], chol, 0.0)
 
 

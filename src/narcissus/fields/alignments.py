@@ -243,19 +243,12 @@ _TATT_BASIS = (
 def tatt_basis_pk(
     k: np.ndarray,
     pk_lin: jax.Array | np.ndarray,
-    *,
-    low_extrap: float = -5.0,
-    high_extrap: float = 3.0,
-    c_window: float = 0.75,
 ) -> dict[str, jax.Array]:
     """One-loop TATT basis power spectra at $z = 0$.
 
-    With the default CCL `EulerianPTCalculator` settings
-    (`low_extrap=-5.0`, `high_extrap=3.0`, `c_window=0.75`), delegates to the
-    pure-JAX FAST-PT implementation in `narcissus.cosmology.spectra.one_loop_pk`, so the
-    basis is differentiable with respect to `pk_lin` with no optional `fastpt`
-    dependency. Non-default extrapolation or window settings fall back to the
-    optional `fastpt` package. At redshift $z$ each spectrum is multiplied by
+    `narcissus.cosmology.spectra.one_loop_pk` for the eight TATT terms: FAST-PT in JAX with
+    the settings of CCL's `EulerianPTCalculator`, differentiable with respect to `pk_lin`.
+    At redshift $z$ each spectrum is multiplied by
     $D(z)^4$.
 
     Parameters
@@ -264,8 +257,6 @@ def tatt_basis_pk(
         Logarithmically spaced wavenumbers in Mpc^-1, shape `(Nk,)`.
     pk_lin
         Linear matter power spectrum at $z = 0$ in Mpc^3, shape `(Nk,)`.
-    low_extrap, high_extrap, c_window
-        FAST-PT extrapolation range ($\\log_{10} k$) and window, as in CCL.
 
     Returns
     -------
@@ -274,23 +265,9 @@ def tatt_basis_pk(
     `cdelta_cdelta` ($A_{0E0E}$), `c2_c2` ($A_{E2E2}$), `cdelta_c2` ($D_{0E|E2}$),
     and the B-mode counterparts `cdelta_cdelta_bb`, `c2_c2_bb`, `cdelta_c2_bb`.
     """
-    if (low_extrap, high_extrap, c_window) == (-5.0, 3.0, 0.75):
-        from ..cosmology import spectra
+    from ..cosmology import spectra
 
-        return spectra.one_loop_pk(np.asarray(k, dtype=np.float64), jnp.asarray(pk_lin), names=_TATT_BASIS)
-
-    import fastpt
-
-    k = np.asarray(k, dtype=np.float64)
-    pt = fastpt.FASTPT(
-        k, to_do=["IA"], low_extrap=low_extrap, high_extrap=high_extrap, n_pad=len(k)
-    )
-    kw = {"P": np.asarray(pk_lin, dtype=np.float64), "P_window": None, "C_window": c_window}
-    a00e, c00e, a0e0e, a0b0b = pt.IA_ta(**kw)
-    ae2e2, ab2b2 = pt.IA_tt(**kw)
-    a0e2, b0e2, d0ee2, d0bb2 = pt.IA_mix(**kw)
-    terms = (a00e + c00e, a0e2 + b0e2, a0e0e, ae2e2, d0ee2, a0b0b, ab2b2, d0bb2)
-    return {name: jnp.asarray(t, dtype=jnp.float64) for name, t in zip(_TATT_BASIS, terms)}
+    return spectra.one_loop_pk(np.asarray(k, dtype=np.float64), jnp.asarray(pk_lin), names=_TATT_BASIS)
 
 
 def tatt_shell_spectra(
