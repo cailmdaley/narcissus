@@ -18,7 +18,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from shapepipe.modules.detection_package.native_detection import gaia_star_body_radius, gaia_star_halo_radius
 
-from truth import tangent_plane
+from narcissus.images.five_band.truth import tangent_plane
 
 IMAGES = ("NOSHEAR", "1M", "1P", "2M", "2P")
 FAINT, NEAR = 25.5, 1.0  # r of the faintest object a row can belong to, arcsec

@@ -31,6 +31,7 @@ from jaxtyping import ArrayLike, Float, Int, PRNGKeyArray
 import numpy as np
 
 from narcissus.contracts import PsfStamp, RenderMode, StampOrigin
+from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, PIXEL_SCALE
 
 __all__ = [
     "AtmosphereConfig",
@@ -54,7 +55,6 @@ __all__ = [
     "ccd_pathologies_from_latents",
     "chip_flatness_delta_t",
     "chip_flatness_from_latents",
-    "chromatic_size_factor",
     "cn2_from_seeing",
     "draw_psf_latents",
     "enu_sky_basis",
@@ -64,7 +64,6 @@ __all__ = [
     "megacam_layout",
     "noll_zernikes",
     "powerlaw_lam_eff",
-    "project_enu_to_sky",
     "r0_from_cn2",
     "sed_beta_from_gi",
     "simulate_star_moments",
@@ -137,7 +136,7 @@ def enu_sky_basis(
     return los, -e_east, e_north
 
 
-def project_enu_to_sky(
+def _project_enu_to_sky(
     vec_enu: np.ndarray,
     alt_deg: float,
     az_deg: float,
@@ -157,7 +156,7 @@ def zenith_direction_sky(
     lat_deg: float = 19.8253,
 ) -> tuple[float, float]:
     """Unit `(west, north)` direction vector pointing toward local zenith on the sky plane."""
-    zw, zn = project_enu_to_sky(np.array([0.0, 0.0, 1.0]), alt_deg, az_deg, lat_deg=lat_deg)
+    zw, zn = _project_enu_to_sky(np.array([0.0, 0.0, 1.0]), alt_deg, az_deg, lat_deg=lat_deg)
     norm = float(np.hypot(zw, zn))
     if norm == 0.0:
         return (0.0, 1.0)
@@ -195,7 +194,7 @@ class SiteConfig:
     obscuration: float = 0.38
     n_struts: int = 4
     strut_width_m: float = 0.05
-    pixel_scale_arcsec: float = 0.187
+    pixel_scale_arcsec: float = PIXEL_SCALE
     band_nm: tuple[float, float] = (566.0, 714.0)
     lam0_nm: float = 640.0
     fov_deg: float = 1.3
@@ -350,7 +349,7 @@ class ChromaticConfig:
     focal_plane_slope: tuple[float, float] = (0.25, -0.15)
 
 
-def chromatic_size_factor(
+def _chromatic_size_factor(
     gi_color: float | Float[ArrayLike, "n"],
     u_arcsec: float | Float[ArrayLike, "n"],
     v_arcsec: float | Float[ArrayLike, "n"],
@@ -515,7 +514,7 @@ class OpticsConfig:
     ccd_height: Mapping[int, float] = field(default_factory=dict)
     ccd_tilt: Mapping[int, tuple[float, float]] = field(default_factory=dict)
     ccd_centers_arcsec: Mapping[int, tuple[float, float]] = field(default_factory=dict)
-    ccd_half_size_arcsec: tuple[float, float] = (0.5 * 2048.0 * 0.187, 0.5 * 4612.0 * 0.187)
+    ccd_half_size_arcsec: tuple[float, float] = (0.5 * CCD_NX * PIXEL_SCALE, 0.5 * CCD_NY * PIXEL_SCALE)
     ccd_extra_T: Mapping[int, float] = field(default_factory=dict)
     ccd_flatness_amp_arcsec2: Mapping[int, float] = field(default_factory=dict)
     ccd_flatness_phase: Mapping[int, float] = field(default_factory=dict)
@@ -581,37 +580,43 @@ def ccd_pathologies_from_latents(
 
 
 def noll_zernikes(
-    u_arcsec: float,
-    v_arcsec: float,
+    u_arcsec: float | np.ndarray,
+    v_arcsec: float | np.ndarray,
     *,
     optics: OpticsConfig,
-    ccd_id: int | None = None,
+    ccd_id: int | np.ndarray | None = None,
     include_optics: bool = True,
     include_ccd: bool = True,
-) -> Float[np.ndarray, "12"]:
-    """Evaluate Noll Zernike coefficients `z[0..11]` [waves] at focal-plane `(u, v)` [arcsec]."""
-    z = np.zeros(12, dtype=np.float64)
+) -> Float[np.ndarray, "... 12"]:
+    """Noll Zernike coefficients `z[..., 0:12]` [waves] at focal-plane positions `(u, v)` [arcsec].
+
+    The chip `ccd_id` of each position adds its own defocus, height and tilt to `z[..., 4]`.
+    """
+    u, v = np.broadcast_arrays(np.asarray(u_arcsec, np.float64), np.asarray(v_arcsec, np.float64))
+    z = np.zeros((*u.shape, 12), dtype=np.float64)
     if include_optics:
-        x = float(u_arcsec) / float(optics.field_radius_arcsec)
-        y = float(v_arcsec) / float(optics.field_radius_arcsec)
+        x, y = u / optics.field_radius_arcsec, v / optics.field_radius_arcsec
         piston, tx, ty = optics.night_state
-        z[4] += piston + tx * x + ty * y + optics.defocus_curv * (x * x + y * y)
         a5, a6 = optics.astig_const
         af, ar = optics.astig_field, optics.astig_rot
-        z[5] += a5 + af * 2.0 * x * y + ar * (x * x - y * y)
-        z[6] += a6 + af * (x * x - y * y) - ar * 2.0 * x * y
-        z[7] += optics.coma_field * y
-        z[8] += optics.coma_field * x
+        z[..., 4] = piston + tx * x + ty * y + optics.defocus_curv * (x * x + y * y)
+        z[..., 5] = a5 + af * 2.0 * x * y + ar * (x * x - y * y)
+        z[..., 6] = a6 + af * (x * x - y * y) - ar * 2.0 * x * y
+        z[..., 7] = optics.coma_field * y
+        z[..., 8] = optics.coma_field * x
     if include_ccd and ccd_id is not None:
-        dz = float(optics.ccd_defocus.get(ccd_id, 0.0)) + float(optics.ccd_height.get(ccd_id, 0.0))
-        if ccd_id in optics.ccd_tilt:
-            tu, tv = optics.ccd_tilt[ccd_id]
-            uc, vc = optics.ccd_centers_arcsec.get(ccd_id, (0.0, 0.0))
-            hu, hv = optics.ccd_half_size_arcsec
-            dz += float(tu) * (float(u_arcsec) - float(uc)) / float(hu) + float(tv) * (
-                float(v_arcsec) - float(vc)
-            ) / float(hv)
-        z[4] += dz
+        ccd = np.broadcast_to(ccd_id, u.shape)
+        hu, hv = optics.ccd_half_size_arcsec
+        for c in np.unique(ccd).tolist():
+            on = ccd == c
+            tu, tv = optics.ccd_tilt.get(c, (0.0, 0.0))
+            uc, vc = optics.ccd_centers_arcsec.get(c, (0.0, 0.0))
+            z[on, 4] += (
+                optics.ccd_defocus.get(c, 0.0)
+                + optics.ccd_height.get(c, 0.0)
+                + tu * (u[on] - uc) / hu
+                + tv * (v[on] - vc) / hv
+            )
     return z
 
 
@@ -654,7 +659,7 @@ def build_atmosphere_layers(
 
     raw_layers: list[tuple[float, float, float, float]] = []
     if atm.include_ground:
-        vw, vn = project_enu_to_sky(v_ground, atm.alt_deg, atm.az_deg, lat_deg=site.lat_deg)
+        vw, vn = _project_enu_to_sky(v_ground, atm.alt_deg, atm.az_deg, lat_deg=site.lat_deg)
         for h_km, weight in zip(atm.ground_alt_km, atm.ground_weights):
             raw_layers.append((float(h_km), float(weight) * j_ground, vw, vn))
 
@@ -663,7 +668,7 @@ def build_atmosphere_layers(
             speed = float(bufton_wind(site.elevation_km + float(h_km)))
             direction = toward if h_km < 3.0 else np.radians(90.0 + float(rng.normal(0.0, 30.0)))
             v_vec = speed * np.array([np.sin(direction), np.cos(direction), 0.0], dtype=np.float64)
-            vw, vn = project_enu_to_sky(v_vec, atm.alt_deg, atm.az_deg, lat_deg=site.lat_deg)
+            vw, vn = _project_enu_to_sky(v_vec, atm.alt_deg, atm.az_deg, lat_deg=site.lat_deg)
             raw_layers.append((float(h_km), float(j_layer), vw, vn))
 
     if atm.include_dome and j_dome > 0.0:
@@ -1003,7 +1008,7 @@ class PhysicalPsfField:
         pad_size = int(cfg.stamp_size) + 2 * margin
         dx = float(site.pixel_scale_arcsec)
         # Evaluate the isotropic SecondKick at the band reference wavelength; chromatic size scaling
-        # is applied explicitly via `chromatic_size_factor` when `include_chromatic=True`.
+        # is applied explicitly via `_chromatic_size_factor` when `include_chromatic=True`.
         sk_ft, kx, ky = self._get_sk_ft(float(site.lam0_nm), pad_size)
 
         psf_nosk = galsim.PhaseScreenPSF(
@@ -1049,7 +1054,7 @@ class PhysicalPsfField:
         dil = float(extra_dilation)
         if inc_chrom:
             r_chrom = float(
-                chromatic_size_factor(
+                _chromatic_size_factor(
                     gi,
                     u_arcsec,
                     v_arcsec,
@@ -1200,7 +1205,7 @@ class PhysicalPsfField:
             obj = obj.shear(g1=g1_m, g2=g2_m)
         if inc_chrom:
             r_chrom = float(
-                chromatic_size_factor(
+                _chromatic_size_factor(
                     gi,
                     u_arcsec,
                     v_arcsec,
@@ -1371,8 +1376,8 @@ def megacam_layout(
     nx_ccd: int = 9,
     ny_ccd: int = 4,
     *,
-    ccd_shape_px: tuple[int, int] = (2048, 4612),
-    pixel_scale_arcsec: float = 0.187,
+    ccd_shape_px: tuple[int, int] = (CCD_NX, CCD_NY),
+    pixel_scale_arcsec: float = PIXEL_SCALE,
     gap_arcsec: tuple[float, float] = (13.0, 80.0),
 ) -> tuple[Any, dict[int, tuple[float, float]]]:
     """Build a MegaCam-like rectangular `FocalPlaneLayout` and `{ccd_id: (u_c, v_c)}` [arcsec]."""
@@ -2033,7 +2038,7 @@ def simulate_star_moments(
                 )
             if include_chromatic:
                 r_c = float(
-                    chromatic_size_factor(
+                    _chromatic_size_factor(
                         float(gi_arr[i]),
                         u_as,
                         v_as,

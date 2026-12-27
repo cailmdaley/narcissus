@@ -43,7 +43,6 @@ from narcissus.images.injection import (
     NoiseOrder,
 )
 from narcissus.measure.match import BlendFlag
-from narcissus.measure.shapepipe import MdetStep
 from narcissus.survey.surveys.unions_conditions import (
     GAIN,
     InstrumentConfig,
@@ -84,7 +83,7 @@ def _make_measured_catalog(
     if with_metadetect:
         cols["ra_noshear"] = truth["ra"]
         cols["dec_noshear"] = truth["dec"]
-        cols["mdet_step"] = [MdetStep.NOSHEAR.value] * n
+        cols["mdet_step"] = ["noshear"] * n
         cols["mfrac"] = np.full(n, 0.02, dtype=np.float32)
     meta = CatalogMetadata(
         spin2=truth.metadata.spin2,

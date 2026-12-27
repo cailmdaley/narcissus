@@ -27,7 +27,7 @@ from narcissus.images.bright_stars import add_stars, bleed, star_light
 from narcissus.images.chip import ChipDrawer
 from narcissus.images.delivered import CEILING
 from narcissus.images.psf.wings import smooth_wings
-from narcissus.survey.surveys.stars import fetch_gaia_dr3, gaia_r_mag, propagate
+from narcissus.survey.surveys.stars import GAIA_EPOCH_MJD, fetch_gaia_dr3, gaia_r_mag, propagate
 from narcissus.survey.surveys.unions_conditions import PsfExModel, usable_chips
 
 warnings.filterwarnings("ignore")
@@ -46,7 +46,7 @@ def gaia(work, exposure, header):
         half = 0.7 / np.cos(np.radians(dec))
         table = fetch_gaia_dr3(ra - half, ra + half, dec - 0.7, dec + 0.7, 19.8)
         g = {k: table[k].to_numpy() for k in ("ra", "dec", "pmra", "pmdec", "phot_g_mean_mag", "bp_rp")}
-        x, y = propagate(g["ra"], g["dec"], g["pmra"], g["pmdec"], header["MJD-OBS"])
+        x, y = propagate(g["ra"], g["dec"], g["pmra"], g["pmdec"], (header["MJD-OBS"] - GAIA_EPOCH_MJD) / 365.25)
         np.savez(path, ra=x, dec=y, g=g["phot_g_mean_mag"], r=gaia_r_mag(g["phot_g_mean_mag"], g["bp_rp"]))
     return dict(np.load(path))
 

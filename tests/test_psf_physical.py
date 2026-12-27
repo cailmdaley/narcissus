@@ -10,9 +10,6 @@ from scipy.special import j0
 from narcissus.contracts import RenderMode
 from narcissus.images.psf.physical import matern32_wavevectors
 from narcissus.images.psf import (
-    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
-    DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
-    DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
     AtmosphereConfig,
     ChromaticConfig,
     DriftConfig,
@@ -23,22 +20,27 @@ from narcissus.images.psf import (
     PhysicalPsfField,
     SiteConfig,
     StarContaminationConfig,
+    draw_star_moments,
+    megacam_layout,
+    simulate_star_moments,
+    unweighted_moments,
+)
+from narcissus.images.psf.physical import (
+    DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
+    DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
+    DEFAULT_JITTER_SIGMA_ISO_ARCSEC,
     binary_moments_from_latents,
     brighter_fatter_moments,
     ccd_pathologies_from_latents,
     chip_flatness_delta_t,
     chip_flatness_from_latents,
     draw_psf_latents,
-    draw_star_moments,
     fresh_spatial_from_latents,
     instrument_drift_from_latents,
     jitter_from_latents,
-    megacam_layout,
     noll_zernikes,
     powerlaw_lam_eff,
     sed_beta_from_gi,
-    simulate_star_moments,
-    unweighted_moments,
 )
 
 pytestmark = pytest.mark.decision("images_and_psf.psf_model")

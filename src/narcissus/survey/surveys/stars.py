@@ -96,14 +96,11 @@ def gaia_g_from_r(r: np.ndarray, bp_rp: np.ndarray) -> np.ndarray:
     return np.asarray(r, float) + _g_minus_r(bp_rp)
 
 
-def propagate(ra, dec, pmra, pmdec, mjd):
-    """Positions at ``mjd`` from Gaia's J2016.0 positions and proper motions (mas/yr; missing as 0)."""
-    dt = (mjd - GAIA_EPOCH_MJD) / 365.25
-    pmra = np.nan_to_num(np.asarray(pmra, float))
-    pmdec = np.nan_to_num(np.asarray(pmdec, float))
-    dec2 = np.asarray(dec, float) + pmdec * dt / 3.6e6
-    ra2 = np.asarray(ra, float) + pmra * dt / 3.6e6 / np.cos(np.radians(dec2))
-    return ra2, dec2
+def propagate(ra, dec, pmra, pmdec, years):
+    """Positions `years` after those given, from proper motions (mas/yr; missing as 0; `pmra` holds cos(dec))."""
+    cos_d = np.maximum(np.cos(np.radians(dec)), 1e-6)
+    ra2 = (ra + np.nan_to_num(np.asarray(pmra, float)) * years / 3.6e6 / cos_d) % 360.0
+    return ra2, dec + np.nan_to_num(np.asarray(pmdec, float)) * years / 3.6e6
 
 
 def _in_box(ra: np.ndarray, dec: np.ndarray, ra_min: float, ra_max: float, dec_min: float, dec_max: float) -> np.ndarray:
@@ -175,10 +172,7 @@ def read_gaia_hdf5(
         bp_rp = read("bp_rp").astype(np.float64) if "bp_rp" in table else np.full(len(ra), np.nan)
         ref_epoch = float(table.attrs.get("ref_epoch", epoch))
         if abs(epoch - ref_epoch) > 1e-6 and "pmra" in table and "pmdec" in table:
-            dt = epoch - ref_epoch
-            cos_d = np.maximum(np.cos(np.radians(dec)), 1e-6)
-            ra = (ra + np.nan_to_num(read("pmra").astype(np.float64)) * dt / 3.6e6 / cos_d) % 360.0
-            dec = dec + np.nan_to_num(read("pmdec").astype(np.float64)) * dt / 3.6e6
+            ra, dec = propagate(ra, dec, read("pmra"), read("pmdec"), epoch - ref_epoch)
 
     keep = _in_box(ra, dec, ra_min, ra_max, dec_min, dec_max) & np.isfinite(g) & (g < g_max)
     return dict(ra=ra[keep], dec=dec[keep], phot_g_mean_mag=g[keep], bp_rp=bp_rp[keep])
@@ -396,7 +390,7 @@ def stars_as_gaia_lists_them(path: str | Path, mag_limit: float = 22.5) -> dict[
     return out | ({"bp_rp": truth["star_BP_RP"][keep].astype(float)} if "star_BP_RP" in truth.files else {})
 
 
-def load_bright_stars(
+def _load_bright_stars(
     paths: list[str | Path] | tuple[str | Path, ...],
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     """Concatenate bright-star ``.npz`` files into ``(ra, dec, g, bp_rp)`` arrays, deduplicating exact sky coords."""
@@ -430,7 +424,7 @@ def write_gaia_from_truth(
     """Write ShapePipe ``gaia_stars.npz`` and ``gaia_binaries.npz`` directly from truth and bright-star ``.npz`` files."""
     parts = [stars_as_gaia_lists_them(f, binary_mag_limit) for f in truth_paths]
     stars = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-    bra, bdec, bg, bcol = load_bright_stars(list(bright_stars_paths)) if bright_stars_paths else (None, None, None, None)
+    bra, bdec, bg, bcol = _load_bright_stars(list(bright_stars_paths)) if bright_stars_paths else (None, None, None, None)
     return write_gaia_catalogs(
         out_dir,
         **stars,

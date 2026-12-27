@@ -11,44 +11,7 @@ from pathlib import Path
 
 from block import K
 
-from narcissus.images.five_band.draw_r import (
-    BRIGHT_MARGIN,
-    STAR_MAG,
-    STAR_RADIUS,
-    arms_of,
-    assemble,
-    coadd,
-    draw_chip,
-    draw_r_band,
-    exposure_psf,
-    exposure_sky,
-    make_psf,
-    on_chip,
-    replace,
-    should_apply_chromatic,
-    start_worker,
-    swarp_command,
-    zoom,
-)
-
-__all__ = [
-    "BRIGHT_MARGIN",
-    "STAR_MAG",
-    "STAR_RADIUS",
-    "arms_of",
-    "assemble",
-    "coadd",
-    "draw_chip",
-    "exposure_psf",
-    "exposure_sky",
-    "make_psf",
-    "on_chip",
-    "replace",
-    "should_apply_chromatic",
-    "start_worker",
-    "swarp_command",
-    "zoom",
-]
+from narcissus.images.five_band.draw_r import draw_r_band
 
 
 if __name__ == "__main__":

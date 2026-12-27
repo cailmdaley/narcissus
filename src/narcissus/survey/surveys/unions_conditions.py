@@ -84,6 +84,7 @@ BAND_R = "cfis_megacam_r"
 N_CCD = 40
 CCD_NX = 2048
 CCD_NY = 4612
+PIXEL_SCALE = 0.187  # arcsec
 OVERSCAN_X = 32
 UNIONS_SATURATION_ADU = 32600.0
 # @sc [decision:images_and_psf.drawn_pixel_noise]
@@ -189,7 +190,7 @@ def _wcs_pixel_scale_arcsec(header: fits.Header) -> float:
     cdelt2 = abs(float(header.get("CDELT2", 0.0)))
     if cdelt1 > 0.0 and cdelt2 > 0.0:
         return float(np.sqrt(cdelt1 * cdelt2) * 3600.0)
-    return 0.187
+    return PIXEL_SCALE
 
 
 def unwrap_ra(ra: np.ndarray) -> np.ndarray:
@@ -560,7 +561,7 @@ class PsfExField:
             )[0]
         return PsfStamp(
             image=stamp,
-            pixel_scale=self._scale_cache.get(key, 0.187),
+            pixel_scale=self._scale_cache.get(key, PIXEL_SCALE),
             includes_pixel=True,
             stamp_origin=StampOrigin.TRUE_CENTER,
             interpolant=self.interpolant,

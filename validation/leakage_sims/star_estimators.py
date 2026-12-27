@@ -56,7 +56,7 @@ from sp_validation import leakage_fit
 
 from block import K
 from direct_leakage import concatenate, matched, regress
-from truth import ARMS
+from narcissus.images.five_band.truth import ARMS
 
 THETA = dict(min_sep=1.0, max_sep=100.0, nbins=10, sep_units="arcmin")
 SURVEY = dict(THETA, ra_units="deg", dec_units="deg", bin_slop=0.05, num_threads=int(os.environ.get("OMP_NUM_THREADS", 1)))

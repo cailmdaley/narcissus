@@ -23,7 +23,7 @@ import h5py
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "leakage_sims"))
-from draw import zoom as zoom_basis  # noqa: E402
+from narcissus.images.five_band.draw_r import zoom as zoom_basis  # noqa: E402
 
 FWHM = lambda T: 2.3548 * np.sqrt(np.asarray(T) / 2)  # HSM T = 2 sigma^2, arcsec^2
 

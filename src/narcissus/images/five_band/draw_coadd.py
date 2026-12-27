@@ -43,7 +43,7 @@ from narcissus.images.five_band.draw_r import arms_of, displaced_wcs, tile_heade
 from narcissus.images.five_band.truth import tangent_plane
 from narcissus.images.morphology import band_bulge_fraction
 from narcissus.images.psf.chromatic import (
-    chip_psf_trace_arcsec2,
+    chip_psf_moments,
     star_bp_rp_from_bln,
     star_spectral_moments,
     subaru_growth,
@@ -634,7 +634,7 @@ _STACKED_CACHE: dict[tuple, tuple[np.ndarray, dict[int, object]]] = {}
 _HSC_CACHE: dict[str, HscPsf] = {}
 
 
-def start(psf: Any = None) -> None:
+def _start(psf: Any = None) -> None:
     """Worker initializer: pin worker to one core and optionally bind a shared PSF."""
     global PSF
     PSF = psf
@@ -793,7 +793,7 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
             active_mask = active_flux > 0
             growth = None
             if color_band is not None:
-                area = np.array([chip_psf_trace_arcsec2(p, pixel_scale=pixel_scale) if v else 1.0 for p, v in zip(u_stamps, u_valid)])
+                area = np.array([chip_psf_moments(p, pixel_scale=pixel_scale)[2] if v else 1.0 for p, v in zip(u_stamps, u_valid)])
                 growth = subaru_growth(color_band, b_ln, area[ids]).astype(np.float32)[:, None, None]
             psf_k_by_s = {}
             for s, (_, fft) in enumerate(STAMPS):
@@ -1027,7 +1027,7 @@ def draw_coadd_bands(
     donor_paths: dict[str, str] = {}
     fft_workers = max(1, min(n_workers, 8))
     arm_workers = max(1, min(len(arm_map), n_workers, 4))
-    with ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"), initializer=start) as pool:
+    with ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"), initializer=_start) as pool:
         for band in bands:
             donor_info = donors.pop(band)
             donor_paths[band] = donor_info["path"]

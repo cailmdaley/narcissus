@@ -15,7 +15,6 @@ Not differentiable: external codes.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from enum import StrEnum
 from pathlib import Path
 import subprocess
 from typing import TYPE_CHECKING, Any
@@ -25,23 +24,13 @@ if TYPE_CHECKING:
 
     from narcissus.contracts import MeasuredCatalog
 
-from narcissus.contracts.truth import Spin2Convention
+from narcissus.contracts.truth import MDET_STEPS, Spin2Convention
 
-__all__ = ["MdetStep", "read_final_cat", "run_shapepipe", "split_images"]
+__all__ = ["read_final_cat", "run_shapepipe", "split_images"]
 
 # Standard UNIONS intrinsic shape-noise dispersion per component for inverse-variance weights.
 # @sc [decision:images_and_psf.measurement_matching_and_response]
 DEFAULT_SHAPE_NOISE_SIGMA = 0.26
-
-
-class MdetStep(StrEnum):
-    """The metacalibrated image a row was measured on: unsheared, or sheared by a step along one component."""
-
-    NOSHEAR = "noshear"
-    STEP_1P = "1p"
-    STEP_1M = "1m"
-    STEP_2P = "2p"
-    STEP_2M = "2m"
 
 
 def run_shapepipe(
@@ -111,7 +100,7 @@ def split_images(raw: Mapping[str, np.ndarray]) -> dict[str, dict[str, np.ndarra
     tile's own detection go to all five. With per-image detection (`NGMIX_SLOT`), an image keeps
     only the rows it detected.
     """
-    images = {step.value: f"_{step.value.upper()}" for step in MdetStep}
+    images = {step: f"_{step.upper()}" for step in MDET_STEPS}
     shared = [name for name in raw if not name.endswith(tuple(images.values()))]
     out = {}
     for step, suffix in images.items():

@@ -15,7 +15,7 @@ any fitted PSF model against that truth. The PSF and the stars contain:
 4. Unresolved binaries, as two shifted copies of the PSF.
 5. The CFHT MegaCam $r$ bandpass: a power-law spectrum for each color, seeing that scales as
    $\\lambda^{\\alpha(u,v)}$, and differential chromatic refraction toward the zenith.
-6. A distribution of star S/N, sky and Poisson noise (`gain = 1.67 e-/ADU`), masked pixels and
+6. A distribution of star S/N, sky and Poisson noise at the gain of delivered images, masked pixels and
    columns, and a residual sky level and gradient under each star.
 
 All chips are drawn aligned with the focal plane: pixel x and y increase with u and v. The camera
@@ -36,6 +36,8 @@ from scipy.ndimage import map_coordinates
 from scipy.special import gamma as gamma_fn
 from scipy.special import kv as bessel_kv
 
+from narcissus.survey.surveys.unions_conditions import GAIN, PIXEL_SCALE
+
 from .chromatic import load_bandpass, sed_photon_weights
 from .focal_plane import FocalPlaneLayout
 from .physical import (
@@ -54,6 +56,7 @@ from .physical import (
     jitter_from_latents,
     matern32_wavevectors,
     megacam_layout,
+    noll_zernikes,
     sed_beta_from_gi,
     unweighted_moments,
     zenith_direction_sky,
@@ -65,20 +68,14 @@ __all__ = [
     "WingAndFourthMomentConfig",
     "measure_higher_moments_batch",
     "megacam_40_layout",
-    "noll_zernikes_extended",
     "pupil_optical_otf",
     "score_pixel_model_on_exposure",
     "simulate_pixel_exposure",
 ]
 
-MEGACAM_CCD_NX: int = 2048
-MEGACAM_CCD_NY: int = 4612
-MEGACAM_PIXEL_SCALE: float = 0.187
-MEGACAM_GAIN_E_PER_ADU: float = 1.67
-
 
 def megacam_40_layout(
-    *, pixel_scale_arcsec: float = MEGACAM_PIXEL_SCALE
+    *, pixel_scale_arcsec: float = PIXEL_SCALE
 ) -> tuple[FocalPlaneLayout, dict[int, tuple[float, float]]]:
     """Build the full 40-CCD CFHT MegaCam layout (36 main 9x4 + 4 ear CCDs 36–39).
 
@@ -109,7 +106,7 @@ def megacam_40_layout(
 
 
 def measure_higher_moments_batch(
-    stamps: np.ndarray, pixel_scale: float = MEGACAM_PIXEL_SCALE, *, badpix: np.ndarray | None = None
+    stamps: np.ndarray, pixel_scale: float = PIXEL_SCALE, *, badpix: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
     """HSM adaptive and fourth moments via ShapePipe's ``psfex_interp.compute_psf_shapes_batch``.
 
@@ -135,74 +132,29 @@ def measure_higher_moments_batch(
 
 
 # ---------------------------------------------------------------------------
-# Extended Noll Zernikes (Z4..Z13) and exact annular-pupil Fourier optics OTF
+# Noll Zernikes (Z4..Z13) and exact annular-pupil Fourier optics OTF
 # ---------------------------------------------------------------------------
 
 
-def noll_zernikes_extended(
-    u_arcsec: np.ndarray,
-    v_arcsec: np.ndarray,
-    ccd_id: np.ndarray,
-    *,
-    optics: OpticsConfig,
-    trefoil_field: float = 0.045,
-    spherical_const: float = 0.06,
-    spherical_field: float = 0.04,
-    sec_astig_field: float = 0.035,
-    include_optics: bool = True,
-    include_ccd: bool = True,
-) -> np.ndarray:
-    """Vectorized Noll Zernike coefficients ``z[:, 0..13]`` [waves] across stars.
+def _zernikes(u_arcsec: np.ndarray, v_arcsec: np.ndarray, ccd_id: np.ndarray, *, cfg: PixelPsfSimConfig, optics: OpticsConfig) -> np.ndarray:
+    """`noll_zernikes` of the stars, with the higher orders `z[:, 9:14]` [waves] that shape the PSF's fourth moments.
 
-    Extends ``physical.noll_zernikes`` ($Z_4$–$Z_8$) with trefoil ($Z_9, Z_{10}$),
-    spherical aberration ($Z_{11}$, controlling optical radial wings/kurtosis), and
-    secondary astigmatism ($Z_{12}, Z_{13}$, generating optical spin-2 4th moments).
+    Trefoil is $Z_9, Z_{10}$; spherical aberration, which sets the optical wings, is $Z_{11}$; and
+    secondary astigmatism, which gives spin-2 fourth moments, is $Z_{12}, Z_{13}$.
     """
-    u = np.asarray(u_arcsec, dtype=np.float64)
-    v = np.asarray(v_arcsec, dtype=np.float64)
-    cc = np.asarray(ccd_id, dtype=np.int64)
-    n = len(u)
-    z = np.zeros((n, 14), dtype=np.float64)
-    if include_optics:
-        rf = float(optics.field_radius_arcsec)
-        x = u / rf
-        y = v / rf
+    z = np.zeros((len(u_arcsec), 14), dtype=np.float64)
+    z[:, :12] = noll_zernikes(
+        u_arcsec, v_arcsec, optics=optics, ccd_id=ccd_id, include_optics=cfg.include_optics, include_ccd=cfg.include_ccd_jumps
+    )
+    if cfg.include_optics and cfg.include_wings_m4:
+        w = cfg.wings
+        x, y = u_arcsec / optics.field_radius_arcsec, v_arcsec / optics.field_radius_arcsec
         r2 = x * x + y * y
-        piston, tx, ty = optics.night_state
-        z[:, 4] += piston + tx * x + ty * y + float(optics.defocus_curv) * r2
-        a5, a6 = optics.astig_const
-        af, ar = float(optics.astig_field), float(optics.astig_rot)
-        z[:, 5] += float(a5) + af * 2.0 * x * y + ar * (x * x - y * y)
-        z[:, 6] += float(a6) + af * (x * x - y * y) - ar * 2.0 * x * y
-        z[:, 7] += float(optics.coma_field) * y
-        z[:, 8] += float(optics.coma_field) * x
-        # Higher-order aberrations across the focal plane:
-        # Z9, Z10 (trefoil, m=3): cubic field dependence + small constant term.
-        z[:, 9] += float(trefoil_field) * (3.0 * x * x * y - y * y * y + 0.25 * y)
-        z[:, 10] += float(trefoil_field) * (x * x * x - 3.0 * x * y * y + 0.25 * x)
-        # Z11 (primary spherical, m=0): constant + quadratic field curvature.
-        z[:, 11] += float(spherical_const) + float(spherical_field) * r2
-        # Z12, Z13 (secondary astigmatism, m=2): radial-weighted quadratic astigmatism.
-        z[:, 12] += float(sec_astig_field) * (x * x - y * y) * (0.5 + r2)
-        z[:, 13] += float(sec_astig_field) * (2.0 * x * y) * (0.5 + r2)
-
-    if include_ccd:
-        hu, hv = float(optics.ccd_half_size_arcsec[0]), float(optics.ccd_half_size_arcsec[1])
-        for cid in np.unique(cc):
-            c_int = int(cid)
-            m = cc == c_int
-            dz = float(optics.ccd_defocus.get(c_int, 0.0)) + float(optics.ccd_height.get(c_int, 0.0))
-            if c_int in optics.ccd_tilt:
-                tu, tv = optics.ccd_tilt[c_int]
-                uc, vc = optics.ccd_centers_arcsec.get(c_int, (0.0, 0.0))
-                dz_arr = (
-                    dz
-                    + float(tu) * (u[m] - float(uc)) / hu
-                    + float(tv) * (v[m] - float(vc)) / hv
-                )
-                z[m, 4] += dz_arr
-            elif dz != 0.0:
-                z[m, 4] += dz
+        z[:, 9] = w.trefoil_field * (3.0 * x * x * y - y * y * y + 0.25 * y)
+        z[:, 10] = w.trefoil_field * (x * x * x - 3.0 * x * y * y + 0.25 * x)
+        z[:, 11] = w.spherical_const + w.spherical_field * r2
+        z[:, 12] = w.sec_astig_field * (x * x - y * y) * (0.5 + r2)
+        z[:, 13] = w.sec_astig_field * (2.0 * x * y) * (0.5 + r2)
     return z
 
 
@@ -459,7 +411,7 @@ class PixelPsfSimConfig:
     full_megacam_40: bool = True
     nx_ccd: int = 9
     ny_ccd: int = 4
-    pixel_scale_arcsec: float = MEGACAM_PIXEL_SCALE
+    pixel_scale_arcsec: float = PIXEL_SCALE
     stamp_size: int = 33
     pad_size: int = 48
     n_pupil: int = 128
@@ -469,7 +421,7 @@ class PixelPsfSimConfig:
     reserve_fraction: float = 0.10
     snr_range: tuple[float, float] = (32.0, 340.0)
     sky_rms_adu: float = 20.0
-    gain_e_per_adu: float = MEGACAM_GAIN_E_PER_ADU
+    gain_e_per_adu: float = GAIN
 
     # Atmospheric & fresh-spatial field (calibrated to UNIONS reserve stars + sky floor)
     seeing_fwhm_range_arcsec: tuple[float, float] = (0.55, 0.90)
@@ -686,18 +638,7 @@ def _eval_optical_otf_per_ccd_fast(
     if small_idx:
         s_all = np.concatenate(small_idx)
         uv_s = layout.pixel_to_uv(ccd[s_all], x_px[s_all], y_px[s_all])
-        z_s = noll_zernikes_extended(
-            uv_s[:, 0] * 60.0,
-            uv_s[:, 1] * 60.0,
-            ccd[s_all],
-            optics=optics,
-            trefoil_field=cfg.wings.trefoil_field if cfg.include_wings_m4 else 0.0,
-            spherical_const=cfg.wings.spherical_const if cfg.include_wings_m4 else 0.0,
-            spherical_field=cfg.wings.spherical_field if cfg.include_wings_m4 else 0.0,
-            sec_astig_field=cfg.wings.sec_astig_field if cfg.include_wings_m4 else 0.0,
-            include_optics=cfg.include_optics,
-            include_ccd=cfg.include_ccd_jumps,
-        )
+        z_s = _zernikes(uv_s[:, 0] * 60.0, uv_s[:, 1] * 60.0, ccd[s_all], cfg=cfg, optics=optics)
         out[s_all] = pupil_optical_otf(z_s, kx, ky, site=cfg.site, n_pupil=cfg.n_pupil)
 
     if grid_ccds:
@@ -706,18 +647,7 @@ def _eval_optical_otf_per_ccd_fast(
         x_all = np.tile(x_nodes, len(grid_ccds))
         y_all = np.tile(y_nodes, len(grid_ccds))
         uv_all = layout.pixel_to_uv(c_nodes, x_all, y_all)
-        z_all = noll_zernikes_extended(
-            uv_all[:, 0] * 60.0,
-            uv_all[:, 1] * 60.0,
-            c_nodes,
-            optics=optics,
-            trefoil_field=cfg.wings.trefoil_field if cfg.include_wings_m4 else 0.0,
-            spherical_const=cfg.wings.spherical_const if cfg.include_wings_m4 else 0.0,
-            spherical_field=cfg.wings.spherical_field if cfg.include_wings_m4 else 0.0,
-            sec_astig_field=cfg.wings.sec_astig_field if cfg.include_wings_m4 else 0.0,
-            include_optics=cfg.include_optics,
-            include_ccd=cfg.include_ccd_jumps,
-        )
+        z_all = _zernikes(uv_all[:, 0] * 60.0, uv_all[:, 1] * 60.0, c_nodes, cfg=cfg, optics=optics)
         otf_nodes = pupil_optical_otf(z_all, kx, ky, site=cfg.site, n_pupil=cfg.n_pupil)
         otf_nodes = otf_nodes.reshape(len(grid_ccds), n_nodes, ny_k * nx_k)
         for k_i, c_int in enumerate(grid_ccds):

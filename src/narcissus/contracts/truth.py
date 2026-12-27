@@ -292,7 +292,8 @@ _ARROW_TO_NUMPY: dict[pa.DataType, np.dtype] = {
     pa.float64(): np.dtype(np.float64),
 }
 
-_VALID_MDET_STEPS = frozenset({"noshear", "1p", "1m", "2p", "2m"})
+# The metacalibrated image a row was measured on: unsheared, or sheared by a step along one component.
+MDET_STEPS = ("noshear", "1p", "1m", "2p", "2m")
 _VALID_OBJECT_TYPES = frozenset(int(v) for v in ObjectType)
 _VALID_MORPH_TYPES = frozenset(int(v) for v in MorphType)
 _ENUM_COLUMNS: dict[str, tuple[frozenset[int], type[IntEnum]]] = {
@@ -925,10 +926,10 @@ class MeasuredCatalog(_ColumnarCatalog):
     def __post_init__(self) -> None:
         self._init_table()
         if "mdet_step" in self.table.column_names:
-            bad = set(self.table["mdet_step"].unique().to_pylist()) - _VALID_MDET_STEPS
+            bad = set(self.table["mdet_step"].unique().to_pylist()) - set(MDET_STEPS)
             if bad:
                 raise ValueError(
-                    f"Invalid mdet_step values {sorted(bad)}; expected subset of {sorted(_VALID_MDET_STEPS)}."
+                    f"Invalid mdet_step values {sorted(bad)}; expected subset of {sorted(MDET_STEPS)}."
                 )
 
     @property

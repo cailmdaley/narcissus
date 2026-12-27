@@ -8,26 +8,7 @@ import json
 
 from block import K
 
-from narcissus.images.five_band.bright_stars import (
-    BORDER,
-    BRIGHTEST,
-    FAINTEST,
-    build_bright_stars,
-    load_block_stars,
-    psf_wing,
-)
-from narcissus.images.five_band.bright_stars import (
-    default_gaia_paths as _default_gaia_paths,
-)
-
-__all__ = [
-    "BORDER",
-    "BRIGHTEST",
-    "FAINTEST",
-    "_default_gaia_paths",
-    "load_block_stars",
-    "psf_wing",
-]
+from narcissus.images.five_band.bright_stars import BRIGHTEST, build_bright_stars
 
 
 if __name__ == "__main__":

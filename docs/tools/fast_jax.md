@@ -32,9 +32,9 @@ You can differentiate the renderer with respect to every array it takes, and `ps
 ## Method
 
 A sheared Sérsic profile's Fourier transform depends on the wavevector only through $q = r_e |A \mathbf{k}|$.
-On first call (about 0.15 s), `sersic_hankel_table` builds a table of the transform $\hat{S}_n(q)$ with FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ in steps of 0.025 and $q \in [10^{-3}, 10^{4}]$.
-`eval_sersic_hankel` interpolates it with a bicubic Catmull-Rom spline in $(n, \ln q)$, whose first derivatives are continuous, and returns 1 below the table and 0 above it.
-For batched k-space rendering, an 8-piece degree-10 Horner polynomial expansion in $\ln q$ evaluates $\hat{S}_n(q)$ without table gathers to $10^{-6}$ across $n \in [0.3, 6.2]$.
+On first use (about 0.15 s), the renderer builds a table of the transform $\hat{S}_n(q)$ with FFTLog (`scipy.fft.fht`) over $n \in [0.3, 6.2]$ in steps of 0.025 and $q \in [10^{-3}, 10^{4}]$.
+Eight polynomials of degree 10 in $\ln q$ hold each row of the table to $10^{-6}$, and a Catmull-Rom spline interpolates their coefficients in $n$, so first derivatives are continuous.
+The transform is 1 below the table and 0 above it.
 Each stamp multiplies $\hat{S}_n(q)$, evaluated at the sky wavevectors $J^{-\mathsf{T}} \mathbf{k}$, by the object's PSF transform and a separable subpixel phase with folded `fftshift` signs, then applies a pruned inverse FFT and crops.
 Multi-component galaxies pass a tuple of `(weight, hlr, n, g1, g2)` tuples to share one PSF contraction, phase shift, and inverse FFT across components.
 Between pixels, the PSF is its samples interpolated with PSFEx's Lanczos-3 kernel (`lanczos=True`, the default).

@@ -26,7 +26,7 @@ from direct_leakage import matched, normal_equations, selected
 from narcissus.observe.psf_leakage import leakage_terms, response
 from pairing_scatter import CUTS
 from sp_validation import response as sp_response
-from truth import ARMS
+from narcissus.images.five_band.truth import ARMS
 
 jax.config.update("jax_enable_x64", True)
 SIZES, SNRS = (0.4, 0.55, 0.7, 0.9, 1.2, 1.7, 2.4, 3.6, 9.0), (10, 13, 17, 25, 40, 80, 500)

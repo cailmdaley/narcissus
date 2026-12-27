@@ -31,7 +31,7 @@ from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
 from narcissus.survey.surveys.unions_conditions import GAIN, unwrap_ra
 
-__all__ = ["CoaddSet", "coadd", "coadd_psf_stamps", "resolve_swarp_launcher"]
+__all__ = ["CoaddSet", "coadd", "coadd_psf_stamps"]
 
 _SWARP_GEOMETRY_KEYS: tuple[str, ...] = (
     "NAXIS",
@@ -81,7 +81,7 @@ class CoaddSet:
         return fits.getheader(self.science_path, 0)
 
 
-def resolve_swarp_launcher(
+def _swarp_launcher(
     *,
     swarp_bin: str | None = None,
     container: str | Path | None = None,
@@ -528,7 +528,7 @@ def coadd(
         else bool(subtract_back)
     )
 
-    launcher = resolve_swarp_launcher(
+    launcher = _swarp_launcher(
         swarp_bin=swarp_bin,
         container=container,
         bind_paths=(work_path, dest_dir),

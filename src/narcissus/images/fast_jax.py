@@ -10,10 +10,9 @@ coefficients, and the WCS Jacobians, differentiable in all of them, and batches 
 
 The table is built in memory on first use (about 0.15 s) via exact single-threaded
 FFTLog 2D Hankel transforms over ``n in [0.3, 6.2]`` (padded by one ghost knot on
-each side and preserving signed oscillatory lobes for ``n < 0.5``). `eval_sersic_hankel`
-evaluates it with C^1 bicubic Catmull-Rom interpolation in ``(n, ln q)`` over ``q in [1e-3, 1e4]``;
-batched k-space rendering evaluates an 8-piece degree-10 polynomial expansion in ``ln q`` (exact
-to ``1e-6`` across all ``n in [0.3, 6.2]``) using gather-free SIMD Horner evaluation.
+each side and preserving signed oscillatory lobes for ``n < 0.5``). It is read as 8 polynomials
+of degree 10 in ``ln q`` over ``q in [1e-3, 1e4]`` (to ``1e-6`` across all ``n``), evaluated without
+gathers, whose coefficients are interpolated in ``n`` with C^1 Catmull-Rom weights.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ _POLY_Q_INNER: tuple[float, ...] = (0.1, 0.5, 1.5, 3.5, 8.0, 20.0, 100.0)  # 7 i
 
 
 @lru_cache(maxsize=1)
-def sersic_hankel_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _sersic_hankel_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build and cache the exact 2D Hankel transform table ``S_hat(n, ln q)`` via FFTLog.
 
     Computes the order-0 2D Hankel transform of the untruncated unit-flux,
@@ -87,7 +86,7 @@ def sersic_hankel_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 @lru_cache(maxsize=1)
 def _sersic_poly_table() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """8-piece degree-10 monomial coefficients in scaled ``ln q`` for gather-free SIMD evaluation."""
-    n_grid, ln_q, table = sersic_hankel_table()
+    n_grid, ln_q, table = _sersic_hankel_table()
     edges = np.array([ln_q[0], *(np.log(q) for q in _POLY_Q_INNER), ln_q[-1]], dtype=np.float64)
     mids = 0.5 * (edges[:-1] + edges[1:])
     inv_half = 2.0 / (edges[1:] - edges[:-1])
@@ -119,56 +118,6 @@ def _catmull_rom_weights(t: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array,
     return w0, w1, w2, w3
 
 
-def eval_sersic_hankel(
-    sersic_n: jax.Array,
-    q: jax.Array,
-    *,
-    dtype: Any = jnp.float64,
-) -> jax.Array:
-    """Evaluate smooth bicubic Catmull-Rom ``S_hat(n, q)`` for arbitrary broadcastable arrays.
-
-    Returns ``1.0`` below ``q_min`` and ``0.0`` above ``q_max``. Differentiable in both
-    ``sersic_n`` and ``q``.
-    """
-    n_grid_np, ln_q_np, table_np = sersic_hankel_table()
-    tab = jnp.asarray(table_np, dtype=dtype)
-    n0 = jnp.asarray(n_grid_np[0], dtype=dtype)
-    dn = jnp.asarray(n_grid_np[1] - n_grid_np[0], dtype=dtype)
-    lq0 = jnp.asarray(ln_q_np[0], dtype=dtype)
-    dlq = jnp.asarray(ln_q_np[1] - ln_q_np[0], dtype=dtype)
-    q_min = jnp.asarray(np.exp(ln_q_np[0]), dtype=dtype)
-    q_max = jnp.asarray(np.exp(ln_q_np[-1]), dtype=dtype)
-    n_len, q_len = tab.shape
-
-    u_n = (jnp.asarray(sersic_n, dtype=dtype) - n0) / dn
-    u_n_clip = jnp.clip(u_n, 1.0, float(n_len - 2) - 1e-6)
-    i_n = jnp.floor(u_n_clip).astype(jnp.int32)
-    t_n = u_n_clip - i_n.astype(dtype)
-
-    q_arr = jnp.asarray(q, dtype=dtype)
-    q_safe = jnp.maximum(q_arr, q_min)
-    u_q = (jnp.log(q_safe) - lq0) / dlq
-    u_q_clip = jnp.clip(u_q, 0.0, float(q_len - 1) - 1e-6)
-    i_q = jnp.floor(u_q_clip).astype(jnp.int32)
-    t_q = u_q_clip - i_q.astype(dtype)
-
-    wn = _catmull_rom_weights(t_n)
-    wq = _catmull_rom_weights(t_q)
-    in_idx = [jnp.clip(i_n + k, 0, n_len - 1) for k in (-1, 0, 1, 2)]
-    iq_idx = [jnp.clip(i_q + k, 0, q_len - 1) for k in (-1, 0, 1, 2)]
-
-    val = jnp.zeros_like(q_safe)
-    for a, w_a in enumerate(wn):
-        row_val = jnp.zeros_like(q_safe)
-        for b, w_b in enumerate(wq):
-            row_val = row_val + w_b * tab[in_idx[a], iq_idx[b]]
-        val = val + w_a * row_val
-
-    val = jnp.where(q_arr <= q_min, jnp.asarray(1.0, dtype=dtype), val)
-    val = jnp.where(q_arr >= q_max, jnp.asarray(0.0, dtype=dtype), val)
-    return val
-
-
 def _select8(v, b0: jax.Array, b1: jax.Array, b2: jax.Array) -> jax.Array:
     """Select one of 8 arrays with a 3-level binary ``jnp.where`` tree (gather-free SIMD blend)."""
     l0 = jnp.where(b0, v[1], v[0])
@@ -180,7 +129,7 @@ def _select8(v, b0: jax.Array, b1: jax.Array, b2: jax.Array) -> jax.Array:
 
 def _eval_sersic_hankel_q2(sersic_n: jax.Array, q2: jax.Array, *, dtype: Any) -> jax.Array:
     """Gather-free 8-piece degree-10 Horner evaluation of ``S_hat(n, sqrt(q2))`` for 1D ``sersic_n`` ``(N,)``."""
-    n_grid_np, _, _ = sersic_hankel_table()
+    n_grid_np, _, _ = _sersic_hankel_table()
     edges_np, mids_np, inv_half_np, coeffs_np = _sersic_poly_table()
     n_len = len(n_grid_np)
     n0 = jnp.asarray(n_grid_np[0], dtype=dtype)

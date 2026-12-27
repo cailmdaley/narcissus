@@ -76,7 +76,7 @@ def tile_header(tile: str, *, kit_dir: str | Path | None = None) -> tuple[fits.H
     return h, exps
 
 
-def load_held_out_stars(path: str | Path) -> dict[str, np.ndarray]:
+def _load_held_out_stars(path: str | Path) -> dict[str, np.ndarray]:
     """Usable held-out stars with residuals ``d = (de1, de2, dT/T)``, pixels on the trimmed chip."""
     c = dict(np.load(path))
     d = np.stack(
@@ -214,7 +214,7 @@ def should_apply_chromatic(truth: Any, achromatic: bool = False) -> bool:
     return all(k in truth for k in ("star_B_LN", "star_V_DCR", "gal_B_LN", "gal_V_DCR"))
 
 
-def start_worker(path: str | Path, wanted: Sequence[str] | None, rays_path: str = "", bright_path: str = "") -> None:
+def _start_worker(path: str | Path, wanted: Sequence[str] | None, rays_path: str = "", bright_path: str = "") -> None:
     """Pin a worker to one core and load the input catalogue."""
     global TRUTH, LAYERS, ARMS, PLANE, _RAYS_CACHE, _BRIGHT_CACHE
     pin_worker()
@@ -377,7 +377,7 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     return exp, ccd, n_gal, int(bright.sum())
 
 
-def replace(hdus: list[fits.PrimaryHDU | fits.ImageHDU], path: Path) -> None:
+def _replace(hdus: list[fits.PrimaryHDU | fits.ImageHDU], path: Path) -> None:
     """Atomically write an HDUList to ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -386,7 +386,7 @@ def replace(hdus: list[fits.PrimaryHDU | fits.ImageHDU], path: Path) -> None:
 
 
 # @sc [decision:images_and_psf.dead_pixels]
-def assemble(task: tuple) -> None:
+def _assemble(task: tuple) -> None:
     """Exposure files in ShapePipe's layout: one image per arm, one 1/rms^2 weight and flag map for all.
 
     The dead pixels of the real chip are 0 in a delivered image, as CFHT leaves them.
@@ -408,7 +408,7 @@ def assemble(task: tuple) -> None:
             inv_var = (1.0 / np.square(np.asarray(rms, dtype=np.float32)))[:, None, None]
             data = np.where(flag == 0, inv_var, np.float32(0.0)).astype(np.float32)
         files, path = [], out / f"shared/simu_{part}-{exp}.fits"
-    replace(
+    _replace(
         [fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))]
         + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)],
         path,
@@ -434,7 +434,7 @@ def swarp_command(cfg: dict[str, Any], *, kit_dir: str | Path | None = None) -> 
     return exe, env
 
 
-def coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
+def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, sky removed."""
     tile, arm, out, threads, cfg = task
     header, exps = tile_header(tile, kit_dir=cfg.get("_kit_dir"))
@@ -488,7 +488,7 @@ def coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     shutil.rmtree(tmp)
 
 
-def make_psf(task: tuple) -> None:
+def _make_psf(task: tuple) -> None:
     """Worker computing and saving ``truepsf/<exp>.npz`` for one exposure."""
     exp, cfg, prior, stars, smooth, out = task
     np.savez(out / f"truepsf/{exp}.npz", **exposure_psf(exp, cfg, prior, stars, smooth))
@@ -541,17 +541,17 @@ def draw_r_band(
     (out_dir / "arms.txt").write_text("".join(f"{arm}\n" for arm in drawn_arms))
 
     val_path = Path(val_stars_path) if val_stars_path is not None else (kit_root / "kit/trial/val.npz")
-    stars, prior = load_held_out_stars(val_path), dict(np.load(prior_path))
+    stars, prior = _load_held_out_stars(val_path), dict(np.load(prior_path))
     stars = {k: v[np.isin(stars["exposure"], [int(e) for e in exps])] for k, v in stars.items()}
 
     mp_ctx = get_context("spawn")
     with ProcessPoolExecutor(max(1, min(n_workers, len(exps))), mp_context=mp_ctx) as pool:
-        list(pool.map(make_psf, [(e, run_cfg, prior, stars, smooth_wings, out_dir) for e in exps]))
+        list(pool.map(_make_psf, [(e, run_cfg, prior, stars, smooth_wings, out_dir) for e in exps]))
     print("true PSFs drawn", flush=True)
     with ProcessPoolExecutor(
         max(1, min(n_workers, len(exps) * 40)),
         mp_context=mp_ctx,
-        initializer=start_worker,
+        initializer=_start_worker,
         initargs=(str(truth_path), arms, run_cfg["rays"], run_cfg["bright_stars"]),
     ) as pool:
         for r in pool.map(draw_chip, [(e, c, run_cfg, out_dir) for e in exps for c in range(40)]):
@@ -566,14 +566,14 @@ def draw_r_band(
         for part in ("weight", "flag", *drawn_arms)
     ]
     with ProcessPoolExecutor(max(1, min(n_workers, len(assemble_tasks))), mp_context=mp_ctx) as pool:
-        list(pool.map(assemble, assemble_tasks))
+        list(pool.map(_assemble, assemble_tasks))
     if not exposures:
         coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in clean]
         if coadd_pairs:
             swarp_threads = max(1, min(8, max(1, n_workers // len(coadd_pairs))))
             coadd_workers = max(1, min(len(coadd_pairs), max(1, n_workers // swarp_threads)))
             with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
-                list(pool.map(coadd, [(t, arm, out_dir, swarp_threads, run_cfg) for t, arm in coadd_pairs]))
+                list(pool.map(_coadd, [(t, arm, out_dir, swarp_threads, run_cfg) for t, arm in coadd_pairs]))
     shutil.rmtree(out_dir / "tmp")
     print("done", flush=True)
     return drawn_arms

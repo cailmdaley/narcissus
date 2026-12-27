@@ -28,10 +28,10 @@ from .physical import (
     simulate_star_moments,
 )
 
-__all__ = ["draw_star_moments", "slice_trace"]
+__all__ = ["draw_star_moments"]
 
 
-def slice_trace(trace: Mapping[str, Any], sel: np.ndarray) -> dict[str, Any]:
+def _slice_trace(trace: Mapping[str, Any], sel: np.ndarray) -> dict[str, Any]:
     """Subset every per-star entry of a `simulate_star_moments` trace to indices or a boolean mask."""
     n_stars = len(trace["exp_idx"])
     return {
@@ -166,6 +166,6 @@ def draw_star_moments(
             "wind_speed_mps": [a.wind_speed_mps for a in atmospheres],
             "wind_dir_deg": [a.wind_dir_deg for a in atmospheres],
         },
-        "train": slice_trace(trace, ~is_test),
-        "test": slice_trace(trace, is_test),
+        "train": _slice_trace(trace, ~is_test),
+        "test": _slice_trace(trace, is_test),
     }

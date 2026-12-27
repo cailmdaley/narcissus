@@ -134,11 +134,11 @@ DEFAULT_FOLDING_THRESHOLD = 1e-4
 DEFAULT_MAX_FFT_SIZE = 32768
 DEFAULT_STAMP_MAX = 256
 PSF_EVAL_CHUNK = 256
-BRIGHT_STAR_MAG_CUT = 17.5
+_BRIGHT_STAR_MAG_CUT = 17.5
 BRIGHT_MARGIN = 3000
 # @sc [label:units] nanomaggy-ab-zeropoint
 # AB zero point of a flux in nanomaggies, as in `contracts.nanomaggies`.
-NANOMAGGY_ZP = 22.5
+_NANOMAGGY_ZP = 22.5
 
 _FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
 
@@ -745,7 +745,7 @@ def inject_arms(
                 flg_orig = None
                 has_real_wht = False
 
-        flux_scale = 10.0 ** (0.4 * (zp - NANOMAGGY_ZP))
+        flux_scale = 10.0 ** (0.4 * (zp - _NANOMAGGY_ZP))
 
         # Project all arms to CCD pixel coordinates (pre-filtering to CCD sky bbox + 0.3 deg
         # margin so far-away objects never hit cubic TAN+PV polynomial fold-over outside the CCD).
@@ -871,7 +871,7 @@ def inject_arms(
                     star_mags = ab_magnitude(arm_cols[name]["flux"])
                     is_bright_truth = (
                         c["point"]
-                        & (star_mags < BRIGHT_STAR_MAG_CUT)
+                        & (star_mags < _BRIGHT_STAR_MAG_CUT)
                         & (x > -BRIGHT_MARGIN)
                         & (x < nx + BRIGHT_MARGIN)
                         & (y > -BRIGHT_MARGIN)
@@ -887,7 +887,7 @@ def inject_arms(
                             deposit(name, int(oi), core, light[core])
                             light[core] = 0.0
                         syn_bufs[name] += light
-                    stars = stars[star_mags[stars] >= BRIGHT_STAR_MAG_CUT]
+                    stars = stars[star_mags[stars] >= _BRIGHT_STAR_MAG_CUT]
                 for i, stamp, sersic in (
                     (stars, np.zeros(len(stars), int), None),
                     (galaxies, size[galaxies], tuple(c[k][galaxies] for k in ("hlr", "n", "g1", "g2"))),

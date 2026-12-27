@@ -10,60 +10,7 @@ from pathlib import Path
 
 from block import K
 
-from narcissus.images.five_band.draw_coadd import (
-    CELL,
-    HSC,
-    MARGIN,
-    PATCH,
-    SATURATION,
-    SKY_I,
-    WING_JOIN,
-    WING_REACH,
-    HscPsf,
-    N,
-    StackedPsf,
-    bright_star_magnitudes,
-    correlated_noise,
-    draw_coadd_bands,
-    draw_light,
-    galaxies_of,
-    galaxy_magnitudes,
-    patch,
-    pixel_correlation,
-    read_donor,
-    star_magnitudes,
-    star_wing,
-    start,
-    steepness,
-)
-from narcissus.images.five_band.draw_coadd import write_coadd as write
-
-__all__ = [
-    "CELL",
-    "HSC",
-    "MARGIN",
-    "PATCH",
-    "SATURATION",
-    "SKY_I",
-    "WING_JOIN",
-    "WING_REACH",
-    "HscPsf",
-    "N",
-    "StackedPsf",
-    "bright_star_magnitudes",
-    "correlated_noise",
-    "draw_light",
-    "galaxies_of",
-    "galaxy_magnitudes",
-    "patch",
-    "pixel_correlation",
-    "read_donor",
-    "star_magnitudes",
-    "star_wing",
-    "start",
-    "steepness",
-    "write",
-]
+from narcissus.images.five_band.draw_coadd import draw_coadd_bands
 
 
 if __name__ == "__main__":

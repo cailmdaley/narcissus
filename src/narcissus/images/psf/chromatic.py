@@ -22,6 +22,8 @@ from typing import Any
 
 import numpy as np
 
+from narcissus.survey.surveys.unions_conditions import PIXEL_SCALE
+
 __all__ = [
     "load_bandpass",
     "sed_photon_weights",
@@ -31,7 +33,6 @@ __all__ = [
     "star_spectral_moments",
     "star_bp_rp_from_bln",
     "chip_psf_moments",
-    "chip_psf_trace_arcsec2",
     "megacam_chromatic_distortion",
     "SUBARU_LAM_REF_NM",
     "subaru_growth",
@@ -477,18 +478,13 @@ def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray) -> np.
     return np.expm1(HSC_Z_OFFSET + slope * np.where(np.isfinite(b), b - HSC_Z_BLN_REF, 0.0))
 
 
-def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> tuple[float, float, float]:
+def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = PIXEL_SCALE) -> tuple[float, float, float]:
     """Adaptive moments ``(g1, g2, T_arcsec2)`` of a chip PSF stamp via ShapePipe's ``star_field.moments``."""
     from shapepipe.modules.psfex_reg_package import star_field
 
     g1, g2, t_pix = star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0]
     t = max(float(t_pix) * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
     return (float(g1) if np.isfinite(g1) else 0.0), (float(g2) if np.isfinite(g2) else 0.0), t
-
-
-def chip_psf_trace_arcsec2(stamp: np.ndarray, *, pixel_scale: float = 0.187) -> float:
-    """Adaptive-moment trace ``T = 2 * sigma_HSM^2`` [arcsec^2] via ShapePipe's ``star_field.moments``."""
-    return chip_psf_moments(stamp, pixel_scale=pixel_scale)[2]
 
 
 # @sc [decision:images_and_psf.megacam_chromatic_psf]

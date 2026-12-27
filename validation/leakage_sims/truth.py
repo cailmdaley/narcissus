@@ -8,63 +8,7 @@
 import argparse
 import json
 
-from narcissus.images.five_band.truth import (
-    ARMS,
-    COLOR_MORPH_RHO,
-    COLOR_R_EDGES,
-    COLOR_Z_EDGES,
-    DEFAULT_COUNTS_NAMES,
-    DUST_BANDS,
-    MAUNAKEA_AIR,
-    N_SLICES,
-    R_ANCHOR,
-    R_MAX,
-    SHEAR,
-    SLICES,
-    build_truth,
-    like_deep_colors,
-    like_deep_counts,
-    milky_way_dust,
-    near_exposures,
-    quarter_turns,
-    read_skills,
-    resolve_counts_path,
-    sample_stars,
-    shears,
-    slices,
-    tangent_plane,
-)
-
-__all__ = [
-    "ARMS",
-    "COLOR_MORPH_RHO",
-    "COLOR_R_EDGES",
-    "COLOR_Z_EDGES",
-    "DEFAULT_COUNTS_NAMES",
-    "DUST_BANDS",
-    "MAUNAKEA_AIR",
-    "N_SLICES",
-    "R_ANCHOR",
-    "R_MAX",
-    "SHEAR",
-    "SLICES",
-    "like_deep_colors",
-    "like_deep_counts",
-    "main",
-    "milky_way_dust",
-    "near_exposures",
-    "quarter_turns",
-    "read_skills",
-    "resolve_counts_path",
-    "sample_stars",
-    "shears",
-    "slices",
-    "tangent_plane",
-]
-
-
-def main(cfg, out, make_arms, counts=None, colors=None, bulge_disk=False):
-    return build_truth(cfg, out, make_arms=make_arms, counts=counts, colors=colors, bulge_disk=bulge_disk)
+from narcissus.images.five_band.truth import build_truth, quarter_turns, resolve_counts_path, shears, slices
 
 
 if __name__ == "__main__":
@@ -79,11 +23,5 @@ if __name__ == "__main__":
     with open(a.block) as fh:
         cfg = json.load(fh)
     counts = resolve_counts_path(cfg, counts=a.counts, no_counts=a.no_counts)
-    main(
-        cfg,
-        a.out,
-        slices if a.slices else shears if a.shears else quarter_turns,
-        counts,
-        a.colors,
-        a.bulge_disk,
-    )
+    make_arms = slices if a.slices else shears if a.shears else quarter_turns
+    build_truth(cfg, a.out, make_arms=make_arms, counts=counts, colors=a.colors, bulge_disk=a.bulge_disk)

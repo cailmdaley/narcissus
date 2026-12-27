@@ -25,9 +25,6 @@ __getattr__, __dir__, __all__ = lazy_exports(
         "bright_stars": ["add_stars", "bleed", "star_light"],
         "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters", "shear_ellipticity"],
         "injection": [
-            "DEFAULT_FOLDING_THRESHOLD",
-            "DEFAULT_MAX_FFT_SIZE",
-            "DEFAULT_STAMP_MAX",
             "ImageSet",
             "InjectedExposure",
             "default_gsparams",

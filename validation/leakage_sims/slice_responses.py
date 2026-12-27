@@ -26,8 +26,8 @@ import yaml
 
 from sp_validation import response, score_weight
 from sp_validation import zslice_blending as zb
-from truth import N_SLICES as N
-from truth import SHEAR, SLICES, tangent_plane
+from narcissus.images.five_band.truth import N_SLICES as N
+from narcissus.images.five_band.truth import SHEAR, SLICES, tangent_plane
 
 SIDE = 5  # patches along a tile's side
 NAMES = [f"<{SLICES[0]:.2f}", *(f"{lo:.2f}-{hi:.2f}" for lo, hi in zip(SLICES, SLICES[1:])), f">{SLICES[-1]:.2f}"]

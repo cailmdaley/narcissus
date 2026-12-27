@@ -18,7 +18,6 @@ from narcissus.images.morphology import (
 )
 from narcissus.images.psf.chromatic import (
     chip_psf_moments,
-    chip_psf_trace_arcsec2,
     megacam_chromatic_distortion,
     star_bp_rp_from_bln,
     star_spectral_moments,
@@ -62,7 +61,7 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
     psf /= psf.sum()
     basis = psf[None]
     frame = (1024.0, 1024.0, 2306.0, 2306.0)
-    t_psf = chip_psf_trace_arcsec2(psf, pixel_scale=0.187)
+    t_psf = chip_psf_moments(psf, pixel_scale=0.187)[2]
     _, _, t_pix = _hsm_pixel(psf)
     np.testing.assert_allclose(t_psf, t_pix * 0.187**2, rtol=1e-2)
 
@@ -111,7 +110,6 @@ def test_megacam_chromatic_distortion_seeing_dilution_g_psf():
     ellip_psf /= ellip_psf.sum()
     g1, g2, t_psf = chip_psf_moments(ellip_psf, pixel_scale=0.187)
     np.testing.assert_allclose([g1, g2], [0.05, -0.03], atol=1e-3)
-    np.testing.assert_allclose(t_psf, chip_psf_trace_arcsec2(ellip_psf, pixel_scale=0.187), rtol=1e-12)
 
     hdr = _megacam_header(top=False)
     geom = colour_term.exposure_geometry_from_header(hdr)
@@ -370,8 +368,8 @@ def test_coadd_psf_follows_color_as_shapepipe_stretches_it():
         canvas = draw_coadd.patch((header, 0, 0, stars, empty, ["a"], psf, band, b))[2]["a"]
         m = draw_coadd.MARGIN
         cuts = [canvas[600 + m - 25 : 600 + m + 26, int(v) + m - 25 : int(v) + m + 26] / 1e4 for v in x]
-        area = chip_psf_trace_arcsec2(model, pixel_scale=scale)
-        size = np.array([chip_psf_trace_arcsec2(c, pixel_scale=scale) for c in cuts])
+        area = chip_psf_moments(model, pixel_scale=scale)[2]
+        size = np.array([chip_psf_moments(c, pixel_scale=scale)[2] for c in cuts])
         np.testing.assert_allclose(size / area - 1, subaru_growth(band, b, area), rtol=0.02, atol=2e-5)
         if band == "g":
             for c, color in zip(cuts, b):
