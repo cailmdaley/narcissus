@@ -30,6 +30,12 @@ BULGE_DISK_COLOR_OFFSETS: dict[str, float] = {
 }
 
 
+# Share of the ``r`` light in the bulge, by the galaxy's Sérsic index: a single-Sérsic fit to the drawn bulge plus
+# disk, seen with Euclid's PSF, returns that index. A galaxy of index 1 or less is a disk alone.
+# @sc [decision:images_and_psf.bulge_disk_morphology]
+BULGE_SHARE: dict[float, float] = {1.0: 0.0, 1.25: 0.12, 1.5: 0.22, 2.0: 0.41, 2.5: 0.62, 3.0: 0.82, 4.0: 0.85}
+
+
 # @sc [decision:images_and_psf.bulge_disk_morphology]
 def bulge_disk_parameters(
     hlr: np.ndarray,
@@ -40,8 +46,6 @@ def bulge_disk_parameters(
     size_ratio: float = 0.50,
     bulge_thickness: float = 0.65,
     disk_thickness: float = 0.20,
-    min_bulge_frac: float = 0.10,
-    max_bulge_frac: float = 0.90,
     min_bulge_n: float = 2.5,
     max_bulge_n: float = 4.5,
 ) -> dict[str, np.ndarray]:
@@ -61,8 +65,6 @@ def bulge_disk_parameters(
         Ratio ``bulge_hlr / disk_hlr``.
     bulge_thickness, disk_thickness : float, optional
         Intrinsic 3D oblate thickness ``c / a`` of the bulge and disk.
-    min_bulge_frac, max_bulge_frac : float, optional
-        Reference ``r``-band bulge-to-total fraction bounds across ``sersic_n in [0.6, 4.5]``.
     min_bulge_n, max_bulge_n : float, optional
         Bounds on the bulge Sérsic index.
 
@@ -78,9 +80,7 @@ def bulge_disk_parameters(
     ang = np.radians(2.0 * np.asarray(pa_deg, dtype=np.float64))
     c2, s2 = np.cos(ang), np.sin(ang)
 
-    # Smooth r-band bulge fraction from Sérsic index.
-    t = (np.log(np.clip(n_a, 0.5, 5.0)) - np.log(0.6)) / (np.log(4.5) - np.log(0.6))
-    bulge_frac_r = np.clip(min_bulge_frac + (max_bulge_frac - min_bulge_frac) * t, 0.0, 1.0)
+    bulge_frac_r = np.interp(n_a, list(BULGE_SHARE), list(BULGE_SHARE.values()))
 
     # Preserve r-band second-moment area: hlr^2 = f_r * hlr_b^2 + (1 - f_r) * hlr_d^2.
     disk_hlr = hlr_a / np.sqrt((1.0 - bulge_frac_r) + bulge_frac_r * size_ratio * size_ratio)

@@ -1,6 +1,6 @@
 """Describe the 100 pairs of neighboring tiles that calibrate the shear bias of the survey.
 
-    pairs.py SET
+    pairs.py SET [--draw D]
 
 The tiles are those of the 20 blocks of `leakage_sims/plan_blocks.py` ($K/blocks), whose exposures $K/kit/exp holds:
 20 areas of the survey, each with its own star density. Each block gives five pairs of neighbors in one row of
@@ -8,14 +8,18 @@ tiles; pair 000 is 182.277 and 183.277. Half 1 (pairs 000 to 049) takes three pa
 even ones, half 2 the rest, so both halves span every area and star density.
 
 Each pair has its own seed and its own patch of SKiLLS, on a 10 x 10 grid over SKiLLS's 108 square degrees; the
-halves alternate on the grid like the squares of a chessboard. A pair needs about 1.7 degrees of SKiLLS on a side,
-so neighboring patches share some galaxies, at other places, under other noise and PSFs.
+halves alternate on the grid like the squares of a chessboard. A pair reads about 2.9 degrees of SKiLLS on a side,
+the reach of its exposures, but its two tiles cover 1 by 0.5 degrees, so a galaxy is measured in about one pair.
 
-15 pairs of each half are drawn without Subaru z, as 30% of the survey is: SET/pairs.csv says which.
-Writes SET/blocks/NNN.json and SET/pairs.csv."""
+Draw D (1 by default) of the same tiles turns the galaxy catalog D - 1 times by 90 degrees and takes new seeds. Even
+draws swap the halves' squares. So the draws share most of their galaxies, turned, under other PSFs and new noise.
+
+15 pairs of each half are drawn without Subaru z, as 30% of the survey is: SET/pairs.csv says which. The coadds take
+their noise, PSF and masks from seven real tiles in turn, in both halves (SET/donors.csv).
+Writes SET/blocks/NNN.json, SET/pairs.csv and SET/donors.csv."""
+import argparse
 import csv
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +29,9 @@ from narcissus.images.five_band.truth import tangent_plane
 
 SKILLS_RA, SKILLS_DEC = (211.5, 223.5), (-4.5, 4.5)
 WITHOUT_Z = 15  # pairs of each half
-SEED = 3000  # pair n draws with SEED + n
+SEED = 3000  # pair n of draw D has seed SEED + 1000 (D - 1) + n
+# Real tiles at the quantiles of the real Subaru z noise (FLUXERR_z 0.12 to 0.23) that span its PSF size, in $K/donors
+DONORS = ("350.239", "176.278", "268.284", "243.275", "214.267", "240.275", "248.270")
 
 
 def neighbors(tiles):
@@ -46,7 +52,12 @@ def half_width(cfg):
 
 
 if __name__ == "__main__":
-    out = Path(sys.argv[1])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("set", type=Path)
+    ap.add_argument("--draw", type=int, default=1)
+    a = ap.parse_args()
+    out, turns = a.set, a.draw - 1
+    seed = SEED + 1000 * turns
     (out / "blocks").mkdir(parents=True, exist_ok=True)
     halves = [[], []]
     for b in range(20):
@@ -58,10 +69,10 @@ if __name__ == "__main__":
     halves[0].sort(key=lambda bp: bp[1] != ("182.277", "183.277"))
     assert len(halves[0]) == len(halves[1]) == 50 and halves[0][0][1] == ("182.277", "183.277")
 
-    rng = np.random.default_rng(SEED)
+    rng = np.random.default_rng(seed)
     without_z = set(1 + rng.choice(49, WITHOUT_Z, replace=False)) | set(50 + rng.choice(50, WITHOUT_Z, replace=False))
     grid = [(i, j) for j in range(10) for i in range(10)]
-    cells = [[c for c in grid if sum(c) % 2 == h] for h in (0, 1)]
+    cells = [[c for c in grid if (sum(c) + turns) % 2 == h] for h in (0, 1)]
     rows = []
     for h, pairs in enumerate(halves):
         for k, (b, tiles) in enumerate(pairs):
@@ -73,15 +84,17 @@ if __name__ == "__main__":
             dec = dec_lo + (dec_hi - dec_lo) * j / 9
             ra_w = w / np.cos(np.radians(abs(dec) + w))
             ra = SKILLS_RA[0] + ra_w + (SKILLS_RA[1] - SKILLS_RA[0] - 2 * ra_w) * i / 9
-            cfg |= dict(seed=SEED + n, patch_centre=[round(ra, 3), round(dec, 3)],
+            cfg |= dict(seed=seed + n, patch_centre=[round(ra, 3), round(dec, 3)], quarter_turns=turns,
                         skills=f"{K}/kit/skills/skills_v07Ds_input_part*.feather", star_magnitudes=f"{K}/kit/trial/stars_r.npz")
             json.dump(cfg, open(out / "blocks" / f"{n:03d}.json", "w"))
             rows.append(dict(pair=f"{n:03d}", half=h + 1, tiles=" ".join(tiles), block=f"{b:02d}", subaru_z=int(n not in without_z),
-                             seed=SEED + n, patch_ra=round(ra, 3), patch_dec=round(dec, 3), half_width=round(w, 3),
+                             seed=seed + n, patch_ra=round(ra, 3), patch_dec=round(dec, 3), half_width=round(w, 3),
                              exposures=len(cfg["rms"]), star_density=cfg["star_density"]))
     with open(out / "pairs.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader(), writer.writerows(rows)
+    lines = [f"{r['pair']},{DONORS[n % len(DONORS)]}" for n, r in enumerate(rows)]
+    (out / "donors.csv").write_text("\n".join(["pair,donor", *lines]) + "\n")
     for h in (1, 2):
         mine = [r for r in rows if r["half"] == h]
         print(f"half {h}: {len(mine)} pairs, {sum(r['subaru_z'] for r in mine)} with Subaru z, "

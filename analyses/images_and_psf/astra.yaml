@@ -266,8 +266,13 @@ decisions:
       noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
       `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
       in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
-      between Sersic index `n` and `g - i`.
-      Values: COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
+      between Sersic index `n` and `g - i`. At fixed `n` color also goes with
+      size, with strength `COLOR_SIZE_RHO` in each bin of `COLOR_Z_EDGES`: in
+      Euclid Q1, redder galaxies beyond `z = 1.25` are larger. The strengths are
+      fitted on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r`
+      agree within 0.05 or 2 sigma, against 6 with no such link.
+      Values: COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09,
+      0.09, 0.285, 0.285, 0.285, 0.285); COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
       COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515.
     options:
@@ -303,9 +308,15 @@ decisions:
       decomposes each galaxy into a smaller, rounder, redder bulge and a
       larger, flatter, bluer disk that share position angle and cosmic shear,
       conserve total flux in every band, and approximately preserve `r`-band
-      area and ellipticity; its parameters were tuned against real-sky
-      bright-galaxy `r+z` shape targets (`T_rz / T_r`, `<e_rz^2> / <e_r^2>`,
-      and shear-information gain).
+      area and ellipticity. The color offsets and shapes were tuned against
+      real-sky bright-galaxy `r+z` shape targets (`T_rz / T_r`,
+      `<e_rz^2> / <e_r^2>`, and shear-information gain). `BULGE_SHARE` gives the
+      bulge's share of the `r` light at each Sersic index, linear in between,
+      such that one Sersic profile fitted to the drawn galaxy at 0.25 arcsec
+      returns that index (within 0.03 up to 2.5; larger galaxies come back up to
+      0.4 too high above 1). An exponential galaxy is therefore a disk alone:
+      Euclid's median index at `r = 22` to `24.5` is 1.05 to 1.11, and any
+      bulge in a disk raises it.
       Values: BULGE_DISK_COLOR_OFFSETS[u] = 1.00;
       BULGE_DISK_COLOR_OFFSETS[g] = 0.55;
       BULGE_DISK_COLOR_OFFSETS[i] = -0.20;
@@ -313,8 +324,10 @@ decisions:
       bulge_disk_parameters::size_ratio = 0.50;
       bulge_disk_parameters::bulge_thickness = 0.65;
       bulge_disk_parameters::disk_thickness = 0.20;
-      bulge_disk_parameters::min_bulge_frac = 0.10;
-      bulge_disk_parameters::max_bulge_frac = 0.90.
+      BULGE_SHARE[1.0] = 0.00; BULGE_SHARE[1.25] = 0.12;
+      BULGE_SHARE[1.5] = 0.22; BULGE_SHARE[2.0] = 0.41;
+      BULGE_SHARE[2.5] = 0.62; BULGE_SHARE[3.0] = 0.82;
+      BULGE_SHARE[4.0] = 0.85.
     options:
       two_component_bulge_disk:
         label: Two-component redder bulge plus bluer disk with band-dependent B/T

@@ -50,6 +50,7 @@ COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 2
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
 # The same between size and g - i at fixed n, for each bin of COLOR_Z_EDGES: from two Euclid Q1 tiles, tested on three others
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09, 0.09, 0.285, 0.285, 0.285, 0.285)
 # @sc [decision:images_and_psf.star_colors]
 STAR_COLOR_NEIGHBORS = 1000  # a star takes the colors of one of so many real stars nearest to it in r
@@ -456,7 +457,8 @@ def build_truth(
     ----------
     cfg
         Block description dict (tiles, tile_centres, exposure_corners, star_density, seed,
-        patch_centre, skills, star_magnitudes, optional ebv).
+        patch_centre, skills, star_magnitudes, optional ebv). ``quarter_turns`` turns the galaxy catalog
+        that many times by 90 degrees about the patch's center.
     out
         Output ``.npz`` path.
     mode
@@ -485,6 +487,8 @@ def build_truth(
 
     g = read_skills(cfg["skills"], cfg["patch_centre"], half)
     x, y = patch.all_world2pix(np.stack([g.pop("ra"), g.pop("dec")], 1), 0).T
+    for _ in range(cfg.get("quarter_turns", 0)):
+        x, y, g["PA"] = -y, x, g["PA"] + 90
     counts_table = np.load(counts) if counts else None
     if counts_table is not None:
         g, x, y = like_deep_counts(g, x, y, counts_table, np.random.default_rng([cfg["seed"], 2]))
