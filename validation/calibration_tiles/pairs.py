@@ -8,7 +8,7 @@ tiles; pair 000 is 182.277 and 183.277. Half 1 (pairs 000 to 049) takes three pa
 even ones, half 2 the rest, so both halves span every area and star density.
 
 Each pair has its own seed and its own patch of SKiLLS, on a 10 x 10 grid over SKiLLS's 108 square degrees; the
-halves alternate on the grid like the squares of a chessboard. A pair reads about 2.9 degrees of SKiLLS on a side,
+halves alternate on the grid like the squares of a chessboard. A pair reads 2.7 to 3.6 degrees of SKiLLS on a side,
 the reach of its exposures, but its two tiles cover 1 by 0.5 degrees, so a galaxy is measured in about one pair.
 
 Draw D (1 by default) of the same tiles turns the galaxy catalog D - 1 times by 90 degrees and takes new seeds. Even
