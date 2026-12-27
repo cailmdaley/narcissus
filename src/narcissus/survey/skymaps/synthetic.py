@@ -363,13 +363,11 @@ def observe(
         "blank_sky_var_ratio": np.ones(n_rows),
         "saturation_adu": np.full(n_rows, 65535.0),
         "airmass": per_ccd(airmass),
-        "zenith_pa": np.zeros(n_rows),
         "mjd": per_ccd(mjd),
         "mask_flags": np.zeros(n_rows, dtype=np.int32),
         "image_path": [""] * n_rows,
         "weight_path": [""] * n_rows,
         "mask_path": [""] * n_rows,
-        "noise_corr_path": [""] * n_rows,
         "psf_fwhm": per_ccd(fwhm),
     }
     return SyntheticSurvey(ExposureTable.from_columns(columns), c_ra, c_dec)

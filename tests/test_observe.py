@@ -156,13 +156,11 @@ def _synthetic_tile_survey(
             "blank_sky_var_ratio": np.array([1.0], dtype=np.float32),
             "saturation_adu": np.array([50000.0], dtype=np.float32),
             "airmass": np.array([1.1], dtype=np.float32),
-            "zenith_pa": np.array([0.0], dtype=np.float32),
             "mjd": np.array([59000.0], dtype=np.float64),
             "mask_flags": np.array([0], dtype=np.int32),
             "image_path": [""],
             "weight_path": [""],
             "mask_path": [""],
-            "noise_corr_path": [""],
         },
         metadata=ExposureMetadata(spin2=Spin2Convention.IAU, seed_manifest={"shot_noise": 1, "background": 2}, survey="test"),
     )

@@ -115,7 +115,7 @@ def cadc_exposure_table(
     -------
     exposures : ExposureTable
         One row per CCD and exposure (exposure-major); `zeropoint`, `sky_bg`,
-        `noise_var`, `gain`, `zenith_pa` and `psf_fwhm` are `NaN` (not in the public
+        `noise_var`, `gain` and `psf_fwhm` are `NaN` (not in the public
         metadata) and image paths are empty.
     ra, dec : np.ndarray
         CCD corners in degrees, shape `(rows, 4)`.
@@ -160,13 +160,11 @@ def cadc_exposure_table(
         "blank_sky_var_ratio": np.ones(n),
         "saturation_adu": np.full(n, 65535.0),
         "airmass": per_ccd(airmass),
-        "zenith_pa": nan,
         "mjd": per_ccd(tap["mjd_start"]),
         "mask_flags": np.zeros(n, dtype=np.int32),
         "image_path": [""] * n,
         "weight_path": [""] * n,
         "mask_path": [""] * n,
-        "noise_corr_path": [""] * n,
         "psf_fwhm": nan,
     }
     return ExposureTable.from_columns(columns), ra, dec

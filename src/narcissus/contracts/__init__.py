@@ -22,6 +22,8 @@ from .truth import (
     Reddening,
     Spin2Convention,
     TruthCatalog,
+    ab_magnitude,
+    nanomaggies,
 )
 
 __all__ = [
@@ -44,4 +46,6 @@ __all__ = [
     "StampOrigin",
     "SurveyConditions",
     "TruthCatalog",
+    "ab_magnitude",
+    "nanomaggies",
 ]

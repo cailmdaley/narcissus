@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
+from numpy.typing import ArrayLike
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -23,6 +24,17 @@ import pyarrow.parquet as pq
 # Every Parquet read refuses files whose CONVENTIONS_META_KEY metadata is missing, malformed, or wrong-typed.
 CONVENTIONS_META_KEY = b"narcissus.conventions"
 _SCHEMA_VERSION = 1
+
+
+def ab_magnitude(flux: ArrayLike | float | int) -> np.ndarray | np.floating:
+    """AB magnitude `22.5 - 2.5 log10(F)` of a flux in nanomaggies; NaN where the flux is not positive."""
+    flux = np.asarray(flux, dtype=np.float64)
+    return 22.5 - 2.5 * np.log10(np.where(flux > 0.0, flux, np.nan))
+
+
+def nanomaggies(mag: ArrayLike | float | int) -> np.ndarray | np.floating:
+    """Flux in nanomaggies of an AB magnitude, the inverse of `ab_magnitude`."""
+    return 10.0 ** ((22.5 - np.asarray(mag, dtype=np.float64)) / 2.5)
 
 
 # @sc [decision:spin2_convention]
@@ -682,11 +694,7 @@ class TruthCatalog(_ColumnarCatalog):
         if band is None and len(self.metadata.bands) == 1:
             band = self.metadata.bands[0]
         if band is not None and f"flux_{band}" in names:
-            flux = self[f"flux_{band}"].astype(np.float64)
-            mag = np.full(len(self), np.nan, dtype=np.float32)
-            pos = flux > 0.0
-            mag[pos] = (22.5 - 2.5 * np.log10(flux[pos])).astype(np.float32)
-            out["mag"] = mag
+            out["mag"] = ab_magnitude(self[f"flux_{band}"]).astype(np.float32)
         return out
 
     @classmethod
@@ -740,9 +748,7 @@ class TruthCatalog(_ColumnarCatalog):
         if f"flux_{band}" in columns:
             flux = np.asarray(columns[f"flux_{band}"], dtype=np.float32)
         else:
-            flux = (10.0 ** ((22.5 - np.asarray(columns["mag"], dtype=np.float64)) / 2.5)).astype(
-                np.float32
-            )
+            flux = nanomaggies(columns["mag"]).astype(np.float32)
         e_int = np.asarray(columns["e_int"], dtype=np.float32) if "e_int" in columns else np.zeros((n, 2), dtype=np.float32)
         gamma = np.asarray(columns["gamma"], dtype=np.float32) if "gamma" in columns else np.zeros((n, 2), dtype=np.float32)
 

@@ -11,7 +11,7 @@ Hahn et al. 2017; Bianchi & Percival 2017):
   (`convolve_pk_multipoles`, `build_window_matrix`, `WindowMatrix`), differentiable with
   respect to both theory multipoles and configuration-space window multipoles `Q_p(s)`.
 - Global and radial integral constraint corrections (`global_integral_constraint_window`,
-  `radial_integral_constraint_window`, `apply_integral_constraint`).
+  `radial_integral_constraint_window`).
 - Yamamoto wide-angle expansion at orders `(ks)^{-1}` and `(ks)^{-2}`
   (`build_wide_angle_matrix`, `wide_angle_pk_multipoles`, `wide_angle_xi_coupling`)
   and line-of-sight evolution / effective-redshift kernels (`effective_redshift`,
@@ -51,7 +51,7 @@ from ._math import cubic_spline, legendre
 
 
 @lru_cache(maxsize=512)
-def wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
+def _wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
     """Exact Wigner 3j symbol `((l1, l2, l3), (0, 0, 0))`."""
     l1, l2, l3 = int(l1), int(l2), int(l3)
     if l1 < 0 or l2 < 0 or l3 < 0:
@@ -77,14 +77,14 @@ def wigner_3j_zero(l1: int, l2: int, l3: int) -> float:
 
 
 @lru_cache(maxsize=512)
-def gaunt_legendre_coupling(ell_out: int, ell_in: int, p: int) -> float:
+def _gaunt_legendre_coupling(ell_out: int, ell_in: int, p: int) -> float:
     """Configuration-space window coupling `A_{ell_out, ell_in}^p`.
 
     Defined by:
         `tilde_xi_{ell_out}(s) = sum_{ell_in, p} A_{ell_out, ell_in}^p Q_p(s) xi_{ell_in}(s)`
     where `A_{ell_out, ell_in}^p = (2 * ell_out + 1) * ((ell_out, ell_in, p), (0, 0, 0))^2`.
     """
-    w = wigner_3j_zero(ell_out, ell_in, p)
+    w = _wigner_3j_zero(ell_out, ell_in, p)
     return float(2 * int(ell_out) + 1) * (w * w)
 
 
@@ -486,23 +486,6 @@ def _normalize_q_win_dict(
     return {0: jnp.asarray(q_win)}
 
 
-def normalize_window_multipoles(
-    s_win: jax.Array,
-    q_win: jax.Array | Mapping[int, jax.Array],
-    q_ells: Sequence[int] = (0, 2, 4),
-) -> jax.Array | dict[int, jax.Array]:
-    """Normalize configuration-space window multipoles so `Q_0^{(0)}(s -> 0) = 1`."""
-    q_ells = tuple(int(e) for e in q_ells)
-    if 0 not in q_ells:
-        raise ValueError("q_ells must contain monopole ell=0 to normalize.")
-    i0 = q_ells.index(0)
-    if isinstance(q_win, Mapping):
-        q0_0 = jnp.asarray(q_win[0])[i0, 0]
-        return {int(n): jnp.asarray(v) / q0_0 for n, v in q_win.items()}
-    arr = jnp.asarray(q_win)
-    return arr / arr[i0, 0]
-
-
 def _window_kernel_s(
     ell_out: int,
     ell_in: int,
@@ -512,7 +495,7 @@ def _window_kernel_s(
     """Compute `W_{ell_out, ell_in}(s) = sum_p A_{ell_out, ell_in}^p Q_p(s)`."""
     out = jnp.zeros_like(q_s[0])
     for ip, p in enumerate(q_ells):
-        c = gaunt_legendre_coupling(ell_out, ell_in, p)
+        c = _gaunt_legendre_coupling(ell_out, ell_in, p)
         if c != 0.0:
             out = out + c * q_s[ip]
     return out
@@ -812,7 +795,7 @@ def build_window_matrix(
     )
 
 
-def window_power_multipoles(
+def _window_power_multipoles(
     s_win: jax.Array,
     q_win: jax.Array,
     k_out: jax.Array,
@@ -888,7 +871,7 @@ def global_integral_constraint_window(
     if window.w_k0 is None:
         raise ValueError("WindowMatrix.w_k0 is required for GIC; build via build_window_matrix.")
     q_dict = _normalize_q_win_dict(q_win)
-    pw_k, pw_0 = window_power_multipoles(
+    pw_k, pw_0 = _window_power_multipoles(
         s_win,
         q_dict[0],
         window.k_out,
@@ -939,7 +922,7 @@ def radial_integral_constraint_window(
             raise ValueError("Each shell WindowMatrix must have w_k0 populated.")
         q_dict = _normalize_q_win_dict(q_a)
         s_range_a = None if shell_s_fft_ranges is None else shell_s_fft_ranges[a]
-        pw_k, pw_0 = window_power_multipoles(
+        pw_k, pw_0 = _window_power_multipoles(
             s_a,
             q_dict[0],
             window.k_out,
@@ -962,22 +945,6 @@ def radial_integral_constraint_window(
         ells_in=window.ells_in,
         wa_orders_in=window.wa_orders_in,
         w_k0=(window.w_k0 - w_k0_corr) if window.w_k0 is not None else None,
-    )
-
-
-def apply_integral_constraint(
-    window: WindowMatrix,
-    w_ic_matrix: jax.Array,
-) -> WindowMatrix:
-    """Subtract a precomputed integral-constraint matrix `w_ic_matrix` (e.g. from shuffled randoms)."""
-    return WindowMatrix(
-        matrix=window.matrix - jnp.asarray(w_ic_matrix),
-        k_out=window.k_out,
-        k_in=window.k_in,
-        ells_out=window.ells_out,
-        ells_in=window.ells_in,
-        wa_orders_in=window.wa_orders_in,
-        w_k0=window.w_k0,
     )
 
 
@@ -1048,7 +1015,7 @@ def wide_angle_xi_coupling(
     return jnp.asarray(mat)
 
 
-def log_k_diff_matrices(k: jax.Array) -> tuple[jax.Array, jax.Array]:
+def _log_k_diff_matrices(k: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Build 3-point Lagrange 1st and 2nd derivative matrices `(D1, D2)` in `ln k`.
 
     `D1 @ f ≈ k df/dk = df/d(ln k)` and `D2 @ f ≈ d^2 f / d(ln k)^2`,
@@ -1210,7 +1177,7 @@ def build_wide_angle_matrix(
     n_k = k_arr.shape[0]
     dtype = k_arr.dtype
     eye = jnp.eye(n_k, dtype=dtype)
-    D1, D2 = log_k_diff_matrices(k_arr)
+    D1, D2 = _log_k_diff_matrices(k_arr)
 
     rows = []
     for ell_out, order in projs_out:
@@ -1302,7 +1269,7 @@ def radial_selection_alpha(
     if w_fkp is not None:
         nz_arr = nz_arr * jnp.asarray(w_fkp)
     phi = (chi_arr**2) * jnp.maximum(nz_arr, 1e-30)
-    D1, _ = log_k_diff_matrices(chi_arr)
+    D1, _ = _log_k_diff_matrices(chi_arr)
     return D1 @ jnp.log(phi)
 
 
@@ -1401,7 +1368,7 @@ def apply_theta_cut_to_window(
         acc = jnp.zeros_like(q_arr[0])
         for j, ell_in in enumerate(q_ells):
             for ip, p in enumerate(q_cut_ells):
-                c = gaunt_legendre_coupling(ell_out, ell_in, p)
+                c = _gaunt_legendre_coupling(ell_out, ell_in, p)
                 if c != 0.0:
                     acc = acc + c * q_cut[ip] * q_arr[j]
         out.append(acc)
@@ -1861,7 +1828,6 @@ def observe_pk_multipoles(
 
 __all__ = [
     "WindowMatrix",
-    "apply_integral_constraint",
     "apply_photoz_smearing",
     "apply_photoz_smearing_2d",
     "apply_theta_cut_to_window",
@@ -1871,12 +1837,9 @@ __all__ = [
     "effective_redshift",
     "fftlog_spherical_hankel",
     "fiber_collision_tophat_delta_pk",
-    "gaunt_legendre_coupling",
     "global_integral_constraint_window",
-    "log_k_diff_matrices",
     "los_evolution_average",
     "los_photoz_multipole_matrix",
-    "normalize_window_multipoles",
     "observe_pk_multipoles",
     "photoz_characteristic_fn",
     "photoz_damping_kernel",
@@ -1889,7 +1852,5 @@ __all__ = [
     "theta_cut_window_multipoles",
     "wide_angle_pk_multipoles",
     "wide_angle_xi_coupling",
-    "wigner_3j_zero",
-    "window_power_multipoles",
     "xi_to_pk_multipoles",
 ]

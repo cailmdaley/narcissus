@@ -51,6 +51,7 @@ from narcissus.contracts import (
     Spin2Convention,
     SurveyConditions,
     TruthCatalog,
+    ab_magnitude,
 )
 from narcissus.images import coaddition, injection
 from narcissus.images.fast_jax import galaxy_psf
@@ -140,8 +141,6 @@ def _shapepipe_gaia_config(
     ra = np.asarray(truth["ra"], dtype=np.float64)[is_star]
     dec = np.asarray(truth["dec"], dtype=np.float64)[is_star]
     flux = np.asarray(truth[f"flux_{band}"], dtype=np.float64)[is_star]
-    with np.errstate(divide="ignore"):
-        mag = np.where(flux > 0.0, 22.5 - 2.5 * np.log10(flux), np.inf)
     bp_rp = np.asarray(truth["bp_rp"], dtype=np.float64)[is_star] if "bp_rp" in truth.column_names else None
     bra = bdec = bg = bcol = None
     if has_ext:
@@ -156,7 +155,7 @@ def _shapepipe_gaia_config(
         Path(outdir) / "gaia",
         ra,
         dec,
-        mag,
+        ab_magnitude(flux),
         bp_rp=bp_rp,
         bright_ra=bra,
         bright_dec=bdec,
@@ -265,9 +264,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
     det = np.asarray(matched["detected"], dtype=bool)
     ra_m, dec_m = np.asarray(matched["ra"], dtype=np.float64), np.asarray(matched["dec"], dtype=np.float64)
     flux_m = np.asarray(matched[flux_col], dtype=np.float64)
-    mag_m = np.full(len(truth), np.nan, dtype=np.float64)
-    pos = det & np.isfinite(flux_m) & (flux_m > 0.0)
-    mag_m[pos] = 22.5 - 2.5 * np.log10(flux_m[pos])
+    mag_m = np.where(det, ab_magnitude(flux_m), np.nan)
     p_det = det.astype(phot_dtype)
 
     base_w = (

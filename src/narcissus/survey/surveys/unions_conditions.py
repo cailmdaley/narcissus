@@ -90,7 +90,6 @@ UNIONS_SATURATION_ADU = 32600.0
 GAIN = 1.53  # electrons per ADU of delivered chips; the header's GAIN, GAINA, and GAINB are those of the raw images
 # @sc [decision:images_and_psf.drawn_pixel_noise]
 READ_NOISE = 4.0  # electrons
-DEFAULT_GAIN = GAIN  # the name `sp_validation` imports
 PSFEX_PATTERN = "star_split_ratio_80"
 # @sc [decision:images_and_psf.usable_psf_models]
 LIGHT_SHARE_TOLERANCE = 0.15  # departure of a usable PSF model's `light_share` from its exposure's median
@@ -359,9 +358,6 @@ class PsfExField:
     includes_pixel: bool = True
     stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
     interpolant: str = "lanczos3"
-    color_bounds: Mapping[str, tuple[float, float]] | None = None
-    apodize_params: tuple[float, float] | None = None
-    calib_flux_radius: float | None = None
 
     def __init__(
         self,
@@ -652,13 +648,11 @@ def build_exposure_table(
         "blank_sky_var_ratio": [],
         "saturation_adu": [],
         "airmass": [],
-        "zenith_pa": [],
         "mjd": [],
         "mask_flags": [],
         "image_path": [],
         "weight_path": [],
         "mask_path": [],
-        "noise_corr_path": [],
         "fscale": [],
         "ext_hdu": [],
         "raw_naxis1": [],
@@ -710,7 +704,6 @@ def build_exposure_table(
                         fscale = float(raw_hdr.get("FSCALE", 10.0 ** (-0.4 * (zp - 30.0))))
                         exptime = float(raw_hdr.get("EXPTIME", 1.0))
                         airmass = float(raw_hdr.get("AIRMASS", 1.0))
-                        zenith_pa = float(raw_hdr.get("ROTANGLE", 0.0))
                         mjd = float(raw_hdr.get("MJD-OBS", raw_hdr.get("MJDATE", 0.0)))
 
                         rows["exp_id"].append(eid)
@@ -734,13 +727,11 @@ def build_exposure_table(
                         rows["blank_sky_var_ratio"].append(1.0)
                         rows["saturation_adu"].append(UNIONS_SATURATION_ADU)
                         rows["airmass"].append(airmass)
-                        rows["zenith_pa"].append(zenith_pa)
                         rows["mjd"].append(mjd)
                         rows["mask_flags"].append(0)
                         rows["image_path"].append(str(img_path))
                         rows["weight_path"].append(str(wht_path) if wht_path.exists() else "")
                         rows["mask_path"].append(str(flg_path) if flg_path.exists() else "")
-                        rows["noise_corr_path"].append("")
                         rows["fscale"].append(fscale)
                         rows["ext_hdu"].append(ccd_id + 1)
                         rows["raw_naxis1"].append(raw_nx)

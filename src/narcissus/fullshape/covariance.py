@@ -7,7 +7,6 @@ clustering multipoles (ell = 0, 2, 4):
   varying-nbar(z) FKP surveys `(I22, I44, I34, I24)`.
 - Supersample covariance `ssc_pk_covariance` from survey background-mode variance
   `sigma_b^2` and beat-coupling/dilation/local-average response `d P_l / d delta_b`.
-- Survey window-coupled covariance `window_coupled_pk_covariance`.
 - Configuration-space multipole covariance `gaussian_xi_covariance` via exact Grieb et al.
   (2016) bin-averaged spherical Bessel integration with analytic pure-shot-noise diagonal
   (eliminating high-k Bessel ringing), plus general double-Hankel transform
@@ -30,12 +29,9 @@ from .window import WindowMatrix
 __all__ = [
     "MultipoleCovariance",
     "fkp_covariance_integrals",
-    "pk_from_multipoles",
     "sigma_b_sq_sphere",
     "gaussian_pk_covariance",
     "ssc_pk_covariance",
-    "window_coupled_pk_covariance",
-    "bin_averaged_spherical_bessel",
     "gaussian_xi_covariance",
     "pk_cov_to_xi_cov",
     "multipole_covariance",
@@ -77,7 +73,7 @@ class MultipoleCovariance(NamedTuple):
 # ---------------------------------------------------------------------------
 
 
-def pk_from_multipoles(
+def _pk_from_multipoles(
     poles: ArrayLike,
     mu: ArrayLike,
     ells: Sequence[int] = (0, 2, 4),
@@ -136,7 +132,7 @@ def _sigma2_ell1_ell2(
     mu = jnp.asarray(mu_np, dtype=dtype)
     w_mu = jnp.asarray(0.5 * w_np, dtype=dtype)  # (1/2) int_{-1}^1 d mu
 
-    pk_mu = pk_from_multipoles(poles, mu, ells)  # (n_k, n_mu)
+    pk_mu = _pk_from_multipoles(poles, mu, ells)  # (n_k, n_mu)
     integrand = c_sig * (pk_mu * pk_mu) + 2.0 * c_cross * pk_mu + c_shot  # (n_k, n_mu)
 
     leg = jnp.stack([legendre(e, mu) for e in ells], axis=0)  # (n_ells, n_mu)
@@ -299,22 +295,12 @@ def ssc_pk_covariance(
     return cov, blocks
 
 
-def window_coupled_pk_covariance(
-    cov_pk: ArrayLike,
-    window_matrix: ArrayLike,
-) -> jax.Array:
-    """Propagate a survey window mixing matrix `M` onto a P_l(k) covariance: `M @ C @ M^T`."""
-    M = jnp.asarray(window_matrix)
-    C = jnp.asarray(cov_pk, dtype=M.dtype)
-    return M @ C @ M.T
-
-
 # ---------------------------------------------------------------------------
 # Configuration-space xi_l(s) covariance via double-Hankel transform
 # ---------------------------------------------------------------------------
 
 
-def bin_averaged_spherical_bessel(
+def _bin_averaged_spherical_bessel(
     ell: int,
     k: ArrayLike,
     s_edges: ArrayLike | Sequence[float],
@@ -414,7 +400,7 @@ def gaussian_xi_covariance(
 
     # Bin-averaged spherical Bessel matrices: (n_ells, n_s, n_k)
     jbar = jnp.stack(
-        [bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad) for ell in ells_tuple],
+        [_bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad) for ell in ells_tuple],
         axis=0,
     )
 
@@ -478,7 +464,7 @@ def pk_cov_to_xi_cov(
     t_list = []
     for ell in ells_tuple:
         sign = (-1.0) ** (ell // 2)
-        jb = bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad)
+        jb = _bin_averaged_spherical_bessel(ell, k_arr, se, n_quad=n_quad)
         t_list.append(sign * jb * k2dk[None, :])
     T = jnp.stack(t_list, axis=0)  # (n_ells, n_s, n_k)
 
@@ -535,8 +521,8 @@ def multipole_covariance(
 
         cov_tot = cov_g + cov_s
         if window_matrix is not None:
-            cov_g = window_coupled_pk_covariance(cov_g, window_matrix.as_2d())
-            cov_s = window_coupled_pk_covariance(cov_s, window_matrix.as_2d())
+            mixing = window_matrix.as_2d()
+            cov_g, cov_s = mixing @ cov_g @ mixing.T, mixing @ cov_s @ mixing.T
             cov_tot = cov_g + cov_s
             x_centers, edges_arr, ells_tuple = window_matrix.k_out, None, window_matrix.ells_out
             n_ells, n_x = len(ells_tuple), x_centers.shape[0]

@@ -464,14 +464,14 @@ class PixelPsfSimConfig:
     pad_size: int = 48
     n_pupil: int = 128
 
-    # Star & reserve budget (UNIONS rc.2 uses ~90% train / ~10% reserve, ~60-75 stars/CCD total)
+    # Star & reserve budget (UNIONS has ~90% train / ~10% reserve, ~60-75 stars/CCD total)
     train_per_ccd_range: tuple[int, int] = (54, 72)
     reserve_fraction: float = 0.10
     snr_range: tuple[float, float] = (32.0, 340.0)
     sky_rms_adu: float = 20.0
     gain_e_per_adu: float = MEGACAM_GAIN_E_PER_ADU
 
-    # Atmospheric & fresh-spatial field (calibrated to UNIONS rc.2 reserve stars + sky floor)
+    # Atmospheric & fresh-spatial field (calibrated to UNIONS reserve stars + sky floor)
     seeing_fwhm_range_arcsec: tuple[float, float] = (0.55, 0.90)
     airmass_range: tuple[float, float] = (1.03, 1.45)
     wind_aniso_ratio: float = 1.30

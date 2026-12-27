@@ -24,20 +24,20 @@ jax.config.update("jax_enable_x64", True)
 
 def test_gaunt_couplings_match_wilson2017():
     # Wilson et al. (2017) eqs. (17)-(19) / pypower convention
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 0, 0), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 2, 2), 1.0 / 5.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(0, 4, 4), 1.0 / 9.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 0, 2), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 0), 1.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 2), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 2, 4), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 2), 2.0 / 7.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 4), 100.0 / 693.0, rel_tol=1e-14)
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 4, 6), 25.0 / 143.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 0, 0), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 2, 2), 1.0 / 5.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(0, 4, 4), 1.0 / 9.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 0, 2), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 0), 1.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 2), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 2, 4), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 2), 2.0 / 7.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 4), 100.0 / 693.0, rel_tol=1e-14)
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 4, 6), 25.0 / 143.0, rel_tol=1e-14)
     # Triangle / parity selection rules
-    assert fsw.gaunt_legendre_coupling(0, 2, 0) == 0.0
-    assert fsw.gaunt_legendre_coupling(0, 2, 1) == 0.0
-    assert math.isclose(fsw.gaunt_legendre_coupling(2, 1, 1), 2.0 / 3.0, rel_tol=1e-14)
+    assert fsw._gaunt_legendre_coupling(0, 2, 0) == 0.0
+    assert fsw._gaunt_legendre_coupling(0, 2, 1) == 0.0
+    assert math.isclose(fsw._gaunt_legendre_coupling(2, 1, 1), 2.0 / 3.0, rel_tol=1e-14)
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +188,7 @@ def test_global_and_radial_integral_constraints():
     )
 
     # Analytic window power spectrum: P_{W,0}(k) / P_{W,0}(0) = exp(-k^2 R^2 / 2)
-    pw_k, pw_0 = fsw.window_power_multipoles(s_win, q_win, k_out, n_fft=512)
+    pw_k, pw_0 = fsw._window_power_multipoles(s_win, q_win, k_out, n_fft=512)
     exact_pw0 = (2.0 * math.pi) ** 1.5 * (R**3)
     assert math.isclose(float(pw_0), exact_pw0, rel_tol=1e-3)
     exact_ratio = np.exp(-0.5 * (np.asarray(k_out) * R) ** 2)

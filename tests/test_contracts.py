@@ -33,6 +33,8 @@ from narcissus.contracts import (
     StampOrigin,
     SurveyConditions,
     TruthCatalog,
+    ab_magnitude,
+    nanomaggies,
 )
 from narcissus.images.injection import (
     InjectionMask,
@@ -520,7 +522,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         noise_order=NoiseOrder.RENDER_THEN_ADD_SYNTHETIC_NOISE,
         noise_cancellation=NoiseCancellation.INVERT,
         blank_sky_var_ratio=1.08,
-        noise_corr=np.eye(3, dtype=np.float32),
     )
     assert synth_noise.noise_cancellation is NoiseCancellation.INVERT
     assert int(InjectionMask.INJECTED | InjectionMask.INJECTED_CORE) == 3
@@ -551,9 +552,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
         includes_pixel: bool
         stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
         interpolant: str = "lanczos15"
-        color_bounds: Mapping[str, tuple[float, float]] | None = None
-        apodize_params: tuple[float, float] | None = None
-        calib_flux_radius: float | None = None
 
         def eval(
             self,
@@ -622,9 +620,6 @@ def test_psf_noise_masks_and_survey_conditions_protocols() -> None:
     psf_true = ConstantPsf(includes_pixel=False)
     psf_model = ConstantPsf(
         includes_pixel=True,
-        color_bounds={"gi": (0.0, 3.5)},
-        apodize_params=(1.5, 4.0),
-        calib_flux_radius=2.0,
     )
     assert isinstance(psf_true, PsfField)
     assert isinstance(psf_model, PsfField)
@@ -981,5 +976,8 @@ def test_truth_catalog_refuses_swapped_object_type_and_bad_enum_codes(tmp_path: 
     assert mixed["z_true"][1] == 0.0
 
 
-
-
+def test_magnitudes_and_fluxes_are_inverse():
+    mag = np.linspace(5.0, 35.0, 61)
+    np.testing.assert_allclose(ab_magnitude(nanomaggies(mag)), mag, rtol=1e-14)
+    np.testing.assert_allclose(nanomaggies(mag - 2.5), 10.0 * nanomaggies(mag), rtol=1e-13)
+    assert nanomaggies(22.5) == 1.0 and np.all(np.isnan(ab_magnitude([0.0, -1.0, np.nan])))

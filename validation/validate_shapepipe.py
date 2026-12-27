@@ -57,8 +57,7 @@ def survey():
                 pixel_scale=uc._wcs_pixel_scale_arcsec(hdr), trim_offset_x=-float(uc.OVERSCAN_X), trim_offset_y=0.0,
                 zeropoint=hdr["PHOTZP"], exptime=hdr["EXPTIME"], sky_bg=0.0, noise_var=(block["rms"][exp][ccd] / FAINT_LIGHT) ** 2,
                 gain=uc.GAIN, blank_sky_var_ratio=1.0, saturation_adu=uc.UNIONS_SATURATION_ADU, airmass=hdr["AIRMASS"],
-                zenith_pa=0.0, mjd=hdr["MJD-OBS"], mask_flags=0, image_path="", weight_path="", mask_path="",
-                noise_corr_path="",
+                mjd=hdr["MJD-OBS"], mask_flags=0, image_path="", weight_path="", mask_path="",
             ))
             if f"psf{ccd}" in kit.files and kit[f"psf{ccd}"].size:
                 models[int(exp), ccd] = uc.PsfExModel.from_hdul(fits.HDUList.fromstring(kit[f"psf{ccd}"].tobytes()))

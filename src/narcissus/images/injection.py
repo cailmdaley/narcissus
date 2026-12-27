@@ -1,6 +1,6 @@
 """Source injection into real or synthetic single-exposure CCDs.
 
-Implements the `images.inject` stage of `narcissus` (`architecture.md` §1, §4, §5.4, §6):
+Implements the `images.inject` stage of `narcissus`:
 - Single-exposure injection only (no coadd-level injection).
 - Strict noise ordering for `bg="real"`: render onto zero buffer, add Poisson shot noise
   at the chip's gain with exposure+CCD CRN seeds, add real CCD science image last,
@@ -48,6 +48,7 @@ from narcissus.contracts import (
     Spin2Convention,
     SurveyConditions,
     TruthCatalog,
+    ab_magnitude,
 )
 
 
@@ -90,14 +91,13 @@ class InjectionMask(IntFlag):
 
 @dataclass(frozen=True)
 class NoiseMetadata:
-    """Noise ordering, variance-update, and correlation metadata for single-exposure injection."""
+    """Noise ordering and variance-update metadata for single-exposure injection."""
 
     background_mode: BackgroundMode
     noise_order: NoiseOrder
     noise_cancellation: NoiseCancellation = NoiseCancellation.COMMON
     update_variance_plane: bool = True
     blank_sky_var_ratio: float = 1.0
-    noise_corr: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.background_mode, BackgroundMode):
@@ -124,10 +124,6 @@ class NoiseMetadata:
             raise ValueError(
                 f"blank_sky_var_ratio must be finite and > 0, got {self.blank_sky_var_ratio!r}"
             )
-        if self.noise_corr is not None:
-            corr = np.asarray(self.noise_corr)
-            if corr.ndim != 2:
-                raise ValueError(f"noise_corr must be a 2D lag array, got shape {corr.shape}")
 from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     PsfExField,
@@ -141,7 +137,7 @@ PSF_EVAL_CHUNK = 256
 BRIGHT_STAR_MAG_CUT = 17.5
 BRIGHT_MARGIN = 3000
 # @sc [label:units] nanomaggy-ab-zeropoint
-# AB nanomaggy flux zeropoint (ZP = 22.5; flux = 10**((22.5 - mag) / 2.5)).
+# AB zero point of a flux in nanomaggies, as in `contracts.nanomaggies`.
 NANOMAGGY_ZP = 22.5
 
 _FFT_SIZE_EXCEPTIONS = (galsim.GalSimFFTSizeError, galsim.GalSimFFTSizeWarning)
@@ -290,7 +286,7 @@ def _build_base_profile(
         gal = comps[0] if len(comps) == 1 else galsim.Add(comps, gsparams=gsparams)
     else:
         raise NotImplementedError(
-            f"MorphType {morph_type!r} is not implemented in Slice 1 images.inject."
+            f"MorphType {morph_type!r} is not implemented in images.inject."
         )
 
     if e1_int != 0.0 or e2_int != 0.0:
@@ -843,9 +839,7 @@ def inject_arms(
                 basis = smooth_wings(basis)
             drawer = ChipDrawer(hdr, basis, model.frame)
             first = arm_cols[arm_names[0]]  # its flux and size fix the stamp in every arm
-            with np.errstate(divide="ignore"):
-                first_mag = NANOMAGGY_ZP - 2.5 * np.log10(first["flux"])
-                size = stamp_index(first_mag, first["hlr"])
+            size = stamp_index(ab_magnitude(first["flux"]), first["hlr"])
 
             if has_bright:
                 wing, halo = _bright_star_wing_halo(exp_id, basis, bright_stars, shot_seed)
@@ -874,11 +868,9 @@ def inject_arms(
                 c = _batched_columns(arm_cols[name], flux_scale, apply_lensing_mu)
                 stars, galaxies = (drawn[name][c["point"][drawn[name]] == point] for point in (True, False))
                 if bright_stars is True and not dark:
-                    with np.errstate(divide="ignore"):
-                        star_mags = NANOMAGGY_ZP - 2.5 * np.log10(arm_cols[name]["flux"])
+                    star_mags = ab_magnitude(arm_cols[name]["flux"])
                     is_bright_truth = (
                         c["point"]
-                        & (arm_cols[name]["flux"] > 0.0)
                         & (star_mags < BRIGHT_STAR_MAG_CUT)
                         & (x > -BRIGHT_MARGIN)
                         & (x < nx + BRIGHT_MARGIN)
@@ -970,7 +962,7 @@ def inject_arms(
 
             if bg_mode is BackgroundMode.REAL:
                 if n_rendered[name] == 0 and not np.any(syn):
-                    # Bit-identical reproduction of the real exposure (Rung 2 Gate 1 & dark mode).
+                    # Bit-identical reproduction of the real exposure.
                     sci_out = real_sci.copy()
                     wht_out = wht_orig.copy()
                     var_out = np.where(wht_orig > 0, var_0, np.inf).astype(np.float32)

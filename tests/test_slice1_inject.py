@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 from pathlib import Path
 import shutil
@@ -42,7 +41,7 @@ from narcissus.images import (
 from narcissus.images.bright_stars import FULL_WELL
 from narcissus.images.delivered import pixel_noise, sky_level
 from narcissus.images.fast_jax import _lanczos_transform, galaxy_psf
-from narcissus.images.injection import InjectedExposure, InjectionMask, NoiseCancellation
+from narcissus.images.injection import InjectedExposure, InjectionMask
 from narcissus.survey.surveys.stars import gaia_r_mag
 from narcissus.survey.surveys.unions_conditions import (
     BAND_R,
@@ -184,13 +183,11 @@ def _make_synthetic_conditions(
             "blank_sky_var_ratio": np.ones(n_exp, dtype=np.float32),
             "saturation_adu": np.full(n_exp, saturation_adu, dtype=np.float32),
             "airmass": np.full(n_exp, 1.05, dtype=np.float32),
-            "zenith_pa": np.zeros(n_exp, dtype=np.float32),
             "mjd": np.full(n_exp, 59000.0, dtype=np.float64),
             "mask_flags": np.zeros(n_exp, dtype=np.int32),
             "image_path": [""] * n_exp,
             "weight_path": [""] * n_exp,
             "mask_path": [""] * n_exp,
-            "noise_corr_path": [""] * n_exp,
         },
         metadata=ExposureMetadata(
             spin2=Spin2Convention.IAU,
@@ -1021,13 +1018,11 @@ def test_psfex_field_borrows_a_usable_model():
             "blank_sky_var_ratio": pa.array([1.0, 1.0, 1.0], type=pa.float32()),
             "saturation_adu": pa.array([32600.0, 32600.0, 32600.0], type=pa.float32()),
             "airmass": pa.array([1.1, 1.1, 1.1], type=pa.float32()),
-            "zenith_pa": pa.array([0.0, 0.0, 0.0], type=pa.float32()),
             "mjd": pa.array([60000.0, 60000.0, 60000.0], type=pa.float64()),
             "mask_flags": pa.array([0, 0, 0], type=pa.int32()),
             "image_path": pa.array(["", "", ""], type=pa.string()),
             "weight_path": pa.array(["", "", ""], type=pa.string()),
             "mask_path": pa.array(["", "", ""], type=pa.string()),
-            "noise_corr_path": pa.array(["", "", ""], type=pa.string()),
         }
     )
     exposures = ExposureTable(table=tbl, metadata=ExposureMetadata(seed_manifest={}))

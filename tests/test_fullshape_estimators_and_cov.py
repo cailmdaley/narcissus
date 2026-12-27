@@ -13,28 +13,22 @@ jax.config.update("jax_enable_x64", True)
 
 from narcissus.fullshape._math import legendre, spherical_bessel_j
 from narcissus.fullshape.covariance import (
-    bin_averaged_spherical_bessel,
     fkp_covariance_integrals,
     gaussian_pk_covariance,
     gaussian_xi_covariance,
     multipole_covariance,
-    pk_cov_to_xi_cov,
-    pk_from_multipoles,
     sigma_b_sq_sphere,
     ssc_pk_covariance,
-    window_coupled_pk_covariance,
 )
 from narcissus.fullshape.window import WindowMatrix
 from narcissus.fullshape.estimators import (
     _real_ylm_basis,
     correlation_multipoles,
-    fkp_weights,
     paint_mesh,
     pair_counts_rppi,
     pair_counts_smu,
     power_spectrum_multipoles,
     projected_correlation,
-    window_compensation,
 )
 
 pytestmark = pytest.mark.decision("fullshape_clustering.fullshape_window_and_cov")

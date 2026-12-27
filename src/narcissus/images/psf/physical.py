@@ -740,9 +740,6 @@ class PhysicalPsfField:
     includes_pixel: bool = True
     stamp_origin: StampOrigin = StampOrigin.TRUE_CENTER
     interpolant: str = "lanczos15"
-    color_bounds: Mapping[str, tuple[float, float]] | None = None
-    apodize_params: tuple[float, float] | None = None
-    calib_flux_radius: float | None = None
 
     def __init__(self, config: PhysicalPsfConfig) -> None:
         self.config = config
