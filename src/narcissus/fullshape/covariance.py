@@ -24,6 +24,8 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 import numpy as np
 
+from .window import WindowMatrix
+
 __all__ = [
     "MultipoleCovariance",
     "fkp_covariance_integrals",
@@ -48,7 +50,7 @@ class MultipoleCovariance(NamedTuple):
     x
         `(n_x,)` bin centers (`k` or `s`).
     x_edges
-        `(n_x + 1,)` bin edges.
+        `(n_x + 1,)` bin edges, or `None` behind a window, whose output wavenumbers are `x`.
     ells
         Tuple of multipole orders (e.g. `(0, 2, 4)`).
     cov
@@ -62,7 +64,7 @@ class MultipoleCovariance(NamedTuple):
     """
 
     x: jax.Array
-    x_edges: jax.Array
+    x_edges: jax.Array | None
     ells: tuple[int, ...]
     cov: jax.Array
     blocks: jax.Array
@@ -557,13 +559,14 @@ def multipole_covariance(
     n_modes: ArrayLike | None = None,
     sigma_b_sq: ArrayLike | None = None,
     ssc_response: ArrayLike | None = None,
-    window_matrix: ArrayLike | None = None,
+    window_matrix: WindowMatrix | None = None,
     local_average: bool = True,
 ) -> MultipoleCovariance:
     """High-level analytic covariance builder for `P_l(k)` or `xi_l(s)` multipoles.
 
     Combines Gaussian covariance with optional supersample covariance (`sigma_b_sq`)
-    and optional survey window coupling (`window_matrix`).
+    and optional survey window coupling. `window_matrix` takes the multipoles `ells` in the bins `edges`
+    (its `k_in`) to its own `ells_out` at its own `k_out`, which the result carries.
     """
     ells_tuple = tuple(int(e) for e in ells)
     edges_arr = jnp.asarray(edges)
@@ -591,11 +594,11 @@ def multipole_covariance(
 
         cov_tot = cov_g + cov_s
         if window_matrix is not None:
-            cov_g = window_coupled_pk_covariance(cov_g, window_matrix)
-            cov_s = window_coupled_pk_covariance(cov_s, window_matrix)
+            cov_g = window_coupled_pk_covariance(cov_g, window_matrix.as_2d())
+            cov_s = window_coupled_pk_covariance(cov_s, window_matrix.as_2d())
             cov_tot = cov_g + cov_s
-            n_x = cov_tot.shape[0] // n_ells
-            x_centers = x_centers[:n_x]
+            x_centers, edges_arr, ells_tuple = window_matrix.k_out, None, window_matrix.ells_out
+            n_ells, n_x = len(ells_tuple), x_centers.shape[0]
 
     elif space == "xi":
         if k is None:

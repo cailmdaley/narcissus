@@ -24,6 +24,7 @@ from narcissus.fullshape.covariance import (
     ssc_pk_covariance,
     window_coupled_pk_covariance,
 )
+from narcissus.fullshape.window import WindowMatrix
 from narcissus.fullshape.estimators import (
     _legendre,
     _real_ylm_basis,
@@ -401,12 +402,27 @@ def test_ssc_and_window_coupled_covariance():
     # Window matrix coupling
     n_tot = 3 * 10
     rng = np.random.default_rng(5)
-    M = jnp.asarray(np.eye(n_tot) + 0.05 * rng.normal(size=(n_tot, n_tot)))
+    M = WindowMatrix(
+        matrix=jnp.asarray(np.eye(n_tot) + 0.05 * rng.normal(size=(n_tot, n_tot))).reshape(3, 10, 3, 10),
+        k_out=k_mid, k_in=k_mid, ells_out=(0, 2, 4), ells_in=(0, 2, 4), wa_orders_in=(0, 0, 0),
+    )
     res = multipole_covariance(
         poles, k_edges, space="pk", volume=1e9, shot_noise=500.0, sigma_b_sq=sb2, window_matrix=M
     )
     np.testing.assert_allclose(res.cov, res.cov.T, atol=1e-10)
     assert np.all(np.linalg.eigvalsh(np.asarray(res.cov)) > 0)
+
+    # A window that averages pairs of bins of the monopole and quadrupole: the result carries its wavenumbers and multipoles
+    pairs = np.kron(np.eye(5), [0.5, 0.5])
+    average = WindowMatrix(
+        matrix=jnp.asarray(np.einsum("oi,kj->okij", np.eye(3)[[0, 1]], pairs)),
+        k_out=jnp.asarray(pairs @ k_mid), k_in=k_mid, ells_out=(0, 2), ells_in=(0, 2, 4), wa_orders_in=(0, 0, 0),
+    )
+    kw = dict(space="pk", volume=1e9, shot_noise=500.0, sigma_b_sq=sb2)
+    fine, coarse = multipole_covariance(poles, k_edges, **kw), multipole_covariance(poles, k_edges, window_matrix=average, **kw)
+    np.testing.assert_allclose(coarse.x, 0.5 * (k_mid[::2] + k_mid[1::2]))
+    assert coarse.ells == (0, 2) and coarse.blocks.shape == (2, 2, 5, 5)
+    np.testing.assert_allclose(coarse.blocks[0, 1], pairs @ fine.blocks[0, 1] @ pairs.T, rtol=1e-12)
 
 
 def test_spherical_bessel_and_gaussian_xi_covariance():
