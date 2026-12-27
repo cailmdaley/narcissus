@@ -17,10 +17,11 @@ from narcissus.images.five_band.hsc_psf import attach_hsc_psf_in_place
 from narcissus.images.five_band.truth import build_truth, resolve_counts_path
 from narcissus.survey.surveys.stars import write_gaia_from_truth
 
-# mas, rms per axis, in u, g, r, i, z: a chip of an r exposure, a whole coadd in the other bands
+# mas, rms per axis, in g, r, z: a chip of an r exposure, a whole coadd in g and z. The PSF of u and i is
+# stacked on the donor's stars at their r positions, so it holds that tile's own offset.
 # @sc [decision:images_and_psf.position_errors]
-POSITION_ERRORS_UGRIZ = (14.0, 9.0, 6.0, 27.0, 28.0)
-POSITION_ERRORS = dict(zip("ugriz", POSITION_ERRORS_UGRIZ))
+POSITION_ERRORS_GRZ = (9.0, 6.0, 28.0)
+POSITION_ERRORS = dict(zip("grz", POSITION_ERRORS_GRZ))
 
 
 def write_constant_dust_map(out_path: str | Path, ebv: float, *, nside: int = 8) -> Path:
