@@ -599,3 +599,21 @@ def test_inject_systematics_per_bin_invariants_and_autodiff(seed: int):
     fd_val = (loss_jit(p_plus) - loss_jit(p_minus)) / (2.0 * eps)
     np.testing.assert_allclose(float(jvp_val), float(vjp_val), rtol=1e-13, atol=1e-15)
     np.testing.assert_allclose(float(vjp_val), float(fd_val), rtol=1e-9, atol=1e-11)
+
+
+def test_inject_systematics_per_galaxy_values_ignore_the_bins():
+    """A coefficient per galaxy acts galaxy by galaxy, with or without `tomo_bin`; one per bin equals its expansion."""
+    rng = np.random.default_rng(3)
+    n, nbins = 100, 4
+    e1, e2, p1, p2, c, alpha = jnp.asarray(rng.normal(size=(6, n)))
+    bins = rng.integers(0, nbins, n)
+    psf = (p1, p2)
+    _, _, i1, i2 = catalog.inject_systematics(e1, e2, psf=psf, alpha=alpha, additive=(c, 0.0), tomo_bin=bins)
+    np.testing.assert_allclose(i1, c + alpha * p1, rtol=1e-14)
+    np.testing.assert_allclose(i2, alpha * p2, rtol=1e-14)
+    per_bin = jnp.asarray(rng.normal(size=nbins))
+    a = catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin, tomo_bin=bins)
+    b = catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin[bins], tomo_bin=bins)
+    np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="tomo_bin"):
+        catalog.inject_systematics(e1, e2, psf=psf, alpha=per_bin)

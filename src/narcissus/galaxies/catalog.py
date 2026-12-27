@@ -890,34 +890,6 @@ def paint_sources(
     )
 
 
-def _expand_sys_coeff(
-    coeff: float | jax.Array,
-    n_pts: int,
-    tomo_bin: jax.Array | np.ndarray | None,
-    dtype,
-    name: str,
-) -> jax.Array:
-    """Resolve scalar, per-bin `(nbins,)`, or per-galaxy `(N,)` systematics coefficient."""
-    arr = jnp.asarray(coeff, dtype=dtype)
-    if arr.ndim == 0:
-        return arr
-    if arr.ndim != 1:
-        raise ValueError(f"{name} must be scalar or 1D, got shape {arr.shape}")
-    if arr.shape[0] == n_pts and tomo_bin is None:
-        return arr
-    if tomo_bin is not None:
-        bins = jnp.asarray(tomo_bin, dtype=jnp.int32)
-        if arr.shape[0] == n_pts and int(bins.shape[0]) == n_pts:
-            # Ambiguous only if nbins == n_pts; prefer per-bin if indices fit.
-            if not isinstance(bins, jax.core.Tracer) and int(np.max(bins)) < arr.shape[0]:
-                return arr[bins]
-            return arr
-        return arr[bins]
-    raise ValueError(
-        f"{name} length {arr.shape[0]} does not match n_pts={n_pts} (supply `tomo_bin` for per-bin coefficients)"
-    )
-
-
 def _is_concrete_nonzero(val: float | jax.Array) -> bool:
     if isinstance(val, jax.core.Tracer):
         return False
@@ -965,10 +937,8 @@ def inject_systematics(
     if e1_j.ndim != 1 or e2_j.shape != (n_pts,):
         raise ValueError(f"e1 and e2 must be matching 1D arrays, got {e1_j.shape}, {e2_j.shape}")
 
-    c1 = _expand_sys_coeff(additive[0], n_pts, tomo_bin, dtype, "additive[0]")
-    c2 = _expand_sys_coeff(additive[1], n_pts, tomo_bin, dtype, "additive[1]")
-    inj1 = jnp.broadcast_to(c1, (n_pts,)).astype(dtype)
-    inj2 = jnp.broadcast_to(c2, (n_pts,)).astype(dtype)
+    inj1 = per_galaxy(additive[0], tomo_bin, n_pts, dtype)
+    inj2 = per_galaxy(additive[1], tomo_bin, n_pts, dtype)
 
     for coeff, template, name, tmpl_name in (
         (alpha, psf, "alpha", "psf"),
@@ -985,7 +955,7 @@ def inject_systematics(
             raise ValueError(
                 f"{tmpl_name} arrays must have shape {(n_pts,)}, got {t1.shape}, {t2.shape}"
             )
-        c_vec = _expand_sys_coeff(coeff, n_pts, tomo_bin, dtype, name)
+        c_vec = per_galaxy(coeff, tomo_bin, n_pts, dtype)
         inj1 = inj1 + c_vec * t1
         inj2 = inj2 + c_vec * t2
 
@@ -1001,14 +971,19 @@ def _ang2pix_ring(ra: ArrayLike, dec: ArrayLike, nside: int) -> np.ndarray:
 
 
 def per_galaxy(
-    value: ArrayLike, tomo_bin: ArrayLike, n_gal: int, dtype
+    value: ArrayLike, tomo_bin: ArrayLike | None, n_gal: int, dtype
 ) -> Float[Array, "n_gal"]:
-    """Broadcast a scalar, per-bin `(n_bins,)`, or per-galaxy `(n_gal,)` value to `(n_gal,)`."""
+    """Broadcast a scalar, per-bin `(n_bins,)`, or per-galaxy `(n_gal,)` value to `(n_gal,)`.
+
+    An array of length `n_gal` is per galaxy, whatever `tomo_bin` holds.
+    """
     arr = jnp.asarray(value, dtype=dtype)
     if arr.ndim == 0:
         return jnp.broadcast_to(arr, (n_gal,))
     if arr.shape == (n_gal,):
         return arr
+    if arr.ndim != 1 or tomo_bin is None:
+        raise ValueError(f"shape {arr.shape} is neither scalar nor ({n_gal},); a per-bin value needs `tomo_bin`")
     return arr[jnp.asarray(tomo_bin, dtype=jnp.int32)]
 
 
