@@ -158,20 +158,6 @@ outputs:
         for s in injections measured arms maglim magnified maps lens gold; do
           python validation/staging/desy6/stage_transfer.py "$s" || exit 1;
         done && cp -r "$SCRATCH/narcissus-campaign/transfer/staged" {output}
-  desy6_sompz_data:
-    label: DES Y6 public deep-field, wide-field, Balrog and COSMOS2020 catalogues
-    type: data
-    format: dir
-    description: >-
-      About 14 GB of DES Y6 public catalogues staged via
-      `validation/staging/desy6/stage_data.py` steps (deep fields, wide
-      metadetect, Balrog, COSMOS2020, 9 VizieR spec-z catalogues).
-    recipe:
-      command: >-
-        for s in deep wide balrog cosmos2020 specz manifest; do
-          python validation/staging/desy6/stage_data.py "$s" || exit 1;
-        done && cp -r "$SCRATCH/desy6/staged" {output}
-
 decisions:
   spin2_convention:
     label: Spin-2 shear and ellipticity sign convention across the field-to-catalog boundary

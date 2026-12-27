@@ -29,7 +29,6 @@ T_tsz = eg.y_to_temperature(y_map, 150.0)                           # y from bar
 
 Positions are `ra`, `dec` in degrees. Units are comoving Mpc, $M_\odot$ without $h$, GHz, Jy, Jy/sr, and K; halo masses are $M_{200m}$.
 Pass the sum of the maps as `foreground` to [`cmb.observe_cmb_maps`](cmb.md), after removing sources above your flux cut.
-The study [Millimeter foregrounds in CMB lensing](../studies/mm-foreground-bias.md) uses all three.
 
 ## Validation
 

@@ -59,7 +59,7 @@ For column lists, dtypes, and flag bits, see the [`contracts` API reference](../
 
 ## Validation
 
-Run the contract suite with `OMP_NUM_THREADS=2 pytest tests/test_contracts.py` (16 tests on a synthetic 500-object UNIONS tile with three MegaCam-like CCDs).
+Run the contract suite with `OMP_NUM_THREADS=2 pytest tests/test_contracts.py` (a synthetic 500-object UNIONS tile with three MegaCam-like CCDs).
 
 | What | Reference | Agreement |
 |---|---|---|

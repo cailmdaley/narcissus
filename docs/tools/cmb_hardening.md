@@ -52,7 +52,7 @@ At survey scale (`nside = 2048`, $\ell_{\rm CMB} \in [30, 3500]$, $L_{\max} = 20
 
 - With lensed-gradient weights $C_\ell^{\rm grad}$, 8 clean lensed simulations ($L \in [30, 1500]$) close on $1.0000 \pm 0.0008$ (point-source hardened), $1.0000 \pm 0.0008$ (2.5-arcmin profile hardened), and $0.9999 \pm 0.0010$ (gradient cleaned). Over 6 null simulations, simulated noise matches analytic $N_L^{(0)}$ to $1.0004 \pm 0.0003$, $1.0005 \pm 0.0003$, and $0.9995 \pm 0.0007$; broad-band $N_L^{(0)} / N_L^{(0),\rm TT}$ penalties are $+11.1\%$, $+16.3\%$, and $+30.7\%$.
 - On `grid="gl"`, compiled wall times at $\ell_{\max} = 3000$ / $3500$ are 0.50 s / 0.66 s (point-source hardened, 1.65 / 2.58 GiB RSS), 0.59 s / 0.79 s (profile hardened, 1.81 / 2.89 GiB), and 0.45 s / 0.60 s (gradient cleaned, 1.63 / 2.61 GiB); analytic normalizations take 0.03–0.05 s.
-- For realistic millimeter foregrounds (calibrated Battaglia tSZ + CIB + radio below 5 mJy) at `nside = 2048` and $\ell_{\max} = 3000$, see [Millimeter foregrounds in CMB lensing](../studies/mm-foreground-bias.md): point-source hardening cuts total `tt` bias from $-11.94 \pm 1.03\%$ to $-0.69 \pm 0.34\%$.
+- For realistic millimeter foregrounds (calibrated Battaglia tSZ + CIB + radio below 5 mJy) at `nside = 2048` and $\ell_{\max} = 3000$, with 4 realizations, point-source hardening cuts total `tt` bias from $-11.94 \pm 1.03\%$ to $-0.69 \pm 0.34\%$.
 
 ![Noise, clean closure, and toy tSZ bias for plain, hardened, and gradient-cleaned TT estimators](../figures/cmb_qe_hardening.png)
 

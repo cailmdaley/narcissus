@@ -50,20 +50,25 @@ A pipeline that finds cosmic rays and builds weight maps itself needs the sky le
 `as_delivered` adds them to a noise-free chip and returns integers in ADU, clipped at MegaCam's ceiling:
 
 ```python
-from narcissus.images import as_delivered, cosmic_rays, sky_level
+from narcissus.images import as_delivered, cosmic_rays, sky_level, sky_photon_noise
 
 rays = rms * cosmic_rays(library, rng)                         # one chip's worth of real cosmic rays
-chip = as_delivered(light, rms, sky_level(rms), normal, rays)
+sky_noise = sky_photon_noise(rms, rng, light.shape)            # photons of the sky and read noise
+normal = rng.standard_normal(light.shape)                      # for the photon noise of the sources
+chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_noise)
 ```
 
 `rms` is the chip's white noise in ADU, the square root of [`noise_var`](surveys.md) in the exposure table.
 Don't use the scatter of blank pixels, which also contains the galaxies too faint to detect.
 `sky_level` returns the sky that explains this noise, at the one gain that holds for delivered images, 1.53 electrons per ADU.
 The gains in the header belong to the raw images.
-`normal` holds one unit normal deviate per pixel.
-Pass the same `normal` and `rays` for another shear, and the images keep their noise and their cosmic rays.
+`sky_photon_noise` counts photons, so its noise is skewed as on a real chip (skewness 0.04 to 0.06 in UNIONS $r$).
+A sky estimate such as 2.5 median − 1.5 mean depends on that skewness.
+If you leave `sky_noise` out, the sky's noise is Gaussian.
+Pass the same `sky_noise`, `normal`, and `rays` for another shear, and the images keep their noise and their cosmic rays.
+For a pair of images whose noise cancels, `paired_sky_noise` returns the partner of a `sky_noise`, with the same skewness.
 `library` is a file of real cosmic rays cut from 32 UNIONS exposures (`cosmic_rays.npz`, not in this repository).
-To draw whole blocks this way, pass `--delivered cosmic_rays.npz` to `validation/leakage_sims/draw.py` (smooth wings are on by default), and set `exposure_masking: weightmask` in ShapePipe's run config.
+To draw whole blocks this way, pass `delivered="cosmic_rays.npz"` to [`five_band.draw_five_band_block`](bands.md), and set `exposure_masking: weightmask` in ShapePipe's run config.
 
 ## Validation
 

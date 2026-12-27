@@ -118,7 +118,7 @@ nav:
           - drawing, injection & coaddition: tools/images.md
           - bright stars: tools/bright_stars.md
           - fast_jax stamp engine: tools/fast_jax.md
-          - a simulated tile in u, g, i and z: tools/bands.md
+          - five_band: tools/bands.md
       - Measure:
           - measure: tools/measure.md
           - neighbours: tools/neighbours.md
@@ -153,15 +153,12 @@ nav:
       - inference: api/inference.md
   - Studies:
       - 3x2pt closure to cosmology: studies/closure.md
-      - Selection optimization: studies/selection-optimisation.md
       - Shape noise of a weighted sample: studies/shape-noise-of-weights.md
       - Selection on the DESI Legacy Imaging footprint: studies/desi-selection.md
       - Born against ray tracing: studies/born-vs-raytrace.md
-      - Intrinsic alignments beyond two points: studies/ia-higher-order.md
       - Lagrangian operators: studies/lagrangian-operators.md
       - Hybrid bias closure (HOD): studies/bias-closure.md
       - Massive neutrinos: studies/neutrinos.md
       - PSF simulators against the sky: studies/psf-simulators.md
       - Gradients: studies/gradients.md
-      - Millimeter foregrounds in CMB lensing: studies/mm-foreground-bias.md
   - Development: development.md

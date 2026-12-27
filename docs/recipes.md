@@ -9,7 +9,7 @@ You draw explicit random arrays once, pass them with your parameters through `si
 
 Every recipe exposes three plain functions:
 
-```python
+```text
 draw_latents(key, cond) -> dict              # only place a PRNG key appears
 simulate(theta, latents, cond) -> dict       # deterministic; returns the trace
 log_density(theta, latents, data, cond) -> scalar

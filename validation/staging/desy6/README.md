@@ -1,6 +1,6 @@
 # DES Y6 public inputs staged on Narval
 
-[`run_desy6_som.py`](../../run_desy6_som.py) and [`validate_selection_optimise.py`](../../validate_selection_optimise.py) read these files; [`validate_transfer.py`](../../validate_transfer.py) and [`validate_population.py`](../../validate_population.py) read the deep-field photometry.
+[`validate_transfer.py`](../../validate_transfer.py) and [`validate_population.py`](../../validate_population.py) read the deep-field photometry; `validate_transfer.py` also reads the COSMOS2020 matches.
 
 Staged under `$SCRATCH/desy6/` (`/scratch/cdaley/desy6/`, about 14 GB across `raw/` and `staged/`). Large DES HDF5 and Parquet catalogues were read remotely via HTTP byte-range requests from the NCSA OSN mirror (`https://ncsa1.osn.mghpcc.org/phy240006-bucket01/despublic/`) rather than downloaded whole (~383 GB uncompressed), keeping only the columns that these scripts need.
 
@@ -72,4 +72,4 @@ All compute scripts read only these `.npy`/`.npz` files (no `h5py` or `healspars
 
 - **PAUS+COSMOS 66-band redshifts** sit behind a CosmoHub registration wall, so the 19,698 objects flagged `PAUS+COSMOS` without a public spectrum take their COSMOS2020 redshift.
 - **DES's internal spectra.** The public VizieR catalogs recover 18,457 of DES's 35,147 `specZ`-flagged deep objects (69% in COSMOS, 78% in SN-X3, 6.5% in SN-C3, 0% in SN-E2).
-- **DES's trained maps and `y6_shape_response_grid.txt`.** `run_desy6_som.py` recovers the wide map from the published `cell_wide`, and `stage_data.py wide` measures the 20×20 response grid from the sheared arms.
+- **DES's trained maps and `y6_shape_response_grid.txt`.** `stage_data.py wide` measures the 20×20 response grid from the sheared arms.

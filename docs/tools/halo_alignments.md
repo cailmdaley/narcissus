@@ -66,7 +66,6 @@ We compared `halo_alignments` with Gatti's `halo_ia.py` on identical inputs: 200
   Peak memory is 1.1 GB against 0.65 GB.
 
 We computed these numbers with `validation/validate_halo_alignments.py` and `validation/bench_halo_alignments.py`.
-For the effect on peaks and the convergence probability density function, compared with NLA and TATT, see [Intrinsic alignments beyond two points](../studies/ia-higher-order.md).
 
 ![Projected-NFW radius error of Gatti's tables, and satellite radii and position angles from both codes](../figures/halo_alignments_validation.png)
 

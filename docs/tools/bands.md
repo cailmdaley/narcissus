@@ -1,28 +1,33 @@
-# `draw_coadd.py`: a simulated tile in u, g, i, and z
+# `five_band`: a simulated tile in u, g, r, i, and z
 
-`narcissus.images.five_band` (with thin CLI wrappers under `validation/leakage_sims/` and `validation/default_shear_bias/`) draws a UNIONS block's `r` exposures and `u`, `g`, `i`, and `z` coadds from one truth file, so that a simulated tile goes through ShapePipe's five-band photometry, photometric redshifts, and joint $r + z$ shape fits (`sp_validation.image_sims.generate` calls `draw_five_band_block`).
+`narcissus.images.five_band` draws the `r` exposures and the `u`, `g`, `i`, and `z` coadds of a UNIONS block from one truth file, so that a simulated tile goes through ShapePipe's five-band photometry, photometric redshifts, and joint $r + z$ shape fits.
+`sp_validation.image_sims.generate` calls it for calibration runs.
 Every galaxy and star keeps its place and shear, carries realistic five-band magnitudes and chromatic point-spread function (PSF) moments, and can split galaxies into a redder, rounder bulge and a bluer, flatter disk.
 
 ## Usage
 
-Build the COSMOS2020 + CANDELS counts and five-band color table once (`deep_counts.py --farmer ... --frostz-bundle ...`), then run `truth.py`, `draw.py`, and `draw_coadd.py` in a Slurm allocation inside ShapePipe's container. `--donor` names the real tile that lends its noise and PSF.
+```python
+from narcissus.images.five_band import draw_five_band_block
 
-```bash
-cd validation/leakage_sims
-python deep_counts.py 'skills/skills*.feather' COSMOS2020_CLASSIC_R1_v2.2.fits 'candels/*.tsv' table.npz \
-    --farmer COSMOS2020_FARMER_R1_v2.2.fits --frostz-bundle frostz_bundle.npz -j 8
-python truth.py block.json truth.npz --shears --counts table.npz --bulge-disk
-python bright_stars.py block.json bright_stars.npz
-python draw.py block.json truth.npz residual_prior.npz OUT -j 16 --arms 1p2z 1m2z --bright-stars bright_stars.npz
-python draw_coadd.py block.json truth.npz OUT --arms 1p2z 1m2z --bands u g i z \
-    --donor 254.289 --real TILES --catalogue final_cat-254.289.hdf5 --bright-stars bright_stars.npz -j 16
+drawn = draw_five_band_block(
+    "block.json", "SET", "00",                                  # the block, where to write, and the name of this pair of tiles
+    prior_path="residual_prior.npz", counts="cosmos2020_candels_colors.npz", delivered="cosmic_rays.npz",
+    arms=["1p2z", "1m2z"], bands=("u", "g", "i", "z"),
+    donor="254.289", real_dir="TILES", donor_catalogue="final_cat-254.289.hdf5",   # the real tile that lends its noise and PSF
+    workers=16,
+)
 ```
 
-`OUT/<arm>/bands` holds the files under the survey's names, and `validation/default_shear_bias/gaia.py` writes `gaia_stars.npz` with Gaia-like `bp_rp` colors so ShapePipe keeps its chromatic pixel PSF active. Name `OUT/<arm>/bands` in ShapePipe's run config, and leave extinction out, unless the block has dust (`ebv`, see below):
+Run it in a Slurm allocation inside ShapePipe's container.
+It writes the truth, bright stars, images, simulated Gaia catalogs, and dust map under `SET`, and returns their paths.
+To run one step alone, call `build_truth`, `build_bright_stars`, `draw_r_band`, `draw_coadd_bands`, or `attach_hsc_psf_in_place`; the scripts in `validation/leakage_sims` and `validation/default_shear_bias` wrap them for the command line, and the option names below are theirs.
+`validation/leakage_sims/deep_counts.py` builds the table of counts and colors, and `fit_residual_prior.py` beside it the prior of the PSF's residuals.
+
+`SET/images/<pair>/<arm>/bands` holds the coadds under the survey's names, and `SET/gaia/<pair>/gaia_stars.npz` holds Gaia-like `bp_rp` colors, so that ShapePipe keeps its chromatic pixel PSF active. Name `bands` in ShapePipe's run config, and leave extinction out, unless the block has dust (`ebv`, see below):
 
 ```python
-config["gaia_colour_cat"] = "SET/gaia_stars.npz"
-config["photometry"] = {"band_dirs": ["OUT/1p2z/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "photoz_weights": BUNDLE}
+config["gaia_colour_cat"] = "SET/gaia/00/gaia_stars.npz"
+config["photometry"] = {"band_dirs": ["SET/images/00/1p2z/bands"], "bands": "u,g,r,i,z", "dust_map": DUST_MAP, "photoz_weights": BUNDLE}
 run_shapepipe("OUT/1p2z/images/SP_tiles", "OUT/1p2z/images/SP_exp", ["182.277"], config, "RUNS/1p2z", shapepipe=SHAPEPIPE)
 ```
 
@@ -80,7 +85,7 @@ The bias has two parts, and only their sum counts:
 
 The second part is confirmed by binning the same galaxies with another draw of the `r` noise: −14 ± 2, −10 ± 3, +3 ± 3, and +9 ± 3 × 10⁻³ in the four bins.
 
-Simulated galaxies are bluer than real ones, so real bins hold other galaxies.
+These twenty tiles were drawn without `counts`, so their galaxies are bluer than real ones, and real bins hold other galaxies.
 How fluxes, errors, and shapes follow the shear and the noise depends mostly on size and signal-to-noise ratio.
 `real_sky.py` measures that on the simulated tiles and applies it to the fluxes of real galaxies (filled circles).
 There the farthest bin comes out high, by 0.8% with the cuts of v2.0.1 and 1.7% with those of the new catalog.

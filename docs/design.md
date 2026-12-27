@@ -19,7 +19,7 @@ Four rules keep those layers composable:
 4. **A learned shortcut shares the signature of the path it replaces and ships with a closure test.** Matching signatures let you swap between an oracle and an emulator in `cond`, and the closure test licenses that swap before production runs.
 
 We wrote the lightcone engine in JAX, instead of wrapping GLASS, so you can differentiate through it.
-Every spherical harmonic transform calls `ducc0` (or optionally SHTns on a GPU) through a JAX primitive with an exact adjoint ([`sht`](tools/sht.md)).
+Every spherical harmonic transform calls `ducc0` through a JAX primitive with an exact adjoint; on a CUDA GPU, transforms on Gauss-Legendre grids and at galaxy positions can run on built-in kernels instead ([`sht`](tools/sht.md)).
 `cloelib` (`cailmdaley/cloelib@cmbx`) computes matter power spectra, [`theory`](tools/theory.md) projects them onto thin shells without the Limber approximation, and [`spectra`](tools/spectra.md) computes tomographic 3×2pt and 6×2pt theory vectors.
 We validate every lightcone tool against GLASS ([benchmarks](benchmarks.md)).
 

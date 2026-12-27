@@ -63,7 +63,6 @@ We used 65 shells of 100 Mpc to $z = 3$ and three Gaussian source bins, gave eve
 Numbers from `validation/validate_alignments.py` and `validation/bench_alignments.py`.
 
 - With $C_{1\delta} = C_2 = 0$, `infusion_intrinsic_shear` equals NLA to $10^{-15}$ (`tests/test_halo_alignments.py`).
-  For its effect on peaks and the convergence PDF, see [Intrinsic alignments beyond two points](../studies/ia-higher-order.md).
 
 ![GI, II and BB spectra of NLA and two TATT models from narcissus shells and mocks against CCL](../figures/alignments_validation.png)
 

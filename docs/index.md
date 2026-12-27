@@ -96,20 +96,17 @@ The [API reference](api/recipes.md) lists the docstrings of public functions and
 
 ## Studies
 
-Each study is a worked analysis that uses several tools together.
+Each study tests several tools together against another code, the sky, or a known truth.
 
 - [3×2pt closure to cosmology](studies/closure.md): 64 UNIONS-scale mock catalogs, measured and fitted end to end.
-- [Selection optimization through an emulated detector](studies/selection-optimisation.md): gradient-based cosmic-shear cut and weight optimization through the DES Y6 transfer emulator, with held-out Balrog oracle closure.
 - [The shape noise of a weighted sample](studies/shape-noise-of-weights.md): the transfer emulator's shape noise and optimized weights against ShapePipe on simulated UNIONS tiles.
 - [Selection on the DESI Legacy Imaging footprint](studies/desi-selection.md): observing-condition systematics on a real footprint.
 - [Born approximation against ray tracing](studies/born-vs-raytrace.md): the statistics for which the Born approximation is accurate, and those for which it isn't.
-- [Intrinsic alignments beyond two points](studies/ia-higher-order.md): NLA, density weighting, TATT, and halo alignments on peaks and the convergence PDF.
 - [Lagrangian operators](studies/lagrangian-operators.md): hybrid bias, intrinsic alignments, and diffuse electrons painted from particle lightcones.
 - [Hybrid bias closure against an HOD oracle](studies/bias-closure.md): 16 full-sky particle-mesh lightcones comparing `hybrid_bias` against `sample_halo_galaxies`.
 - [Massive neutrinos](studies/neutrinos.md): total-matter lensing shells with massive neutrinos.
-- [PSF simulators against the sky](studies/psf-simulators.md): how the simulated MegaCam PSF is tuned to real stars, how it changes with exposure time, and how ShapePipe's PSF fit does where the truth is known.
+- [PSF simulators against the sky](studies/psf-simulators.md): how the simulated MegaCam PSF is tuned to real stars, and how it changes with exposure time.
 - [Gradients](studies/gradients.md): every differentiable function against finite differences.
-- [Millimeter foregrounds in CMB lensing](studies/mm-foreground-bias.md): the bias that CIB, radio sources, and tSZ at 150 GHz put in CMB lensing × galaxies, plain and point-source hardened.
 
 ## Development
 

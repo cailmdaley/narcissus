@@ -5,7 +5,7 @@ We wrote it in JAX, so you can take gradients through it.
 You assemble a probabilistic forward model conditioned on your survey's real observing conditions (masks, depth, seeing, PSFs, and selection), pass explicit random latents through the chain, and compare simulated catalogs, maps, or summary statistics directly with observations.
 We check each component against an established code, an analytic limit, or survey data.
 
-```python
+```text
 draw_latents(key, cond) -> dict
 simulate(theta, latents, cond) -> dict
 log_density(theta, latents, data, cond) -> scalar

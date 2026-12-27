@@ -2,7 +2,8 @@
 
 `sht` transforms fields between harmonic coefficients $a_{\ell m}$ and the sphere, for spin 0 (density, convergence) and spin 2 (shear).
 It works on HEALPix maps (full or partial), Gauss-Legendre (GL) grids, and arbitrary positions such as real galaxies.
-Each transform is a JAX function that calls `ducc0` and registers the exact adjoint as its derivative.
+Each transform is a JAX function that calls `ducc0` on the CPU and registers the exact adjoint as its derivative.
+On a CUDA GPU, GL grids and arbitrary positions have kernels of their own.
 You can use every transform under `jax.jit`, `jax.grad`, and `jax.vmap`, in `float64` or `float32`.
 The other tools call `sht`; call it directly to make maps, measure spectra, or write your own transform-based statistic.
 
@@ -25,7 +26,19 @@ Spin-2 arrays are `[E, B]` in harmonic space and `[gamma1, gamma2]` (HEALPix sig
 Positions are `(ra, dec)` in degrees.
 HEALPix pixel centers aren't a quadrature grid, so `map2alm` refines its estimate with `niter` Richardson iterations, optionally with pixel weights.
 On a GL grid, the analysis is exact.
-Pass `backend="shtns"` to run spin-0 GL transforms on SHTns, which uses a GPU when you build SHTns with CUDA.
+
+Three kinds of transform can run on a GPU:
+
+| Transform | Argument | Spins | Condition |
+|---|---|---|---|
+| `alm2map_gl`, `map2alm_gl`, and their adjoints | `backend="gpu"` or `"auto"` | 0 and 2 | arrays not traced |
+| `synthesis_points` | `device="gpu"` or `"auto"` | 0 and 2 | arrays not traced, single precision |
+| `alm2map_gl`, `map2alm_gl` through SHTns | `backend="shtns"` | 0 | SHTns built with CUDA |
+
+The first two need only `jax[cuda12]`, which brings the compiler for the kernels.
+Under `jit` or `grad`, and in double precision for `synthesis_points`, they use `ducc0` on the CPU instead.
+The default is always `ducc0`; `lensing`, `lognormal`, and `catalog` have a `device` or `sht_backend` argument of their own that they pass on.
+
 `cosine_taper` applies a smooth, differentiable scale cut that doesn't ring.
 For the full list of functions, see the [API reference](../api/fields.md).
 
@@ -50,4 +63,6 @@ We used `ducc0 0.42.0` for these measurements.
 - Pixel-weight files stop at `nside = 4096`; above that, use uniform weights with iteration.
 - `synthesis_points` differentiates with respect to $a_{\ell m}$ only, and treats positions as fixed inputs.
 - `sht` supports triangular coefficients only (`mmax = lmax`).
-- Only spin-0 GL transforms run on GPUs, through SHTns (2.1× faster on an A100 than `ducc0` on 32 cores at `lmax = 8192`); HEALPix and spin-2 transforms run on the CPU.
+- HEALPix transforms, and spins 1 and 3 on any grid, run on the CPU only.
+- On a machine where JAX's default device is a GPU, double-precision `synthesis_points` fails under `jit`, because `ducc0` has no GPU handler. Set `JAX_PLATFORMS=cpu`, or call it outside `jit`.
+- For spin-0 GL transforms at `lmax = 8192`, SHTns on an A100 is 2.1× faster than `ducc0` on 32 cores. We haven't timed the built-in kernels against either.
