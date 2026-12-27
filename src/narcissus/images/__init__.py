@@ -7,6 +7,7 @@
 - `bright_stars`: a star's light beyond its PSF's core (halo, spikes, reflection) and the charge that bleeds from it.
 - `injection`: sources added to single exposures, with GalSim or `chip`.
 - `coaddition`: injected exposures coadded with SWarp.
+- `swarp`: the one call to SWarp, which `coaddition` and `five_band` share.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
 - `morphology`: two-component bulge-plus-disk galaxy decomposition with band-dependent bulge fractions.
 - `five_band`: five-band UNIONS forward model (truth, bright stars, `r` exposures, `u, g, i, z` coadds, rotated HSC PSFs).
@@ -18,7 +19,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "delivered", "morphology", "five_band"],
+    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "swarp", "delivered", "morphology", "five_band"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],

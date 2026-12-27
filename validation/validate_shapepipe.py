@@ -117,7 +117,7 @@ def draw(out: Path, images: Path, shear: float, shapepipe: Path, swarp: str, cor
     c = truth(cond.tile_center, shear)
     print(f"{(c['object_type'] == 0).sum()} galaxies, {len(c['ra'])} objects", flush=True)
     seen = observe(c, dict(
-        survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp_bin=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
+        survey=cond, band=BAND, bg="synthetic", coadd="swarp", swarp=swarp, nthreads=cores, images_dir=images, measure="shapepipe",
         shapepipe=dict(repo=shapepipe, config=CONFIG, outdir=out),
     ), seed=1)
     del seen["measured"]
@@ -161,7 +161,7 @@ if __name__ == "__main__":
     d = sub.add_parser("draw")
     d.add_argument("out", type=Path), d.add_argument("images", type=Path)
     d.add_argument("--shear", type=float, required=True), d.add_argument("--shapepipe", type=Path, required=True)
-    d.add_argument("--swarp", default="swarp")
+    d.add_argument("--swarp", default="")
     d.add_argument("--cores", type=int, default=1)
     s = sub.add_parser("shear")
     s.add_argument("plus", type=Path), s.add_argument("minus", type=Path), s.add_argument("--shear", dest="g", type=float, default=0.025)

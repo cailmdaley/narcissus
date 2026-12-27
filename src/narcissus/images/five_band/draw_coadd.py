@@ -26,7 +26,6 @@ import itertools
 
 import numpy as np
 from astropy.io import fits
-from astropy.wcs import WCS
 from scipy.fft import irfft2, rfft2
 from scipy.ndimage import (
     distance_transform_cdt,

@@ -2,8 +2,7 @@
 
 - `coadd`: stages per-exposure multi-extension FITS files and SWarp resample
   intermediates inside node-local `$SLURM_TMPDIR` (or an explicit `workdir`),
-  runs `SWarp` directly when on `PATH` or inside an Apptainer image passed as
-  `container`, and produces coadd science + weight FITS matching a tile geometry.
+  and runs SWarp (`images.swarp`) into science and weight FITS on a tile's pixels.
 - `coadd_psf_stamps`: the coadd's PSF at one position, as the weighted mean of the
   exposures' PSF stamps, optionally resampled as SWarp does (Lanczos-3).
 
@@ -17,7 +16,6 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 from typing import Any
 import warnings
@@ -29,30 +27,10 @@ from scipy.ndimage import map_coordinates
 
 from narcissus.contracts import BackgroundMode, SurveyConditions
 from narcissus.images.injection import ImageSet, InjectedExposure
+from narcissus.images.swarp import run_swarp
 from narcissus.survey.surveys.unions_conditions import GAIN, unwrap_ra
 
 __all__ = ["CoaddSet", "coadd", "coadd_psf_stamps"]
-
-_SWARP_GEOMETRY_KEYS: tuple[str, ...] = (
-    "NAXIS",
-    "NAXIS1",
-    "NAXIS2",
-    "EQUINOX",
-    "RADESYS",
-    "CTYPE1",
-    "CUNIT1",
-    "CRVAL1",
-    "CRPIX1",
-    "CD1_1",
-    "CD1_2",
-    "CTYPE2",
-    "CUNIT2",
-    "CRVAL2",
-    "CRPIX2",
-    "CD2_1",
-    "CD2_2",
-)
-
 
 @dataclass(frozen=True)
 class CoaddSet:
@@ -65,7 +43,6 @@ class CoaddSet:
     backend: str
     exposure_ids: tuple[int, ...]
     workdir: Path
-    swarp_cmd: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def read_science(self) -> np.ndarray:
@@ -79,39 +56,6 @@ class CoaddSet:
     def read_header(self) -> fits.Header:
         """Read the coadd primary FITS header."""
         return fits.getheader(self.science_path, 0)
-
-
-def _swarp_launcher(
-    *,
-    swarp_bin: str | None = None,
-    container: str | Path | None = None,
-    bind_paths: tuple[Path, ...] = (),
-) -> list[str]:
-    """Build the command prefix to run `SWarp` directly or via Apptainer."""
-    if swarp_bin is not None:
-        return [str(swarp_bin)]
-    if container is None:
-        direct = shutil.which("swarp") or shutil.which("SWarp")
-        if direct is not None:
-            return [direct]
-
-    if container is None:
-        raise FileNotFoundError("SWarp is not on PATH; pass container= (an Apptainer image with swarp) or swarp_bin=.")
-    sif = Path(container)
-    if not sif.exists():
-        raise FileNotFoundError(f"Container image not found: {sif}")
-    apptainer = shutil.which("apptainer") or shutil.which("singularity") or "apptainer"
-    binds: list[str] = []
-    for base in (Path("/project"), Path("/scratch"), Path("/home"), *bind_paths):
-        if base.exists():
-            s = str(base)
-            if s not in binds:
-                binds.append(s)
-    cmd = [apptainer, "exec"]
-    if binds:
-        cmd.extend(["--bind", ",".join(binds)])
-    cmd.extend([str(sif), "swarp"])
-    return cmd
 
 
 def _resolve_workdir(workdir: str | Path | None) -> Path:
@@ -270,20 +214,6 @@ def _write_exposure_mefs(
     return ordered_exps, sci_paths, wht_paths
 
 
-def _build_tile_swarp_head(tile_header: str | fits.Header) -> str:
-    """Extract the UNIONS SWarp `.head` geometry cards from a tile FITS header."""
-    hdr = (
-        tile_header
-        if isinstance(tile_header, fits.Header)
-        else fits.Header.fromstring(str(tile_header), sep="\n")
-    )
-    cards = [(k, hdr[k]) for k in _SWARP_GEOMETRY_KEYS if k in hdr]
-    if "NAXIS" not in hdr and "NAXIS1" in hdr and "NAXIS2" in hdr:
-        cards.insert(0, ("NAXIS", 2))
-    out_hdr = fits.Header(cards)
-    return out_hdr.tostring(sep="\n", endcard=True, padding=False) + "\n"
-
-
 def _parse_header(hdr: str | fits.Header) -> fits.Header:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -423,10 +353,9 @@ def coadd(
     tile_header: str | fits.Header | None = None,
     tile_id: str | None = None,
     container: str | Path | None = None,
-    swarp_bin: str | None = None,
+    swarp: str | Path = "",
     nthreads: int = 4,
     subtract_back: bool | None = None,
-    keep_intermediates: bool = False,
     shapepipe_naming: bool = False,
     exp_outdir: str | Path | None = None,
 ) -> CoaddSet:
@@ -453,17 +382,15 @@ def coadd(
     tile_id : str or None
         Tile identifier used for output filenames; defaults to `cond.tile_id`.
     container : path-like or None
-        Container SIF path when `swarp` is not directly on `PATH`.
-    swarp_bin : str or None
-        Explicit `swarp` binary path overriding auto-detection.
+        Apptainer image whose `swarp` to run.
+    swarp : path-like
+        The `swarp` binary, when it is not the one `images.swarp.run_swarp` finds.
     nthreads : int
         Number of SWarp worker threads (`-NTHREADS`).
     subtract_back : bool or None
         Whether SWarp performs mesh background subtraction (`-SUBTRACT_BACK Y/N`).
         Defaults to `True` for `bg="real"` (real MegaCam exposures carry sky pedestals)
         and `False` for `bg="synthetic"`.
-    keep_intermediates : bool
-        Keep staged single-epoch MEF FITS and SWarp resample files inside `workdir`.
     """
     backend_norm = backend.lower()
     if backend_norm not in ("swarp", "python"):
@@ -494,10 +421,7 @@ def coadd(
 
     stage_dir = work_path / "swarp_stage"
     exp_dir = stage_dir / "exp"
-    resamp_dir = stage_dir / "resample"
-    sp_cache_dir = stage_dir / "sp_cache"
-    resamp_dir.mkdir(parents=True, exist_ok=True)
-    sp_cache_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
 
     mef_prefix = "simu" if shapepipe_naming else "inj"
     mef_dir = Path(exp_outdir) if exp_outdir is not None else exp_dir
@@ -519,8 +443,6 @@ def coadd(
         arm_tag = f"-{image_set.arm_name}" if image_set.arm_name and image_set.arm_name != "default" else ""
         sci_tmp = stage_dir / f"CFIS_inj_image-{tile_tag}{arm_tag}.fits"
         wht_tmp = stage_dir / f"CFIS_inj_weight-{tile_tag}{arm_tag}.fits"
-    head_path = sci_tmp.with_suffix(".head")
-    head_path.write_text(_build_tile_swarp_head(resolved_tile_hdr), encoding="utf-8")
 
     do_sub_back = (
         (image_set.noise_metadata.background_mode is BackgroundMode.REAL)
@@ -528,61 +450,10 @@ def coadd(
         else bool(subtract_back)
     )
 
-    launcher = _swarp_launcher(
-        swarp_bin=swarp_bin,
-        container=container,
-        bind_paths=(work_path, dest_dir),
+    run_swarp(
+        sci_mefs, wht_mefs, sci_tmp, wht_tmp, _parse_header(resolved_tile_hdr),
+        sky="mesh" if do_sub_back else None, threads=int(nthreads), swarp=swarp, container=container,
     )
-    cmd = [
-        *launcher,
-        ",".join(str(p) for p in sci_mefs),
-        "-IMAGEOUT_NAME",
-        str(sci_tmp),
-        "-WEIGHTOUT_NAME",
-        str(wht_tmp),
-        "-WEIGHT_TYPE",
-        "MAP_WEIGHT",
-        "-WEIGHT_IMAGE",
-        ",".join(str(p) for p in wht_mefs),
-        "-COMBINE_TYPE",
-        "WEIGHTED",
-        "-RESAMPLING_TYPE",
-        "LANCZOS3",
-        "-SUBTRACT_BACK",
-        "Y" if do_sub_back else "N",
-        "-FSCALE_KEYWORD",
-        "FSCALE",
-        "-GAIN_KEYWORD",
-        "GAIN",
-        "-COPY_KEYWORDS",
-        "OBJECT,FILTER",
-        "-RESAMPLE_DIR",
-        str(resamp_dir),
-        "-VMEM_DIR",
-        str(resamp_dir),
-        "-MEM_MAX",
-        "4096",
-        "-COMBINE_BUFSIZE",
-        "4096",
-        "-NTHREADS",
-        str(int(nthreads)),
-        "-WRITE_XML",
-        "N",
-        "-VERBOSE_TYPE",
-        "QUIET",
-    ]
-
-    env = os.environ.copy()
-    env.pop("OMP_NUM_THREADS", None)
-    env["SP_CACHE_DIR"] = str(sp_cache_dir)
-
-    proc = subprocess.run(cmd, cwd=str(stage_dir), env=env, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"SWarp failed (rc={proc.returncode}):\n"
-            f"CMD: {' '.join(cmd)}\n"
-            f"STDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}"
-        )
 
     # Record coadd zeropoint and exposure provenance in the coadd primary header.
     with fits.open(sci_tmp, mode="update") as hdul:
@@ -598,8 +469,7 @@ def coadd(
     shutil.move(str(sci_tmp), str(sci_out))
     shutil.move(str(wht_tmp), str(wht_out))
 
-    if not keep_intermediates:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+    shutil.rmtree(stage_dir, ignore_errors=True)
 
     return CoaddSet(
         tile_id=str(resolved_tile_id),
@@ -609,7 +479,6 @@ def coadd(
         backend="swarp",
         exposure_ids=tuple(ordered_exps),
         workdir=work_path,
-        swarp_cmd=tuple(cmd),
         metadata={
             "arm_name": image_set.arm_name,
             "subtract_back": do_sub_back,

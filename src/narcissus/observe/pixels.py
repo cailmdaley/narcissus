@@ -236,7 +236,7 @@ def observe(c: TruthCatalog | Mapping[str, Any], cond: Mapping[str, Any], seed: 
             workdir=tmp,
             outdir=tmp,
             container=cond.get("container"),
-            swarp_bin=cond.get("swarp_bin"),
+            swarp=cond.get("swarp", ""),
             nthreads=cores,
             subtract_back=cond.get("subtract_back"),
             shapepipe_naming=for_shapepipe,

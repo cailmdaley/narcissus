@@ -11,7 +11,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -40,6 +39,7 @@ from narcissus.images.psf.chromatic import (
 from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
 from narcissus.images.psf.star_residuals import interp_grid
 from narcissus.images.psf.wings import smooth_wings
+from narcissus.images.swarp import run_swarp
 from narcissus.survey.surveys.unions_conditions import CCD_NX as NX
 from narcissus.survey.surveys.unions_conditions import CCD_NY as NY
 from narcissus.survey.surveys.unions_conditions import (
@@ -423,17 +423,6 @@ def _assemble(task: tuple) -> None:
             os.link(path, link)
 
 
-def swarp_command(cfg: dict[str, Any], *, kit_dir: str | Path | None = None) -> tuple[str, dict[str, str]]:
-    """SWarp binary and environment: explicit ``cfg['swarp']`` / ``$SWARP``, then PATH, then Candide's path."""
-    exe = cfg.get("swarp") or os.environ.get("SWARP") or shutil.which("swarp") or "/softs/astromatic/bin/swarp"
-    env = dict(os.environ)
-    lib_dir = _kit_root(kit_dir if kit_dir is not None else cfg.get("_kit_dir")) / "lib"
-    if lib_dir.is_dir():
-        prev = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else str(lib_dir)
-    return exe, env
-
-
 def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, sky removed."""
     tile, arm, out, threads, cfg = task
@@ -443,37 +432,10 @@ def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     tmp.mkdir(parents=True, exist_ok=True)
     (sp / "SP_tiles").mkdir(parents=True, exist_ok=True)
     image, weight = tmp / f"CFIS_simu_image-{name}.fits", tmp / f"CFIS_simu_weight-{name}.fits"
-    keys = ["NAXIS", "NAXIS1", "NAXIS2", "EQUINOX", "RADESYS", "CTYPE1", "CUNIT1", "CRVAL1", "CRPIX1", "CD1_1", "CD1_2", "CTYPE2", "CUNIT2", "CRVAL2", "CRPIX2", "CD2_1", "CD2_2"]
-    image.with_suffix(".head").write_text(fits.Header([(k, header[k]) for k in keys]).tostring(sep="\n", endcard=True) + "\n")
-    files = lambda kind: ",".join(str(sp / f"SP_exp/simu_{kind}-{e}.fits") for e in exps)
-    skies = [exposure_sky(cfg, e) for e in exps]
-    options = {
-        "IMAGEOUT_NAME": image,
-        "WEIGHTOUT_NAME": weight,
-        "WEIGHT_TYPE": "MAP_WEIGHT",
-        "WEIGHT_IMAGE": files("weight"),
-        "COMBINE_TYPE": "WEIGHTED",
-        "RESAMPLING_TYPE": "LANCZOS3",
-        "SUBTRACT_BACK": "Y",
-        "BACK_TYPE": "MANUAL",
-        "BACK_DEFAULT": ",".join(map(str, skies)),
-        "FSCALE_KEYWORD": "FSCALE",
-        "GAIN_KEYWORD": "GAIN",
-        "COPY_KEYWORDS": "OBJECT,FILTER",
-        "RESAMPLE_DIR": tmp,
-        "VMEM_DIR": tmp,
-        "MEM_MAX": 4096,
-        "COMBINE_BUFSIZE": 4096,
-        "NTHREADS": threads,
-        "WRITE_XML": "N",
-        "VERBOSE_TYPE": "QUIET",
-    }
-    swarp_exe, swarp_env = swarp_command(cfg)
-    subprocess.run(
-        [swarp_exe, files("image"), *(str(v) for k, o in options.items() for v in (f"-{k}", o))],
-        check=True,
-        cwd=tmp,
-        env=swarp_env,
+    files = lambda kind: [sp / f"SP_exp/simu_{kind}-{e}.fits" for e in exps]
+    run_swarp(
+        files("image"), files("weight"), image, weight, header,
+        sky=[exposure_sky(cfg, e) for e in exps], threads=threads, swarp=cfg["swarp"], libraries=_kit_root(cfg["_kit_dir"]) / "lib",
     )
     with fits.open(image, mode="update") as f:
         h = f[0].header
