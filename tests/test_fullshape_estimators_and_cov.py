@@ -539,3 +539,27 @@ def test_window_multipoles_slab_matches_analytic():
                 * np.clip(1 - np.abs(s * mu) / b, 0, None)
             expect.append((2 * ell + 1) * np.sum(wu[:, None] * f * leg[ell]) / (2 * len(phi)))
         np.testing.assert_allclose(win.poles[i], expect, atol=0.01, err_msg=f"Q_{ell}")
+
+
+@pytest.mark.parametrize("backend", ["scipy", "jax"])
+@pytest.mark.parametrize("los", ["midpoint", "firstpoint", (0.0, 3.0, 4.0)])
+@pytest.mark.parametrize("auto", [True, False])
+def test_pair_counts_match_a_direct_sum_for_every_line_of_sight(backend, los, auto):
+    rng = np.random.default_rng(5)
+    a = rng.uniform(5.0, 45.0, (70, 3))
+    b = a if auto else rng.uniform(5.0, 45.0, (90, 3))
+    wa = rng.uniform(0.5, 1.5, len(a))
+    wb = wa if auto else rng.uniform(0.5, 1.5, len(b))
+    s_edges, mu_edges, rp_edges, pi_edges = (np.linspace(*e) for e in ((3, 25, 7), (-1, 1, 9), (0.5, 15, 6), (0, 20, 5)))
+    d = b[None] - a[:, None]
+    n = {"midpoint": lambda: a[:, None] + b[None], "firstpoint": lambda: a[:, None]}.get(los, lambda: np.array(los))()
+    s = np.linalg.norm(d, axis=-1)
+    par = np.sum(d * n, axis=-1) / np.linalg.norm(n, axis=-1)
+    pick = s > 0
+    ww = (wa[:, None] * wb[None])[pick]
+    s, par = s[pick], par[pick]
+    kw = dict(pos2=None if auto else b, w1=wa, w2=None if auto else wb, los=los, backend=backend)
+    smu = np.histogram2d(s, par / s, bins=[s_edges, mu_edges], weights=ww)[0]
+    np.testing.assert_allclose(pair_counts_smu(a, s_edges, mu_edges, **kw)[0], smu, rtol=1e-12, atol=1e-12)
+    rppi = np.histogram2d(np.sqrt(np.maximum(s**2 - par**2, 0)), np.abs(par), bins=[rp_edges, pi_edges], weights=ww)[0]
+    np.testing.assert_allclose(pair_counts_rppi(a, rp_edges, pi_edges, **kw)[0], rppi, rtol=1e-12, atol=1e-12)

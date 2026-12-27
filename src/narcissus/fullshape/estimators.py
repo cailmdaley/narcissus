@@ -209,7 +209,7 @@ def _as_los_vector(los: str | Sequence[float]) -> tuple[float, float, float]:
         mapping = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
         key = los.lower()
         if key not in mapping:
-            raise ValueError(f"los string must be 'x', 'y', 'z', or 'firstpoint'/'local', got {los!r}")
+            raise ValueError(f"unknown line of sight {los!r}")
         return mapping[key]
     v = np.asarray(los, dtype=np.float64)
     if v.shape != (3,):
@@ -521,8 +521,7 @@ def power_spectrum_multipoles(
     - **Periodic box** (`randoms_positions is None` and fixed `los` like `'z'` or a unit
       3-vector): paints `positions`, transforms once (twice if interlaced), and averages
       `L_l(k_hat . los) * |delta(k)|^2 / V` in spherical `k`-shells.
-    - **Cut-sky / Yamamoto FKP** (`randoms_positions is not None`, or `los='firstpoint'` /
-      `'local'`): uses the Hand et al. (2017) real-spherical-harmonic factorization of the
+    - **Cut-sky / Yamamoto FKP** (`randoms_positions is not None`, or `los='firstpoint'`): uses the Hand et al. (2017) real-spherical-harmonic factorization of the
       Yamamoto estimator (`2*ell + 1` FFTs per multipole, 15 total for `ells=(0, 2, 4)`),
       evaluating exact particle-level line-of-sight unit vectors `r_hat = (x - los_origin) / |x - los_origin|`.
 
@@ -554,8 +553,8 @@ def power_spectrum_multipoles(
         Multipole orders to compute (subset of `(0, 2, 4)`).
     los
         Line-of-sight specification: `'x'`, `'y'`, `'z'`, a 3-vector for fixed LOS,
-        or `'firstpoint'` / `'local'` for varying local Yamamoto LOS (default when
-        `randoms_positions` is provided and `los` is `'firstpoint'`/`'local'`).
+        or `'firstpoint'` for varying local Yamamoto LOS (default when
+        `randoms_positions` is provided and `los` is `'firstpoint'`).
     resampler
         Mass assignment kernel: `'ngp'`, `'cic'`, `'tsc'`, or `'pcs'`.
     interlaced
@@ -636,7 +635,7 @@ def power_spectrum_multipoles(
     comp = window_compensation(kx, ky, kz, cellsize, resampler=resampler, interlaced=interlaced) if compensated else None
 
     # Determine whether local Yamamoto LOS or fixed LOS
-    use_local_los = isinstance(los, str) and los.lower() in ("firstpoint", "local", "yamamoto")
+    use_local_los = isinstance(los, str) and los.lower() == "firstpoint"
 
     # Normalization & shot noise
     sum_wd = jnp.sum(w_d)
@@ -910,6 +909,50 @@ def _periodic_delta(d: np.ndarray, L: tuple[float, float, float]) -> np.ndarray:
     return d - L_arr * np.round(d / L_arr)
 
 
+def _pair_los(los: str | Sequence[float]) -> str | np.ndarray:
+    """`"midpoint"`, `"firstpoint"`, or the unit vector of a fixed line of sight."""
+    if isinstance(los, str) and los.lower() in ("midpoint", "firstpoint"):
+        return los.lower()
+    return np.asarray(_as_los_vector(los), dtype=np.float64)
+
+
+def _along_los(d, first, second, los: str | np.ndarray):
+    """Component of the separations `d = second - first` along the line of sight of `_pair_los`."""
+    xp = jnp if isinstance(d, jax.Array) else np
+    if not isinstance(los, str):
+        return d @ xp.asarray(los, dtype=d.dtype)
+    direction = first if los == "firstpoint" else first + second
+    norm = xp.linalg.norm(direction, axis=-1)
+    return xp.sum(d * direction, axis=-1) / xp.where(norm > 0, norm, 1.0)
+
+
+def _pairs_within(pos1: np.ndarray, pos2: np.ndarray | None, r_max: float, boxsize: tuple[float, float, float] | None):
+    """Yield `(i, j, first, second, separation)` for every ordered pair closer than `r_max`, in chunks.
+
+    `pos2=None` pairs `pos1` with itself, each pair in both orders.
+    """
+    p1 = np.asarray(pos1, dtype=np.float64)
+    p2 = p1 if pos2 is None else np.asarray(pos2, dtype=np.float64)
+    if boxsize is not None:
+        p1, p2 = np.mod(p1, boxsize), np.mod(p2, boxsize)
+
+    def indices():
+        if pos2 is None:
+            i, j = cKDTree(p1, boxsize=boxsize).query_pairs(r=r_max, output_type="ndarray").T
+            yield i, j
+            yield j, i
+            return
+        tree = cKDTree(p2, boxsize=boxsize)
+        for start in range(0, p1.shape[0], 4096):  # keeps peak memory bounded
+            near = tree.query_ball_point(p1[start : start + 4096], r=r_max)
+            i = np.repeat(np.arange(start, start + len(near)), [len(x) for x in near])
+            yield i, np.concatenate([np.asarray(x, dtype=np.int64) for x in near])
+
+    for i, j in indices():
+        d = p2[j] - p1[i]
+        yield i, j, p1[i], p2[j], d if boxsize is None else _periodic_delta(d, boxsize)
+
+
 def _pair_counts_smu_scipy(
     pos1: np.ndarray,
     pos2: np.ndarray | None,
@@ -922,97 +965,16 @@ def _pair_counts_smu_scipy(
     autocorr: bool,
 ) -> np.ndarray:
     """Exact 3D (s, mu) weighted pair counts using scipy.spatial.cKDTree."""
-    s_max = float(s_edges[-1])
-    s_min = float(s_edges[0])
-    n_s = len(s_edges) - 1
-    n_mu = len(mu_edges) - 1
-    fold_mu = float(mu_edges[0]) >= 0.0
-    use_midpoint_los = isinstance(los, str) and los.lower() in ("midpoint", "local", "firstpoint")
-    los_vec = None if use_midpoint_los else np.asarray(_as_los_vector(los), dtype=np.float64)
-
-    p1 = np.asarray(pos1, dtype=np.float64)
-    if boxsize is not None:
-        L_arr = np.asarray(boxsize, dtype=np.float64)
-        p1 = np.mod(p1, L_arr)
-        tree1 = cKDTree(p1, boxsize=L_arr)
-    else:
-        tree1 = cKDTree(p1)
-
-    if autocorr:
-        pairs = tree1.query_pairs(r=s_max, output_type="ndarray")
-        if pairs.shape[0] == 0:
-            return np.zeros((n_s, n_mu), dtype=np.float64)
-        i_idx = pairs[:, 0]
-        j_idx = pairs[:, 1]
-        d = p1[j_idx] - p1[i_idx]
-        if boxsize is not None:
-            d = _periodic_delta(d, boxsize)
+    direction = _pair_los(los)
+    w2 = w1 if autocorr else w2
+    counts = np.zeros((len(s_edges) - 1, len(mu_edges) - 1), dtype=np.float64)
+    for i, j, first, second, d in _pairs_within(pos1, None if autocorr else pos2, float(s_edges[-1]), boxsize):
         dist = np.linalg.norm(d, axis=1)
-        mask = (dist >= s_min) & (dist < s_max) & (dist > 0.0)
-        i_idx, j_idx, d, dist = i_idx[mask], j_idx[mask], d[mask], dist[mask]
-        if dist.size == 0:
-            return np.zeros((n_s, n_mu), dtype=np.float64)
-
-        if use_midpoint_los:
-            mid = 0.5 * (p1[i_idx] + p1[j_idx])
-            mid_norm = np.linalg.norm(mid, axis=1)
-            mu = np.sum(d * mid, axis=1) / (dist * np.where(mid_norm > 0, mid_norm, 1.0))
-        else:
-            mu = (d @ los_vec) / dist
-
-        wp = w1[i_idx] * w1[j_idx]
-        if fold_mu:
-            mu_val = np.abs(mu)
-            # Each unordered pair (i, j) contributes twice to ordered pair counts
-            counts, _, _ = np.histogram2d(dist, mu_val, bins=[s_edges, mu_edges], weights=2.0 * wp)
-        else:
-            # Ordered pairs (i, j) have +mu and (j, i) have -mu
-            c_pos, _, _ = np.histogram2d(dist, mu, bins=[s_edges, mu_edges], weights=wp)
-            c_neg, _, _ = np.histogram2d(dist, -mu, bins=[s_edges, mu_edges], weights=wp)
-            counts = c_pos + c_neg
-        return counts
-
-    # Cross-correlation
-    p2 = np.asarray(pos2, dtype=np.float64)
-    if boxsize is not None:
-        L_arr = np.asarray(boxsize, dtype=np.float64)
-        p2 = np.mod(p2, L_arr)
-        tree2 = cKDTree(p2, boxsize=L_arr)
-    else:
-        tree2 = cKDTree(p2)
-
-    counts = np.zeros((n_s, n_mu), dtype=np.float64)
-    # Process in chunks to keep peak memory bounded
-    chunk = 4096
-    n1 = p1.shape[0]
-    for start in range(0, n1, chunk):
-        stop = min(start + chunk, n1)
-        nbrs = tree2.query_ball_point(p1[start:stop], r=s_max)
-        lens = np.fromiter((len(x) for x in nbrs), dtype=np.int64, count=stop - start)
-        total = int(lens.sum())
-        if total == 0:
-            continue
-        i_idx = np.repeat(np.arange(start, stop, dtype=np.int64), lens)
-        j_idx = np.concatenate([np.asarray(x, dtype=np.int64) for x in nbrs if len(x) > 0])
-        d = p2[j_idx] - p1[i_idx]
-        if boxsize is not None:
-            d = _periodic_delta(d, boxsize)
-        dist = np.linalg.norm(d, axis=1)
-        mask = (dist >= s_min) & (dist < s_max) & (dist > 0.0)
-        if not np.any(mask):
-            continue
-        i_idx, j_idx, d, dist = i_idx[mask], j_idx[mask], d[mask], dist[mask]
-        if use_midpoint_los:
-            mid = 0.5 * (p1[i_idx] + p2[j_idx])
-            mid_norm = np.linalg.norm(mid, axis=1)
-            mu = np.sum(d * mid, axis=1) / (dist * np.where(mid_norm > 0, mid_norm, 1.0))
-        else:
-            mu = (d @ los_vec) / dist
-        if fold_mu:
+        mu = _along_los(d, first, second, direction) / np.where(dist > 0, dist, 1.0)
+        if mu_edges[0] >= 0.0:
             mu = np.abs(mu)
-        wp = w1[i_idx] * w2[j_idx]
-        c, _, _ = np.histogram2d(dist, mu, bins=[s_edges, mu_edges], weights=wp)
-        counts += c
+        keep = (dist < s_edges[-1]) & (dist > 0.0)
+        counts += np.histogram2d(dist[keep], mu[keep], bins=[s_edges, mu_edges], weights=(w1[i] * w2[j])[keep])[0]
     return counts
 
 
@@ -1028,75 +990,14 @@ def _pair_counts_rppi_scipy(
     autocorr: bool,
 ) -> np.ndarray:
     """Exact 3D (r_p, |pi|) weighted pair counts using scipy.spatial.cKDTree."""
-    rp_max = float(rp_edges[-1])
-    pi_max = float(pi_edges[-1])
-    s_max = math.hypot(rp_max, pi_max)
-    n_rp = len(rp_edges) - 1
-    n_pi = len(pi_edges) - 1
-    use_midpoint_los = isinstance(los, str) and los.lower() in ("midpoint", "local", "firstpoint")
-    los_vec = None if use_midpoint_los else np.asarray(_as_los_vector(los), dtype=np.float64)
-
-    p1 = np.asarray(pos1, dtype=np.float64)
-    if boxsize is not None:
-        L_arr = np.asarray(boxsize, dtype=np.float64)
-        p1 = np.mod(p1, L_arr)
-        tree1 = cKDTree(p1, boxsize=L_arr)
-    else:
-        tree1 = cKDTree(p1)
-
-    if autocorr:
-        pairs = tree1.query_pairs(r=s_max, output_type="ndarray")
-        if pairs.shape[0] == 0:
-            return np.zeros((n_rp, n_pi), dtype=np.float64)
-        i_idx, j_idx = pairs[:, 0], pairs[:, 1]
-        d = p1[j_idx] - p1[i_idx]
-        if boxsize is not None:
-            d = _periodic_delta(d, boxsize)
-        s2 = np.sum(d * d, axis=1)
-        if use_midpoint_los:
-            mid = 0.5 * (p1[i_idx] + p1[j_idx])
-            mid_norm = np.linalg.norm(mid, axis=1)
-            pi_val = np.abs(np.sum(d * mid, axis=1)) / np.where(mid_norm > 0, mid_norm, 1.0)
-        else:
-            pi_val = np.abs(d @ los_vec)
-        rp_val = np.sqrt(np.maximum(s2 - pi_val * pi_val, 0.0))
-        wp = 2.0 * w1[i_idx] * w1[j_idx]
-        counts, _, _ = np.histogram2d(rp_val, pi_val, bins=[rp_edges, pi_edges], weights=wp)
-        return counts
-
-    p2 = np.asarray(pos2, dtype=np.float64)
-    if boxsize is not None:
-        L_arr = np.asarray(boxsize, dtype=np.float64)
-        p2 = np.mod(p2, L_arr)
-        tree2 = cKDTree(p2, boxsize=L_arr)
-    else:
-        tree2 = cKDTree(p2)
-
-    counts = np.zeros((n_rp, n_pi), dtype=np.float64)
-    chunk = 4096
-    n1 = p1.shape[0]
-    for start in range(0, n1, chunk):
-        stop = min(start + chunk, n1)
-        nbrs = tree2.query_ball_point(p1[start:stop], r=s_max)
-        lens = np.fromiter((len(x) for x in nbrs), dtype=np.int64, count=stop - start)
-        if int(lens.sum()) == 0:
-            continue
-        i_idx = np.repeat(np.arange(start, stop, dtype=np.int64), lens)
-        j_idx = np.concatenate([np.asarray(x, dtype=np.int64) for x in nbrs if len(x) > 0])
-        d = p2[j_idx] - p1[i_idx]
-        if boxsize is not None:
-            d = _periodic_delta(d, boxsize)
-        s2 = np.sum(d * d, axis=1)
-        if use_midpoint_los:
-            mid = 0.5 * (p1[i_idx] + p2[j_idx])
-            mid_norm = np.linalg.norm(mid, axis=1)
-            pi_val = np.abs(np.sum(d * mid, axis=1)) / np.where(mid_norm > 0, mid_norm, 1.0)
-        else:
-            pi_val = np.abs(d @ los_vec)
-        rp_val = np.sqrt(np.maximum(s2 - pi_val * pi_val, 0.0))
-        wp = w1[i_idx] * w2[j_idx]
-        c, _, _ = np.histogram2d(rp_val, pi_val, bins=[rp_edges, pi_edges], weights=wp)
-        counts += c
+    direction = _pair_los(los)
+    w2 = w1 if autocorr else w2
+    r_max = math.hypot(float(rp_edges[-1]), float(pi_edges[-1]))
+    counts = np.zeros((len(rp_edges) - 1, len(pi_edges) - 1), dtype=np.float64)
+    for i, j, first, second, d in _pairs_within(pos1, None if autocorr else pos2, r_max, boxsize):
+        pi_val = np.abs(_along_los(d, first, second, direction))
+        rp_val = np.sqrt(np.maximum(np.sum(d * d, axis=1) - pi_val * pi_val, 0.0))
+        counts += np.histogram2d(rp_val, pi_val, bins=[rp_edges, pi_edges], weights=w1[i] * w2[j])[0]
     return counts
 
 
@@ -1122,8 +1023,7 @@ def _pair_counts_smu_jax(
     n_s = se.shape[0] - 1
     n_mu = me.shape[0] - 1
     fold_mu = bool(float(mu_edges[0]) >= 0.0)
-    use_midpoint = isinstance(los, str) and los.lower() in ("midpoint", "local", "firstpoint")
-    los_vec = None if use_midpoint else jnp.asarray(_as_los_vector(los), dtype=p1.dtype)
+    direction = _pair_los(los)
     L_arr = None if boxsize is None else jnp.asarray(boxsize, dtype=p1.dtype)
 
     @jax.jit
@@ -1133,12 +1033,7 @@ def _pair_counts_smu_jax(
             d = d - L_arr * jnp.round(d / L_arr)
         dist = jnp.linalg.norm(d, axis=-1)
         safe_dist = jnp.where(dist > 0, dist, 1.0)
-        if use_midpoint:
-            mid = 0.5 * (p2[None, :, :] + c_pos[:, None, :])
-            mid_n = jnp.linalg.norm(mid, axis=-1)
-            mu = jnp.sum(d * mid, axis=-1) / (safe_dist * jnp.where(mid_n > 0, mid_n, 1.0))
-        else:
-            mu = jnp.sum(d * los_vec[None, None, :], axis=-1) / safe_dist
+        mu = _along_los(d, c_pos[:, None, :], p2[None, :, :], direction) / safe_dist
         if fold_mu:
             mu = jnp.abs(mu)
 
@@ -1180,7 +1075,7 @@ def _pair_counts_smu_corrfunc(
     # Corrfunc.theory.DDsmu requires uniform mu bins in [0, mu_max] and z-axis LOS
     if boxsize is None or abs(boxsize[0] - boxsize[1]) > 1e-6 or abs(boxsize[0] - boxsize[2]) > 1e-6:
         return _pair_counts_smu_scipy(pos1, pos2, w1, w2, s_edges, mu_edges, boxsize, los, autocorr)
-    if isinstance(los, str) and los.lower() != "z":
+    if not np.array_equal(_pair_los(los), (0.0, 0.0, 1.0)):
         return _pair_counts_smu_scipy(pos1, pos2, w1, w2, s_edges, mu_edges, boxsize, los, autocorr)
     if float(mu_edges[0]) < 0.0 or not np.allclose(np.diff(mu_edges), mu_edges[1] - mu_edges[0], rtol=1e-6):
         return _pair_counts_smu_scipy(pos1, pos2, w1, w2, s_edges, mu_edges, boxsize, los, autocorr)
@@ -1236,7 +1131,7 @@ def _pair_counts_rppi_corrfunc(
         boxsize is None
         or abs(boxsize[0] - boxsize[1]) > 1e-6
         or abs(boxsize[0] - boxsize[2]) > 1e-6
-        or (isinstance(los, str) and los.lower() != "z")
+        or not np.array_equal(_pair_los(los), (0.0, 0.0, 1.0))
         or not np.allclose(dpi, 1.0, atol=1e-6)
         or abs(float(pi_edges[0])) > 1e-6
     ):
@@ -1283,7 +1178,12 @@ def pair_counts_smu(
     backend: Backend = "auto",
     nthreads: int = 4,
 ) -> tuple[np.ndarray, float]:
-    """Count weighted 3D pairs in `(s, mu)` bins. Returns `(raw_counts, total_norm)`."""
+    """Count weighted 3D pairs in `(s, mu)` bins. Returns `(raw_counts, total_norm)`.
+
+    `los` is a fixed axis (`"x"`, `"y"`, `"z"` or a vector), `"midpoint"` (from the origin to
+    the middle of each pair) or `"firstpoint"` (from the origin to the galaxy of `pos1`; an
+    autocorrelation counts each pair once from either end).
+    """
     p1 = np.asarray(pos1, dtype=np.float64)
     autocorr = pos2 is None
     w1_arr = np.ones(p1.shape[0], dtype=np.float64) if w1 is None else np.asarray(w1, dtype=np.float64)
@@ -1326,7 +1226,7 @@ def pair_counts_rppi(
     backend: Backend = "auto",
     nthreads: int = 4,
 ) -> tuple[np.ndarray, float]:
-    """Count weighted 3D pairs in `(r_p, |pi|)` bins. Returns `(raw_counts, total_norm)`."""
+    """Count weighted 3D pairs in `(r_p, |pi|)` bins, with `los` as in `pair_counts_smu`. Returns `(raw_counts, total_norm)`."""
     p1 = np.asarray(pos1, dtype=np.float64)
     autocorr = pos2 is None
     w1_arr = np.ones(p1.shape[0], dtype=np.float64) if w1 is None else np.asarray(w1, dtype=np.float64)
@@ -1378,8 +1278,7 @@ def _pair_counts_rppi_jax(
     pie = jnp.asarray(pi_edges)
     n_rp = rpe.shape[0] - 1
     n_pi = pie.shape[0] - 1
-    use_midpoint = isinstance(los, str) and los.lower() in ("midpoint", "local", "firstpoint")
-    los_vec = None if use_midpoint else jnp.asarray(_as_los_vector(los), dtype=p1.dtype)
+    direction = _pair_los(los)
     L_arr = None if boxsize is None else jnp.asarray(boxsize, dtype=p1.dtype)
 
     @jax.jit
@@ -1388,12 +1287,7 @@ def _pair_counts_rppi_jax(
         if L_arr is not None:
             d = d - L_arr * jnp.round(d / L_arr)
         s2 = jnp.sum(d * d, axis=-1)
-        if use_midpoint:
-            mid = 0.5 * (p2[None, :, :] + c_pos[:, None, :])
-            mid_n = jnp.linalg.norm(mid, axis=-1)
-            pi_val = jnp.abs(jnp.sum(d * mid, axis=-1)) / jnp.where(mid_n > 0, mid_n, 1.0)
-        else:
-            pi_val = jnp.abs(jnp.sum(d * los_vec[None, None, :], axis=-1))
+        pi_val = jnp.abs(_along_los(d, c_pos[:, None, :], p2[None, :, :], direction))
         rp_val = jnp.sqrt(jnp.maximum(s2 - pi_val * pi_val, 0.0))
 
         rp_bin = jnp.searchsorted(rpe, rp_val, side="right") - 1
@@ -1448,7 +1342,7 @@ def correlation_multipoles(
     In periodic-box mode (`randoms_positions is None` and `boxsize` provided), uses the
     exact analytic random pair count `RR(s, mu) = (4 pi / 3) (s_{i+1}^3 - s_i^3) d|mu| / V`
     (for folded `|mu| in [0, 1]`). In cut-sky mode (`randoms_positions` provided), uses
-    the full Landy-Szalay estimator `(DD - 2 DR + RR) / RR`.
+    the full Landy-Szalay estimator `(DD - 2 DR + RR) / RR`. `los` is as in `pair_counts_smu`.
     """
     ells_tuple = tuple(int(e) for e in ells)
     se = np.asarray(s_edges, dtype=np.float64)
