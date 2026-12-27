@@ -382,6 +382,24 @@ decisions:
       exact_positions:
         label: Every image drawn with the WCS of its header
 
+  subaru_light_beyond_psf:
+    label: Light of drawn objects beyond the PSF model of the Subaru coadds
+    rationale: >-
+      The PSF model that comes with a Subaru coadd is tapered to zero between 2
+      and 3.4 arcsec, where real stars still shine: in g they are 1.5 times as
+      bright as the model at 2.6 arcsec. `five_band.draw_coadd.light_beyond_psf`
+      measures star minus model on the donor's own stars, with ShapePipe's
+      `missing_light`, and every star and galaxy in g and z is drawn with it. The
+      coadd still carries the model alone, so ShapePipe meets the same mismatch
+      as on the sky. The light comes on top of a model of unit sum, because
+      fluxes are calibrated on fits of that model. It doesn't follow color, which
+      it doesn't on real stars beyond 2 arcsec.
+    options:
+      measured_on_donor_stars:
+        label: The donor's stars minus its PSF model, in rings from 8 to 42 pixels
+      model_alone:
+        label: Nothing beyond the model, so the PSF that ShapePipe reads is exact
+
   dead_pixels:
     label: What a simulated exposure holds on the dead pixels of its chip
     rationale: >-

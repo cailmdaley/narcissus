@@ -39,6 +39,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 - **The `r` PSF** follows each object's color through seeing, optics, and refraction ([`psf`](psf.md)).
 - **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
 - **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`. In `g` and `z` the noise correlation is read at frequencies above 0.3 cycles per pixel, where the PSF leaves no light of faint galaxies. On 17 real tiles it follows a Lanczos-5 resampling of HSC's pixels with one pixel scale per coadd, to 0.004 at lags of 1 to 3 pixels.
+- **Light beyond the PSF model.** Real stars in `g` and `z` shine on where Hyper Suprime-Cam's PSF model ends, at 2 to 3.4″. ShapePipe's `missing_light` measures that light on the donor's stars, and every star and galaxy is drawn with it, while the coadd carries the model alone, as on the sky. `star_light=False` turns it off.
 - **Position errors.** Each `r` chip and each `g` and `z` coadd sits off its WCS by a random shift, as real ones do: 6 mas rms per axis in `r`, 9 in `g`, and 28 in `z`. In `u` and `i` the donor's PSF carries its own offset. `position_errors={}` turns this off.
 - **Dead pixels** of the `r` exposures are those of the real exposure, and hold 0 ADU as on the sky. The coadds have gaps where the donor does.
 - **Dust.** If the block has `"ebv"`, galaxies are dimmed and reddened by it. Stars keep the colors that Gaia observes.
@@ -51,6 +52,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 
 - **Photometry.** Median colors of isolated galaxies are right to 0.005 mag down to $r = 23$ (0.02 mag in $u - r$) and to about 0.1 mag at $r$ = 24 to 25. A neighbor within 1.5″ pulls a galaxy's $g - i$ toward its own by 0.2 to 0.4 mag. Total fluxes are 2% to 3% low for small disks and lower for faint and extended galaxies, by about the same share in each band.
 - **Noise and PSF** of the coadds match the donor's to 8% and 3%.
+- **Light beyond the PSF model** in `g` and `z`, measured on the stars of four drawn tiles: 1.4% to 2.5% of a star's flux, within 0.05% of the donor's.
 - **Colors against 50 real tiles.** Medians agree to 0.05 mag for $r$ = 22 to 25 (0.09 mag in $g - r$ at the faint end). Galaxies at $r$ = 19 to 21 are too blue, by 0.26 mag in $u - r$ and 0.12 mag in $g - r$.
 - **Shapes against real tiles.** Where S/N is above 50, adding `z` to the fit changes the size $T$ by a factor 0.965, against 0.994 on the sky and 1.003 with one component. It adds 4.5 ± 2.0% shear information, against 4.7 ± 1.2%.
 - **Color of the PSF.** The size of held-out simulated stars follows color as ShapePipe models it, to a residual slope of 0.08 ± 0.10 out of 1.9.

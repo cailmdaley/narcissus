@@ -58,6 +58,7 @@ def draw_five_band_block(
     gaia_cat: str | Path | None = None,
     bright_stars: bool = True,
     achromatic: bool = False,
+    star_light: bool = True,
     single_component: bool = False,
     position_errors: dict[str, float] = POSITION_ERRORS,
     bands: Sequence[str] = ("u", "g", "i", "z"),
@@ -82,6 +83,7 @@ def draw_five_band_block(
 
     ``position_errors`` [mas, rms per axis] by band displaces the light from where the headers put it:
     each chip of each exposure in ``r``, each coadd in the other bands. ``{}`` turns it off. ``binaries=False`` leaves every star single.
+    ``star_light=False`` leaves out the light that Subaru stars have beyond the coadds' PSF model.
     """
     set_root = Path(set_dir)
     cfg = json.loads(Path(block_path).read_text())
@@ -143,6 +145,7 @@ def draw_five_band_block(
             bright_stars=bright_path,
             single_component=single_component,
             achromatic=achromatic,
+            star_light=star_light,
             position_errors=position_errors,
             workers=workers,
             kit_dir=kit_dir,
