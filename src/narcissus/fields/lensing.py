@@ -1539,7 +1539,7 @@ def _resolve_hpx_analysis(
     nside: int,
     niter: int | None,
     weights: jax.Array | str | None,
-) -> tuple[jax.Array | np.ndarray | None, int]:
+) -> tuple[jax.Array | None, int]:
     """Resolve HEALPix `map2alm` quadrature weights and iteration count.
 
     Default (`weights="pixel"`) uses HEALPix full pixel weights with `niter=1`
@@ -1550,8 +1550,7 @@ def _resolve_hpx_analysis(
         key = weights.lower()
         if key == "pixel":
             if sht.has_pixel_weights(nside):
-                w = sht.load_pixel_weights(nside)
-                return w, (1 if niter is None else int(niter))
+                return jnp.asarray(sht.load_pixel_weights(nside)), (1 if niter is None else int(niter))
             return None, (3 if niter is None else int(niter))
         if key == "uniform":
             return None, (3 if niter is None else int(niter))
