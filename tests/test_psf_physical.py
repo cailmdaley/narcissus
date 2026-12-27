@@ -5,8 +5,10 @@ from __future__ import annotations
 import jax
 import numpy as np
 import pytest
+from scipy.special import j0
 
 from narcissus.contracts import RenderMode
+from narcissus.images.psf.physical import matern32_wavevectors
 from narcissus.images.psf import (
     DEFAULT_CHIP_FLATNESS_AMP_ARCSEC2,
     DEFAULT_JITTER_SIGMA_ANISO_ARCSEC,
@@ -594,3 +596,13 @@ def test_draw_star_moments_splits_held_out_stars_and_repeats():
     assert len(a["train"]["ccd"]) == 2 * n_train and len(a["test"]["ccd"]) == 2 * 5
     np.testing.assert_allclose(a["test"]["measured"] - a["test"]["total"], a["test"]["noise"], atol=1e-14)
     np.testing.assert_array_equal(a["test"]["total"], b["test"]["total"])
+
+
+def test_fresh_field_correlation_length_is_matern_three_halves():
+    """Wavevectors drawn for a length L give the correlation `(1 + x) exp(-x)`, `x = sqrt(3) r / L`, and scale as 1 / L."""
+    rad, ang = matern32_wavevectors(4000, 4.0)
+    r = np.array([0.5, 2.0, 4.0, 8.0])
+    measured = [np.mean(j0(rad * x)) for x in r]
+    x = np.sqrt(3.0) * r / 4.0
+    np.testing.assert_allclose(measured, (1 + x) * np.exp(-x), atol=3e-3)
+    np.testing.assert_allclose(matern32_wavevectors(4000, 8.0)[0], rad / 2, rtol=1e-12)

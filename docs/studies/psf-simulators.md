@@ -42,7 +42,7 @@ Each cause is an option of `PhysicalPsfField` and `simulate_star_moments`, drive
 | Guiding jitter | Ellipticity rms of an exposure 0.0264, where the other causes give 0.0151 | One Gaussian kernel per exposure (`JitterKernel`), 0.0857″ along a random axis and 0.030″ round | 0.0264 within 0.0005 |
 | Drift of the instrument | Correlation of a chip's field 0.71 to 0.80 within 4 minutes, about 0.4 after 1 to 2 hours, about 0.2 the next night | Two random processes with times of 0.85 and 48 hours (`DriftConfig`) | 0.77 after 3 minutes, 0.40 after 1.5 hours, 0.20 after 24 hours |
 | Chip flatness | Ripple of 0.5% in size along the 4612 pixels | Ripple of 0.0015 arcsec² (`chip_flatness_delta_t`) | The same in arcsec² at any seeing |
-| Field new in every exposure | The table above | Matérn-3/2 field, 0.0046 rms, 3.2′ (`FreshSpatialConfig`) | The table above |
+| Field new in every exposure | The table above | Matérn-3/2 field, 0.0046 rms, 5.5′ (`FreshSpatialConfig`) | The table above |
 | Fixed pattern against seeing | Falls as $T^{-0.72}$ to $T^{-0.86}$ | `OpticsConfig.astig_mult_shear = 0.008` | Within that range |
 | Wavelength | $T \propto \lambda^{-0.73}$ at the center with a gradient over the field (`PhysicalPsfField`); whole PSF $T \propto \lambda^{-0.95}$ in `PixelPsfSimConfig` | `ChromaticConfig` (`size_alpha=-1.2` in `pixel_sim` after dilution by jitter, charge diffusion, and pixels) | Slope within 0.05; whole pixel PSF $\lambda^{-0.95}$ |
 | Binaries and the brighter-fatter effect | Unresolved companions; size that grows with flux | `binary_moments_from_latents`, `brighter_fatter_moments` | In `measured` only; `total` stays the true PSF |

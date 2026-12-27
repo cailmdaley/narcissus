@@ -52,6 +52,7 @@ from .physical import (
     chip_flatness_delta_t,
     chip_flatness_from_latents,
     jitter_from_latents,
+    matern32_wavevectors,
     megacam_layout,
     sed_beta_from_gi,
     unweighted_moments,
@@ -393,12 +394,7 @@ def _anisotropic_matern32_field(
     """
     n_comp, n_modes = z_modes.shape
     half = n_modes // 2
-    ang = (np.arange(half, dtype=np.float64) + 0.5) * np.pi / max(half, 1)
-    perm = np.random.default_rng(seed).permutation(half)
-    u_q = ((np.arange(half, dtype=np.float64) + 0.5) / max(half, 1))[perm]
-    # Exact 2D Matérn-3/2 spectral density S(k) ~ (1 + k^2 L^2 / 3)^(-5/2) has radial CDF
-    # P(K <= k) = 1 - (1 + k^2 L^2 / 3)^(-3/2) -> k = sqrt(3) * sqrt((1 - u)^(-2/3) - 1) / L.
-    rad = np.sqrt(3.0 * ((1.0 - u_q) ** (-2.0 / 3.0) - 1.0)) / max(float(corr_arcmin), 1e-3)
+    rad, ang = matern32_wavevectors(half, corr_arcmin, seed=seed)
 
     # Stretch correlation length along wind: compress k_along, expand k_across.
     s = float(np.sqrt(max(float(aniso_ratio), 1e-3)))

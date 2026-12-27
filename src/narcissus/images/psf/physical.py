@@ -385,13 +385,25 @@ class FreshSpatialConfig:
     atmospheric turbulence) as a stationary isotropic 2D Matérn-3/2 random Fourier field
     whose per-component reduced-shear ellipticity RMS ``e_rms`` (matching ``M_k / T ≈ g_k``,
     not distortion ``2g``) and fractional-size amplitude ``t_rel_rms`` do not scale with
-    atmospheric seeing.
+    atmospheric seeing. ``corr_arcmin`` is the length ``L`` of the correlation function
+    ``(1 + sqrt(3) r / L) exp(-sqrt(3) r / L)``.
     """
 
     e_rms: float = 0.0046
     t_rel_rms: float = 0.006
-    corr_arcmin: float = 3.2
+    corr_arcmin: float = 5.54
     n_modes: int = 48
+
+
+def matern32_wavevectors(half: int, corr_arcmin: float, *, seed: int = 12345) -> tuple[np.ndarray, np.ndarray]:
+    """Radii [1/arcmin] and angles of ``half`` wavevectors that sample an isotropic 2D Matérn-3/2 spectrum.
+
+    ``S(k) ~ (1 + k^2 L^2 / 3)^(-5/2)`` has the radial distribution
+    ``P(K <= k) = 1 - (1 + k^2 L^2 / 3)^(-3/2)``, inverted here at evenly spaced quantiles.
+    """
+    ang = (np.arange(half, dtype=np.float64) + 0.5) * np.pi / max(half, 1)
+    u_q = ((np.arange(half, dtype=np.float64) + 0.5) / max(half, 1))[np.random.default_rng(seed).permutation(half)]
+    return np.sqrt(3.0 * ((1.0 - u_q) ** (-2.0 / 3.0) - 1.0)) / max(float(corr_arcmin), 1e-3), ang
 
 
 def fresh_spatial_from_latents(
@@ -411,12 +423,7 @@ def fresh_spatial_from_latents(
     n_exp, _, n_modes = z.shape
     half = n_modes // 2
     if k_uv_inv_arcmin is None:
-        # Isotropic wavevectors in [0, pi) with 2D Matérn-3/2 radial quantile spacing
-        # (P(k) ~ (1 + (k L)^2)^(-5/2), radial CDF 1 - (1 + (k L)^2)^(-3/2)).
-        ang = (np.arange(half, dtype=np.float64) + 0.5) * np.pi / max(half, 1)
-        perm = np.random.default_rng(12345).permutation(half)
-        u_q = ((np.arange(half, dtype=np.float64) + 0.5) / max(half, 1))[perm]
-        rad = np.sqrt((1.0 - u_q) ** (-2.0 / 3.0) - 1.0) / max(float(config.corr_arcmin), 1e-3)
+        rad, ang = matern32_wavevectors(half, config.corr_arcmin)
         k_uv = np.column_stack([rad * np.cos(ang), rad * np.sin(ang)])
     else:
         k_uv = np.asarray(k_uv_inv_arcmin, dtype=np.float64)[:half]
