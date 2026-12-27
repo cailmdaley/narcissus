@@ -2,11 +2,11 @@
 
 SKiLLS galaxies (`r < 27`) keep their own clustering: their patch is moved onto the block's tiles.
 By default their magnitudes are shifted to the deep-field counts in each redshift slice
-(`cosmos2020_candels_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
-moments). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
+(`deep_counts_and_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
+moments, and the colors of real stars). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
 1 mas. A block with `ebv` (SFD E(B-V), mag) dims and reddens its galaxies by the Milky Way's dust
 (`milky_way_dust`); every `gal_` magnitude and spectral moment is then as observed. Stars are
-uniform at the block's density, with TRILEGAL magnitudes and five-band colors, and a few in a hundred
+uniform at the block's density, with TRILEGAL magnitudes and the colors of real stars, and a few in a hundred
 are close pairs.
 """
 
@@ -48,6 +48,8 @@ COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
+# @sc [decision:images_and_psf.star_colors]
+STAR_COLOR_NEIGHBORS = 1000  # a star takes the colors of one of so many real stars nearest to it in r
 # Pairs per star, per magnitude of difference and unit of ln(separation), at 1 arcsec and its power of the separation.
 # @sc [decision:images_and_psf.unresolved_binaries]
 PAIR_RATE = 0.0035
@@ -60,7 +62,7 @@ PAIR_MAX_DMAG = 3.0
 
 DUST_BANDS = {"u": "cfht_megacam-u", "g": "hsc2017-g", "r": "cfht_megacam-r", "i": "panstarrs-i", "z": "hsc2017-z"}
 MAUNAKEA_AIR = {"pressure_kpa": 61.5, "temp_k": 275.0, "h2o_pressure_kpa": 0.25}
-DEFAULT_COUNTS_NAMES = ("cosmos2020_candels_colors.npz", "cosmos2020_candels_shift.npz")
+DEFAULT_COUNTS_NAMES = ("deep_counts_and_colors.npz", "cosmos2020_candels_colors.npz", "cosmos2020_candels_shift.npz")
 
 
 def tangent_plane(ra: float, dec: float) -> WCS:
@@ -255,14 +257,36 @@ def milky_way_dust(ebv: float) -> tuple[dict[str, float], dict[str, float]]:
     return extinction, shifts
 
 
+# @sc [decision:images_and_psf.star_colors]
+def like_real_stars(mag_r: np.ndarray, table: Any, rng: np.random.Generator) -> dict[str, np.ndarray]:
+    """``u``, ``g``, ``i`` and ``z`` of stars, each with the colors of a real star of nearly its `r` magnitude.
+
+    ``table`` holds ``star_r``, sorted, and ``star_ur``, ``star_gr``, ``star_ri`` and ``star_rz``. Stars fainter than all
+    of it take the colors of its faintest.
+    """
+    n = len(table["star_r"])
+    k = np.searchsorted(table["star_r"], mag_r) + rng.integers(-STAR_COLOR_NEIGHBORS // 2, STAR_COLOR_NEIGHBORS // 2, len(mag_r))
+    faintest = rng.integers(n - STAR_COLOR_NEIGHBORS, n, len(mag_r))
+    k = np.where(mag_r > table["star_r"][-1], faintest, np.clip(k, 0, n - 1))
+    return {
+        "u": mag_r + table["star_ur"][k], "g": mag_r + table["star_gr"][k],
+        "i": mag_r - table["star_ri"][k], "z": mag_r - table["star_rz"][k],
+    }
+
+
 def sample_stars(
     cfg: dict[str, Any],
     count: int,
     rng: np.random.Generator,
     *,
     with_colors: bool = False,
+    real: Any = None,
 ) -> tuple[str, dict[str, np.ndarray]]:
-    """Sample stars from the matching TRILEGAL field, adding five-band colors and spectral moments when ``with_colors``."""
+    """Sample stars from the matching TRILEGAL field, adding five-band colors and spectral moments when ``with_colors``.
+
+    With the table ``real``, colors are those of real stars (`like_real_stars`) and not TRILEGAL's, whose red dwarfs are
+    too blue and too few.
+    """
     pops = np.load(cfg["star_magnitudes"])
     pop = min(pops.files, key=lambda k: abs(len(pops[k]) / 10 - cfg["star_density"]))
     if with_colors:
@@ -275,6 +299,8 @@ def sample_stars(
             keep = (r_all >= 17.5) & (r_all < 26.0)
             idx = rng.integers(0, int(keep.sum()), count)
             u, g, r, i, z = (t[c].to_numpy()[keep][idx].astype("f4") for c in ("u", "g", "r", "i", "Z"))
+            if real is not None and "star_r" in real:
+                u, g, i, z = (m.astype("f4") for m in like_real_stars(r, real, np.random.default_rng([cfg["seed"], 6])).values())
             b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
             bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)  # as Gaia measures it, biased for faint stars
             true_bp_rp = star_bp_rp_from_bln(b_ln)
@@ -517,7 +543,7 @@ def build_truth(
     n = rng.poisson(cfg["star_density"] * (2 * half) ** 2)
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
-    pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None)
+    pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None, real=color_table)
     sx, sy = 3600 * sx[on], 3600 * sy[on]
     if binaries:
         sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))

@@ -230,6 +230,21 @@ def test_stars_without_colors_follow_the_field_of_their_density(tmp_path):
         assert ks_2samp(stars["MAG"], mags).pvalue > 1e-4
 
 
+# @sc [decision:images_and_psf.star_colors]
+def test_stars_take_whole_sets_of_colors_from_real_stars_of_their_magnitude():
+    rng = np.random.default_rng(7)
+    r = np.sort(rng.uniform(17.5, 22.0, 50_000))
+    red = rng.uniform(size=len(r)) < (r - 17.5) / 9  # half of the faintest are red
+    table = {"star_r": r, "star_ur": 2.0 + red, "star_gr": 0.4 + red, "star_ri": 0.1 + red, "star_rz": 0.2 + 2.0 * red}
+    mag = rng.uniform(17.5, 25.0, 100_000)
+    out = truth.like_real_stars(mag, table, rng)
+    is_red = mag - out["i"] > 0.6
+    np.testing.assert_allclose(mag - out["z"], 0.2 + 2.0 * is_red, atol=1e-9)
+    np.testing.assert_allclose(out["g"] - mag, 0.4 + is_red, atol=1e-9)
+    for lo, hi, share in ((18, 19, 1 / 9), (20, 21, 3 / 9), (22.1, 25, 0.5)):
+        np.testing.assert_allclose(is_red[(mag > lo) & (mag < hi)].mean(), share, atol=0.05)
+
+
 def test_close_pairs_keep_the_light_and_its_center_and_follow_gaia_s_rate():
     rng = np.random.default_rng(5)
     n = 400_000

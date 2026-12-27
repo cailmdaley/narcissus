@@ -15,7 +15,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("block"), p.add_argument("out")
     p.add_argument("--slices", action="store_true"), p.add_argument("--shears", action="store_true")
-    p.add_argument("--counts", help="table of deep_counts.py (defaults to $K/kit/cosmos2020_candels_colors.npz)")
+    p.add_argument("--counts", help="table of deep_counts.py (defaults to $K/kit/deep_counts_and_colors.npz)")
     p.add_argument("--no-counts", action="store_true", help="keep raw SKiLLS counts without deep-field magnitude shifting")
     p.add_argument("--colors", help="COSMOS2020 color table from deep_counts.py --farmer")
     p.add_argument("--bulge-disk", action="store_true", help="decompose galaxies into a redder, rounder bulge and bluer, flatter disk")

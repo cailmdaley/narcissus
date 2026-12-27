@@ -271,6 +271,7 @@ universes:
       images_and_psf.gaia_star_classification: binaries_and_singles_apart
       images_and_psf.coadd_resampling: lanczos3
       images_and_psf.five_band_galaxy_colors: cosmos2020_copula_frostz
+      images_and_psf.star_colors: real_unions_stars
       images_and_psf.bulge_disk_morphology: two_component_bulge_disk
       images_and_psf.megacam_chromatic_psf: megacam_spectral_moments
       images_and_psf.subaru_chromatic_psf: fitted_on_stars

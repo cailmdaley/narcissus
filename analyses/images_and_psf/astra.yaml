@@ -259,21 +259,40 @@ decisions:
       galaxies. `deep_counts.py --farmer` dereddens COSMOS2020 FARMER galaxies
       with the official COSMOS2020 R1_v2.2 Milky Way extinction table
       (`COSMOS_EXTINCTION`, matching the 0.86-rescaled `EBV_MW` column),
-      transforms HSC `r` (`617 nm`) and `i` (`770 nm`) linearly in `ln lambda`
-      to CFIS `r` (`640 nm`) and Pan-STARRS `i` (`752 nm`), and evaluates
+      takes CFIS `r` and Pan-STARRS `i` from a fit of the kcorrect templates to
+      each galaxy at its redshift (`unions_r_and_i`), because a straight line
+      in `ln lambda` between HSC `r` and `i` leaves passive galaxies at
+      `z = 0.6` to `0.8` 0.1 mag too blue in `r - i`, and evaluates
       noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
       `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
       in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
       between Sersic index `n` and `g - i`.
       Values: COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
-      COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515;
-      HSC_R_NM = 617.0; CFIS_R_NM = 640.0; HSC_I_NM = 770.0; PS1_I_NM = 752.0.
+      COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515.
     options:
       cosmos2020_copula_frostz:
         label: COSMOS2020 FARMER five-band templates paired by (z, r) copula with frostz spectral moments
       skills_sdss_magnitudes:
         label: Raw SKiLLS SDSS five-band magnitudes without COSMOS2020 rematching
+
+  star_colors:
+    label: Five-band colors of the stars in simulated tiles
+    rationale: >-
+      TRILEGAL's red dwarfs are too blue: its stars at `r = 21` to `22` pile up
+      at `r - i = 0.3` to `0.5`, four times as many as on real tiles, and
+      it has half the real number at `r - i > 0.8`. Star colors set the drawn PSF
+      and are what ShapePipe fits the PSF's color term on, so each star
+      keeps TRILEGAL's `r` and takes all its colors from one of
+      `STAR_COLOR_NEIGHBORS` real UNIONS stars nearest to it in `r`
+      (`truth.like_real_stars`, table by `star_colors.py`). Real stars end
+      at `r = 22`; fainter ones take the colors of the faintest.
+      Values: STAR_COLOR_NEIGHBORS = 1000.
+    options:
+      real_unions_stars:
+        label: Colors of real UNIONS stars of the same r magnitude
+      trilegal:
+        label: Colors of the TRILEGAL model
 
   bulge_disk_morphology:
     label: Band-dependent bulge-plus-disk galaxy morphology

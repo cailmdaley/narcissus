@@ -13,7 +13,7 @@ from narcissus.images.five_band import draw_five_band_block
 
 drawn = draw_five_band_block(
     "block.json", "SET", "00",                                  # the tiles, where to write, and a name for the pair
-    prior_path="residual_prior.npz", counts="cosmos2020_candels_colors.npz", delivered="cosmic_rays.npz",
+    prior_path="residual_prior.npz", counts="deep_counts_and_colors.npz", delivered="cosmic_rays.npz",
     arms=["1p2z", "1m2z"], bands=("u", "g", "i", "z"),
     donor="254.289", real_dir="TILES", donor_catalogue="final_cat-254.289.hdf5",
     workers=16,
@@ -34,8 +34,8 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 
 ## What is drawn
 
-- **Galaxies** are those of SKiLLS, shifted to the counts of COSMOS2020 and CANDELS in each redshift slice, with COSMOS2020 colors. Concentrated galaxies get the redder ones. Each is a redder, rounder bulge and a bluer, flatter disk with a common center (`images.morphology`); `single_component=True` draws one profile that is the same in every band.
-- **Stars** follow TRILEGAL, with colors on the stellar locus. Of these, 3.9% are pairs of stars 0.15 to 3″ apart, at the rate measured in Gaia DR4; `star_PAIR` in the truth file links the two, and `binaries=False` turns them off. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
+- **Galaxies** are those of SKiLLS, shifted to the counts of COSMOS2020 and CANDELS in each redshift slice, with COSMOS2020 colors, converted to CFIS $r$ and Pan-STARRS $i$ by a template fit at each galaxy's redshift. Concentrated galaxies get the redder ones. Each is a redder, rounder bulge and a bluer, flatter disk with a common center (`images.morphology`); `single_component=True` draws one profile that is the same in every band.
+- **Stars** have TRILEGAL's magnitudes and the colors of real UNIONS stars of the same $r$. Of these, 3.9% are pairs of stars 0.15 to 3″ apart, at the rate measured in Gaia DR4; `star_PAIR` in the truth file links the two, and `binaries=False` turns them off. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
 - **The `r` PSF** follows each object's color through seeing, optics, and refraction ([`psf`](psf.md)).
 - **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
 - **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`.

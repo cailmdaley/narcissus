@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
-from deep_counts import MAG, shifts
+from deep_counts import COSMOS_BANDS, MAG, UNIONS_I, UNIONS_R, shifts, unions_r_and_i
 
 from narcissus.images.five_band.truth import like_deep_counts, resolve_counts_path
 
@@ -46,3 +46,16 @@ def test_input_takes_the_deep_fields_counts():
     near = out["Z"] < 2.5
     np.testing.assert_array_equal(np.isin(x2[near], x), True)
     np.testing.assert_array_equal(np.isin(-x2[~near], x), True)
+
+
+def test_unions_r_and_i_are_exact_for_sums_of_the_templates():
+    from narcissus.galaxies.population import sed_tables
+
+    rng = np.random.default_rng(3)
+    tables = sed_tables((*COSMOS_BANDS, UNIONS_R, UNIONS_I), dz=0.01, z_max=1.5)
+    k = rng.integers(10, 150, 200)
+    flux = np.einsum("nt,tnb->nb", rng.dirichlet(np.ones(5), 200), np.asarray(tables.galaxy)[:, k])
+    mags = -2.5 * np.log10(flux)
+    r, i, left = unions_r_and_i(mags[:, :5], np.asarray(tables.z)[k])
+    np.testing.assert_allclose(np.stack([r, i], 1), mags[:, 5:], atol=2e-3)
+    np.testing.assert_allclose(left, 0, atol=2e-3)

@@ -10,7 +10,7 @@ python pairs.py $S                                                      # in the
 CLUSTER=trillium sbatch --output=$S/logs/draw-%j.out $H/run_draw.sh $S 4 000 001 002 003
 python measure.py $S r-and-z --config $S/configs/r-and-z.yaml --shapepipe CHECKOUT    # once, on the login node
 CLUSTER=trillium sbatch --output=$S/logs/measure-%j.out $H/run_measure.sh $S r-and-z 24 000 001 ...
-python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*/*/final_cat-*.hdf5" --real "REAL/**/final_cat-*.hdf5" ...
+python against_real.py out --sim "$S/runs/r-g-z/out/*/products/tiles/*/*/final_cat-*.hdf5" --real "REAL/**/final_cat-*.hdf5" ...
 ```
 
 | Script | Does |
@@ -24,7 +24,7 @@ python against_real.py out.png --sim "$S/runs/r-and-z/out/000_*/products/tiles/*
 | `pair_facts.py SET PAIR` | What sets a pair's response, per run, tile and shear: r exposures, the spread of seeing among them (harmonic over arithmetic mean of the per-exposure T_PSF), z PSF over r PSF, and the S/N that z adds. The per-exposure PSF columns need `SAVE_PSF_DATA = True` and `N_EPOCH_SLOTS = 12` in each run's copy of ShapePipe's `workflow/config/cfis_image_sims/config_tile_Mc.ini`, as the data config has; both runs carry it from pair 050 and the rest of half 1 on |
 | `compare_commits.sh SET NEW OLD PAIR ...` | Measures pairs in both fits at a new ShapePipe commit (runs `NEW-r-and-z`, `NEW-r-alone`) and scores them against an older one on the same images. `measure.py` takes each run's container image from its checkout's `Dockerfile` and `uv.lock`, as ShapePipe does |
 | `to_vault.py SET DEST [--runs ...] [--watch S]` | On the data mover `tri-dm4`: each pair, once measured in every one of the runs (`r-and-z` and `r-alone`), goes to `vos:cfis/DEST` as one tar of everything but the images, for Candide to fetch |
-| `against_real.py` | Tile by tile against real tiles: r and z noise, galaxies and stars per square degree, r − z, and the S/N that z adds at r-band S/N 10 to 15, each set against the depth or star density that drives it |
+| `against_real.py` | Simulated five-band tiles against the real tiles nearest to them in noise, seeing, and star density: counts, colors, sizes, ellipticities, the S/N that g and z add, photo-z, close neighbors, and the size of stars in the shape fit |
 
 A block's `psf_zoom: {exposure: s}` grows that exposure's true PSF by s (`draw.py`). `$K/calibration-seeing` on Trillium holds the twin of pair 050 with the same truth, noise and z donor, but with its r exposures zoomed to 0.43 or 0.81 arcsec FWHM: the mixed seeing of real tile 439.239, where the harmonic mean of the galaxies' r PSF areas is 0.71 of the arithmetic mean. Its `runs/050-*` link to the main set's runs, so `score.sh $K/calibration-seeing r-and-z --against 050-r-and-z --tiles 226.244 227.244` compares the twins. `twin.py` makes a twin, `twin_chain.sh TWIN PAIR TILE1 TILE2` draws, measures, scores and matches it (`twin_matched.sh`: the change on galaxies both keep) through debug one job at a time, and `psf_fidelity.py` compares ShapePipe's fitted PSF with the drawn one.
 
