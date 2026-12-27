@@ -15,7 +15,6 @@ from scipy.special import erf
 
 from narcissus.fullshape.eft import (
     EFTParams,
-    ap_parameters,
     eft_loop_table,
     eft_multipoles,
     eft_multipoles_from_cosmology,

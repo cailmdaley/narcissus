@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
 
+from astropy.io import fits
 import healpy as hp
 import jax
 import jax.numpy as jnp
@@ -316,3 +318,81 @@ def test_shtns_backend_matches_ducc0_with_exact_adjoints():
     np.testing.assert_allclose(g_shtns, g_ref, rtol=1e-9, atol=1e-12 * float(jnp.max(jnp.abs(g_ref))))
     with pytest.raises(ValueError):
         sht.alm2map_gl(jnp.stack([alm, alm]), lmax, spin=2, backend="shtns")
+
+
+@pytest.mark.parametrize("nside", [32, 256])
+def test_load_pixel_weights_matches_astropy(nside: int):
+    path = sht._find_pixel_weights_file(nside)
+    if path is None:
+        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
+    w_pure = sht.load_pixel_weights(nside)
+    with fits.open(path) as hdul:
+        pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
+    w_ref = sht.expand_pixel_weights(nside, pw_comp)
+    np.testing.assert_array_equal(w_pure, w_ref)
+
+
+@pytest.mark.parametrize("spin", [0, 2])
+def test_alm2map_rings_matches_full_sky_and_adjoint(spin: int):
+    nside, lmax = 32, 64
+    rng = np.random.default_rng(2026 + spin)
+    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
+    full_map = np.asarray(sht.alm2map(alm, nside, lmax=lmax, spin=spin))
+
+    # Test both UNIONS-like northern cap (theta <= 60 deg) and Euclid-like Galactic cut (|b| >= 23 deg)
+    hpx = sht._hpx_sht_info(nside)
+    b_cut = math.radians(23.0)
+    euclid_mask = np.abs(0.5 * math.pi - hpx["theta"]) >= b_cut
+    subsets = [
+        sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 3.0),
+        sht.healpix_ring_subset(nside, ring_mask=euclid_mask),
+    ]
+    for sub in subsets:
+        m_sub = np.asarray(
+            jax.jit(
+                lambda a: sht.alm2map_rings(
+                    a, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=spin
+                )
+            )(alm)
+        )
+        ref = full_map[sub["pix_indices"]] if spin == 0 else full_map[:, sub["pix_indices"]]
+        np.testing.assert_allclose(m_sub, ref, rtol=1e-13, atol=1e-14)
+
+        # Adjoint dot-product check
+        v_shape = (sub["npix"],) if spin == 0 else (2, sub["npix"])
+        v = jnp.asarray(rng.standard_normal(v_shape))
+        lhs = jnp.sum(jnp.asarray(m_sub) * v)
+        adj = sht.adjoint_alm2map_rings(
+            v, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax, spin=spin
+        )
+        rhs = sht.alm_inner_product(alm, adj, lmax=lmax)
+        np.testing.assert_allclose(float(lhs), float(rhs), rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("spin", [0, 2])
+@pytest.mark.parametrize("oversample", [1.0, 1.25])
+def test_gl_roundtrip_and_adjoints(spin: int, oversample: float):
+    lmax = 48
+    rng = np.random.default_rng(3000 + spin * 10 + int(oversample * 100))
+    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
+    ntheta, nphi = sht.gl_shape(lmax, oversample=oversample)
+
+    # Exact 1-pass roundtrip
+    m_gl = jax.jit(lambda a: sht.alm2map_gl(a, lmax=lmax, spin=spin, oversample=oversample))(alm)
+    assert m_gl.shape == ((ntheta, nphi) if spin == 0 else (2, ntheta, nphi))
+    alm_back = jax.jit(lambda m: sht.map2alm_gl(m, lmax, spin=spin))(m_gl)
+    np.testing.assert_allclose(np.asarray(alm_back), np.asarray(alm), rtol=1e-13, atol=1e-13)
+
+    # Adjoint of synthesis_2d
+    m_rand = jnp.asarray(rng.standard_normal(m_gl.shape))
+    lhs_syn = jnp.sum(m_gl * m_rand)
+    adj_syn = sht.adjoint_alm2map_gl(m_rand, lmax, spin=spin)
+    rhs_syn = sht.alm_inner_product(alm, adj_syn, lmax=lmax)
+    np.testing.assert_allclose(float(lhs_syn), float(rhs_syn), rtol=1e-13, atol=1e-13)
+
+    # Adjoint of analysis_2d
+    alm_rand = jnp.asarray(_random_alm(rng, lmax, spin=spin))
+    lhs_ana = sht.alm_inner_product(sht.map2alm_gl(m_rand, lmax, spin=spin), alm_rand, lmax=lmax)
+    adj_ana = sht.adjoint_map2alm_gl(alm_rand, ntheta, nphi, lmax=lmax, spin=spin)
+    rhs_ana = jnp.sum(m_rand * adj_ana)
+    np.testing.assert_allclose(float(lhs_ana), float(rhs_ana), rtol=1e-13, atol=1e-13)

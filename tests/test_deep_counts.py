@@ -7,7 +7,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
 from deep_counts import MAG, shifts
-from truth import like_deep_counts, resolve_counts_path
+
+from narcissus.images.five_band.truth import like_deep_counts, resolve_counts_path
 
 
 def test_resolve_counts_path_defaults_to_kit_table(tmp_path, monkeypatch):

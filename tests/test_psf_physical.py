@@ -244,20 +244,15 @@ def test_simulate_star_moments_component_switches_and_additivity():
     np.testing.assert_allclose(trace_no_jit_ccd["additivity_residual"], 0.0, atol=1e-12)
 
 
-def test_instrument_drift_matches_megacam_autocorrelation():
-    rng = np.random.default_rng(100)
-    # Four timestamps probing 3 min, 1.5 h, and 24 h (next night) lags from t=0.
-    times_s = np.array([0.0, 180.0, 5400.0, 86_400.0])
-    z = rng.normal(size=(4, 3, 4000))
-    traj = instrument_drift_from_latents(z, times_s, config=DriftConfig())
-    assert traj.shape == (4, 4000)
-
-    r_3min = float(np.corrcoef(traj[0], traj[1])[0, 1])
-    r_1p5h = float(np.corrcoef(traj[0], traj[2])[0, 1])
-    r_24h = float(np.corrcoef(traj[0], traj[3])[0, 1])
-    assert 0.71 <= r_3min <= 0.80
-    assert 0.35 <= r_1p5h <= 0.45
-    assert 0.15 <= r_24h <= 0.25
+@pytest.mark.parametrize("config", [DriftConfig(), DriftConfig(w_fast=0.2, tau_fast_s=600.0, w_slow=0.7, tau_slow_s=20_000.0, w_fresh=0.1)])
+def test_instrument_drift_has_its_autocorrelation(config):
+    """Unit variance, and two decaying exponentials between any two exposures, however unevenly spaced."""
+    times = np.array([0.0, 180.0, 700.0, 5400.0, 30_000.0, 86_400.0])
+    n = 200_000
+    states = instrument_drift_from_latents(np.random.default_rng(100).normal(size=(times.size, 3, n)), times, config=config)
+    lag = np.abs(times[:, None] - times)
+    expected = config.w_fast * np.exp(-lag / config.tau_fast_s) + config.w_slow * np.exp(-lag / config.tau_slow_s) + config.w_fresh * (lag == 0)
+    np.testing.assert_allclose(states @ states.T / n, expected, atol=5 * np.sqrt(2 / n))
 
 
 def test_chip_non_flatness_additive_4612px_pattern():

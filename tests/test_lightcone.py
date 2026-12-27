@@ -1,13 +1,9 @@
-"""Tests for Step 2 (pixel-weighted kappa_to_shear, ring subsets), Step 3 (GL internal grid), and Step 4 (float32)."""
+"""Latents to sheared galaxies in one chain: gradients, the choice of internal grid, and single precision."""
 
 from __future__ import annotations
 
 import math
-import os
 
-from astropy.io import fits
-import glass
-import healpy as hp
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -18,22 +14,6 @@ from narcissus.fields import lensing, lognormal, sht
 from narcissus.galaxies import catalog
 
 jax.config.update("jax_enable_x64", True)
-
-
-def _random_alm(rng: np.random.Generator, lmax: int, spin: int = 0, dtype=np.complex128) -> np.ndarray:
-    size = sht.nalm(lmax)
-    ncomp = 1 if spin == 0 else 2
-    re = rng.standard_normal((ncomp, size))
-    im = rng.standard_normal((ncomp, size))
-    im[:, : lmax + 1] = 0.0
-    ell, _ = sht.alm_ell_m(lmax)
-    alm = (re + 1j * im) / (ell[None, :] + 5.0) ** 1.5
-    if spin == 2:
-        alm[:, ell < 2] = 0.0
-    else:
-        alm[:, 0] = 0.0
-    alm = alm.astype(dtype)
-    return alm[0] if spin == 0 else alm
 
 
 def _toy_shell_cls(n_shells: int, lmax: int) -> np.ndarray:
@@ -49,159 +29,6 @@ def _toy_shell_cls(n_shells: int, lmax: int) -> np.ndarray:
             corr = np.exp(-0.7 * lag) * np.exp(-lag * ell / (3.0 * lmax))
             cls[i, j] = np.sqrt(amp_i * amp_j) * corr * base
     return cls
-
-
-# ---------------------------------------------------------------------------
-# Step 2: Pixel-weighted HEALPix default & ring-subset synthesis
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("nside", [32, 256])
-def test_load_pixel_weights_matches_astropy(nside: int):
-    path = sht._find_pixel_weights_file(nside)
-    if path is None:
-        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
-    w_pure = sht.load_pixel_weights(nside)
-    with fits.open(path) as hdul:
-        pw_comp = np.asarray(hdul[1].data.field(0), dtype=np.float64).ravel()
-    w_ref = sht.expand_pixel_weights(nside, pw_comp)
-    np.testing.assert_array_equal(w_pure, w_ref)
-
-
-def test_kappa_to_shear_pixel_weighted_default_accuracy_and_glass_parity():
-    nside = 64
-    lmax = 2 * nside
-    rng = np.random.default_rng(17)
-    alm = _random_alm(rng, lmax, spin=0)
-    kappa = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, spin=0))
-
-    gamma_true = np.asarray(
-        sht.alm2map(lensing.kappa_alm_to_shear_alm(jnp.asarray(alm), lmax=lmax), nside, lmax=lmax, spin=2)
-    )
-    rms_true = float(np.sqrt(np.mean(gamma_true**2)))
-    (gamma_glass,) = glass.from_convergence(kappa, lmax=lmax, shear=True, discretized=False)
-    if not sht.has_pixel_weights(nside):
-        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
-
-    # Default: pixel weights + niter=1 -> >10x more accurate than niter=0 with 3 SHTs
-    gamma_default = np.asarray(jax.jit(lambda k: lensing.kappa_to_shear(k, lmax=lmax))(jnp.asarray(kappa)))
-    err_default = float(np.sqrt(np.mean((gamma_default - gamma_true) ** 2))) / rms_true
-
-    # niter=0 + pixel weights matches GLASS bit-for-bit (~1e-13)
-    gamma_pix0 = np.asarray(
-        jax.jit(lambda k: lensing.kappa_to_shear(k, lmax=lmax, niter=0, weights="pixel"))(jnp.asarray(kappa))
-    )
-    err_pix0 = float(np.sqrt(np.mean((gamma_pix0 - gamma_true) ** 2))) / rms_true
-    assert err_default < 2e-5, f"Expected <2e-5 RMS error at nside=64 with pixel+niter=1, got {err_default}"
-    assert err_default < err_pix0 / 10.0, f"Expected pixel+niter=1 ({err_default}) << pixel+niter=0 ({err_pix0})"
-    np.testing.assert_allclose(gamma_pix0[0], gamma_glass.real, rtol=1e-12, atol=1e-13)
-    np.testing.assert_allclose(gamma_pix0[1], gamma_glass.imag, rtol=1e-12, atol=1e-13)
-
-
-@pytest.mark.parametrize("spin", [0, 2])
-def test_alm2map_rings_matches_full_sky_and_adjoint(spin: int):
-    nside, lmax = 32, 64
-    rng = np.random.default_rng(2026 + spin)
-    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
-    full_map = np.asarray(sht.alm2map(alm, nside, lmax=lmax, spin=spin))
-
-    # Test both UNIONS-like northern cap (theta <= 60 deg) and Euclid-like Galactic cut (|b| >= 23 deg)
-    hpx = sht._hpx_sht_info(nside)
-    b_cut = math.radians(23.0)
-    euclid_mask = np.abs(0.5 * math.pi - hpx["theta"]) >= b_cut
-    subsets = [
-        sht.healpix_ring_subset(nside, theta_min=0.0, theta_max=math.pi / 3.0),
-        sht.healpix_ring_subset(nside, ring_mask=euclid_mask),
-    ]
-    for sub in subsets:
-        m_sub = np.asarray(
-            jax.jit(
-                lambda a: sht.alm2map_rings(
-                    a, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax=lmax, spin=spin
-                )
-            )(alm)
-        )
-        ref = full_map[sub["pix_indices"]] if spin == 0 else full_map[:, sub["pix_indices"]]
-        np.testing.assert_allclose(m_sub, ref, rtol=1e-13, atol=1e-14)
-
-        # Adjoint dot-product check
-        v_shape = (sub["npix"],) if spin == 0 else (2, sub["npix"])
-        v = jnp.asarray(rng.standard_normal(v_shape))
-        lhs = jnp.sum(jnp.asarray(m_sub) * v)
-        adj = sht.adjoint_alm2map_rings(
-            v, sub["theta"], sub["nphi"], sub["phi0"], sub["ringstart"], lmax, spin=spin
-        )
-        rhs = sht.alm_inner_product(alm, adj, lmax=lmax)
-        np.testing.assert_allclose(float(lhs), float(rhs), rtol=1e-13, atol=1e-13)
-
-
-# ---------------------------------------------------------------------------
-# Step 3: Gauss-Legendre 2D SHTs & GL internal lightcone pipeline
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("spin", [0, 2])
-@pytest.mark.parametrize("oversample", [1.0, 1.25])
-def test_gl_roundtrip_and_adjoints(spin: int, oversample: float):
-    lmax = 48
-    rng = np.random.default_rng(3000 + spin * 10 + int(oversample * 100))
-    alm = jnp.asarray(_random_alm(rng, lmax, spin=spin))
-    ntheta, nphi = sht.gl_shape(lmax, oversample=oversample)
-
-    # Exact 1-pass roundtrip
-    m_gl = jax.jit(lambda a: sht.alm2map_gl(a, lmax=lmax, spin=spin, oversample=oversample))(alm)
-    assert m_gl.shape == ((ntheta, nphi) if spin == 0 else (2, ntheta, nphi))
-    alm_back = jax.jit(lambda m: sht.map2alm_gl(m, lmax, spin=spin))(m_gl)
-    np.testing.assert_allclose(np.asarray(alm_back), np.asarray(alm), rtol=1e-13, atol=1e-14)
-
-    # Adjoint of synthesis_2d
-    m_rand = jnp.asarray(rng.standard_normal(m_gl.shape))
-    lhs_syn = jnp.sum(m_gl * m_rand)
-    adj_syn = sht.adjoint_alm2map_gl(m_rand, lmax, spin=spin)
-    rhs_syn = sht.alm_inner_product(alm, adj_syn, lmax=lmax)
-    np.testing.assert_allclose(float(lhs_syn), float(rhs_syn), rtol=1e-13, atol=1e-13)
-
-    # Adjoint of analysis_2d
-    alm_rand = jnp.asarray(_random_alm(rng, lmax, spin=spin))
-    lhs_ana = sht.alm_inner_product(sht.map2alm_gl(m_rand, lmax, spin=spin), alm_rand, lmax=lmax)
-    adj_ana = sht.adjoint_map2alm_gl(alm_rand, ntheta, nphi, lmax=lmax, spin=spin)
-    rhs_ana = jnp.sum(m_rand * adj_ana)
-    np.testing.assert_allclose(float(lhs_ana), float(rhs_ana), rtol=1e-13, atol=1e-13)
-
-
-@pytest.mark.parametrize("spin", [0, 2])
-def test_gl_jvp_vjp_vs_fd(spin: int):
-    lmax = 24
-    rng = np.random.default_rng(4000 + spin)
-    ncomp = 1 if spin == 0 else 2
-    n_real = 2 * sht.nalm(lmax) - lmax - 1
-    x0 = jnp.asarray(0.1 * rng.standard_normal((ncomp, n_real)))
-    w_ell = jnp.asarray(rng.standard_normal(lmax + 1))
-
-    def loss(real_x):
-        alm = sht.real_to_complex_alm(real_x, lmax)
-        if spin == 0:
-            alm = alm[0]
-        m = sht.alm2map_gl(alm, lmax=lmax, spin=spin, oversample=1.25)
-        m_nl = jnp.expm1(m) + 0.2 * m**2
-        alm_out = sht.map2alm_gl(m_nl, lmax, spin=spin)
-        if spin == 0:
-            return jnp.sum(w_ell * sht.alm2cl(alm_out, lmax=lmax))
-        return jnp.sum(w_ell * (sht.alm2cl(alm_out[0], lmax=lmax) + 0.5 * sht.alm2cl(alm_out[1], lmax=lmax)))
-
-    loss_jit = jax.jit(loss)
-    grad_jit = jax.jit(jax.grad(loss))
-    g = grad_jit(x0)
-
-    eps = 1e-6
-    for _ in range(4):
-        v = jnp.asarray(rng.standard_normal(x0.shape))
-        v = v / jnp.linalg.norm(v)
-        _, jvp_val = jax.jvp(loss_jit, (x0,), (v,))
-        grad_dir = jnp.sum(g * v)
-        fd_val = (loss_jit(x0 + eps * v) - loss_jit(x0 - eps * v)) / (2.0 * eps)
-        np.testing.assert_allclose(float(jvp_val), float(grad_dir), rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(float(grad_dir), float(fd_val), rtol=1e-7, atol=1e-9)
 
 
 def test_gl_end_to_end_lightcone_grad_and_offgrid_painting():
@@ -299,11 +126,6 @@ def test_gl_vs_healpix_spectrum_and_skewness_parity():
         var_g = float(np.sum(w_gl * (d_g - mu_g) ** 2))
         skew_g = float(np.sum(w_gl * (d_g - mu_g) ** 3) / (var_g**1.5))
         np.testing.assert_allclose(skew_g, skew_h, rtol=1e-2, atol=1e-2)
-
-
-# ---------------------------------------------------------------------------
-# Step 4: Single precision (float32 / complex64) end-to-end
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("grid", ["healpix", "GL"])

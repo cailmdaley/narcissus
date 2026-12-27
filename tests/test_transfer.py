@@ -75,17 +75,19 @@ def test_measurement_recovers_bimodal_distribution(fitted):
     assert abs(float(jnp.mean(y < 0)) - 0.3) < 0.02
     assert abs(float(jnp.median(y[y > 0])) - 1.0) < 0.03
     assert abs(float(jnp.std(y[y > 0])) - 0.2) < 0.03
-    # Density integrates to one along y on a grid.
-    grid = jnp.linspace(-3, 3, 2001)
-    one = {k: jnp.zeros_like(grid) for k in test}
-    lp = transfer.measurement_log_prob(fitted["meas"], one, {"y": grid, "y2": 0.3 * grid})
-    assert lp.shape == grid.shape and bool(jnp.all(jnp.isfinite(lp)))
+    # The density integrates to one, and its integral over y < 0 is the fraction of samples there.
+    y, y2 = jnp.linspace(-4, 4, 401), jnp.linspace(-2, 2, 201)
+    grid = {"y": jnp.repeat(y, y2.size), "y2": jnp.tile(y2, y.size)}
+    lp = transfer.measurement_log_prob(fitted["meas"], {k: jnp.zeros_like(grid["y"]) for k in test}, grid)
+    p_y = jnp.trapezoid(jnp.exp(lp).reshape(y.size, y2.size), y2, axis=1)
+    assert abs(float(jnp.trapezoid(p_y, y)) - 1.0) < 1e-3
+    assert abs(float(jnp.trapezoid(p_y[y <= 0], y[y <= 0])) - 0.3) < 0.02
 
 
 def test_shapes_recover_coefficients(fitted):
     a, alpha, log_sigma = transfer._evaluate(fitted["shapes"], fitted["inp"]).T
     assert float(jnp.mean(jnp.abs(a - fitted["a_true"]))) < 0.02
-    assert abs(float(jnp.median(alpha)) - 0.05) < 0.05
+    assert abs(float(jnp.median(alpha)) - 0.05) < 0.02
     assert float(jnp.mean(jnp.abs(jnp.sqrt(transfer._noise_variance(log_sigma)) / fitted["sigma_true"] - 1))) < 0.05
 
 

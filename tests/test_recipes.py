@@ -926,5 +926,7 @@ def test_shear_log_density_emulated_observer_without_observe_latents():
     lp, g_s8 = jax.jit(
         jax.value_and_grad(lambda s8: shear.log_density({**theta, "sigma_8": s8}, {"matter": latents["matter"]}, data, cond))
     )(theta["sigma_8"])
-    assert math.isfinite(float(lp))
-    assert math.isfinite(float(g_s8)) and float(g_s8) != 0.0
+    log_density = jax.jit(lambda s8, z: shear.log_density({**theta, "sigma_8": s8}, z, data, cond))
+    np.testing.assert_allclose(lp, log_density(theta["sigma_8"], latents), rtol=1e-12)  # the observer's latents don't enter
+    fd = [float(log_density(theta["sigma_8"] + d, {"matter": latents["matter"]})) for d in (-1e-5, 1e-5)]
+    np.testing.assert_allclose(g_s8, (fd[1] - fd[0]) / 2e-5, rtol=1e-5)

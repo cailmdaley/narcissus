@@ -82,25 +82,31 @@ def test_box_particles_kaiser_multipoles_linear_regime(model):
     np.testing.assert_allclose(pk_s[2], pk_kaiser[2], rtol=0.10, atol=0.06 * float(np.mean(pk_kaiser[0])))
 
 
-def test_lognormal_za_fields_kaiser_and_positive():
+@pytest.mark.parametrize("exact_pk_transform", [False, True])
+@pytest.mark.parametrize("z", [0.0, 1.0])
+def test_lognormal_za_fields_obey_continuity_and_stay_positive(z, exact_pk_transform):
     n, box = 32, 1500.0
-    z = 0.5
     k, pk0 = _lin_pk_grid()
     latents = jax.random.normal(jax.random.key(12), (n, n, n))
-    gf = mocks.lognormal_za_fields(COSMO, latents, k, pk0, box_size=box, z=z, exact_pk_transform=True)
+    fields = lambda pk: mocks.lognormal_za_fields(COSMO, latents, k, pk, box_size=box, z=z, exact_pk_transform=exact_pk_transform)
+    gf = fields(pk0)
     assert float(jnp.min(1.0 + gf.delta)) > 0.0
-    assert abs(float(jnp.mean(gf.delta))) < 0.05
-    # Verify ZA velocity has physical magnitude (~few hundred km/s)
-    v_rms = float(jnp.sqrt(jnp.mean(jnp.sum(gf.vel**2, axis=-1))))
-    assert 50.0 < v_rms < 2000.0
 
-    # Reverse-mode gradients through exact_pk_transform must be finite even at kk == 0 / clamped modes.
-    g_pk = jax.grad(
-        lambda p: jnp.sum(
-            mocks.lognormal_za_fields(COSMO, latents, k, p, box_size=box, z=z, exact_pk_transform=True).delta ** 2
-        )
-    )(pk0)
-    assert bool(jnp.all(jnp.isfinite(g_pk))) and float(jnp.max(jnp.abs(g_pk))) > 0.0
+    # Where the density is small, div v = -a H f delta on every mode below the Nyquist frequency.
+    small = fields(1e-8 * pk0)
+    wave = nbody._wavevectors(n, box, latents.dtype)
+    div_v = sum(1j * q * jnp.fft.rfftn(small.vel[..., i]) for i, q in enumerate(wave))
+    a_h_f = 100.0 * COSMO.h * theory.hubble_e(COSMO, z) / (1.0 + z) * theory.growth_rate(COSMO, z)
+    below = np.asarray(jnp.maximum(jnp.maximum(abs(wave[0]), abs(wave[1])), abs(wave[2])) < 0.99 * np.pi * n / box)
+    below = np.broadcast_to(below, div_v.shape).copy()
+    below[0, 0, 0] = False
+    expected = -a_h_f * jnp.fft.rfftn(small.delta)
+    residual = jnp.abs(div_v - expected)[below]
+    assert float(jnp.sqrt(jnp.mean(residual**2) / jnp.mean(jnp.abs(expected[below]) ** 2))) < 5e-3
+
+    # The gradient with respect to the spectrum, also through its clamped modes.
+    loss = lambda log_amp: jnp.sum(fields(jnp.exp(log_amp * jnp.sin(jnp.log(k))) * pk0).delta ** 2)
+    np.testing.assert_allclose(jax.grad(loss)(0.1), (loss(0.1 + 1e-5) - loss(0.1 - 1e-5)) / 2e-5, rtol=1e-5)
 
 
 def test_kaiser_photoz_smearing_and_outlier_dilution():

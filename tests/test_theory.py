@@ -377,3 +377,49 @@ def test_tophat_windows_structure_and_psd():
     assert cls.shape == (len(shells), len(shells), 65)
     min_eigs = [np.linalg.eigvalsh(cls[:, :, ell])[0] for ell in range(1, 65)]
     assert min(min_eigs) >= -1e-12 * np.max(cls)
+
+
+def test_linear_windows_and_partition_nz_match_glass():
+    zb = np.linspace(0.0, 1.5, 16)
+    shells_dense = theory.linear_windows(zb, dz=1e-3)
+    shells_sparse = theory.linear_windows(zb, dz=None)
+    assert len(shells_dense) == len(zb) - 2
+    assert all(len(s.za) >= 16 and np.max(np.diff(s.za)) <= 1.05e-3 for s in shells_dense)
+    assert all(len(s.za) == 3 for s in shells_sparse)
+
+    # Custom weight callback tilts the window profile while preserving zeff = zmid
+    shells_w = theory.linear_windows(zb, dz=2e-3, weight=lambda z: 1.0 + z)
+    assert all(np.all(s.wa >= 0.0) for s in shells_w)
+    assert shells_w[0].zeff == shells_dense[0].zeff
+    z_mean_w = float(np.trapezoid(shells_w[0].wa * shells_w[0].za, shells_w[0].za) / np.trapezoid(shells_w[0].wa, shells_w[0].za))
+    assert z_mean_w > shells_dense[0].zeff
+
+    z = np.linspace(0.0, 1.6, 801)
+    nz1 = np.exp(-0.5 * ((z - 0.55) / 0.15) ** 2)
+    nz2 = np.exp(-0.5 * ((z - 0.95) / 0.18) ** 2)
+    nz_2d = np.stack([nz1, nz2], axis=0)
+
+    w_nnls = theory.partition_nz(z, nz_2d, shells_dense, method="nnls")
+    w_lstsq = theory.partition_nz(z, nz_2d, shells_dense, method="lstsq")
+    w_rest = theory.partition_nz(z, nz_2d, shells_dense, method="restrict")
+    assert w_nnls.shape == (len(shells_dense), 2)
+    assert np.all(w_nnls >= 0.0)
+    assert w_lstsq.shape == w_rest.shape == (len(shells_dense), 2)
+
+    w_norm = theory.partition_nz(z, nz_2d, shells_dense, method="nnls", normalize=True)
+    np.testing.assert_allclose(np.sum(w_norm, axis=0), 1.0, rtol=1e-12)
+
+    # 1D input returns 1D output
+    w_1d = theory.partition_nz(z, nz1, shells_dense, method="nnls")
+    assert w_1d.shape == (len(shells_dense),)
+    np.testing.assert_allclose(w_1d, w_nnls[:, 0], rtol=1e-11, atol=1e-14)
+
+    g_shells = glass.linear_windows(zb, dz=1e-3)
+    for ns, gs in zip(shells_dense, g_shells, strict=True):
+        np.testing.assert_allclose(ns.za, gs.za, rtol=1e-12, atol=1e-13)
+        np.testing.assert_allclose(ns.wa, gs.wa, rtol=1e-12, atol=1e-13)
+        np.testing.assert_allclose(ns.zeff, gs.zeff, rtol=1e-12, atol=1e-13)
+    g_nnls = glass.partition(z, nz_2d, g_shells, method="nnls")
+    g_rest = glass.partition(z, nz_2d, g_shells, method="restrict")
+    np.testing.assert_allclose(w_nnls, g_nnls, rtol=1e-5, atol=1e-9)
+    np.testing.assert_allclose(w_rest, g_rest, rtol=1e-12, atol=1e-13)

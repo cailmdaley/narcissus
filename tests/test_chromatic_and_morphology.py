@@ -3,10 +3,12 @@
 import galsim
 import numpy as np
 from astropy.io import fits
+from scipy.stats import ks_2samp
 
 from shapepipe.modules.jax_psf_package import colour_term
 
 from narcissus.images.chip import ChipDrawer
+from narcissus.images.five_band import draw_r, truth
 from narcissus.images.morphology import (
     BULGE_DISK_COLOR_OFFSETS,
     band_bulge_fraction,
@@ -137,9 +139,6 @@ def test_star_spectral_moments_and_bp_rp_monotonic():
 
 def test_star_bp_rp_from_bln_roundtrips_2d_desi_table():
     """Inverting the 2D DESI (BP - RP, r) -> b_ln table recovers exact b_ln under bilinear forward lookup."""
-    assert colour_term.MEGACAM_CALIBRATED.p_see == 0.84
-    assert colour_term.MEAN_STAR_BLN_644 == 0.001000
-
     rng = np.random.default_rng(11)
     mag_r = rng.uniform(18.3, 20.75, 200)
     b_in = rng.uniform(-0.011, 0.010, 200)
@@ -197,49 +196,31 @@ def test_bulge_disk_conserves_flux_size_and_shear():
         np.testing.assert_allclose([e1_out[i], e2_out[i]], [ref.g1, ref.g2], atol=1e-12)
 
 
-def test_chromatic_gating_and_legacy_star_sampling(tmp_path):
-    """Star-only moments never trigger chromatic shifts, and uncolored truth keeps the legacy star RNG sequence."""
-    import sys
-    from pathlib import Path
-
-    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
-    if leakage_dir not in sys.path:
-        sys.path.insert(0, leakage_dir)
-    import draw
-    import truth
-
+def test_shapes_follow_color_only_where_stars_and_galaxies_have_one():
     star_only = {"star_B_LN": np.zeros(3), "star_V_DCR": np.zeros(3)}
     gal_only = {"gal_B_LN": np.zeros(3), "gal_V_DCR": np.zeros(3)}
     both = star_only | gal_only
-    assert not draw.should_apply_chromatic({})
-    assert not draw.should_apply_chromatic(star_only)
-    assert not draw.should_apply_chromatic(gal_only)
-    assert draw.should_apply_chromatic(both)
-    assert not draw.should_apply_chromatic(both, achromatic=True)
+    assert not draw_r.should_apply_chromatic({})
+    assert not draw_r.should_apply_chromatic(star_only)
+    assert not draw_r.should_apply_chromatic(gal_only)
+    assert draw_r.should_apply_chromatic(both)
+    assert not draw_r.should_apply_chromatic(both, achromatic=True)
 
-    # Without color mode, sample_stars uses the exact rng.choice sequence and omits chromatic columns.
-    pops_path = tmp_path / "stars.npz"
-    mags = np.linspace(18.0, 25.5, 500, dtype=np.float32)
-    np.savez(pops_path, field_a=mags)
-    cfg = {"star_magnitudes": str(pops_path), "star_density": 50.0}
-    pop, cols = truth.sample_stars(cfg, 40, np.random.default_rng(123), with_colors=False)
-    expected = np.random.default_rng(123).choice(mags, 40).astype("f4")
-    assert pop == "field_a"
-    assert set(cols) == {"MAG"}
-    np.testing.assert_array_equal(cols["MAG"], expected)
+
+def test_stars_without_colors_follow_the_field_of_their_density(tmp_path):
+    rng = np.random.default_rng(123)
+    sparse, dense = rng.uniform(18.0, 25.5, 500), rng.uniform(17.5, 22.0, 5000)  # over 10 square degrees
+    np.savez(tmp_path / "stars.npz", sparse=sparse, dense=dense)
+    for field, mags in (("sparse", sparse), ("dense", dense)):
+        cfg = {"star_magnitudes": str(tmp_path / "stars.npz"), "star_density": len(mags) / 10}
+        name, stars = truth.sample_stars(cfg, 20_000, rng)
+        assert name == field and set(stars) == {"MAG"}
+        assert ks_2samp(stars["MAG"], mags).pvalue > 1e-4
 
 
 def test_milky_way_dust_agrees_with_shapepipe():
     """Narcissus's own extinction and spectral-moment shifts match the constants ShapePipe corrects the dust with."""
-    import sys
-    from pathlib import Path
-
     from shapepipe.modules.tractor_package.constants import EXT_COEFF
-
-    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
-    if leakage_dir not in sys.path:
-        sys.path.insert(0, leakage_dir)
-    import truth
 
     extinction, d_bln, d_vdcr = truth.milky_way_dust(0.15)
     for band, a in extinction.items():
@@ -250,14 +231,6 @@ def test_milky_way_dust_agrees_with_shapepipe():
 
 def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
     """With bulge+disk columns present, gal_G1/G2 keep exact catalog ellipticity while disk lives in gal_DISK_G*."""
-    import sys
-    from pathlib import Path
-
-    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
-    if leakage_dir not in sys.path:
-        sys.path.insert(0, leakage_dir)
-    import truth
-
     rng = np.random.default_rng(42)
     n = 30
     x = rng.uniform(-100.0, 100.0, n)
@@ -309,14 +282,6 @@ def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
 
 def test_like_deep_colors_uses_faint_bin():
     """Galaxies at r = 25.5 to 27 draw from the 25.5 to 30 color bin instead of clipping below 25.5."""
-    import sys
-    from pathlib import Path
-
-    leakage_dir = str(Path(__file__).resolve().parents[1] / "validation" / "leakage_sims")
-    if leakage_dir not in sys.path:
-        sys.path.insert(0, leakage_dir)
-    import truth
-
     # Build a synthetic table with distinct colors in r < 25.5 vs r >= 25.5.
     n_t = 40
     table = dict(

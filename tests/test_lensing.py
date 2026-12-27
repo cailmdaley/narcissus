@@ -657,3 +657,141 @@ def test_stream_born_lensing_from_key_gen_lmax_and_quadrature(grid: str, quadrat
         )
     )()
     np.testing.assert_allclose(np.asarray(k_key), np.asarray(k_ref), rtol=1e-12, atol=1e-13)
+
+
+def test_kappa_to_shear_pixel_weighted_default_accuracy_and_glass_parity():
+    nside = 64
+    lmax = 2 * nside
+    rng = np.random.default_rng(17)
+    alm = sht.almxfl(sht.real_to_complex_alm(jnp.asarray(rng.standard_normal((lmax + 1) ** 2)), lmax), (np.arange(lmax + 1) > 0) / (np.arange(lmax + 1) + 5.0) ** 1.5)
+    kappa = np.asarray(sht.alm2map(jnp.asarray(alm), nside, lmax=lmax, spin=0))
+
+    gamma_true = np.asarray(
+        sht.alm2map(lensing.kappa_alm_to_shear_alm(jnp.asarray(alm), lmax=lmax), nside, lmax=lmax, spin=2)
+    )
+    rms_true = float(np.sqrt(np.mean(gamma_true**2)))
+    (gamma_glass,) = glass.from_convergence(kappa, lmax=lmax, shear=True, discretized=False)
+    if not sht.has_pixel_weights(nside):
+        pytest.skip(f"HEALPix pixel weights for nside={nside} not available locally")
+
+    # Default: pixel weights + niter=1 -> >10x more accurate than niter=0 with 3 SHTs
+    gamma_default = np.asarray(jax.jit(lambda k: lensing.kappa_to_shear(k, lmax=lmax))(jnp.asarray(kappa)))
+    err_default = float(np.sqrt(np.mean((gamma_default - gamma_true) ** 2))) / rms_true
+
+    # niter=0 + pixel weights matches GLASS bit-for-bit (~1e-13)
+    gamma_pix0 = np.asarray(
+        jax.jit(lambda k: lensing.kappa_to_shear(k, lmax=lmax, niter=0, weights="pixel"))(jnp.asarray(kappa))
+    )
+    err_pix0 = float(np.sqrt(np.mean((gamma_pix0 - gamma_true) ** 2))) / rms_true
+    assert err_default < 2e-5, f"Expected <2e-5 RMS error at nside=64 with pixel+niter=1, got {err_default}"
+    assert err_default < err_pix0 / 10.0, f"Expected pixel+niter=1 ({err_default}) << pixel+niter=0 ({err_pix0})"
+    np.testing.assert_allclose(gamma_pix0[0], gamma_glass.real, rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(gamma_pix0[1], gamma_glass.imag, rtol=1e-12, atol=1e-13)
+
+
+def test_camb_matter_shell_cls_accepts_sparse_3pt_windows():
+    zb = np.array([0.05, 0.25, 0.45, 0.65])
+    sparse = theory.linear_windows(zb, dz=None)
+    dense = theory.linear_windows(zb, dz=1e-3)
+    pars = camb.CAMBparams()
+    pars.set_cosmology(H0=67.5, ombh2=0.022, omch2=0.122)
+    pars.InitPower.set_params(As=2e-9, ns=0.965)
+    pars.NonLinear = camb.model.NonLinear_none
+
+    cls_sp = lensing.camb_matter_shell_cls(pars, 32, sparse, target="delta_cdm")
+    cls_dn = lensing.camb_matter_shell_cls(pars, 32, dense, target="delta_cdm")
+    assert cls_sp.shape == (2, 2, 33)
+    assert np.all(np.isfinite(cls_sp))
+    np.testing.assert_allclose(cls_sp[:, :, 2:], cls_dn[:, :, 2:], rtol=5e-3, atol=1e-12)
+
+
+def _flat_geometry(n_shells: int, chi_max: float = 1.6, omega_m0: float = 0.31):
+    edges = jnp.linspace(0.0, chi_max, n_shells + 1, dtype=jnp.float64)
+    chi = 0.5 * (edges[:-1] + edges[1:])
+    z_grid = jnp.linspace(0.0, 4.0, 2001, dtype=jnp.float64)
+    chi_grid, h_grid = theory.distance_and_hubble(theory.Cosmology(omega_m=omega_m0), z_grid)
+    z_eff = jnp.interp(chi, chi_grid, z_grid)
+    h = jnp.interp(chi, chi_grid, h_grid)
+    w_lens = (edges[1:] - edges[:-1]) * h
+    return z_eff, w_lens, chi, h, omega_m0
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("ncorr_cfg", [(2, 0), (2, 10), (None, 0)])
+def test_stream_born_return_alm_cpu_and_traced_parity(dtype, ncorr_cfg):
+    ncorr, l_cut = ncorr_cfg
+    # Use 10 shells so ncorr=None exercises the k > 8 fori_loop path!
+    n_shells, lmax = 10, 24
+    gls = jnp.asarray(_toy_gls(n_shells, lmax), dtype=jnp.float64)
+    shifts = jnp.linspace(0.9, 1.1, n_shells, dtype=jnp.float64)
+    z_eff, w_lens, chi, h, om0 = _flat_geometry(n_shells)
+    chi_cmb, _ = theory.distance_and_hubble(theory.Cosmology(omega_m=om0), jnp.asarray(1090.0))
+    chi_src = jnp.linspace(0.1, float(chi[-1]) * 0.95, 20)
+    nz = jnp.stack([
+        jnp.exp(-0.5 * ((chi_src - 0.4 * chi[-1]) / (0.18 * chi[-1])) ** 2),
+        jnp.exp(-0.5 * ((chi_src - 0.75 * chi[-1]) / (0.20 * chi[-1])) ** 2),
+    ])
+    w_cmb = lensing.born_weights(chi_cmb, z_eff, w_lens, chi, h, om0)
+    cl_sh = jnp.einsum("i,j,ijl->l", w_cmb, w_cmb, gls)
+    ell = jnp.arange(lmax + 1, dtype=jnp.float64)
+    cl_cmb_full = jnp.where(ell >= 2, 1.6 * cl_sh, 0.0)
+    key = jax.random.PRNGKey(77)
+    tail_key = jax.random.PRNGKey(88)
+
+    res_map = lensing.stream_born_lensing_from_key(
+        gls, key, z_eff, w_lens, chi, h, om0,
+        ncorr=ncorr, ncorr_full_below_ell=l_cut, lmax=lmax, shifts=shifts,
+        grid="GL", gl_oversample=1.5, dtype=dtype,
+        chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb,
+        cl_cmb_full=cl_cmb_full, shell_cls=gls, tail_key=tail_key,
+        nthreads=4, return_alm=False, device="cpu",
+    )
+    res_alm = lensing.stream_born_lensing_from_key(
+        gls, key, z_eff, w_lens, chi, h, om0,
+        ncorr=ncorr, ncorr_full_below_ell=l_cut, lmax=lmax, shifts=shifts,
+        grid="GL", gl_oversample=1.5, dtype=dtype,
+        chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb,
+        cl_cmb_full=cl_cmb_full, shell_cls=gls, tail_key=tail_key,
+        nthreads=4, return_alm=True, device="cpu",
+    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        res_alm_jit = jax.jit(
+            lambda g: lensing.stream_born_lensing_from_key(
+                g, key, z_eff, w_lens, chi, h, om0,
+                ncorr=ncorr, ncorr_full_below_ell=l_cut, lmax=lmax, shifts=shifts,
+                grid="GL", gl_oversample=1.5, dtype=dtype,
+                chi_sources=chi_src, nz_weights=nz, chi_cmb=chi_cmb,
+                cl_cmb_full=cl_cmb_full, shell_cls=g, tail_key=tail_key,
+                nthreads=1, return_alm=True,
+            )
+        )(jnp.asarray(gls))
+
+    ref_src_alm = jnp.stack([sht.map2alm_gl(m, lmax, spin=0) for m in res_map.kappa_sources], axis=0)
+    ref_cmb_alm = sht.map2alm_gl(res_map.kappa_cmb, lmax, spin=0)
+
+    rtol = 1e-11 if dtype == jnp.float64 else 2e-5
+    atol = 1e-12 if dtype == jnp.float64 else 2e-6
+    np.testing.assert_allclose(np.asarray(res_alm.kappa_sources), np.asarray(ref_src_alm), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(res_alm.kappa_cmb), np.asarray(ref_cmb_alm), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(res_alm_jit.kappa_sources), np.asarray(ref_src_alm), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(res_alm_jit.kappa_cmb), np.asarray(ref_cmb_alm), rtol=rtol, atol=atol)
+
+
+def test_stream_born_return_alm_ncorr_none_grad():
+    """Verify jax.grad works cleanly through k > 8 fori_loop and return_alm=True."""
+    n_shells, lmax = 10, 16
+    with jax.default_device(jax.devices("cpu")[0]):
+        gls = jnp.asarray(_toy_gls(n_shells, lmax), dtype=jnp.float64)
+        w = jnp.linspace(0.05, 0.25, n_shells, dtype=jnp.float64)
+        key = jax.random.PRNGKey(99)
+
+        def loss(weights):
+            alm = lensing.stream_born_convergence_from_key(
+                gls, key, weights, ncorr=None, lmax=lmax, grid="GL", gl_oversample=1.25, return_alm=True
+            )
+            return jnp.sum(jnp.abs(alm) ** 2)
+
+        g = jax.grad(loss)(w)
+        eps = 1e-6
+        fd = np.array([(float(loss(w.at[i].add(eps))) - float(loss(w.at[i].add(-eps)))) / (2 * eps) for i in range(n_shells)])
+    np.testing.assert_allclose(np.asarray(g), fd, rtol=1e-5, atol=1e-8)
