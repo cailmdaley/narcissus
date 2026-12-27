@@ -122,10 +122,10 @@ def rotate_ellipticity(
 
 
 def compose_ellipticity(
-    e1_int: jax.Array,
-    e2_int: jax.Array,
-    g1: jax.Array,
-    g2: jax.Array,
+    e1_int: ArrayLike,
+    e2_int: ArrayLike,
+    g1: ArrayLike,
+    g2: ArrayLike,
     *,
     composition: Composition = "seitz_schneider",
 ) -> tuple[jax.Array, jax.Array]:
