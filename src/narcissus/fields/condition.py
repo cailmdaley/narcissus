@@ -875,7 +875,7 @@ def solve_map_latents(
     lmax: int | None = None,
     shifts: float | jax.Array = 1.0,
     ncorr: int | None = None,
-    model: str = "lognormal",
+    model: str = "gaussian",
     maxiter: int = 80,
     gtol: float = 1e-5,
     ftol: float = 0.0,
@@ -887,8 +887,8 @@ def solve_map_latents(
 
     With `prior_mean=None` and `pix_noise_std=None`, returns the posterior mode
     (MAP). With `prior_mean = z_0 ~ N(0, I)` and `pix_noise_std = eps_0 ~ N(0, I)`,
-    returns an RTO perturbed-data MAP draw (exact posterior sample for
-    `model="gaussian"`).
+    returns an RTO perturbed-data MAP draw, an exact posterior sample for the default
+    `model="gaussian"`; transform it with `lognormal.gaussian_alms_to_lognormal_shells`.
 
     Warning
     -------
@@ -1010,7 +1010,7 @@ def make_map_value_and_grad(
     lmax: int | None = None,
     shifts: float | jax.Array = 1.0,
     ncorr: int | None = None,
-    model: str = "lognormal",
+    model: str = "gaussian",
     nthreads: int = 1,
 ):
     """Return a JIT-compiled `value_and_grad(latents, data_map, inv_var_map, prior_mean, pix_noise_std)`."""
