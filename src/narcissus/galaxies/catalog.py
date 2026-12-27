@@ -401,10 +401,12 @@ def paint_sources(
         isinstance(x, jax.core.Tracer)
         for x in jax.tree.leaves((ra, dec, e_mod, weight, kap, shear, rotation_angle, intrinsic_shear))
     )
-    on_gpu = (
-        _gpu_sht.resolve_device(device) == "gpu" and not traced and n_pts > 0
-        and rdtype == jnp.float32 and (epsilon is None or float(epsilon) >= 1e-5)
-    )
+    double = rdtype != jnp.float32 or (epsilon is not None and float(epsilon) < 1e-5)
+    unsupported = "positions in double precision (or with epsilon below 1e-5)" if double else ""
+    on_gpu = n_pts > 0 and _gpu_sht.resolve_device(
+        device, *jax.tree.leaves((ra, dec, e_mod, weight, kap, shear, rotation_angle, intrinsic_shear)),
+        unsupported=unsupported,
+    ) == "gpu"
     xp = jnp if traced or on_gpu else np
     pos = tuple(jnp.asarray(x) if traced else xp.asarray(x, dtype=np.float64) for x in (ra, dec))
     weight = xp.ones(n_pts, dtype=rdtype) if weight is None else xp.asarray(weight, dtype=rdtype)

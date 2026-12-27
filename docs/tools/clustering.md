@@ -20,7 +20,7 @@ cat = clustering.sample_galaxies(
     deltas, shells, z, nz, ngal=0.3, key=jax.random.key(0), bias=bias,
     visibility=mask,
     delta_alm=delta_alm,   # exact positions; omit for uniform-in-pixel
-    nthreads=32,           # or device=jax.devices("gpu")[0]
+    nthreads=32,           # or device="gpu"
 )                          # GalaxyCatalog: ra, dec (deg), z, shell, shell_counts
 
 v_alm = clustering.shell_velocities(delta_alm, shells, cosmo, lmax=256)      # km/s, positive receding

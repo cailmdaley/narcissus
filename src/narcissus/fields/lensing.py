@@ -1141,9 +1141,12 @@ def _stream_born_convergence_from_keys(
         isinstance(x, jax.core.Tracer)
         for x in (gls, keys, weights_arr, variances_arr, shifts_arr)
     )
+    unsupported = "transforms on HEALPix maps" if scan_gl_dims is None else ""
+    on_gpu = _gpu_sht.resolve_device(
+        device, gls, keys, weights_arr, variances_arr, shifts_arr, unsupported=unsupported
+    ) == "gpu"
     if not is_traced:
-        resolved_dev = _gpu_sht.resolve_device(device)
-        if resolved_dev == "gpu" and scan_gl_dims is not None:
+        if on_gpu:
             return _stream_born_convergence_eager_gpu(
                 n_shells=n_shells,
                 keys=keys,
@@ -1558,15 +1561,6 @@ def _resolve_hpx_analysis(
     return weights, (3 if niter is None else int(niter))
 
 
-def _gl_backend_for_device(device: str) -> str:
-    d = device.lower()
-    if d == "cpu":
-        return "ducc0"
-    if d in ("gpu", "auto"):
-        return d
-    raise ValueError(f"Unsupported device={device!r}; expected 'auto', 'cpu', or 'gpu'")
-
-
 def kappa_to_alm(
     kappa: jax.Array,
     *,
@@ -1582,9 +1576,10 @@ def kappa_to_alm(
         if lmax is None:
             lmax = kappa.shape[0] - 1
         return sht.map2alm_gl(
-            kappa, lmax, spin=0, nthreads=nthreads, backend=_gl_backend_for_device(device)
+            kappa, lmax, spin=0, nthreads=nthreads, device=device
         )
     if kappa.ndim == 1:
+        _gpu_sht.resolve_device(device, unsupported="transforms on HEALPix maps")
         nside = sht.npix2nside(kappa.shape[0])
         if lmax is None:
             lmax = 3 * nside - 1
@@ -1656,7 +1651,7 @@ def kappa_to_shear(
         ntheta=kappa.shape[0],
         nphi=kappa.shape[1],
         nthreads=nthreads,
-        backend=_gl_backend_for_device(device),
+        device=device,
     )
 
 

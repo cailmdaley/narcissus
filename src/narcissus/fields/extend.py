@@ -362,7 +362,7 @@ def extend_shells(
     gl_oversample: float = 1.0,
     dtype=None,
     nthreads: int = 1,
-    sht_backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Generate correlated lognormal extension shells conditioned on `base_shells`.
 
@@ -411,8 +411,8 @@ def extend_shells(
         Real dtype of the output maps (default: that of `latents`).
     nthreads
         Threads for the transforms and solver.
-    sht_backend
-        `"ducc0"` or `"shtns"` for Gauss-Legendre transforms.
+    device
+        Where the solver and the Gauss-Legendre transforms run: `"auto"`, `"cpu"` or `"gpu"` (see `sht`).
 
     Returns
     -------
@@ -453,6 +453,7 @@ def extend_shells(
         maxiter=maxiter,
         fix_monopole=fix_monopole,
         nthreads=nthreads,
+        device=device,
     )
 
     target_dtype = sht._real_dtype(latents.dtype) if dtype is None else jnp.dtype(dtype)
@@ -466,7 +467,7 @@ def extend_shells(
         if grid_key == "gl":
             base_alms = jnp.stack(
                 [
-                    sht.map2alm_gl(g, lmax_eff, spin=0, nthreads=nthreads, backend=sht_backend)
+                    sht.map2alm_gl(g, lmax_eff, spin=0, nthreads=nthreads, device=device)
                     for g in g_list
                 ],
                 axis=0,
@@ -506,5 +507,5 @@ def extend_shells(
         grid=grid,
         gl_oversample=gl_oversample,
         nthreads=nthreads,
-        sht_backend=sht_backend,
+        device=device,
     )

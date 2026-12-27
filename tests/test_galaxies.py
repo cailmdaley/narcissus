@@ -377,7 +377,14 @@ def test_device_sampler_skips_shells_outside_the_redshift_distribution(lightcone
     deltas, shells = lightcone["deltas"], lightcone["shells"]
     z = np.linspace(0.0, 1.2, 601)
     nz = np.exp(-0.5 * ((z - 0.45) / 0.03) ** 2) * (np.abs(z - 0.45) < 0.1)
-    cats = [clustering.sample_galaxies(deltas, shells, z, nz, 0.01, jax.random.key(4), device=d) for d in (None, jax.devices("cpu")[0])]
+    args = (deltas, shells, z, nz, 0.01, jax.random.key(4))
+    options = dict.fromkeys(("tidal", "kappa", "mag_alpha", "visibility"))
+    cats = [
+        clustering.sample_galaxies(*args),
+        clustering._sample_galaxies_device(
+            *args, jax.devices("cpu")[0], bias=1.0, bias_model="linear", remove_monopole=False, **options
+        ),
+    ]
     counts = [np.asarray(c.shell_counts) for c in cats]
     assert np.all((counts[0] == 0) == (counts[1] == 0)) and np.any(counts[1] == 0)
     assert abs(counts[0].sum() - counts[1].sum()) < 5 * np.sqrt(2 * counts[0].sum())

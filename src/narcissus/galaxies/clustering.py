@@ -908,7 +908,7 @@ def sample_galaxies(
     remove_monopole: bool = False,
     delta_alm: np.ndarray | jax.Array | None = None,
     nthreads: int = 1,
-    device: jax.Device | None = None,
+    device: str = "cpu",
 ) -> GalaxyCatalog:
     """Draw a clustered galaxy catalogue with true redshifts from matter shells.
 
@@ -937,19 +937,21 @@ def sample_galaxies(
     nthreads
         Threads for the draws and transforms.
     device
-        A JAX device (a GPU) to draw on instead: shells are moved there one at
-        a time and positions are uniform within pixels. The random numbers
-        differ from the CPU draw's for the same `key`.
+        `"cpu"` or `"gpu"`. On a GPU, shells are moved there one at a time and
+        positions are uniform within pixels. The random numbers differ from the
+        CPU draw's for the same `key`, so there is no `"auto"`.
 
     Returns
     -------
     GalaxyCatalog
     """
-    if device is not None:
+    if device not in ("cpu", "gpu"):
+        raise ValueError(f"device must be 'cpu' or 'gpu', got {device!r}")
+    if device == "gpu":
         if delta_alm is not None:
             raise ValueError("exact positions (`delta_alm`) run on the CPU only")
         return _sample_galaxies_device(
-            deltas, shells, z_nz, nz, ngal, key, device, bias=bias, bias_model=bias_model, tidal=tidal,
+            deltas, shells, z_nz, nz, ngal, key, jax.devices("gpu")[0], bias=bias, bias_model=bias_model, tidal=tidal,
             kappa=kappa, mag_alpha=mag_alpha, visibility=visibility, remove_monopole=remove_monopole,
         )
     deltas_np = np.asarray(deltas)

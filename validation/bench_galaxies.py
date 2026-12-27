@@ -81,7 +81,7 @@ def main():
     ngal = a.ngal_total / clustering.ARCMIN2_SPHERE
     nbar_s = np.asarray(clustering._shell_densities(shells, z, nz, ngal))
     alms = np.broadcast_to(alm, (a.shells, alm.size)) if a.code == "narcissus-exact" else None
-    device = jax.devices("gpu")[0] if a.code == "narcissus-gpu" else None
+    device = "gpu" if a.code == "narcissus-gpu" else "cpu"
 
     def run(key):
         if a.code.startswith("narcissus"):

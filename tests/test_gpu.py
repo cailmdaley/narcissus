@@ -75,16 +75,16 @@ def test_gpu_gl_sht_parity_vs_ducc0(dtype, odd_ntheta):
     alm0[: lmax + 1] = alm0[: lmax + 1].real
     alm0_j = jnp.asarray(alm0, dtype=cdtype)
 
-    m_cpu = sht.alm2map_gl(alm0_j, lmax=lmax, spin=0, ntheta=ntheta, nphi=nphi, backend="ducc0")
-    m_gpu = sht.alm2map_gl(alm0_j, lmax=lmax, spin=0, ntheta=ntheta, nphi=nphi, backend="gpu")
+    m_cpu = sht.alm2map_gl(alm0_j, lmax=lmax, spin=0, ntheta=ntheta, nphi=nphi, device="cpu")
+    m_gpu = sht.alm2map_gl(alm0_j, lmax=lmax, spin=0, ntheta=ntheta, nphi=nphi, device="gpu")
     assert _rel_rms(m_gpu, m_cpu) < tol_rms
 
-    a_cpu = sht.map2alm_gl(m_cpu, lmax=lmax, spin=0, backend="ducc0")
-    a_gpu = sht.map2alm_gl(m_gpu, lmax=lmax, spin=0, backend="gpu")
+    a_cpu = sht.map2alm_gl(m_cpu, lmax=lmax, spin=0, device="cpu")
+    a_gpu = sht.map2alm_gl(m_gpu, lmax=lmax, spin=0, device="gpu")
     assert _rel_rms(a_gpu, a_cpu) < tol_rms
 
-    adj_cpu = sht.adjoint_alm2map_gl(m_cpu, lmax=lmax, spin=0, backend="ducc0")
-    adj_gpu = sht.adjoint_alm2map_gl(m_gpu, lmax=lmax, spin=0, backend="gpu")
+    adj_cpu = sht.adjoint_alm2map_gl(m_cpu, lmax=lmax, spin=0, device="cpu")
+    adj_gpu = sht.adjoint_alm2map_gl(m_gpu, lmax=lmax, spin=0, device="gpu")
     assert _rel_rms(adj_gpu, adj_cpu) < tol_rms
 
     # Spin-2
@@ -94,16 +94,16 @@ def test_gpu_gl_sht_parity_vs_ducc0(dtype, odd_ntheta):
     alm2[:, ell < 2] = 0.0
     alm2_j = jnp.asarray(alm2, dtype=cdtype)
 
-    qu_cpu = sht.alm2map_gl(alm2_j, lmax=lmax, spin=2, ntheta=ntheta, nphi=nphi, backend="ducc0")
-    qu_gpu = sht.alm2map_gl(alm2_j, lmax=lmax, spin=2, ntheta=ntheta, nphi=nphi, backend="gpu")
+    qu_cpu = sht.alm2map_gl(alm2_j, lmax=lmax, spin=2, ntheta=ntheta, nphi=nphi, device="cpu")
+    qu_gpu = sht.alm2map_gl(alm2_j, lmax=lmax, spin=2, ntheta=ntheta, nphi=nphi, device="gpu")
     assert _rel_rms(qu_gpu, qu_cpu) < tol_rms
 
-    eb_cpu = sht.map2alm_gl(qu_cpu, lmax=lmax, spin=2, backend="ducc0")
-    eb_gpu = sht.map2alm_gl(qu_gpu, lmax=lmax, spin=2, backend="gpu")
+    eb_cpu = sht.map2alm_gl(qu_cpu, lmax=lmax, spin=2, device="cpu")
+    eb_gpu = sht.map2alm_gl(qu_gpu, lmax=lmax, spin=2, device="gpu")
     assert _rel_rms(eb_gpu, eb_cpu) < tol_rms
 
-    adj2_cpu = sht.adjoint_alm2map_gl(qu_cpu, lmax=lmax, spin=2, backend="ducc0")
-    adj2_gpu = sht.adjoint_alm2map_gl(qu_gpu, lmax=lmax, spin=2, backend="gpu")
+    adj2_cpu = sht.adjoint_alm2map_gl(qu_cpu, lmax=lmax, spin=2, device="cpu")
+    adj2_gpu = sht.adjoint_alm2map_gl(qu_gpu, lmax=lmax, spin=2, device="gpu")
     assert _rel_rms(adj2_gpu, adj2_cpu) < tol_rms
 
 
@@ -138,6 +138,72 @@ def test_gpu_synthesis_points_all_footprints_and_x64_false(dec_range):
     rel_qu = np.linalg.norm(qu_gpu - qu_cpu) / np.linalg.norm(qu_cpu)
     assert rel_k < 5e-5
     assert rel_qu < 5e-5
+
+
+@pytest.mark.parametrize("spin", [0, 1, 2])
+@pytest.mark.parametrize("cdtype", [np.complex64, np.complex128])
+def test_ducc0_runs_under_jit_grad_and_vmap_on_a_gpu(spin, cdtype):
+    """Transforms without a kernel leave the device and come back with what the CPU gives, bit for bit."""
+    lmax, nside = 48, 16
+    rng = np.random.default_rng(11)
+    shape = (sht.nalm(lmax),) if spin == 0 else (2, sht.nalm(lmax))
+    alm = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(cdtype)
+    alm[..., : lmax + 1] = alm[..., : lmax + 1].real
+    ra, dec = rng.uniform(0.0, 360.0, 300), rng.uniform(-90.0, 90.0, 300)
+    r = sht.healpix_ring_subset(nside, theta_min=0.5, theta_max=1.5)
+    rings = (r["theta"], r["nphi"], r["phi0"], r["ringstart"])
+
+    transforms = {
+        "HEALPix": lambda a: sht.alm2map(a, nside, lmax, spin=spin),
+        "HEALPix analysis": lambda a: sht.map2alm(sht.alm2map(a, nside, lmax, spin=spin), lmax, spin=spin, niter=1),
+        "rings": lambda a: sht.alm2map_rings(a, *rings, lmax, spin=spin),
+        "Gauss-Legendre": lambda a: sht.alm2map_gl(a, lmax, spin=spin),
+        "positions": lambda a: sht.synthesis_points(a, ra, dec, lmax, spin=spin),
+    }
+    for name, f in transforms.items():
+
+        def loss(a, f=f):
+            return jnp.sum(jnp.abs(f(a)) ** 3)
+
+        def run(a, f=f, loss=loss):
+            return jax.jit(f)(a), jax.jit(jax.grad(loss))(a), jax.vmap(f)(jnp.stack([a, 2 * a]))
+
+        with jax.default_device(jax.devices("cpu")[0]):
+            expected = [np.asarray(x) for x in run(jnp.asarray(alm))]
+        got = run(jnp.asarray(alm))
+        assert all(d.platform == "gpu" for d in got[0].devices())
+        tol = 1e-5 if cdtype == np.complex64 else 1e-13
+        for g, e in zip(got, expected):
+            np.testing.assert_allclose(g, e, rtol=0, atol=tol * np.max(np.abs(e)), err_msg=name)
+
+
+def test_gpu_raises_where_the_kernels_cannot_run():
+    lmax = 32
+    alm = jnp.ones(sht.nalm(lmax), dtype=jnp.complex128).at[lmax + 1 :].multiply(1j)
+    pair = jnp.stack([alm, alm])
+    hpx = jnp.ones(12 * 16**2)
+    for impossible in (
+        lambda: jax.jit(lambda a: sht.alm2map_gl(a, lmax, device="gpu"))(alm),
+        lambda: jax.grad(lambda a: jnp.sum(sht.alm2map_gl(a, lmax, device="gpu") ** 2))(alm),
+        lambda: sht.alm2map_gl(pair, lmax, spin=1, device="gpu"),
+        lambda: sht.synthesis_points(alm, jnp.zeros(3), jnp.zeros(3), lmax, device="gpu"),
+        lambda: lensing.kappa_to_shear(hpx, device="gpu"),
+        lambda: lognormal.gaussian_alms_to_lognormal_shells(alm[None], jnp.ones(1), 16, device="gpu"),
+    ):
+        with pytest.raises(RuntimeError, match="CPU only"):
+            impossible()
+
+
+def test_streamed_shells_are_the_same_maps_on_both_devices():
+    gls = jnp.asarray(_toy_cls(4, 40))
+    key = jax.random.key(3)
+    maps = {
+        d: [np.asarray(m) for _, m in lognormal.iter_lognormal_shells(gls, key, ncorr=2, grid="GL", device=d)]
+        for d in ("cpu", "gpu")
+    }
+    for c, g in zip(maps["cpu"], maps["gpu"], strict=True):
+        assert g.shape == c.shape == sht.gl_shape(40)
+        np.testing.assert_allclose(g, c, rtol=0, atol=1e-11 * np.max(np.abs(c)))
 
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
@@ -209,7 +275,7 @@ def test_gpu_draw_follows_expected_counts():
     deltas = rng.gamma(4.0, 0.25, size=(len(shells), npix)) - 1.0
     z = np.linspace(0.0, 1.3, 120)
     nz = np.exp(-0.5 * ((z - 0.6) / 0.25) ** 2)
-    cat = clustering.sample_galaxies(deltas, shells, z, nz, 0.3, jax.random.key(2), bias=1.4, device=jax.devices("gpu")[0])
+    cat = clustering.sample_galaxies(deltas, shells, z, nz, 0.3, jax.random.key(2), bias=1.4, device="gpu")
     lam = np.asarray(clustering.expected_counts(deltas, shells, z, nz, 0.3, bias=1.4))
     assert np.all(np.abs(cat.shell_counts - lam.sum(1)) < 5 * np.sqrt(lam.sum(1)))
     pix = ducc0.healpix.Healpix_Base(nside, "RING").ang2pix(np.column_stack([np.radians(90.0 - cat.dec), np.radians(cat.ra)]))

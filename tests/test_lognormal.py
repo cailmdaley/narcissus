@@ -586,13 +586,13 @@ def test_ensure_positive_definite_clip_and_multithread_shrink():
     cls_bad[0, 1, 20:40] *= 1.35
     cls_bad[1, 0, 20:40] *= 1.35
 
-    pd1, f1 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=1, device="cpu")
-    pd4, f4 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=4, device="cpu")
+    pd1, f1 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=1)
+    pd4, f4 = lognormal.ensure_positive_definite(cls_bad, method="shrink", nthreads=4)
     np.testing.assert_allclose(np.asarray(pd4), np.asarray(pd1), rtol=1e-13, atol=1e-15)
     np.testing.assert_allclose(np.asarray(f4), np.asarray(f1), rtol=1e-13, atol=1e-15)
 
-    pdc1, fc1 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=1, device="cpu")
-    pdc4, fc4 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=4, device="cpu")
+    pdc1, fc1 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=1)
+    pdc4, fc4 = lognormal.ensure_positive_definite(cls_bad, method="clip", rtol=1e-4, nthreads=4)
     np.testing.assert_allclose(np.asarray(pdc4), np.asarray(pdc1), rtol=1e-13, atol=1e-15)
     np.testing.assert_allclose(np.asarray(fc4), np.asarray(fc1), rtol=1e-13, atol=1e-15)
 

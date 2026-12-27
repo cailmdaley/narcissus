@@ -33,7 +33,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import lognormal, sht
+from . import _gpu_sht, lognormal, sht
 
 __all__ = [
     "lognormal_params",
@@ -417,7 +417,7 @@ def gaussian_alms_to_gptg_shells(
     grid: str = "healpix",
     gl_oversample: float = 1.0,
     nthreads: int = 1,
-    sht_backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Synthesise correlated Gaussian `alm`s and apply the GPTG point transform.
 
@@ -425,8 +425,9 @@ def gaussian_alms_to_gptg_shells(
     before applying the transform so it has exact unit variance. When the `alms` reach a
     band limit `gen_lmax` above `lmax`, the transform is applied on a Gauss-Legendre grid
     that holds `gen_lmax`, and the harmonics up to `lmax` are kept and synthesised onto the
-    output grid, as in `lognormal.gaussian_alms_to_lognormal_shells`. Differentiable with
-    respect to `alms`, `params`, `scales`, and `variances`.
+    output grid, as in `lognormal.gaussian_alms_to_lognormal_shells`; `device` is where the
+    Gauss-Legendre transforms run (see `sht`). Differentiable with respect to `alms`,
+    `params`, `scales`, and `variances`.
     """
     alms = jnp.asarray(alms)
     n_shells = alms.shape[0]
@@ -449,10 +450,13 @@ def gaussian_alms_to_gptg_shells(
     if grid_key not in ("healpix", "gl"):
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
+    if grid_key == "healpix" and gen_lmax_eff <= lmax_eff:
+        _gpu_sht.resolve_device(device, unsupported="transforms on HEALPix maps")
+
     def synthesise(alm):
         if grid_key == "gl":
             return sht.alm2map_gl(
-                alm, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, backend=sht_backend
+                alm, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, device=device
             )
         return sht.alm2map(alm, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
 
@@ -462,9 +466,9 @@ def gaussian_alms_to_gptg_shells(
         point = partial(transform, params=params_arr[i], scale=scales_arr[i], n_quad=n_quad)
         if gen_lmax_eff > lmax_eff:
             g_map = sht.alm2map_gl(
-                alms[i], lmax=gen_lmax_eff, spin=0, ntheta=ntheta, nphi=nphi, nthreads=nthreads, backend=sht_backend
+                alms[i], lmax=gen_lmax_eff, spin=0, ntheta=ntheta, nphi=nphi, nthreads=nthreads, device=device
             )
-            alm = sht.map2alm_gl(point(g_map * inv_std[i]), lmax_eff, spin=0, nthreads=nthreads, backend=sht_backend)
+            alm = sht.map2alm_gl(point(g_map * inv_std[i]), lmax_eff, spin=0, nthreads=nthreads, device=device)
             shells.append(synthesise(alm))
         else:
             shells.append(point(synthesise(alms[i]) * inv_std[i]))
@@ -490,7 +494,7 @@ def gptg_shells(
     gl_oversample: float = 1.0,
     dtype=None,
     nthreads: int = 1,
-    sht_backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Generate correlated GPTG shells from target spectra, parameters, and white noise.
 
@@ -533,7 +537,7 @@ def gptg_shells(
         grid=grid,
         gl_oversample=gl_oversample,
         nthreads=nthreads,
-        sht_backend=sht_backend,
+        device=device,
     )
 
 

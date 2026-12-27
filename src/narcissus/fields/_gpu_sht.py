@@ -66,19 +66,27 @@ def _cuda_loads() -> bool:
     return _find_libnvrtc() is not None
 
 
-def resolve_device(device: DeviceOption = "auto") -> Literal["cpu", "gpu"]:
-    """Resolve `device` (`"auto"`, `"cpu"`, or `"gpu"`) to `"cpu"` or `"gpu"`."""
+def resolve_device(device: DeviceOption = "auto", *arrays, unsupported: str = "") -> Literal["cpu", "gpu"]:
+    """Where a computation on `arrays` runs: `"gpu"` if it can, for `"auto"` and `"gpu"`, else `"cpu"`.
+
+    The kernels need a CUDA GPU and concrete arrays. `unsupported` names what else rules them out,
+    if anything does. When they cannot run, `"auto"` gives `"cpu"` and `"gpu"` raises.
+    """
     if device not in ("auto", "cpu", "gpu"):
         raise ValueError(f"device must be 'auto', 'cpu', or 'gpu', got {device!r}")
     if device == "cpu":
         return "cpu"
-    if device == "gpu":
-        if not gpu_available():
-            raise RuntimeError(
-                "device='gpu' requested, but no CUDA GPU with libnvrtc is available"
-            )
+    if any(isinstance(x, jax.core.Tracer) for x in arrays):
+        reason = "arrays traced by jit, grad, or vmap run on the CPU only"
+    elif unsupported:
+        reason = f"{unsupported} run on the CPU only"
+    elif not gpu_available():
+        reason = "no CUDA GPU with libnvrtc is available"
+    else:
         return "gpu"
-    return "gpu" if gpu_available() else "cpu"
+    if device == "gpu":
+        raise RuntimeError(f"device='gpu' requested, but {reason}")
+    return "cpu"
 
 
 _CUDA_SRC = r"""

@@ -371,7 +371,9 @@ def test_prepared_points_matches_synthesis_points(spin: int, dtype, eps: float, 
     dec = np.concatenate([[90.0, -90.0, 0.0, 89.999999], dec_r])
 
     ref = np.asarray(
-        sht.synthesis_points(jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=spin, epsilon=eps)
+        sht.synthesis_points(
+            jnp.asarray(alm), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=spin, epsilon=eps, device="cpu"
+        )
     )
     prep = sht.prepare_synthesis_points(alm, lmax=lmax, spin=spin, epsilon=eps, npoints_estimate=len(ra))
     got = sht.eval_prepared_points(prep, ra, dec)
@@ -386,7 +388,8 @@ def test_prepared_points_matches_synthesis_points(spin: int, dtype, eps: float, 
             alm_sub[comp] = alm[comp]
             ref_sub = np.asarray(
                 sht.synthesis_points(
-                    jnp.asarray(alm_sub), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=2, epsilon=eps
+                    jnp.asarray(alm_sub), jnp.asarray(ra), jnp.asarray(dec), lmax=lmax, spin=2, epsilon=eps,
+                    device="cpu",
                 )
             )
             prep_sub = sht.prepare_synthesis_points(
@@ -445,6 +448,7 @@ def test_paint_sources_chunked_parity_and_single_legendre_per_bin(
         spin2=spin2,
         lmax=lmax,
         epsilon=eps,
+        device="cpu",
     )
     full = catalog.paint_sources(
         jnp.asarray(ra), jnp.asarray(dec), jnp.asarray(e_mod), jnp.asarray(weight), **kw

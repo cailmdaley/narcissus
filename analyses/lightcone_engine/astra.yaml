@@ -218,7 +218,7 @@ decisions:
   sht_grid_mode:
     label: Spherical harmonic transform grid and analysis scheme
     rationale: >-
-      `fields.sht` wraps `ducc0` (and optional GPU `SHTns`) with exact complex-
+      `fields.sht` wraps `ducc0` (and CUDA kernels of its own) with exact complex-
       transpose VJP adjoints. Synthesizing shells on a Gauss-Legendre grid
       (`gl_shape(lmax, oversample=1.0)`) gives an exact single-pass analysis,
       while HEALPix RING `map2alm` uses `niter = 3` Richardson iterations (or

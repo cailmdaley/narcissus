@@ -81,7 +81,7 @@ def lognormal_shells(
     gl_oversample: float = 1.0,
     dtype=None,
     nthreads: int = 1,
-    sht_backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Generate correlated lognormal matter shells from target spectra and white noise.
 
@@ -122,9 +122,8 @@ def lognormal_shells(
         Real dtype of the maps (default: that of `latents`).
     nthreads
         Threads for the transforms and the solver.
-    sht_backend
-        `"ducc0"`, or `"shtns"` to run the Gauss-Legendre syntheses with SHTns (on a GPU
-        when SHTns was built with CUDA; see `sht.alm2map_gl`).
+    device
+        Where the solver and the Gauss-Legendre transforms run: `"auto"`, `"cpu"` or `"gpu"` (see `sht`).
 
     Returns
     -------
@@ -146,6 +145,7 @@ def lognormal_shells(
         maxiter=maxiter,
         fix_monopole=fix_monopole,
         nthreads=nthreads,
+        device=device,
     )
     target_dtype = sht._real_dtype(latents.dtype) if dtype is None else jnp.dtype(dtype)
     alms = correlate_latents(
@@ -165,7 +165,7 @@ def lognormal_shells(
         grid=grid,
         gl_oversample=gl_oversample,
         nthreads=nthreads,
-        sht_backend=sht_backend,
+        device=device,
     )
 
 
@@ -281,8 +281,8 @@ def solve_gaussian_spectra(
         )
 
     is_traced = isinstance(shell_cls, jax.core.Tracer) or isinstance(shifts_arr, jax.core.Tracer)
+    resolved_dev = _gpu_sht.resolve_device(device, shell_cls, shifts_arr)
     if not is_traced:
-        resolved_dev = _gpu_sht.resolve_device(device)
         cls_np = np.asarray(shell_cls, dtype=np.float64)
         shifts_np = np.asarray(shifts_arr, dtype=np.float64)
         tasks = [t for t in tasks if np.any(cls_np[t[0], t[1], : t[2]] != 0.0)]
@@ -438,8 +438,8 @@ def gaussian_to_lognormal_spectra(
     ]
 
     is_traced = isinstance(gls, jax.core.Tracer) or isinstance(shifts_arr, jax.core.Tracer)
+    resolved_dev = _gpu_sht.resolve_device(device, gls, shifts_arr)
     if not is_traced:
-        resolved_dev = _gpu_sht.resolve_device(device)
         gls_np = np.asarray(gls, dtype=np.float64)
         shifts_np = np.asarray(shifts_arr, dtype=np.float64)
         tasks = [t for t in tasks if np.any(gls_np[t[0], t[1], : t[2]] != 0.0)]
@@ -482,7 +482,6 @@ def ensure_positive_definite(
     method: Literal["shrink", "clip"] = "shrink",
     rtol: float | None = None,
     nthreads: int = 1,
-    device: str = "auto",
 ) -> tuple[jax.Array, jax.Array]:
     """Regularise shell Gaussian spectra `(S, S, nl)` to be positive semi-definite at every multipole.
 
@@ -509,9 +508,7 @@ def ensure_positive_definite(
     rtol
         Relative eigenvalue floor for `method="clip"` (`None` defaults to `S * eps`).
     nthreads
-        CPU threads for parallel multipole eigendecomposition when called eagerly on CPU.
-    device
-        `"auto"`, `"cpu"`, or `"gpu"`.
+        CPU threads for parallel multipole eigendecomposition when called eagerly.
 
     Returns
     -------
@@ -528,7 +525,6 @@ def ensure_positive_definite(
     dtype = gls.dtype
     n_shells, _, nl = gls.shape
     is_traced = isinstance(gls, jax.core.Tracer)
-    resolved_dev = "cpu" if is_traced else _gpu_sht.resolve_device(device)
 
     if method == "clip":
         if not is_traced:
@@ -801,7 +797,7 @@ def gaussian_alms_to_lognormal_shells(
     grid: str = "healpix",
     gl_oversample: float = 1.0,
     nthreads: int = 1,
-    sht_backend: str = "ducc0",
+    device: str = "auto",
 ) -> jax.Array:
     """Synthesise Gaussian `alm` to maps and apply the lognormal transform.
 
@@ -831,8 +827,8 @@ def gaussian_alms_to_lognormal_shells(
         Ring oversampling of the Gauss-Legendre grid (`ntheta = ceil(gl_oversample lmax) + 1`).
     nthreads
         Threads for the transforms.
-    sht_backend
-        Backend of the Gauss-Legendre transforms, `"ducc0"` or `"shtns"` (`sht.alm2map_gl`).
+    device
+        Where the Gauss-Legendre transforms run: `"auto"`, `"cpu"` or `"gpu"` (see `sht`).
 
     Returns
     -------
@@ -855,6 +851,8 @@ def gaussian_alms_to_lognormal_shells(
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
     use_oversample = gen_lmax_eff > lmax_eff
+    if grid_key == "healpix" and not use_oversample:
+        _gpu_sht.resolve_device(device, unsupported="transforms on HEALPix maps")
     gen_gl_dims = _oversampled_gl_shape(lmax_eff, gen_lmax_eff, gl_oversample) if use_oversample else None
 
     alms_list = [x[0] for x in jnp.split(alms, n_shells, axis=0)]
@@ -863,19 +861,19 @@ def gaussian_alms_to_lognormal_shells(
         if use_oversample:
             g_map = sht.alm2map_gl(
                 alms_list[i], lmax=gen_lmax_eff, spin=0, ntheta=gen_gl_dims[0], nphi=gen_gl_dims[1],
-                nthreads=nthreads, backend=sht_backend,
+                nthreads=nthreads, device=device,
             )
             delta_hi = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
-            alm_lo = sht.map2alm_gl(delta_hi, lmax_eff, spin=0, nthreads=nthreads, backend=sht_backend)
+            alm_lo = sht.map2alm_gl(delta_hi, lmax_eff, spin=0, nthreads=nthreads, device=device)
             if grid_key == "gl":
                 delta = sht.alm2map_gl(
-                    alm_lo, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, backend=sht_backend
+                    alm_lo, lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, device=device
                 )
             else:
                 delta = sht.alm2map(alm_lo, nside, lmax=lmax_eff, spin=0, nthreads=nthreads)
         elif grid_key == "gl":
             g_map = sht.alm2map_gl(
-                alms_list[i], lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, backend=sht_backend
+                alms_list[i], lmax=lmax_eff, spin=0, oversample=gl_oversample, nthreads=nthreads, device=device
             )
             delta = shifts_arr[i] * jnp.expm1(g_map - half * variances_arr[i])
         else:
@@ -929,8 +927,8 @@ def iter_lognormal_shells(
     if grid_key not in ("healpix", "gl"):
         raise ValueError(f"Unsupported grid={grid!r}; expected 'healpix' or 'GL'")
 
-    resolved_dev = _gpu_sht.resolve_device(device)
-    use_gpu = resolved_dev == "gpu" and grid_key == "gl"
+    unsupported = "" if grid_key == "gl" else "transforms on HEALPix maps"
+    use_gpu = _gpu_sht.resolve_device(device, unsupported=unsupported) == "gpu"
 
     l_cut = max(0, min(int(ncorr_full_below_ell), lmax_eff + 1))
     full_chol = ncorr is None or ncorr >= n_shells - 1 or l_cut >= lmax_eff + 1
@@ -972,8 +970,6 @@ def iter_lognormal_shells(
 
     if grid_key == "gl":
         ntheta, nphi = sht.gl_shape(lmax_eff, oversample=gl_oversample)
-        if use_gpu:
-            nphi = _gpu_sht._gpu_smooth_nphi(max(2 * lmax_eff + 1, 2 * ntheta - 1))
     else:
         hpx = sht._hpx_sht_info(int(nside))
 
