@@ -53,6 +53,7 @@ from narcissus.survey.surveys.unions_conditions import (
 
 FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise
 STAR_MAG, STAR_RADIUS = 22.5, 26
+DEAD_PIXEL = 1  # its bit in the delivered flags
 BRIGHT_MARGIN = 3000  # pixels off the chip from which a bright star's light still counts
 
 
@@ -384,14 +385,21 @@ def replace(hdus: list[fits.PrimaryHDU | fits.ImageHDU], path: Path) -> None:
     os.replace(tmp, path)
 
 
+# @sc [decision:images_and_psf.dead_pixels]
 def assemble(task: tuple) -> None:
-    """Exposure files in ShapePipe's layout: one image per arm, one 1/rms^2 weight and flag map for all."""
+    """Exposure files in ShapePipe's layout: one image per arm, one 1/rms^2 weight and flag map for all.
+
+    The dead pixels of the real chip are 0 in a delivered image, as CFHT leaves them.
+    """
     exp, part, arms, out, rms, kit_dir = task
     kit = np.load(_kit_root(kit_dir) / f"kit/exp/{exp}.npz")
     heads = [chip_header(t) for t in kit["heads"][1:]]
     if part in arms:
         files = [out / f"tmp/{exp}-{c:02d}-{part}.npy" for c in range(40)]
-        data, path = map(np.load, files), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
+        data, path = list(map(np.load, files)), out / f"{part}/images/SP_exp/simu_image-{exp}.fits"
+        if data[0].dtype == np.int16:
+            for image, flag in zip(data, kit["flag"]):
+                image[flag & DEAD_PIXEL != 0] = 0
     else:
         flag = kit["flag"]
         if part == "flag":

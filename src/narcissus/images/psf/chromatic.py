@@ -336,15 +336,6 @@ _PICKLES_RI = np.array(
     ],
     dtype=np.float64,
 )
-_PICKLES_VDCR = np.array(
-    [
-        0.00501852, 0.00501390, 0.00500876, 0.00502731, 0.00499303, 0.00498399, 0.00495433, 0.00493094,
-        0.00495247, 0.00492539, 0.00493569, 0.00492480, 0.00490500, 0.00490470, 0.00486531, 0.00485141,
-        0.00485443, 0.00483259, 0.00476660, 0.00472875, 0.00474813, 0.00473238, 0.00459690, 0.00453790,
-        0.00456010, 0.00445287, 0.00437934, 0.00414563,
-    ],
-    dtype=np.float64,
-)
 _PICKLES_S = 0.5 * _PICKLES_GR + _PICKLES_RI
 _PICKLES_GI = _PICKLES_GR + _PICKLES_RI
 _PICKLES_GR_ORDER = np.argsort(_PICKLES_GR)
@@ -355,7 +346,10 @@ def star_spectral_moments(
     g_r: np.ndarray | None = None,
     g_i: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``."""
+    """Map stellar ``(g-r, r-i)`` or ``g-i`` colors onto DESI-calibrated MegaCam r.MP9602 ``(b_ln, v_dcr_45)``.
+
+    The refraction ``v_dcr_45`` follows from ``b_ln`` by ShapePipe's table of DESI star spectra.
+    """
     from shapepipe.modules.jax_psf_package import colour_term
 
     ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
@@ -381,9 +375,8 @@ def star_spectral_moments(
     )
     valid = np.isfinite(s_val)
     s_clip_b = np.clip(np.where(valid, s_val, 1.0), _OWN_STAR_S_KNOTS[0], _OWN_STAR_S_KNOTS[-1])
-    s_clip_v = np.clip(np.where(valid, s_val, _PICKLES_S[19]), _PICKLES_S[0], _PICKLES_S[-1])
     b_ln = np.where(valid, np.interp(s_clip_b, _OWN_STAR_S_KNOTS, _OWN_STAR_BLN), colour_term.MEAN_STAR_BLN_644)
-    v_dcr = np.where(valid, np.interp(s_clip_v, _PICKLES_S, _PICKLES_VDCR), colour_term.MEAN_STAR_VDCR)
+    v_dcr = np.where(valid, np.interp(b_ln, colour_term.STAR_BLN_VDCR_KNOTS, colour_term.STAR_BLN_VDCR), colour_term.MEAN_STAR_VDCR)
     return b_ln, v_dcr
 
 

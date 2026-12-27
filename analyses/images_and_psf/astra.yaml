@@ -311,8 +311,8 @@ decisions:
       `(b_ln, v_dcr_45)` directly to ShapePipe's `jax_psf_package.colour_term`
       (`LAM_REF_NM`, `MEAN_STAR_BLN_644`, `MEAN_STAR_VDCR`,
       `MEGACAM_CALIBRATED`, `focal_plane_arcmin`,
-      `predict_physical_chromatic_moments`, and the 2D DESI Gaia DR3 star color
-      table `gaia2d_desi`). `draw.py` applies chromatic shifts only when both
+      `predict_physical_chromatic_moments`, the 2D DESI Gaia DR3 star color table
+      `gaia2d_desi`, and `STAR_BLN_VDCR`, the refraction of DESI stars by `b_ln`). `draw.py` applies chromatic shifts only when both
       stars and galaxies carry spectral moments.
     options:
       megacam_spectral_moments:
@@ -362,6 +362,22 @@ decisions:
         label: One random shift per r chip and per g and z coadd, with the rms measured in each band
       exact_positions:
         label: Every image drawn with the WCS of its header
+
+  dead_pixels:
+    label: What a simulated exposure holds on the dead pixels of its chip
+    rationale: >-
+      The r exposures are drawn on the delivered flag maps of real ones. In those, bit 1
+      marks dead columns and pixels (0.13% of a chip), and every one of them is exactly
+      0 ADU, 15 to 30 sigma below the sky. `images.five_band.draw_r.assemble` sets them
+      to 0. Beside a dead column the real sky is undisturbed: on 42 chips the median at 1
+      to 8 pixels is within 0.01 sigma of the sky, with no extra scatter, so nothing else
+      is added. The bit for cosmic rays (0.07%) keeps the real exposure's places, while
+      the drawn rays fall elsewhere.
+    options:
+      zero_as_delivered:
+        label: Zero ADU where the real chip is dead
+      sky_under_the_flag:
+        label: Undisturbed sky and sources, with zero weight
 
   unresolved_binaries:
     label: Close pairs among the simulated stars

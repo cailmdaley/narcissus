@@ -40,6 +40,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 - **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
 - **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`.
 - **Position errors.** Each `r` chip and each `g` and `z` coadd sits off its WCS by a random shift, as real ones do: 6 mas rms per axis in `r`, 9 in `g`, and 28 in `z`. In `u` and `i` the donor's PSF carries its own offset. `position_errors={}` turns this off.
+- **Dead pixels** of the `r` exposures are those of the real exposure, and hold 0 ADU as on the sky. The coadds have gaps where the donor does.
 - **Dust.** If the block has `"ebv"`, galaxies are dimmed and reddened by it. Stars keep the colors that Gaia observes.
 
 ## Validation
