@@ -189,11 +189,11 @@ def moments(p, sigma=4.5):
     return (c[:, 0, 0] - c[:, 1, 1]) / T / 2, c[:, 0, 1] / T, T
 
 
-def leftovers(sharp, ground, size, xy, mag, sharp_psf, psfs, limit=24.5, most=None, draw=None, seed=1):
+def leftovers(sharp, ground, size, xy, mag, sharp_psf, psfs, limit=24.5, most=None, draw=None, seed=1, only=None):
     """The leftover of every object of 18.5 < ``mag`` < ``limit`` in a square image of ``size`` pixels: a dict of columns, ``row`` indexing ``xy``.
 
     ``sharp(x, y, side)`` and ``ground(x, y, side)`` cut the two images as in `star_psf`, with the offset of ``x, y`` from the cut's middle pixel
-    as second value. ``mag`` is of every real object, NaN for spurious ones. ``sharp_psf`` is one image, or a function that gives
+    as second value. ``mag`` is of every real object, NaN for spurious ones; ``only`` marks the rows to fit, if not all. ``sharp_psf`` is one image, or a function that gives
     the images for rows of ``xy``; ``psfs.of(rows, xy)`` gives the ground's
     PSF transforms, as `GroundPSF` does. ``draw(row, offset, psf)``, if given, returns noiseless images that replace both, and real noise is added.
 
@@ -207,6 +207,8 @@ def leftovers(sharp, ground, size, xy, mag, sharp_psf, psfs, limit=24.5, most=No
     tree, bright = cKDTree(xy[index]), cKDTree(xy[real & (mag < 18)])
     want = np.flatnonzero((mag[index] < limit) & (mag[index] > 18.5))
     want = want[(bright.query(xy[index][want])[0] > 150) & (np.abs(xy[index][want] - middle).max(1) < middle - 100)]
+    if only is not None:
+        want = want[only[index[want]]]
     if most:
         want = np.sort(rng.permutation(want)[:most])
     sky = noise_stamps(ground, size, cKDTree(xy[real & (mag < 25.3)]), bright, FIT, 1500 if draw else 400, rng, 35)
