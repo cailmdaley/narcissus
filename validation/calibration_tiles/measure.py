@@ -100,8 +100,29 @@ if __name__ == "__main__":
     cores = sorted(os.sched_getaffinity(0))
     free = [cores[i : i + a.cores] for i in range(0, len(cores) - a.cores + 1, a.cores)]
 
+    def claim(pair, shear):
+        """Whether this job takes pair and shear: not finished, and not held by another job still in Slurm's queue
+        (debug and compute may be given the same pairs). The claim is a file naming the job."""
+        if (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists():
+            return False
+        path, me = run / "logs" / f"{pair}_{shear}.claim", os.environ["SLURM_JOB_ID"]
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            other = path.read_text().strip()
+            alive = subprocess.run(["/opt/slurm/bin/squeue", "-h", "-j", other], capture_output=True, text=True).stdout.strip()
+            if other != me and alive:
+                print(f"{pair} {shear}: held by job {other}", flush=True)
+                return False
+            path.write_text(me)
+            return True
+        os.write(fd, me.encode()), os.close(fd)
+        return True
+
     def job(task):
         pair, shear = task
+        if not claim(pair, shear):
+            return
         mine = free.pop()
         with open(run / "logs" / f"{pair}_{shear}-{os.environ['SLURM_JOB_ID']}.out", "w") as log:
             done = subprocess.run([sys.executable, __file__, a.set, a.run, "--one", pair, shear, pairs[pair]["subaru_z"], str(a.cores)],
