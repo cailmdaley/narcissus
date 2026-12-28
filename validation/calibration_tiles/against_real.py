@@ -1,6 +1,6 @@
 """Hold simulated five-band tiles against real UNIONS tiles of the same depth and seeing, measured by the same pipeline.
 
-    against_real.py OUT --sim 'SET/runs/r-g-z/out/*/products/tiles/*/*/final_cat-*.hdf5' --real 'REAL/*/products/tiles/*/*/final_cat-*.hdf5'
+    against_real.py OUT --sim 'SET/runs/r-g-z/out/*/products/tiles/*/*/final_cat-*.hdf5' --real 'REAL/*/products/tiles/*/*/final_cat-*.hdf5' [--fitted z]
 
 Real tiles differ in depth, seeing and star density, so each simulated tile (the mean over its shears) is compared with the
 NEAR real tiles that are closest to it in what the drawing takes as given: the noise in r, g and z, the size of the
@@ -11,11 +11,14 @@ Writes OUT.png (distributions; the band holds 16 to 84% of the matched real tile
 difference in units of the scatter of one matched real tile). Fluxes are in uJy, corrected for the Milky Way's dust; the noise is
 the median Tractor FLUXERR of galaxies at r = 24 to 25. Counts leave out masked objects and take the area of the tile
 scaled down by the share of faint detections the masks remove. The masks of real tiles hold more faint detections than open sky does,
-which overstates their galaxies per square degree by up to 10%."""
+which overstates their galaxies per square degree by up to 10%.
+--fitted names the Subaru bands that both sets have in the shape fit (g and z by default; z alone for r + z catalogs): a catalog
+without one of them, or with it for less than 80% of galaxies of r = 22 to 24, is left out, and so are that band's PSF size and S/N."""
 import argparse
 import glob
 import re
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 
 import h5py
 import matplotlib
@@ -47,36 +50,42 @@ HISTS = {
 }
 
 
-def tile(path):
-    """Scalars and histograms of one catalog, or None if it lacks Subaru g or z in the shape fit."""
+def tile(path, fitted="gz"):
+    """Scalars and histograms of one catalog, or None if it lacks a Subaru band of ``fitted`` in the shape fit."""
     with h5py.File(path) as f:
-        if "NGMIX_HSC_G_NOSHEAR" not in f or "NGMIX_HSC_Z_NOSHEAR" not in f:
+        if any(f"NGMIX_HSC_{b.upper()}_NOSHEAR" not in f for b in fitted):
             return None
-        names = ["RA", "DEC", "MAG_AUTO", "STAR_FLAG", "MASK_NATIVE", "NGMIX_DETECTED_NOSHEAR", "Z_PHOT", "NGMIX_FLAGS_NOSHEAR", "NGMIX_HSC_G_NOSHEAR", "NGMIX_HSC_Z_NOSHEAR",
-                 *(f"NGMIX_{k}_NOSHEAR" for k in ("SNR_R", "SNR_G", "SNR_Z", "T", "G1", "G2", "T_PSF_ORIG", "T_PSF_RECONV")), "NGMIX_T_PSF_ORIG_G", "NGMIX_T_PSF_ORIG_Z",
+        names = ["RA", "DEC", "MAG_AUTO", "STAR_FLAG", "MASK_NATIVE", "NGMIX_DETECTED_NOSHEAR", "Z_PHOT", "NGMIX_FLAGS_NOSHEAR",
+                 *(f"NGMIX_{k}_NOSHEAR" for k in ("SNR_R", "T", "G1", "G2", "T_PSF_ORIG", "T_PSF_RECONV")),
+                 *(f"NGMIX_{k}_{b.upper()}{s}" for b in fitted for k, s in (("HSC", "_NOSHEAR"), ("T_PSF_ORIG", ""))),
                  *(f"{k}_{b}" for b in BANDS for k in ("FLUX", "FLUXERR"))]
         c = {k: f[k][:] for k in names}
+        for b in fitted:  # catalogs before the S/N of each band have its flux and error
+            k = f"NGMIX_SNR_{b.upper()}_NOSHEAR"
+            c[k] = f[k][:] if k in f else f[f"NGMIX_FLUX_{b.upper()}_NOSHEAR"][:] / f[f"NGMIX_FLUX_ERR_{b.upper()}_NOSHEAR"][:]
     c = {k: v[c["NGMIX_DETECTED_NOSHEAR"] == 1] for k, v in c.items()}
     mag, open_sky = c["MAG_AUTO"], c["MASK_NATIVE"] == 0
     share = np.mean(open_sky[(mag > 22) & (mag < 25)])
     area = TILE_DEG2 * share
     gal, star = open_sky & (c["STAR_FLAG"] == 0), open_sky & (c["STAR_FLAG"] == 1)
     between = lambda lo, hi, who=gal: who & (mag >= lo) & (mag < hi)
-    if min(np.mean(c[f"NGMIX_HSC_{b}_NOSHEAR"][between(22, 24)] == 1) for b in "GZ") < 0.8:
+    if min(np.mean(c[f"NGMIX_HSC_{b.upper()}_NOSHEAR"][between(22, 24)] == 1) for b in fitted) < 0.8:
         return None
     with np.errstate(invalid="ignore", divide="ignore"):
         m = {b: 23.9 - 2.5 * np.log10(c[f"FLUX_{b}"]) for b in BANDS}
         size = c["NGMIX_T_NOSHEAR"] / c["NGMIX_T_PSF_RECONV_NOSHEAR"]
         snr = c["NGMIX_SNR_R_NOSHEAR"]
-        shear = gal & (c["NGMIX_FLAGS_NOSHEAR"] == 0) & (snr > 10) & (snr < 500) & (size > 0.5) & (c["NGMIX_HSC_G_NOSHEAR"] == 1) & (c["NGMIX_HSC_Z_NOSHEAR"] == 1)
+        shear = gal & (c["NGMIX_FLAGS_NOSHEAR"] == 0) & (snr > 10) & (snr < 500) & (size > 0.5)
+        for b in fitted:
+            shear &= c[f"NGMIX_HSC_{b.upper()}_NOSHEAR"] == 1
         e = np.hypot(c["NGMIX_G1_NOSHEAR"], c["NGMIX_G2_NOSHEAR"])
-        ratio = {b: c[f"NGMIX_SNR_{b.upper()}_NOSHEAR"] / snr for b in "gz"}
+        ratio = {b: c[f"NGMIX_SNR_{b.upper()}_NOSHEAR"] / snr for b in fitted}
         color = {pair: m[pair[0]] - m[pair[2]] for pair in ("u-g", "g-r", "r-i", "i-z")}
 
     s = {}
     for b in BANDS:
         s[f"noise {b}"] = np.nanmedian(c[f"FLUXERR_{b}"][between(24, 25)])
-    for b, k in dict(r="NGMIX_T_PSF_ORIG_NOSHEAR", g="NGMIX_T_PSF_ORIG_G", z="NGMIX_T_PSF_ORIG_Z").items():
+    for b, k in dict(r="NGMIX_T_PSF_ORIG_NOSHEAR", **{b: f"NGMIX_T_PSF_ORIG_{b.upper()}" for b in fitted}).items():
         s[f"FWHM {b}"] = 2.355 * np.sqrt(np.nanmedian(c[k][shear]) / 2)
     for lo, hi in ((19, 21), (21, 22)):
         s[f"stars r {lo}-{hi}"] = between(lo, hi, star).sum() / area
@@ -90,7 +99,7 @@ def tile(path):
     s["shear sample per deg²"] = shear.sum() / area
     s["T/T_PSF median"], s["rms of |g|"] = np.median(size[shear]), np.sqrt(np.mean(e[shear] ** 2))
     faint = shear & (snr < 15)
-    for b in "gz":
+    for b in fitted:
         s[f"S/N {b} over r, S/N r 10-15"] = np.median(ratio[b][faint])
     s["mean photo-z"] = np.nanmean(c["Z_PHOT"][shear])
 
@@ -109,15 +118,15 @@ def tile(path):
     s["share with a neighbor < 2 arcsec"], s["share with a neighbor 2-4 arcsec"] = np.mean(d < 2), np.mean((d >= 2) & (d < 4))
 
     values = {"galaxies": mag[gal], "stars": mag[star], "u-g": color["u-g"][between(22, 23.5)], **{p: color[p][between(22, 24)] for p in ("g-r", "r-i", "i-z")},
-              "size": size[shear], "e": e[shear], "photo-z": c["Z_PHOT"][shear], "g/r": ratio["g"][shear], "z/r": ratio["z"][shear], "neighbor": d}
+              "size": size[shear], "e": e[shear], "photo-z": c["Z_PHOT"][shear], **{f"{b}/r": ratio[b][shear] for b in fitted}, "neighbor": d}
     h = {k: np.histogram(v[np.isfinite(v)], HISTS[k][0])[0] / (np.isfinite(v).sum() * np.diff(HISTS[k][0]) if HISTS[k][2] else area) for k, v in values.items()}
     return dict(name=re.search(r"final_cat-(\S+)\.hdf5", path)[1], **s), h
 
 
-def read(patterns, pool):
+def read(patterns, pool, fitted):
     paths = sorted({p for pattern in patterns for p in glob.glob(pattern, recursive=True)})
-    out = [t for t in pool.map(tile, paths) if t is not None]
-    print(f"{len(out)} of {len(paths)} catalogs have g and z in the shape fit")
+    out = [t for t in pool.map(partial(tile, fitted=fitted), paths) if t is not None]
+    print(f"{len(out)} of {len(paths)} catalogs have {' and '.join(fitted)} in the shape fit")
     return out
 
 
@@ -126,21 +135,23 @@ def by_name(tiles):
     out = []
     for name in sorted({s["name"] for s, _ in tiles}):
         same = [(s, h) for s, h in tiles if s["name"] == name]
-        out.append((dict(name=name, **{k: np.mean([s[k] for s, _ in same]) for k in same[0][0] if k != "name"}), {k: np.mean([h[k] for _, h in same], 0) for k in HISTS}))
+        out.append((dict(name=name, **{k: np.mean([s[k] for s, _ in same]) for k in same[0][0] if k != "name"}), {k: np.mean([h[k] for _, h in same], 0) for k in same[0][1]}))
     return out
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out"), p.add_argument("--sim", required=True, nargs="+"), p.add_argument("--real", required=True, nargs="+"), p.add_argument("--cores", type=int, default=8)
+    p.add_argument("--fitted", default="gz", choices=("gz", "z"))
     a = p.parse_args()
     with ProcessPoolExecutor(a.cores) as pool:
-        sim, real = by_name(read(a.sim, pool)), by_name(read(a.real, pool))
-    given = lambda tiles: np.log([[s[k] for k in GIVEN] for s, _ in tiles])
+        sim, real = by_name(read(a.sim, pool, a.fitted)), by_name(read(a.real, pool, a.fitted))
+    given_keys = [k for k in GIVEN if not k.startswith("FWHM") or k[-1] in "r" + a.fitted]
+    given = lambda tiles: np.log([[s[k] for k in given_keys] for s, _ in tiles])
     scale = given(real).std(0)
     near = cKDTree(given(real) / scale).query(given(sim) / scale, k=NEAR)[1]
 
-    lines = [f"{len(sim)} simulated tiles, each against the {NEAR} nearest of {len(real)} real ones in {', '.join(GIVEN)}",
+    lines = [f"{len(sim)} simulated tiles, each against the {NEAR} nearest of {len(real)} real ones in {', '.join(given_keys)}",
              f"{'':34s} {'simulated':>10s} {'real':>10s} {'difference':>11s} {'+-':>8s} {'in scatter of one tile':>23s}"]
     for k in sim[0][0]:
         if k == "name":
@@ -153,7 +164,7 @@ if __name__ == "__main__":
     open(a.out + ".txt", "w").write("\n".join(lines) + "\n")
 
     fig, axes = plt.subplots(3, 4, figsize=(16, 10))
-    for ax, (k, (edges, label, _)) in zip(axes.flat, HISTS.items()):
+    for ax, (k, (edges, label, _)) in zip(axes.flat, ((k, v) for k, v in HISTS.items() if k in sim[0][1])):
         mid = (edges[1:] + edges[:-1]) / 2
         theirs = np.array([h[k] for _, h in real])[near].reshape(-1, len(mid))
         lo, med, hi = np.percentile(theirs, (16, 50, 84), axis=0)
