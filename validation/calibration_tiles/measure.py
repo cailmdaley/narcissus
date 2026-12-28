@@ -1,6 +1,6 @@
 """Run ShapePipe on pairs of calibration tiles, every pair and shear at once on the cores of one whole node.
 
-    measure.py SET RUN --config CONFIG.yaml --shapepipe CHECKOUT --cores 16 --pairs 000 001 ...     (inside a Slurm job)
+    measure.py SET RUN --config CONFIG.yaml --shapepipe CHECKOUT --cores 16 --pairs 000 001 ... [--shears 1p2z ...]     (inside a Slurm job)
 
 Each pair and shear is one `sp run` of two tiles on CORES cores, in the layout `default_shear_bias/score.py` reads:
 SET/runs/RUN/out/<pair>_<first tile>_<shear>. A pair already finished is skipped; another call with other
@@ -66,6 +66,7 @@ if __name__ == "__main__":
     p.add_argument("--config", type=Path), p.add_argument("--shapepipe", type=Path)
     p.add_argument("--cores", type=int, default=16)
     p.add_argument("--pairs", nargs="+", default=[])
+    p.add_argument("--shears", nargs="+", default=SHEARS, choices=SHEARS)
     p.add_argument("--one", nargs=4, help=argparse.SUPPRESS)  # pair, shear, with_z, cores: a single job, in its own process
     a = p.parse_args()
     run = a.set.resolve() / "runs" / a.run
@@ -88,7 +89,7 @@ if __name__ == "__main__":
         (run / "run.json").write_text(json.dumps(facts, indent=1))
     cfg = yaml.safe_load((run / "config.yaml").read_text()) or {}
     fits_z = bool(cfg.get("hsc_z_dir")) and bool(cfg.get("hsc_z_fit", True))
-    todo = [(pair, shear) for pair in a.pairs for shear in SHEARS
+    todo = [(pair, shear) for pair in a.pairs for shear in a.shears
             if (pairs[pair]["subaru_z"] == "1" or not fits_z)
             and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
     sandbox, sif = image(run)
