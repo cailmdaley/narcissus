@@ -6,7 +6,8 @@ Each pair and shear is one `sp run` of two tiles on CORES cores, in the layout `
 SET/runs/RUN/out/<pair>_<first tile>_<shear>. A pair already finished is skipped; another call with other
 pairs adds them. The first call copies CHECKOUT to SET/runs/RUN/shapepipe and CONFIG to SET/runs/RUN/config.yaml,
 and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A pair without Subaru z
-(SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir, and not at all where CONFIG fits r and z together."""
+(SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir (so r + g + z becomes r + g), and not at all where CONFIG
+fits r and z alone."""
 import argparse
 import csv
 import importlib.util
@@ -88,9 +89,9 @@ if __name__ == "__main__":
         facts["per_exposure_psf"] = "SAVE_PSF_DATA" in mc.read_text()
         (run / "run.json").write_text(json.dumps(facts, indent=1))
     cfg = yaml.safe_load((run / "config.yaml").read_text()) or {}
-    fits_z = bool(cfg.get("hsc_z_dir")) and bool(cfg.get("hsc_z_fit", True))
+    only_z = bool(cfg.get("hsc_z_dir")) and bool(cfg.get("hsc_z_fit", True)) and not cfg.get("hsc_g_dir")  # r + z: nothing to add without z
     todo = [(pair, shear) for pair in a.pairs for shear in a.shears
-            if (pairs[pair]["subaru_z"] == "1" or not fits_z)
+            if (pairs[pair]["subaru_z"] == "1" or not only_z)
             and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
     sandbox, sif = image(run)
     if todo and not sandbox.is_dir():  # several sp runs that unpack the image at once fail
