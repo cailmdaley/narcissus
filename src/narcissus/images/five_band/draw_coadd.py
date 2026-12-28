@@ -417,7 +417,7 @@ def light_beyond_psf(path: str | Path, cat: dict[str, np.ndarray], size: float) 
     ra, dec = cat["XWIN_WORLD"], cat["YWIN_WORLD"]
     missing = missing_light(HscCoadd(path), ra[star], dec[star], ra, dec)
     middle = int(MISSING_LIGHT_RINGS[-1]) + 1
-    light = with_missing_light(np.ones((1, 1)), missing, 2 * middle + 1)  # a point and the light, of unit sum together
+    light = with_missing_light(np.ones((1, 1)), missing, 2 * middle + 1)  # a point and the light
     light /= light[middle, middle]
     light[middle, middle] = 0
     return light.astype("f4")
