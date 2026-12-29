@@ -704,9 +704,8 @@ def flat_patch(
     with vectors and shears turned from local west and north onto the axes of the grid. In grid
     coordinates `beta = theta - alpha`, `div alpha = 2 kappa`, `curl alpha = 0`,
     `gamma1 = (d_x alpha_x - d_y alpha_y) / 2` and `gamma2 = (d_y alpha_x + d_x alpha_y) / 2`.
-    These hold to 1% rms on patches up to at least 8 degrees on a side: the residual was at most
-    0.5% at 8 degrees and 1.5% at 16, at declinations 0 and 60, for a Gaussian field with
-    `lmax = 128`.
+    These hold to 1% rms on patches up to 12 degrees on a side: the residual is 0.3% at 8 degrees,
+    0.7% at 12 and 1.2% at 16, at declinations 0 to 75 (`validation/validate_source_patch.py`).
 
     Parameters
     ----------
