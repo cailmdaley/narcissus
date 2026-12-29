@@ -74,6 +74,22 @@ cat = sources.sample_sources(
 Parent galaxies are drawn deeper than `mag_limit`, deflected and magnified at their own redshifts via `clustering.lens_galaxies`, passed through `population.observe` and `select`, and composed with reduced shear.
 See `validation/demo_sources_from_cosmology.py` for an end-to-end CPU example and `validation/study_sources_from_cosmology.py` for the UNIONS-depth impact measurement.
 
+## Hand the catalog to an image simulator
+
+A flat-sky simulator needs the lensing fields on a grid, and the galaxies in the coordinates of that grid:
+
+```python
+patch = sources.flat_patch(kappa_alm, shells, ra0, dec0, (601, 601), 6.0, deltas=deltas)  # 1 degree, 6 arcsec pixels
+table = sources.patch_catalog(cat, ra0, dec0)                                            # positions in arcsec, +x west, +y north
+truth = sources.truth_catalog(cat, bands=("r",))                                         # for narcissus.images.inject
+```
+
+`flat_patch` gives the density, convergence, shear, and deflection of every shell on a gnomonic grid, with `alpha` in arcsec and `z_src` the source redshift of each layer.
+Shears and deflections are along the axes of the grid, not local north, which turns across a patch far from the equator.
+
+Magnify once: `flux` and `hlr` in a `SourceCatalog` are already magnified, and `flux_true` and `hlr_true` aren't.
+`images.inject` magnifies from `kappa` and `gamma`, so `truth_catalog` passes it the unmagnified ones.
+
 ## Limitations
 
 - The output is the mean shape per pixel. For shape noise and Poisson sampling, draw a catalog ([`clustering`](clustering.md), [`catalog`](catalog.md)).

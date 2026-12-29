@@ -1560,6 +1560,16 @@ def _displace(ra: np.ndarray, dec: np.ndarray, a_theta: np.ndarray, a_phi: np.nd
     return ra_new, dec_new
 
 
+def _born_factors(lmax: int) -> tuple[np.ndarray, np.ndarray]:
+    """Factors, one per harmonic coefficient, that turn `kappa_alm` into the E mode of the shear and of the deflection."""
+    from ..fields import lensing
+
+    ell_idx, _ = sht.alm_ell_m(lmax)
+    ell = np.arange(lmax + 1, dtype=np.float64)
+    deflection = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0)
+    return np.asarray(lensing.kappa_to_shear_factor(lmax))[ell_idx], deflection[ell_idx]
+
+
 # @sc [decision:spin2_convention]
 def lens_galaxies(
     ra: np.ndarray,
@@ -1610,17 +1620,11 @@ def lens_galaxies(
 
     Not differentiable (evaluation at discrete positions).
     """
-    from ..fields import lensing
-
     conv = Spin2Convention.parse(spin2)
     ra = np.asarray(ra, dtype=np.float64)
     dec = np.asarray(dec, dtype=np.float64)
     k_np = np.asarray(kappa_alm)
-    lmax = sht.alm_size_to_lmax(k_np.shape[-1])
-    ell_idx, _ = sht.alm_ell_m(lmax)
-    ell = np.arange(lmax + 1, dtype=np.float64)
-    shear_fl = np.asarray(lensing.kappa_to_shear_factor(lmax))[ell_idx]
-    defl_fl = np.where(ell > 0, -2.0 / np.sqrt(np.maximum(ell * (ell + 1.0), 1.0)), 0.0)[ell_idx]
+    shear_fl, defl_fl = _born_factors(sht.alm_size_to_lmax(k_np.shape[-1]))
     zero = np.zeros(k_np.shape[-1], dtype=np.complex128)
     basis = _radial_basis(shells, z)
 

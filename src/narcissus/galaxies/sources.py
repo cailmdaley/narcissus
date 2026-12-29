@@ -38,11 +38,27 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..contracts.truth import Spin2Convention
+from ..contracts.truth import (
+    Spin2Convention,
+    TruthCatalog,
+    _gnomonic_deproject_west_north,
+    _gnomonic_project_west_north,
+)
 from ..cosmology.theory import RadialWindow
+from ..fields import lensing, sht
 from . import catalog, clustering, population, shapes
 
-__all__ = ["SourceShear", "source_shear_maps", "SourceCatalog", "sample_sources"]
+__all__ = [
+    "SourceShear",
+    "source_shear_maps",
+    "SourceCatalog",
+    "sample_sources",
+    "flat_patch",
+    "patch_catalog",
+    "truth_catalog",
+]
+
+_ARCSEC = np.pi / (180.0 * 3600.0)
 
 
 class SourceShear(NamedTuple):
@@ -173,6 +189,7 @@ class SourceCatalog:
     flux_true: np.ndarray
     hlr: np.ndarray
     hlr_true: np.ndarray
+    sersic_n: np.ndarray
     radius: np.ndarray
     weight: np.ndarray
     n_parent: int
@@ -224,6 +241,7 @@ def _empty_source_catalog(
         flux_true=e2d,
         hlr=e1d,
         hlr_true=e1d,
+        sersic_n=e1d,
         radius=e1d,
         weight=e1d,
         n_parent=n_parent,
@@ -634,6 +652,7 @@ def sample_sources(
         flux_true=flux_true[keep],
         hlr=hlr_mag[keep],
         hlr_true=hlr_true[keep],
+        sersic_n=np.asarray(props.sersic_n, dtype=np.float64)[keep],
         radius=radius_obs[keep],
         weight=weight_sel,
         n_parent=n_parent,
@@ -644,4 +663,189 @@ def sample_sources(
         deflection=deflection,
         magnification_enabled=magnification,
         magnify_size=magnify_size,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Handoff to image simulators
+# ---------------------------------------------------------------------------
+
+
+def _to_patch_axes(ra: np.ndarray, dec: np.ndarray, ra0: float, dec0: float) -> np.ndarray:
+    """Phase that turns a (West, North) vector `v_west + i v_north` at `(ra, dec)` onto the axes of the patch.
+
+    Local north converges toward the pole, so away from the centre it is not the +y axis. The
+    angle is that of parallel transport along the great circle to the centre. A spin-2 quantity
+    turns by the phase squared.
+    """
+    half_dra = 0.5 * np.radians(ra - ra0)
+    dec, dec0 = np.radians(dec), np.radians(dec0)
+    half = np.arctan(np.tan(half_dra) * np.sin(0.5 * (dec + dec0)) / np.cos(0.5 * (dec - dec0)))
+    return np.exp(-2j * half)
+
+
+def flat_patch(
+    kappa_alm: np.ndarray | jax.Array,
+    shells: Sequence[RadialWindow],
+    ra0: float,
+    dec0: float,
+    shape: tuple[int, int],
+    grid_scale_arcsec: float,
+    *,
+    deltas: np.ndarray | jax.Array | None = None,
+    delta_alm: np.ndarray | jax.Array | None = None,
+    nthreads: int = 1,
+) -> dict[str, np.ndarray | float]:
+    """Matter and lensing fields of a lightcone on a flat grid, for a flat-sky image simulator.
+
+    The grid is the gnomonic projection about `(ra0, dec0)`, with +x west and +y north at the
+    centre, and pixel `(0, 0)` at `(origin_x_arcsec, origin_y_arcsec)`. The fields are those of
+    `clustering.lens_galaxies`, synthesised from their harmonic coefficients at each grid point,
+    with vectors and shears turned from local west and north onto the axes of the grid. In grid
+    coordinates `beta = theta - alpha`, `div alpha = 2 kappa`, `curl alpha = 0`,
+    `gamma1 = (d_x alpha_x - d_y alpha_y) / 2` and `gamma2 = (d_y alpha_x + d_x alpha_y) / 2`.
+    These hold to 1% rms on patches up to at least 8 degrees on a side: the residual was at most
+    0.5% at 8 degrees and 1.5% at 16, at declinations 0 and 60, for a Gaussian field with
+    `lmax = 128`.
+
+    Parameters
+    ----------
+    kappa_alm
+        Born convergence of sources at each shell's `zeff`, `(S, nalm)`, as for `sample_sources`.
+        A monopole stays in `kappa`; no deflection corresponds to it.
+    shells
+        The `S` radial windows of the lightcone.
+    ra0, dec0
+        Tangent point in degrees, at the centre of the grid.
+    shape
+        `(ny, nx)`.
+    grid_scale_arcsec
+        Grid spacing.
+    deltas, delta_alm
+        Matter overdensity as HEALPix RING shells `(S, npix)`, or as their coefficients
+        `(S, nalm)`. Pass one; `deltas` are analysed to the band limit of `kappa_alm`.
+
+    Returns
+    -------
+    dict
+        `z_edges` `(S + 1,)`, where neighbouring windows cross; `z_mid` `(S,)`, halfway between
+        edges; `z_src` `(S,)`, each shell's `zeff`, the source redshift of its lensing fields;
+        `delta_shells`, `kappa`, `gamma1`, `gamma2`, `alpha_x`, `alpha_y`, each `(S, ny, nx)`,
+        with `alpha` in arcsec; `grid_scale_arcsec`, `origin_x_arcsec` and `origin_y_arcsec`.
+        For the windows of `theory.linear_windows`, linear interpolation in `z_src` gives a
+        galaxy the lensing of `clustering.lens_galaxies`.
+    """
+    kappa_alm = np.asarray(kappa_alm)
+    lmax = sht.alm_size_to_lmax(kappa_alm.shape[-1])
+    if delta_alm is None:
+        delta_alm = [lensing.kappa_to_alm(jnp.asarray(d), lmax=lmax, nthreads=nthreads) for d in deltas]
+
+    ny, nx = shape
+    origin_x, origin_y = -0.5 * (nx - 1) * grid_scale_arcsec, -0.5 * (ny - 1) * grid_scale_arcsec
+    x, y = np.meshgrid(origin_x + grid_scale_arcsec * np.arange(nx), origin_y + grid_scale_arcsec * np.arange(ny))
+    ra, dec = _gnomonic_deproject_west_north(x.ravel() * _ARCSEC, y.ravel() * _ARCSEC, ra0, dec0)
+    turn = _to_patch_axes(ra, dec, ra0, dec0)
+
+    shear_fl, defl_fl = clustering._born_factors(lmax)
+    out = {k: np.empty((len(shells), ny, nx)) for k in ("delta_shells", "kappa", "gamma1", "gamma2", "alpha_x", "alpha_y")}
+    for i, k_lm in enumerate(kappa_alm):
+        def at(spin, *alm):
+            return clustering._synthesis_at(np.stack(alm), spin, ra, dec, nthreads)
+
+        zero = np.zeros_like(k_lm)
+        south, east = at(1, defl_fl * k_lm, zero)
+        g1, g2_healpix = at(2, shear_fl * k_lm, zero)
+        alpha = -(east + 1j * south) * turn / _ARCSEC
+        gamma = (g1 - 1j * g2_healpix) * turn**2
+        fields = (at(0, np.asarray(delta_alm[i]))[0], at(0, k_lm)[0], gamma.real, gamma.imag, alpha.real, alpha.imag)
+        for name, values in zip(out, fields):
+            out[name][i] = values.reshape(ny, nx)
+
+    lo, hi = (np.array([float(sh.za[j]) for sh in shells]) for j in (0, -1))
+    z_edges = np.concatenate([lo[:1], 0.5 * (hi[:-1] + lo[1:]), hi[-1:]])
+    return {
+        "z_edges": z_edges,
+        "z_mid": 0.5 * (z_edges[:-1] + z_edges[1:]),
+        "z_src": np.array([float(sh.zeff) for sh in shells]),
+        **out,
+        "grid_scale_arcsec": float(grid_scale_arcsec),
+        "origin_x_arcsec": origin_x,
+        "origin_y_arcsec": origin_y,
+    }
+
+
+def _unlensed_shape(cat: SourceCatalog) -> tuple[np.ndarray, np.ndarray]:
+    """Shape before lensing, including the intrinsic alignment that `e1_int, e2_int` leave out."""
+    return shapes.compose_ellipticity(cat.e1, cat.e2, -cat.g1, -cat.g2, composition=cat.composition)
+
+
+def patch_catalog(cat: SourceCatalog, ra0: float, dec0: float) -> dict[str, np.ndarray | bool]:
+    """The galaxies of `cat` in the tangent coordinates, axes and units of `flat_patch`.
+
+    `x_true, y_true` and `x_obs, y_obs` are positions before and after deflection, in arcsec.
+    Every galaxy is kept, whether or not it falls on a grid: deflection carries galaxies across its
+    edge. All must lie within 90 degrees of the tangent point.
+    `g1, g2` are the catalogue's: the reduced shear if `reduced_shear`, which is returned too,
+    and the shear otherwise. They, `e1_int, e2_int` and `e1, e2` are IAU components on the axes
+    of the patch, turned from local north by the same angle as the fields. `e1_int, e2_int` is
+    the shape that the shear acts on, intrinsic alignment included.
+
+    `flux` and `hlr` are already magnified, and `flux` carries the catalogue's noise. A
+    simulator that applies `mu` itself needs `flux_true` and `hlr_true`.
+    """
+    sign = 1.0 if cat.spin2 is Spin2Convention.IAU else -1.0
+    turn_obs = _to_patch_axes(cat.ra, cat.dec, ra0, dec0)
+    x_true, y_true = _gnomonic_project_west_north(cat.ra_true, cat.dec_true, ra0, dec0)
+    x_obs, y_obs = _gnomonic_project_west_north(cat.ra, cat.dec, ra0, dec0)
+    out = {
+        "x_true": x_true / _ARCSEC, "y_true": y_true / _ARCSEC,
+        "x_obs": x_obs / _ARCSEC, "y_obs": y_obs / _ARCSEC,
+        "z": cat.z, "kappa": cat.kappa, "mu": cat.magnification,
+        "flux": cat.flux, "hlr": cat.hlr, "flux_true": cat.flux_true, "hlr_true": cat.hlr_true,
+        "reduced_shear": cat.reduced_shear,
+    }
+    for names, (c1, c2) in (
+        (("g1", "g2"), (cat.g1, cat.g2)),
+        (("e1_int", "e2_int"), _unlensed_shape(cat)),
+        (("e1", "e2"), (cat.e1, cat.e2)),
+    ):
+        turned = (c1 + 1j * sign * c2) * turn_obs**2
+        out[names[0]], out[names[1]] = turned.real, turned.imag
+    return out
+
+
+def truth_catalog(cat: SourceCatalog, *, bands: Sequence[str]) -> TruthCatalog:
+    """The galaxies of `cat` as the `TruthCatalog` that `images.injection` draws, each with its own lensing.
+
+    Injection magnifies fluxes and sizes itself, from `(gamma1, gamma2, kappa)`, so the truth
+    holds `flux_true` and `hlr_true`, not the magnified and noisy `flux` and `hlr`. Positions are
+    the deflected ones, because injection moves nothing. `gamma1, gamma2` are the shear, not
+    `cat.g1, cat.g2` when those are reduced: injection divides by `1 - kappa`. `bands` names the
+    columns of `cat.flux`, in the order of `SedTables.bands`.
+
+    Injection always applies the reduced shear, with the exact composition of ellipticities. Pass
+    it `apply_lensing_mu=False` to draw a catalogue made with `magnification=False`. The truth has
+    only the galaxies that `sample_sources` selected; to draw the fainter ones under them as well,
+    sample with a `select` that keeps every galaxy.
+    """
+    to_shear = 1.0 - cat.kappa if cat.reduced_shear else 1.0
+    e1, e2 = _unlensed_shape(cat)
+    unused = np.full(cat.size, np.nan)
+    galaxies = population.Population(
+        object_type=np.zeros(cat.size, dtype=np.uint8),  # ObjectType.GALAXY
+        population=cat.population,
+        z=cat.z,
+        abs_mag=unused,
+        flux=cat.flux_true,
+        hlr=cat.hlr_true,
+        sersic_n=cat.sersic_n,
+        e1=e1,
+        e2=e2,
+        log_sed=unused,
+        log_r50=unused,
+        star_type=unused,
+    )
+    return population.truth_catalog(
+        galaxies, cat.ra, cat.dec, bands=bands,
+        gamma1=cat.g1 * to_shear, gamma2=cat.g2 * to_shear, kappa=cat.kappa, spin2=cat.spin2,
     )
