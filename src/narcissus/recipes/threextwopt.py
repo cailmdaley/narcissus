@@ -24,7 +24,12 @@ gives it the linear spectrum of `theta`, and `nbody.lpt_shells` or `nbody.pm_she
 particles to their lightcone crossing and paints the shells. Lens counts, convergence, shear
 and alignments are then functions of that one field. `cond` needs `n_particles`, `box_size`
 (Mpc), `chi_edges` (Mpc), `k_lin` (Mpc^-1) and `shells = nbody.shell_windows(cosmo, chi_edges)`;
-`observer`, `periodic` and `gravity_kwargs` are passed on.
+`observer`, `periodic` and `gravity_kwargs` are passed on. Three limits. `k_lin` must span
+the box's modes: outside it the spectrum is held at its end value. `shells` stay at the
+cosmology they were made with, so redshift distributions and lensing cells drift from the
+matter if `omega_m` is sampled far from it. And `lpt_shells` and `pm_shells` put each
+particle in one shell, so `log_density` jumps when a particle crosses a shell edge; the
+gradient is right between crossings and does not see the jumps.
 
 Lens galaxies are represented on a fixed HEALPix grid as a count map multiplied by
 a pixel weight (mask times selection), keeping shapes static and differentiable.
@@ -59,6 +64,18 @@ from . import shear
 __all__ = ["draw_latents", "simulate", "log_density"]
 
 
+def _shells(cond: Mapping[str, Any]) -> Any:
+    """The shells that redshift distributions are divided among.
+
+    `nbody.shell_windows` weights each shell by volume, `chi^2 / E`, which is right for its
+    spectrum. A galaxy at redshift `z` belongs to the shell that holds `z`, whatever the
+    volume there, so the division uses windows of height one.
+    """
+    if cond.get("gravity") is None:
+        return cond["shells"]
+    return [theory.RadialWindow(za=s.za, wa=jnp.ones_like(jnp.asarray(s.wa)), zeff=s.zeff) for s in cond["shells"]]
+
+
 def _forward_matter(
     theta: Mapping[str, Float[ArrayLike, "..."]],
     latents: Mapping[str, Any],
@@ -90,7 +107,7 @@ def _lens_fields(
     theta: Mapping[str, Float[ArrayLike, "..."]],
     cond: Mapping[str, Any],
 ) -> tuple[Float[Array, "n_lens npix"], dict[str, Array], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"], Float[Array, "n_lens npix"] | None]:
-    shells = cond["shells"]
+    shells = _shells(cond)
     nside, lmax = int(cond["nside"]), int(cond["lmax"])
     rdtype = delta.dtype
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
@@ -133,7 +150,10 @@ def _lens_fields(
     lens_mag_alpha = theta.get("lens_mag_alpha", cond.get("lens_mag_alpha"))
     kappa_lens = None
     if lens_mag_alpha is not None:
-        kappa_lens = lensing.born_tomographic_convergence(cosmo, shells, delta, z_lens, nz_lens)
+        edges = cond.get("chi_edges")
+        if edges is not None:
+            edges = jnp.asarray(edges, dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
+        kappa_lens = lensing.born_tomographic_convergence(cosmo, shells, delta, z_lens, nz_lens, chi_edges=edges)
         alpha_l = jnp.broadcast_to(jnp.asarray(lens_mag_alpha, dtype=rdtype), (n_lens,))[:, None]
         lam = lam * jnp.maximum(1.0 + 2.0 * (alpha_l - 1.0) * kappa_lens, 0.0)
     return delta_g, proj_basis, lam, mean_counts, kappa_lens
@@ -147,7 +167,7 @@ def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
     latents = shear.draw_latents(k_shear, cond)
     if cond.get("gravity") is not None:
         n = int(cond["n_particles"])
-        latents["matter"] = jax.random.normal(jax.random.fold_in(k_shear, 1), (n, n, n), dtype=jnp.float32)
+        latents["matter"] = jax.random.normal(jax.random.fold_in(key, 2), (n, n, n), dtype=jnp.float32)
     latents["lens"] = jax.random.normal(k_lens, (n_lens, sht.nside2npix(int(cond["nside"]))), dtype=dtype)
     return latents
 
@@ -161,7 +181,7 @@ def simulate(
 ) -> dict[str, Any]:
     """Run the deterministic tomographic 3x2pt forward model and return the full trace."""
     cosmo, delta = _forward_matter(theta, latents, cond)
-    fields, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
+    fields, *alms = shear._source_fields(cosmo, _shells(cond), delta, theta, cond)
     delta_g, proj_basis, lam, mean_counts, kappa_lens = _lens_fields(cosmo, delta, theta, cond)
     fields = {**fields, "delta_g": delta_g, "basis": proj_basis}
     if kappa_lens is not None:
@@ -214,7 +234,7 @@ def log_density(
     z_matter = jnp.asarray(latents["matter"])
     log_latents = -0.5 * jnp.sum(z_matter * z_matter)
     cosmo, delta = _forward_matter(theta, latents, cond)
-    fields, *alms = shear._source_fields(cosmo, cond["shells"], delta, theta, cond)
+    fields, *alms = shear._source_fields(cosmo, _shells(cond), delta, theta, cond)
     delta_g, _, lam, mean_counts, kappa_lens = _lens_fields(cosmo, delta, theta, cond)
 
     obs_lens = mean_counts > 0.0

@@ -704,8 +704,10 @@ def flat_patch(
     with vectors and shears turned from local west and north onto the axes of the grid. In grid
     coordinates `beta = theta - alpha`, `div alpha = 2 kappa`, `curl alpha = 0`,
     `gamma1 = (d_x alpha_x - d_y alpha_y) / 2` and `gamma2 = (d_y alpha_x + d_x alpha_y) / 2`.
-    These hold to 1% rms on patches up to 12 degrees on a side: the residual is 0.3% at 8 degrees,
-    0.7% at 12 and 1.2% at 16, at declinations 0 to 75 (`validation/validate_source_patch.py`).
+    These hold to 1% rms on patches up to 8 degrees on a side. On a lightcone at `lmax = 1024` the
+    residual is 0.3% at 8 degrees, 0.7% at 12 and 1.2% at 16, at declinations 0 to 75
+    (`validation/validate_source_patch.py`); a field with more power on large scales
+    (`C_l ~ l^-2`) reaches 0.8% at 8 degrees and 1.4% at 12.
 
     Parameters
     ----------
@@ -823,7 +825,11 @@ def truth_catalog(cat: SourceCatalog, *, bands: Sequence[str]) -> TruthCatalog:
     columns of `cat.flux`, in the order of `SedTables.bands`.
 
     Injection always applies the reduced shear, with the exact composition of ellipticities. Pass
-    it `apply_lensing_mu=False` to draw a catalogue made with `magnification=False`. The truth has
+    it `apply_lensing_mu=False` to draw a catalogue made with `magnification=False`. A catalogue
+    made with `magnify_size=False`, `reduced_shear=False` or `composition="linear"` is not drawn as
+    it stands: injection enlarges every galaxy by `sqrt(mu)`. Selection weights other than one are
+    dropped. A galaxy beyond a caustic, `(1 - kappa)^2 < |gamma|^2`, whose `mu` `sample_sources`
+    caps, makes injection fail: remove it first. The truth has
     only the galaxies that `sample_sources` selected; to draw the fainter ones under them as well,
     sample with a `select` that keeps every galaxy.
     """

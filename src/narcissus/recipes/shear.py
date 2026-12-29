@@ -50,7 +50,11 @@ def _source_fields(
     rdtype = delta.dtype
     z_nz = jnp.asarray(cond["z_nz"], dtype=rdtype)
     nz = spectra.shift_stretch_nz(z_nz, jnp.asarray(cond["nz"], dtype=rdtype), shift=theta["dz"])
-    kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz)
+    # Shells of given comoving edges (`cond["chi_edges"]`, Mpc) are lensed as those cells.
+    edges = cond.get("chi_edges")
+    if edges is not None:
+        edges = jnp.asarray(edges, dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
+    kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz, chi_edges=edges)
 
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)
     p_bs = theory.partition_nz(np.asarray(cond["z_nz"]), nz, shells, method="restrict", normalize=True).T
@@ -64,7 +68,7 @@ def _source_fields(
     if source_bias is not None or source_mag_alpha is not None:
         z_eff_l, w_lens, chi, e_z = lensing.shell_lensing_geometry(cosmo, shells, dtype=rdtype)
         kappa_s = lensing.born_lensing(
-            delta, z_eff_l, w_lens, chi, e_z, cosmo.omega_m, quadrature=True, return_shells=True,
+            delta, z_eff_l, w_lens, chi, e_z, cosmo.omega_m, quadrature=True, chi_edges=edges, return_shells=True,
         ).kappa_shells
         gamma_s = jnp.stack(
             [

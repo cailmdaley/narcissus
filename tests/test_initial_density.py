@@ -10,7 +10,7 @@ import numpy as np
 import numpyro.distributions as dist
 
 from narcissus.cosmology import theory
-from narcissus.fields import nbody, sht
+from narcissus.fields import lensing, nbody, sht
 from narcissus.observe import analytic
 from narcissus.recipes import threextwopt
 
@@ -79,6 +79,26 @@ def test_one_initial_field_gives_lens_counts_and_shear():
     dg = np.asarray(trace["f"]["delta_g"][0])
     print("corr(delta_g, kappa bin 1)", np.corrcoef(dg, np.asarray(trace["f"]["kappa"][1]))[0, 1])
     assert np.corrcoef(dg, np.asarray(trace["f"]["kappa"][1]))[0, 1] > 0.3
+    # Lenses are the matter of the shells their redshifts fall in, times the Eulerian bias:
+    # the fraction of n(z) between a shell's edges, not weighted by its volume.
+    z_edges = np.array([float(s.za[0]) for s in cond["shells"]] + [float(cond["shells"][-1].za[-1])])
+    cdf = np.concatenate([[0.0], np.cumsum(0.5 * (cond["nz_lens"][0][1:] + cond["nz_lens"][0][:-1]) * np.diff(cond["z_lens"]))])
+    frac = np.diff(np.interp(z_edges, cond["z_lens"], cdf))
+    projected = (frac / frac.sum()) @ np.asarray(trace["f"]["delta"])
+    slope = np.sum(dg * projected) / np.sum(projected**2)
+    print("delta_g on projected matter: slope", slope)
+    np.testing.assert_allclose(slope, 1.5, rtol=0.02)
+    # The convergence is the Born sum over the shells' own cells, from 400 Mpc, not from the observer.
+    cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
+    z_eff, w_lens, chi, e_z = lensing.shell_lensing_geometry(cosmo, cond["shells"])
+    to_dh = 100.0 * cosmo.h / theory.C_KMS
+    chi_nz, _ = theory.distance_and_hubble(cosmo, jnp.asarray(cond["z_nz"]))
+    w = np.asarray(lensing.born_weights(chi_nz, z_eff, w_lens, chi, e_z, cosmo.omega_m, chi_edges=jnp.asarray(cond["chi_edges"]) * to_dh))
+    nz1 = cond["nz"][1] * np.gradient(cond["z_nz"])
+    expected = ((nz1 / nz1.sum()) @ w) @ np.asarray(trace["f"]["delta"])
+    np.testing.assert_allclose(np.asarray(trace["f"]["kappa"][1]), expected, rtol=1e-3, atol=1e-3 * expected.std())
+    # The field's latents are not those of the shape noise.
+    assert abs(np.corrcoef(np.asarray(latents["matter"]).ravel()[:1536], np.asarray(latents["e_mod"]))[0, 1]) < 0.15
     # Changing the initial field changes the lens counts and both shear bins.
     for pick in (lambda t: jnp.sum(t["i"] ** 2), lambda t: jnp.sum(t["f_hat"]["shear"][0] ** 2), lambda t: jnp.sum(t["f_hat"]["shear"][1] ** 2)):
         g = jax.grad(lambda m: pick(threextwopt.simulate(theta, {**latents, "matter": m}, cond)))(latents["matter"])

@@ -324,11 +324,14 @@ def born_tomographic_convergence(
     nz: Float[ArrayLike, "n_bins n_z"],
     *,
     quadrature: bool = True,
+    chi_edges: ArrayLike | None = None,
 ) -> Float[Array, "n_bins ..."]:
     """Project matter shells onto `n(z)`-weighted tomographic convergence maps.
 
     Evaluates comoving distances and trapezoid integration weights on `z_nz`
-    and calls `born_lensing` with `return_shells=False`.
+    and calls `born_lensing` with `return_shells=False`. `chi_edges`, in `D_M / D_H`, gives
+    the cells of the shells when they are not midway between the shell centres
+    (`born_weights`).
     """
     delta = jnp.asarray(delta_shells)
     rdtype = delta.dtype
@@ -349,6 +352,7 @@ def born_tomographic_convergence(
         h_over_h0,
         cosmo.omega_m,
         quadrature=quadrature,
+        chi_edges=chi_edges,
         nz_weights=nz_weights,
         chi_sources=chi_nz,
         return_shells=False,
