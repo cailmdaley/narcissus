@@ -101,7 +101,7 @@ def test_megacam_chromatic_distortion_matches_focal_plane_moments():
 
 
 def test_megacam_chromatic_distortion_seeing_dilution_g_psf():
-    """Passing achromatic chip g_psf applies -p_see * g_psf * db_ln seeing dilution."""
+    """The PSF's own ellipticity falls by as much as color broadens the PSF: ``dg = -g_psf * dlnT`` at the mean refraction."""
     ellip_psf = (
         galsim.Moffat(beta=3.5, fwhm=0.70)
         .shear(g1=0.05, g2=-0.03)
@@ -121,10 +121,9 @@ def test_megacam_chromatic_distortion_seeing_dilution_g_psf():
 
     d0 = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf)
     dg = megacam_chromatic_distortion(b_vals, v_vals, 22, x, y, geom, t_psf, g_psf=np.array([g1, g2]))
-    db = b_vals - colour_term.MEAN_STAR_BLN_644
-    p_see = colour_term.MEGACAM_CALIBRATED.p_see
-    np.testing.assert_allclose(dg[:, 0] - d0[:, 0], -p_see * g1 * db, atol=1e-12)
-    np.testing.assert_allclose(dg[:, 1] - d0[:, 1], -p_see * g2 * db, atol=1e-12)
+    dlnt = np.log1p(d0[:, 2])
+    np.testing.assert_allclose(dg[:, 0] - d0[:, 0], -g1 * dlnt, atol=1e-12)
+    np.testing.assert_allclose(dg[:, 1] - d0[:, 1], -g2 * dlnt, atol=1e-12)
     np.testing.assert_allclose(dg[:, 2], d0[:, 2], atol=1e-12)
 
 

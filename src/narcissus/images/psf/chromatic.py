@@ -298,7 +298,7 @@ def sed_weighted_psf(
 # MegaCam r.MP9602 / Maunakea chromatic PSF model ----------------------------------------------------------------------
 
 # DESI-spectra-calibrated stellar locus mapping s = 0.5*(g-r) + (r-i) -> b_ln on LAM_REF_NM = 644.20 nm
-# (matched to ShapePipe's DESI Gaia DR3 star color table and p_see = 0.84).
+# (matched to ShapePipe's DESI Gaia DR3 star color table).
 _OWN_STAR_S_KNOTS = np.array(
     [
         -0.310000, -0.240170, 0.067650, 0.142354, 0.247369, 0.345735,
@@ -462,7 +462,7 @@ def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
 
 
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray) -> np.ndarray:
+def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray | float) -> np.ndarray:
     """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
 
     In `g` it is what ShapePipe stretches the model by (``colour_term.hsc_g_dlnT``). In `z` it is the same form,
@@ -505,8 +505,8 @@ def megacam_chromatic_distortion(
     """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
 
     Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates,
-    physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts, and chromatic seeing
-    dilution ``-p_see * g_psf * db_ln`` when ``g_psf`` is supplied), converting ``dlnT`` to
+    physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts, and, when ``g_psf`` is
+    supplied, the dilution of that ellipticity by the round chromatic broadening), converting ``dlnT`` to
     ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs.
     """
     from shapepipe.modules.jax_psf_package import colour_term
