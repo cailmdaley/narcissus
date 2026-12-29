@@ -1570,6 +1570,7 @@ def lens_galaxies(
     *,
     deflection_alm: np.ndarray | jax.Array | None = None,
     spin2: Spin2Convention | str = Spin2Convention.IAU,
+    deflect: bool = True,
     n_iter: int = 3,
     nthreads: int = 1,
 ) -> LensedGalaxies:
@@ -1578,14 +1579,16 @@ def lens_galaxies(
     `kappa_alm[i]` is the Born convergence for sources at shell `i`'s effective
     redshift (`lensing.born_lensing(...).kappa_shells`, then `lensing.kappa_to_alm`);
     the fields at a galaxy are interpolated between shells with the radial
-    basis of `shell_velocities`. The deflection `alpha = grad psi`, with
-    `psi_lm = -2 kappa_lm / (l (l + 1))`, is a field on the image plane, so the
-    observed position `theta` of a galaxy at true position `beta` solves the
-    lens equation `beta = exp_theta(-alpha(theta))` (moving along great
-    circles); `n_iter` fixed-point iterations start from
-    `theta = exp_beta(alpha(beta))`. Convergence, shear and the magnification
-    `mu = 1 / ((1 - kappa)^2 - |gamma|^2)` are evaluated at `theta`, where the
-    galaxy is observed.
+    basis of `shell_velocities`. When `deflect=True` (default), the deflection
+    `alpha = grad psi`, with `psi_lm = -2 kappa_lm / (l (l + 1))`, is a field
+    on the image plane, so the observed position `theta` of a galaxy at true
+    position `beta` solves the lens equation `beta = exp_theta(-alpha(theta))`
+    (moving along great circles); `n_iter` fixed-point iterations start from
+    `theta = exp_beta(alpha(beta))`. When `deflect=False`, positions are left
+    at `(ra, dec)` and convergence, shear, and magnification are evaluated
+    there. Convergence, shear and the magnification
+    `mu = 1 / ((1 - kappa)^2 - |gamma|^2)` are evaluated at the returned
+    positions.
 
     `spin2` sets the sign convention of the returned `(gamma1, gamma2)` and is
     recorded on `LensedGalaxies.spin2`: `Spin2Convention.IAU` by default
@@ -1628,18 +1631,21 @@ def lens_galaxies(
                 out[:, idx] += w * _synthesis_at(alm_of(i), spin, r_all[idx], d_all[idx], nthreads)
         return out
 
-    def alpha_at(r_all, d_all):
-        if deflection_alm is None:
-            return field(lambda i: np.stack([defl_fl * k_np[i], zero]), 1, 2, r_all, d_all)
-        return field(lambda i: np.asarray(deflection_alm[i]), 1, 2, r_all, d_all)
+    if deflect:
+        def alpha_at(r_all, d_all):
+            if deflection_alm is None:
+                return field(lambda i: np.stack([defl_fl * k_np[i], zero]), 1, 2, r_all, d_all)
+            return field(lambda i: np.asarray(deflection_alm[i]), 1, 2, r_all, d_all)
 
-    beta = _radec_to_xyz(ra, dec)
-    ra_obs, dec_obs = _displace(ra, dec, *alpha_at(ra, dec))
-    for _ in range(n_iter):
-        a = alpha_at(ra_obs, dec_obs)
-        back = _radec_to_xyz(*_displace(ra_obs, dec_obs, -a[0], -a[1]))
-        theta = _radec_to_xyz(ra_obs, dec_obs) + (beta - back)
-        ra_obs, dec_obs = _xyz_to_radec(theta)
+        beta = _radec_to_xyz(ra, dec)
+        ra_obs, dec_obs = _displace(ra, dec, *alpha_at(ra, dec))
+        for _ in range(n_iter):
+            a = alpha_at(ra_obs, dec_obs)
+            back = _radec_to_xyz(*_displace(ra_obs, dec_obs, -a[0], -a[1]))
+            theta = _radec_to_xyz(ra_obs, dec_obs) + (beta - back)
+            ra_obs, dec_obs = _xyz_to_radec(theta)
+    else:
+        ra_obs, dec_obs = ra.copy(), dec.copy()
     kap = field(lambda i: k_np[i][None], 0, 1, ra_obs, dec_obs)[0]
     gam = field(lambda i: np.stack([shear_fl * k_np[i], zero]), 2, 2, ra_obs, dec_obs)
     gamma2 = -gam[1] if conv is Spin2Convention.IAU else gam[1]

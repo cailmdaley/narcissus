@@ -1584,7 +1584,8 @@ def kappa_to_alm(
         if lmax is None:
             lmax = 3 * nside - 1
         w, eff_niter = _resolve_hpx_analysis(nside, niter, weights)
-        return sht.map2alm(kappa, lmax, spin=0, niter=eff_niter, weights=w, nthreads=nthreads)
+        w_j = None if w is None else jnp.asarray(w, dtype=kappa.dtype)
+        return sht.map2alm(kappa, lmax, spin=0, niter=eff_niter, weights=w_j, nthreads=nthreads)
     raise ValueError(f"Expected 1D HEALPix or 2D GL kappa map, got shape {kappa.shape}")
 
 

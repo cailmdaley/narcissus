@@ -146,7 +146,7 @@ OMP_NUM_THREADS=2 pytest tests/test_recipes.py
 ## Limitations
 
 - `cmb_lensing` models uncorrelated pixel noise in `f_hat` and `log_density`; for colored reconstruction noise $N_\ell$ or harmonic filtering, pass `f["kappa"]` to `fields.cmb.observe_cmb`.
-- `shear` conditions on fixed source positions `(ra, dec)` and models NLA intrinsic alignments; it does not include source clustering or TATT quadratic terms.
+- `shear` conditions on fixed source positions `(ra, dec)` and models NLA intrinsic alignments (no TATT quadratic terms). Optional `source_bias` and `source_mag_alpha` (in `theta` or `cond`) switch on line-of-sight shell reweighting via `sources.source_shear_maps`, preserving baseline galaxy weights by default for data-conditioned catalogs; set `cond["modulate_source_weights"] = True` to also weight synthetic unclustered catalogs by the 2D projected source count modulation. `threextwopt` additionally accepts optional `lens_mag_alpha`.
 - `shear.log_density` evaluates a pixel-space Gaussian likelihood on weighted shear maps `f_hat`, which assumes the weak-shear linear-ellipticity limit for the per-pixel variance.
 - `threextwopt` builds the `"s2"` and `"nabla2delta"` basis shells from lognormal shells using `clustering.tidal_field` and the Limber angular Laplacian $-\ell(\ell + 1)/\chi_{\rm eff}^2$ rather than advected particle operators (use `nbody.pm_shells(..., operators=nbody.SCALAR_OPERATORS)` for advected Lagrangian operators, as in `validation/validate_bias_closure.py`).
 - `threextwopt.log_density` uses a Gaussian `Normal(lambda, sqrt(lambda))` approximation to the Poisson lens-count likelihood and requires enough radial shells to resolve each lens bin's $n(z)$ without discretization broadening.
