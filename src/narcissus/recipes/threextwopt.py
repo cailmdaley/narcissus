@@ -18,6 +18,14 @@ angular Laplacian `-ell (ell + 1) / chi_eff^2` in place of advected particle
 operators (which `nbody.pm_shells(..., operators=nbody.SCALAR_OPERATORS)` supplies
 in the HOD closure check).
 
+With `cond["gravity"] = "lpt"` or `"pm"` the matter comes from one initial density field
+instead: `latents["matter"]` is white noise on an `(n, n, n)` lattice, `nbody.linear_field`
+gives it the linear spectrum of `theta`, and `nbody.lpt_shells` or `nbody.pm_shells` moves the
+particles to their lightcone crossing and paints the shells. Lens counts, convergence, shear
+and alignments are then functions of that one field. `cond` needs `n_particles`, `box_size`
+(Mpc), `chi_edges` (Mpc), `k_lin` (Mpc^-1) and `shells = nbody.shell_windows(cosmo, chi_edges)`;
+`observer`, `periodic` and `gravity_kwargs` are passed on.
+
 Lens galaxies are represented on a fixed HEALPix grid as a count map multiplied by
 a pixel weight (mask times selection), keeping shapes static and differentiable.
 `simulate` adds unit-normal Gaussian shot noise with variance `max(lambda, 0)`; for
@@ -44,7 +52,7 @@ import numpy as np
 import numpyro.distributions as dist
 
 from ..cosmology import spectra, theory
-from ..fields import lensing, lognormal, sht
+from ..fields import lensing, lognormal, nbody, sht
 from ..galaxies import clustering
 from . import shear
 
@@ -58,9 +66,22 @@ def _forward_matter(
 ) -> tuple[theory.Cosmology, Float[Array, "n_shells npix"]]:
     cosmo = theory.cosmology_from_theta(theta, cond["cosmo_fixed"])
     nside, lmax = int(cond["nside"]), int(cond["lmax"])
-    shell_cls = theory.shell_cls_from_pk(cosmo, cond["shells"], lmax, theory.nonlinear_matter_power)
-    delta = lognormal.lognormal_shells(shell_cls, latents["matter"], nside, lmax=lmax)
-    return cosmo, delta
+    gravity = cond.get("gravity")
+    if gravity is None:
+        shell_cls = theory.shell_cls_from_pk(cosmo, cond["shells"], lmax, theory.nonlinear_matter_power)
+        return cosmo, lognormal.lognormal_shells(shell_cls, latents["matter"], nside, lmax=lmax)
+    k = jnp.asarray(cond["k_lin"])
+    linear = nbody.linear_field(
+        jnp.asarray(latents["matter"]), float(cond["box_size"]), k, theory.linear_matter_power(cosmo, k, 0.0),
+    )
+    shells_fn = {"lpt": nbody.lpt_shells, "pm": nbody.pm_shells}[gravity]
+    delta = shells_fn(
+        cosmo, linear, box_size=float(cond["box_size"]), chi_edges=cond["chi_edges"], nside=nside,
+        observer=cond.get("observer", (0.0, 0.0, 0.0)), periodic=cond.get("periodic", True),
+        **cond.get("gravity_kwargs", {}),
+    )
+    # Particles are single precision; the likelihood sums over pixels in the session's precision.
+    return cosmo, delta.astype(jnp.float64 if jax.config.jax_enable_x64 else delta.dtype)
 
 
 def _lens_fields(
@@ -124,6 +145,9 @@ def draw_latents(key: PRNGKeyArray, cond: Mapping[str, Any]) -> dict[str, Any]:
     dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
     n_lens = int(np.asarray(cond["nz_lens"]).shape[0])
     latents = shear.draw_latents(k_shear, cond)
+    if cond.get("gravity") is not None:
+        n = int(cond["n_particles"])
+        latents["matter"] = jax.random.normal(jax.random.fold_in(k_shear, 1), (n, n, n), dtype=jnp.float32)
     latents["lens"] = jax.random.normal(k_lens, (n_lens, sht.nside2npix(int(cond["nside"]))), dtype=dtype)
     return latents
 
