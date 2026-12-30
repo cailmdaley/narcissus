@@ -17,12 +17,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 import inspect
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from narcissus.survey.surveys.unions_conditions import PIXEL_SCALE
+
+_BANDPASS_LIBRARY = Path(__file__).resolve().parents[2] / "galaxies" / "data" / "population_seds.npz"
+
+
+@lru_cache(maxsize=1)
+def _bandpass_table() -> dict[str, np.ndarray]:
+    with np.load(_BANDPASS_LIBRARY) as f:
+        return {k: np.asarray(f[k], dtype=np.float64) for k in f.files if k.startswith("bandpass:")}
 
 __all__ = [
     "load_bandpass",
@@ -54,10 +64,12 @@ def load_bandpass(
         Drop the wings where the throughput stays below this fraction of its peak.
     """
     if isinstance(band, str):
-        from narcissus.galaxies.population import _bandpass
-
-        wave_a, trans = _bandpass(band)
-        lam = np.asarray(wave_a, dtype=np.float64) / 10.0
+        table = _bandpass_table()
+        key = f"bandpass:{band}:"
+        if key + "wavelength" not in table:
+            raise ValueError(f"unknown bandpass {band!r}; see population.bandpass_names()")
+        lam = table[key + "wavelength"] / 10.0
+        trans = table[key + "response"]
     else:
         lam, trans = band
     lam = np.asarray(lam, dtype=np.float64)
