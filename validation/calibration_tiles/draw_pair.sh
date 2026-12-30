@@ -23,7 +23,13 @@ mkdir -p "$W"
 
 mkdir -p "$S/images/$P"
 rsync -aH "$W"/*-rays "$S/images/$P/"  # one call, so the weights and flags all arms share stay one file
-for arm in 1p2z 1m2z 1z2p 1z2m; do rsync -a "$W/$arm/bands" "$S/images/$P/$arm/"; done
+for arm in 1p2z 1m2z 1z2p 1z2m; do
+  if [ -d "$W/$arm/bands" ]; then
+    rsync -a "$W/$arm/bands" "$S/images/$P/$arm/"
+  else
+    mkdir -p "$S/images/$P/$arm/bands"
+  fi
+done
 rsync -a "$W/truepsf" "$W/arms.txt" "$S/images/$P/"
 rm -rf "/dev/shm/$USER-draw-${P:?}"
 echo "$P $(git -C "$N" rev-parse HEAD) $(python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(*b["bands"], "donor", b["donor"])' "$S/blocks/$P.json") shapepipe ${APPTAINERENV_SHAPEPIPE_COMMIT:0:9}" >> "$S/commits.txt"
