@@ -1,7 +1,7 @@
 """What shear adds to galaxies about the initial density field, at a size a CPU can sample.
 
 The mock survey is that of `study_initial_density_recovery.py` (twelve shells, two lens bins,
-two source bins) with 32 cells a side, 8 particles per cell and the library's ramped shells.
+two source bins) with 32 cells a side, 27 particles per cell and the library's ramped shells.
 
     python validation/study_shear_and_galaxies_recovery.py check  --out DIR
     python validation/study_shear_and_galaxies_recovery.py linear --out DIR
@@ -25,16 +25,31 @@ import healpy as hp
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.linalg
 import scipy.sparse
 
 from narcissus.cosmology import theory
 from narcissus.fields import nbody
 
-N, NSIDE, LMAX, REFINE = 32, 8, 16, 2
+N, NSIDE, LMAX, REFINE = 32, 8, 16, 3
 NPIX, NLM = 12 * NSIDE**2, (LMAX + 1) ** 2
 CASES = ("galaxies", "shear", "both")
 B1 = 0.5
 K_EDGES = np.array([0.0015, 0.005, 0.010, 0.016, 0.022, 0.028, 0.0335])  # h/Mpc, to the Nyquist frequency
+
+
+def pixel_response(fine=1024):
+    """Share of a uniform sky that `healpix_interp_weights` gives each pixel, over the mean.
+
+    The weights interpolate; they do not divide the sphere into equal areas. At nside 8 the
+    shares scatter by 1.9%, against 0.7% of shot noise in a lens map.
+    """
+    out = np.zeros(NPIX)
+    for i in range(0, 12 * fine**2, 2**20):
+        theta, phi = hp.pix2ang(fine, np.arange(i, min(i + 2**20, 12 * fine**2)))
+        pix, w = nbody.healpix_interp_weights(jnp.asarray(theta), jnp.asarray(phi), NSIDE)
+        out += np.bincount(np.asarray(pix).ravel(), np.asarray(w).ravel(), NPIX)
+    return out / out.mean()
 
 
 class Setup:
@@ -55,11 +70,19 @@ class Setup:
         self.matrices = tuple(m.astype(jnp.float64) for m in study.harmonic_matrices(NSIDE, LMAX))
         self.like = study.make_likelihood(cond, (jnp.asarray(self.to_kappa), jnp.asarray(self.to_lens)), self.matrices)
         self.mean_counts = study.NGAL_LENS * 148510660.5 / NPIX
+        self.response = pixel_response()
+        # The mean shells over fields drawn from the prior: the lattice's pattern, smeared by the
+        # displacements. The pattern of the lattice at rest is 1.7 times stronger, and removing that
+        # one from the data biases the linear fit.
+        draws = [jax.random.normal(jax.random.key(500 + i), (N,) * 3, jnp.float64) for i in range(8)]
+        matter = jax.jit(self.matter)
+        self.pattern = np.mean([np.asarray(matter(sign * z)) for z in draws for sign in (1.0, -1.0)], axis=0)
 
     def matter(self, z):
         linear = study.refine_lattice(nbody.linear_field(z, study.BOX, self.k, self.pk), REFINE)
-        return nbody.lpt_shells(self.cosmo, linear, box_size=study.BOX, chi_edges=self.cond["chi_edges"], nside=NSIDE,
-                                ramp=study.RAMP, observer=self.cond["observer"], periodic=False)
+        delta = nbody.lpt_shells(self.cosmo, linear, box_size=study.BOX, chi_edges=self.cond["chi_edges"], nside=NSIDE,
+                                 ramp=study.RAMP, observer=self.cond["observer"], periodic=False)
+        return (1.0 + delta) / self.response - 1.0
 
     def linear_operator(self):
         """`rows(w)`: the rows `w @ d(shells)/dz` for weights `w` `(R, S, npix)`, in linear theory.
@@ -84,7 +107,7 @@ class Setup:
         share = (rise[:-1] - rise[1:]) / mean[:, None] * growth
         s, i = np.nonzero(share)
         paint = scipy.sparse.csr_matrix(
-            ((share[s, i][:, None] * np.asarray(w)[i]).ravel(), ((s[:, None] * NPIX + np.asarray(pix)[i]).ravel(), np.repeat(near[i], 4))),
+            ((share[s, i][:, None] * np.asarray(w)[i] / self.response[np.asarray(pix)[i]]).ravel(), ((s[:, None] * NPIX + np.asarray(pix)[i]).ravel(), np.repeat(near[i], 4))),
             shape=(len(mean) * NPIX, m**3))
         field = jax.jit(lambda z: study.refine_lattice(nbody.linear_field(z, box, self.k, self.pk), REFINE).ravel())
         adjoint = jax.jit(jax.vmap(lambda f: jax.vjp(field, jnp.zeros((N,) * 3))[1](f)[0].ravel()))
@@ -118,14 +141,16 @@ class Setup:
         return root, (vec[:, keep] / np.sqrt(value[keep])).T @ synth.T / self.cond["sigma_e"]
 
     def whiten(self, data, case):
-        """The data of `case` as `J z + unit noise`, in linear theory at the true bias."""
-        out = []
+        """`(y, pattern)`: the data of `case` are `y = J z + (1 + b1) pattern + unit noise` in linear theory."""
+        y, pattern = [], []
         if case != "shear":
-            out += [(np.asarray(data["lens"][b]) - self.mean_counts) / np.sqrt(self.mean_counts) for b in range(2)]
+            y += [(np.asarray(data["lens"][b]) - self.mean_counts) / np.sqrt(self.mean_counts) for b in range(2)]
+            pattern += [np.sqrt(self.mean_counts) * self.to_lens[b] @ self.pattern for b in range(2)]
         if case != "galaxies":
-            to_data = self.shear_root()[1]
-            out += [to_data @ np.asarray(data["shear"][b]).ravel() for b in range(2)]
-        return np.concatenate(out)
+            to_data, still = self.shear_root()[1], np.asarray(self.like["shear_model"](jnp.asarray(self.pattern)))
+            y += [to_data @ (np.asarray(data["shear"][b]) - still[b]).ravel() for b in range(2)]
+            pattern += [np.zeros(len(to_data)) for b in range(2)]
+        return np.concatenate(y), np.concatenate(pattern)
 
 
 def shell_harmonics():
@@ -213,7 +238,7 @@ def check(out):
     """The likelihood, the linear operator and the shells against their originals; time per gradient."""
     setup = Setup()
     z = jax.random.normal(jax.random.key(1), (N,) * 3, jnp.float64)
-    old = study.make_matter(setup.cosmo, setup.cond, refine=REFINE)(z)
+    old = (1.0 + study.make_matter(setup.cosmo, setup.cond, refine=REFINE)(z)) / setup.response - 1.0
     new = setup.matter(z)
     report = dict(library_against_study_shells_max=float(jnp.abs(old - new).max()))
     _, shells_of = setup.linear_operator()
@@ -246,34 +271,74 @@ def make_data(setup, seed):
     return z, dict(lens=mu + jnp.sqrt(var) * jax.random.normal(k2, mu.shape), shear=shear + setup.cond["sigma_e"] * jax.random.normal(k3, shear.shape))
 
 
+def linear_bias(gram, y, pattern, scale_of):
+    """Lens biases that maximise the linear model's marginal likelihood, their errors, and the coefficients of the mean field.
+
+    A row of the linear data scales as `(1 + b1) / (1 + B1)`. `coefficients(b1)` are those of
+    the posterior mean field in the rows of the linear operator.
+    """
+    def solve(b1):
+        s = scale_of(b1)
+        c, low = scipy.linalg.cho_factor(s[:, None] * gram * s + np.eye(len(s)), lower=True)
+        left = y - s * (1.0 + B1) * pattern
+        x = scipy.linalg.cho_solve((c, low), left)
+        return 0.5 * left @ x + np.log(np.diag(c)).sum() + 2.0 * np.sum((b1 - 0.5) ** 2), s * x
+
+    b, h = np.full(2, B1), 0.02
+    for _ in range(4):
+        f0, e = solve(b)[0], h * np.eye(2)
+        up, down = [solve(b + d)[0] for d in e], [solve(b - d)[0] for d in e]
+        grad = (np.array(up) - down) / (2 * h)
+        hess = np.diag((np.array(up) + down - 2 * f0) / h**2)
+        hess[0, 1] = hess[1, 0] = (solve(b + e.sum(0))[0] + solve(b - e.sum(0))[0] - np.sum(up) - np.sum(down) + 2 * f0) / (2 * h**2)
+        move = np.clip(np.linalg.solve(hess, grad), -0.15, 0.15)
+        b = b - move
+        if np.abs(move).max() < 1e-3:
+            break
+    return b, np.sqrt(np.diag(np.linalg.inv(hess))), lambda b1: solve(b1)[1]
+
+
 def sample(out, case, seed, n_warm, n_draws, minutes):
-    """Two chains from opposite starts, drawn from the linear posterior shifted by three standard deviations in bias."""
+    """Two chains from draws of the linear posterior, with biases three standard deviations to either side."""
     t0 = time.perf_counter()
     setup = Setup()
     z_true, data = make_data(setup, seed)
     rows, _ = setup.linear_operator()
-    j = rows(setup.data_weights(case))
-    value, u = np.linalg.eigh(j @ j.T)
-    keep = value > 1e-3 * 1.0
-    value, u = value[keep], u[:, keep]
-    v = jnp.asarray((u / np.sqrt(value)).T @ j)  # orthonormal directions the data see
-    mean = jnp.asarray((u * np.sqrt(value) / (1 + value)).T @ setup.whiten(data, case))
-    shrink = jnp.asarray(1.0 / np.sqrt(1 + value) - 1.0)
-    b_scale = 0.03
+    j, (y, pattern) = rows(setup.data_weights(case)), setup.whiten(data, case)
+    gram = j @ j.T
     has_bias = case != "shear"
+    b_centre, b_sd = np.full(2, 0.5), np.full(2, 0.5)
+    along = np.zeros((2, N**3))
+    if has_bias:
+        lens = [np.isin(np.arange(len(j)) // NPIX, [b]) for b in range(2)]
+        b_centre, b_sd, coefficients = linear_bias(gram, y, pattern, lambda b1: 1.0 + sum(l * (b - B1) / (1.0 + B1) for l, b in zip(lens, b1)))
+        mean = j.T @ coefficients(b_centre)
+        along = np.stack([j.T @ (coefficients(b_centre + d) - coefficients(b_centre - d)) for d in 0.01 * np.eye(2)]) / 0.02
+    else:
+        mean = j.T @ np.linalg.solve(gram + np.eye(len(j)), y)
+    value, u = np.linalg.eigh(gram)
+    keep = value > 0.2  # directions the data hardly touch are left to the prior's own scale
+    value, u = value[keep], u[:, keep]
+    # Orthonormal directions the data see. In single precision: they shape the coordinates, and any
+    # fixed shape samples the same posterior, whose density is evaluated at `z` in double.
+    v = jnp.asarray((u / np.sqrt(value)).T @ j, dtype=jnp.float32)
+    shrink = jnp.asarray(1.0 / np.sqrt(1 + value) - 1.0, dtype=jnp.float32)
+    mean_j, along_j, b_centre_j, b_sd_j = (jnp.asarray(a) for a in (mean, along, b_centre, b_sd))
+    print(f"[{time.perf_counter() - t0:5.0f}s] {case} s{seed}: linear b1 {b_centre.round(4)} +- {b_sd.round(4)}, {len(value)} directions", flush=True)
 
-    def field(xi):
-        """The linear posterior is a unit Gaussian in `xi`."""
+    def field(xi, u):
+        """The linear posterior is close to a unit Gaussian in `(xi, u)`; the field's amplitude follows the bias."""
         flat = xi.ravel()
-        return (flat + v.T @ (mean + shrink * (v @ flat))).reshape((N,) * 3)
+        seen = v.T @ (shrink * (v @ flat.astype(jnp.float32)))
+        return (flat + seen.astype(jnp.float64) + mean_j + (b_sd_j * u) @ along_j).reshape((N,) * 3)
 
     def rest(xi, u):
         """Log posterior plus the unit Gaussian the integrator solves exactly."""
-        z, b1 = field(xi), B1 + b_scale * u
+        z, b1 = field(xi, u), b_centre_j + b_sd_j * u
         delta = setup.matter(z)
-        out = 0.5 * (jnp.sum(xi**2) + jnp.sum(u**2) - jnp.sum(z**2))
+        out = 0.5 * (jnp.sum(xi**2) + jnp.sum(u**2) - jnp.sum(z**2)) - 0.5 * jnp.sum((b1 - 0.5) ** 2) / 0.25
         if has_bias:
-            out = out + setup.like["log_lens"](delta, b1, data["lens"]) - 0.5 * jnp.sum((b1 - 0.5) ** 2) / 0.25
+            out = out + setup.like["log_lens"](delta, b1, data["lens"])
         if case != "galaxies":
             out = out + setup.like["log_shear"](delta, data["shear"])
         return out
@@ -288,8 +353,8 @@ def sample(out, case, seed, n_warm, n_draws, minutes):
 
     @jax.jit
     def look(q):
-        z = field(q[0])
-        return z, setup.matter(z), v @ z.ravel()
+        z = field(*q)
+        return z, setup.matter(z), v @ z.ravel().astype(jnp.float32)
 
     chains = []
     for c in range(2):
@@ -306,12 +371,12 @@ def sample(out, case, seed, n_warm, n_draws, minutes):
             if i < n_warm:
                 log_eps = min(log_eps + (float(prob) - 0.8) / np.sqrt(1 + i / 3), np.log(1.0))
                 if i % 10 == 0:
-                    print(f"[{time.perf_counter() - t0:5.0f}s] {case} s{seed} chain {c} warm-up {i}: accept {float(prob):.2f} eps {eps:.3f} steps {n_leap} b1 {np.asarray(B1 + b_scale * q[1]).round(3)} ll {float(ll):.1f}", flush=True)
+                    print(f"[{time.perf_counter() - t0:5.0f}s] {case} s{seed} chain {c} warm-up {i}: accept {float(prob):.2f} eps {eps:.3f} steps {n_leap} b1 {np.asarray(b_centre + b_sd * np.asarray(q[1])).round(3)} ll {float(ll):.1f}", flush=True)
                 continue
             z, s, seen = (np.asarray(a) for a in look(q))
             sum_z, sum_z2, sum_s, sum_s2, kept = sum_z + z, sum_z2 + z**2, sum_s + s, sum_s2 + s**2, kept + 1
             low = np.fft.rfftn(z)[:2, :2, :2].ravel()[1:]
-            for name, x in (("b1", np.asarray(B1 + b_scale * q[1])), ("ll", float(ll)), ("prob", float(prob)), ("eps", eps), ("cells", z.ravel()[::1700]),
+            for name, x in (("b1", np.asarray(b_centre + b_sd * np.asarray(q[1]))), ("ll", float(ll)), ("prob", float(prob)), ("eps", eps), ("cells", z.ravel()[::1700]),
                             ("power", np.concatenate([low.real, low.imag])), ("seen", seen), ("alm", (harm @ s.T).T)):
                 tr[name].append(x)
             if (time.perf_counter() - t0) / 60 > minutes * (c + 1) / 2:
@@ -319,9 +384,9 @@ def sample(out, case, seed, n_warm, n_draws, minutes):
         print(f"[{time.perf_counter() - t0:5.0f}s] {case} s{seed} chain {c}: kept {kept}, accept {np.mean(tr['prob']):.2f}, eps {eps:.3f}, b1 {np.mean(tr['b1'], 0).round(4)} +- {np.std(tr['b1'], 0).round(4)}", flush=True)
         chains.append(dict(z=sum_z / kept, z2=sum_z2 / kept, s=sum_s / kept, s2=sum_s2 / kept, kept=kept, **{k: np.array(x) for k, x in tr.items()}))
     true_shells = np.asarray(setup.matter(z_true))
-    np.savez(out / f"{case}_s{seed}.npz", z_true=z_true, true_shells=true_shells, true_seen=np.asarray(v @ z_true.ravel()), curvature=value, ells=ells,
-             true_alm=(harm @ true_shells.T).T, linear_seen_mean=np.asarray(mean), linear_mean=np.asarray((v.T @ mean).reshape((N,) * 3)),
-             linear_mean_shells=np.asarray(setup.matter((v.T @ mean).reshape((N,) * 3))), v=np.asarray(v, dtype=np.float32), to_kappa=setup.to_kappa,
+    np.savez(out / f"{case}_s{seed}.npz", z_true=z_true, true_shells=true_shells, curvature=value, ells=ells,
+             true_seen=np.asarray(v @ z_true.ravel().astype(jnp.float32)), true_alm=(harm @ true_shells.T).T,
+             linear_mean=mean.reshape((N,) * 3), linear_b1=b_centre, linear_b1_sd=b_sd, v=np.asarray(v), to_kappa=setup.to_kappa,
              **{f"{k}_{c}": x for c, chain in enumerate(chains) for k, x in chain.items()})
 
 
