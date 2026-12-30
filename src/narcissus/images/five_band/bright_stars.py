@@ -15,6 +15,7 @@ import numpy as np
 from astropy.io import fits
 
 from narcissus.images.bright_stars import HALOS, wing_of
+from narcissus.images.five_band.draw_r import _resample_basis_to_native
 from narcissus.images.five_band.hsc_psf import axes
 from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.stars import (
@@ -47,7 +48,8 @@ def psf_wing(exposure: str, *, kit_dir: str | Path | None = None) -> float:
         if f"psf{c}" in kit.files and kit[f"psf{c}"].size
     }
     for c in usable_chips(models):
-        image = smooth_wings(models[c].basis)[0]
+        basis = _resample_basis_to_native(models[c].basis, models[c].psf_samp)
+        image = smooth_wings(basis)[0]
         wings.append(image[ring].mean() / image.sum() * 1e8)
     return float(np.median(wings))
 
