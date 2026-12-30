@@ -11,6 +11,8 @@ import argparse
 import csv
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import tarfile
 import time
@@ -36,7 +38,19 @@ def finished(s, runs, row):
 
 
 def send(path, dest):
-    subprocess.run(["uvx", "--from", "vos", "vcp", str(path), f"vos:cfis/{dest}/{path.name}"], check=True)
+    # A vault transfer runs at about 20 MB/s or at 0.1-0.6 MB/s for its whole length, and a new one is usually fast:
+    # give each try the time it needs at 4 MB/s, then start it again.
+    for _ in range(20):
+        proc = subprocess.Popen(["uvx", "--from", "vos", "vcp", str(path), f"vos:cfis/{dest}/{path.name}"], start_new_session=True)
+        try:
+            if proc.wait(timeout=120 + path.stat().st_size / 4e6) == 0:
+                break
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            print(f"{path.name}: slow, sending again", flush=True)
+    else:
+        raise RuntimeError(f"{path.name}: no fast transfer in 20 tries")
     for _ in range(60):  # the vault reports the size some minutes after the copy
         out = subprocess.run(["uvx", "--from", "vos", "vls", "-l", f"vos:cfis/{dest}/{path.name}"], check=True, capture_output=True, text=True).stdout
         if str(path.stat().st_size) in out:
