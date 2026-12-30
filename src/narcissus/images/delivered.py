@@ -38,12 +38,12 @@ __all__ = [
 ]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
-COSMIC_RAY_REF_EXPTIME = 150.0  # reference exposure time [s] of `cosmic_rays.npz` (`n_per_ccd`)
+COSMIC_RAY_REF_EXPTIME = 198.0  # reference exposure time [s] of `cosmic_rays.npz` (`n_per_ccd`, calibrated to ~390 CR/CCD in weightmask)
 # Median fractional sky slope across a MegaCam CCD (4.6% peak-to-peak; 8% at 95th percentile).
 SKY_SLOPE_MEDIAN = 0.046
 SKY_SLOPE_LOG_SIGMA = 0.34
-# Expected satellite trails per MegaCam CCD (~1 CCD in 50 on real UNIONS r exposures).
-SAT_TRAIL_CCD_RATE = 0.02
+# Drawn satellite trails per MegaCam CCD (~2.3% flagged by weightmask STREAK after ~45% detection efficiency on faint/short trails).
+SAT_TRAIL_CCD_RATE = 0.045
 # Physical flux-linear brighter-fatter PSF area slope d(ln T)/dx_bf [mag^-1 at mag=20], matching ShapePipe gp_kernel.
 BRIGHTER_FATTER_SLOPE = -2.9e-4
 _BF_MAG_REF = 20.0
