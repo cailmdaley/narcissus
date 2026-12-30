@@ -40,6 +40,7 @@ from ..cosmology.theory import (
     RHO_CRIT_H2,
     Cosmology,
     RadialWindow,
+    _membership_windows,
     comoving_distance,
     growth_rate,
     hubble_e,
@@ -220,7 +221,7 @@ def shell_average(
     n_shells = len(shells)
     if callable(param):
         vals = []
-        for sh in shells:
+        for sh in _membership_windows(shells):
             z_s, nz_s = restrict_nz(z_nz, jnp.asarray(nz), sh)
             norm = jnp.trapezoid(nz_s, z_s)
             f_s = jnp.asarray(param(z_s))
@@ -969,6 +970,7 @@ def sample_galaxies(
     words = _seed_words(key)
 
     nz_np = np.asarray(nz, dtype=np.float64)
+    mem_shells = _membership_windows(shells)
     rates, factors, tables = [], [], []
     for s in range(n_shells):
         d_s = deltas_np[s]
@@ -997,7 +999,7 @@ def sample_galaxies(
 
         rates.append(rate if nbar[s] > 0 else None)
         factors.append(factor)
-        tables.append(_pdf_tables(*restrict_nz(z_nz, nz_np, shells[s])) if nbar[s] > 0 else None)
+        tables.append(_pdf_tables(*restrict_nz(z_nz, nz_np, mem_shells[s])) if nbar[s] > 0 else None)
 
     if alm_np is None:
         ra, dec, z, shell, shell_counts = _draw_catalogue(rates, tables, npix, words, nthreads)
@@ -1224,7 +1226,8 @@ def _sample_galaxies_device(deltas, shells, z_nz, nz, ngal, key, device, *, bias
     put = partial(jax.device_put, device=device)
     vis = None if visibility is None else np.asarray(visibility)
     nz_np = np.asarray(nz, dtype=np.float64)
-    tables = [_pdf_tables(*restrict_nz(z_nz, nz_np, sh)) if n > 0 else None for sh, n in zip(shells, nbar)]
+    mem_shells = _membership_windows(shells)
+    tables = [_pdf_tables(*restrict_nz(z_nz, nz_np, sh)) if n > 0 else None for sh, n in zip(mem_shells, nbar)]
     width = max((t[0].size for t in tables if t is not None), default=0)
     out = {"ra": [], "dec": [], "z": []}
     shell_counts = np.zeros(n_shells, dtype=np.int64)

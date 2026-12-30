@@ -168,7 +168,7 @@ def test_pm_particles_gradient():
 
     g_lat, g_om = jax.grad(loss, argnums=(0, 1))(latents, 0.3)
     direction = jax.random.normal(jax.random.key(8), latents.shape)
-    eps = 1e-5
+    eps = 1e-6
     fd = (loss(latents + eps * direction, 0.3) - loss(latents - eps * direction, 0.3)) / (2 * eps)
     np.testing.assert_allclose(jnp.vdot(g_lat, direction), fd, rtol=1e-4)
     fd_om = (loss(latents, 0.3 + eps) - loss(latents, 0.3 - eps)) / (2 * eps)
@@ -605,3 +605,19 @@ def test_constrained_linear_field_modes_and_gradients():
     fd_l = (loss(delta_obs, lat_fill + eps * dir_l, r_k_unit) - loss(delta_obs, lat_fill - eps * dir_l, r_k_unit)) / (2 * eps)
     np.testing.assert_allclose(jnp.vdot(g_do, dir_o), fd_o, rtol=1e-6)
     np.testing.assert_allclose(jnp.vdot(g_lat, dir_l), fd_l, rtol=1e-6)
+
+
+def test_lpt_and_tidal_axis_permutation_symmetry():
+    """Swapping x, y, z axes on an even grid permutes 1LPT/2LPT displacements and tidal fields identically."""
+    n, box = 16, 200.0
+    delta = jax.random.normal(jax.random.key(71), (n, n, n))
+    psi1, psi2 = nbody.lpt(delta, box)
+    # Swap axes 0 (x) and 2 (z), which differs between fftfreq and rfftfreq at Nyquist.
+    delta_xz = jnp.swapaxes(delta, 0, 2)
+    psi1_xz, psi2_xz = nbody.lpt(delta_xz, box)
+    np.testing.assert_allclose(np.asarray(psi1_xz), np.asarray(jnp.swapaxes(psi1, 0, 2)[..., [2, 1, 0]]), atol=1e-12)
+    np.testing.assert_allclose(np.asarray(psi2_xz), np.asarray(jnp.swapaxes(psi2, 0, 2)[..., [2, 1, 0]]), atol=1e-12)
+
+    s2 = nbody.lagrangian_fields(delta, box, ("s2",))[..., 0]
+    s2_xz = nbody.lagrangian_fields(delta_xz, box, ("s2",))[..., 0]
+    np.testing.assert_allclose(np.asarray(s2_xz), np.asarray(jnp.swapaxes(s2, 0, 2)), atol=1e-12)

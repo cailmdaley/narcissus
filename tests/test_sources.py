@@ -477,3 +477,52 @@ def test_recipes_shear_and_threextwopt_source_and_lens_effects():
         grads = jax.grad(ld_fn, argnums=(0, 1, 2))(jnp.asarray(1.0), jnp.asarray(1.3), jnp.array([1.8]))
         for g in grads:
             assert np.all(np.isfinite(g)) and float(jnp.max(jnp.abs(g))) > 0.0
+
+
+def test_sample_sources_volume_weighted_nbody_shells_and_sersic_n(small_lightcone):
+    """Volume-weighted `nbody.shell_windows` divide galaxies by redshift, not shell volume, and keep `sersic_n`."""
+    from narcissus.fields import nbody
+
+    lc = small_lightcone
+    cosmo = lc["cosmo"]
+    chi_edges = np.linspace(300.0, 2700.0, len(lc["shells"]) + 1)
+    nbody_shells = nbody.shell_windows(cosmo, chi_edges)
+    # partition_nz(method="restrict") must preserve the exact integral of n(z) on the shell range, not scale by chi^2/E.
+    z = np.linspace(0.0, 1.8, 1001)
+    nz = np.exp(-0.5 * ((z - 0.5) / 0.15) ** 2)
+    z_lo, z_hi = float(nbody_shells[0].za[0]), float(nbody_shells[-1].za[-1])
+    in_range = (z >= z_lo) & (z <= z_hi)
+    expected_int = float(np.trapezoid(nz[in_range], z[in_range]))
+    parts = theory.partition_nz(z, nz, nbody_shells, method="restrict")
+    np.testing.assert_allclose(np.sum(parts), expected_int, rtol=1e-3)
+
+    # Disjoint unit tophats on the same redshift edges give the same partition and galaxy count scale.
+    unit_shells = [theory.RadialWindow(za=s.za, wa=np.ones_like(np.asarray(s.wa)), zeff=s.zeff) for s in nbody_shells]
+    parts_unit = theory.partition_nz(z, nz, unit_shells, method="restrict")
+    np.testing.assert_allclose(parts, parts_unit, rtol=1e-12)
+
+    cat = sources.sample_sources(
+        lc["deltas"],
+        lc["kappa_alm"],
+        nbody_shells,
+        jax.random.key(31),
+        tables=lc["tables"],
+        detection_band="cfht_megacam-r",
+        mag_limit=23.0,
+        draw_mag_margin=0.5,
+        density_scale=1e-4,
+    )
+    cat_unit = sources.sample_sources(
+        lc["deltas"],
+        lc["kappa_alm"],
+        unit_shells,
+        jax.random.key(31),
+        tables=lc["tables"],
+        detection_band="cfht_megacam-r",
+        mag_limit=23.0,
+        draw_mag_margin=0.5,
+        density_scale=1e-4,
+    )
+    assert cat.size == cat_unit.size and cat.size > 0
+    assert cat.sersic_n.shape == (cat.size,)
+    assert np.all(np.isfinite(cat.sersic_n)) and np.all(cat.sersic_n > 0.0)

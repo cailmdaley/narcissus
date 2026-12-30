@@ -4,14 +4,18 @@ Catalogue schema
 ----------------
 - ``c``: length-``n`` arrays ``mag``, ``hlr`` (arcsec), optional ``kappa``,
   ``ra``, ``dec``, ``e_int`` ``(n, 2)`` (required with a shapes layer),
+  ``e`` ``(n, 2)`` (optional pre-lensed/aligned ellipticity; un-lensed by
+  ``-g`` so intrinsic alignments in ``e`` enter the shapes layer),
   ``gamma`` ``(n, 2)`` (the shear; required with a shear-response or
   shear-coupling layer, which act on ``gamma / (1 - kappa)``), and any extra
   input columns used by the model (e.g. ``blend_flux``, ``blend_dmag``,
   ``blend_dist``).
 - ``cond``: ``transfer`` (`TransferModel`), optional ``selection`` mapping
-  column names to ``(lo, hi)`` or ``(lo, hi, width)``, ``e_psf`` ``(2,)`` or
-  ``(n, 2)`` (required with a shapes layer), optional ``features(c_lensed,
-  cond) -> inputs``, and any condition columns used by the model.
+  column names to ``(lo, hi)`` or ``(lo, hi, width)``, optional ``m``
+  (scalar, per-bin, or per-galaxy multiplicative shear calibration),
+  ``e_psf`` ``(2,)`` or ``(n, 2)`` (required with a shapes layer), optional
+  ``features(c_lensed, cond) -> inputs``, and any condition columns used by
+  the model.
 - ``c_hat``: aligned arrays ``ra``, ``dec`` (when in ``c``), ``p_det``,
   ``weight``, ``model.measurement.output_names``, and ``e`` ``(n, 2)`` (when
   ``model.shapes`` is set).
@@ -26,6 +30,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 
+from ..galaxies.catalog import per_galaxy
 from . import transfer
 
 __all__ = ["draw_latents", "observe", "observe_sampled"]
@@ -153,10 +158,36 @@ def _run(
     n = next(iter(c_lensed.values())).shape[0]
     inputs = _build_inputs(model, c_lensed, cond, n)
     dtype = next(iter(inputs.values())).dtype
-    e_int = jnp.asarray(c_lensed["e_int"], dtype=dtype) if model.shapes is not None else None
     e_psf = jnp.broadcast_to(jnp.asarray(cond["e_psf"], dtype=dtype), (n, 2)) if model.shapes is not None else None
     needs_gamma = model.shapes is not None and (model.response is not None or model.coupling is not None)
-    g = transfer.reduced_shear(c_lensed["gamma"], c_lensed.get("kappa")).astype(dtype) if needs_gamma else None
+    g_true = (
+        transfer.reduced_shear(c_lensed["gamma"], c_lensed.get("kappa")).astype(dtype)
+        if needs_gamma or (model.shapes is not None and "e" in c_lensed and "gamma" in c_lensed)
+        else None
+    )
+    if model.shapes is not None:
+        e_rand = jnp.asarray(c_lensed["e_int"], dtype=dtype)
+        if "e" in c_lensed:
+            e_obs_true = jnp.asarray(c_lensed["e"], dtype=dtype)
+            e_aligned = transfer.lensed_ellipticity(e_obs_true, -g_true) if g_true is not None else e_obs_true
+        else:
+            e_aligned = e_rand
+        if cond.get("m") is not None:
+            tomo_bin = c_lensed.get("tomo_bin", cond.get("tomo_bin"))
+            m = (
+                per_galaxy(cond["m"], tomo_bin, n, dtype)
+                if tomo_bin is not None
+                else jnp.broadcast_to(jnp.asarray(cond["m"], dtype=dtype), (n,))
+            )
+            scale = (1.0 + m)[:, None]
+            e_int = e_rand + scale * (e_aligned - e_rand)
+            g = g_true * scale if needs_gamma else None
+        else:
+            e_int = e_aligned
+            g = g_true if needs_gamma else None
+    else:
+        e_int = None
+        g = None
 
     raw = transfer.apply(
         model, inputs, latents, selection="sample" if sampled else "expected",
