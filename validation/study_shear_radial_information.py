@@ -26,7 +26,7 @@ bg = nbody.background(cosmo)
 to_dh = 100.0 * H / theory.C_KMS
 
 
-def shells(edges, ramp):
+def shells(edges, ramp, nz_lens=cond["nz_lens"]):
     """Distances, each shell's share of a particle, its lensing weight per source bin, and of the galaxies per lens bin."""
     chi = np.linspace(edges[0], edges[-1], 2401)
     c = nbody.ramp_centres(edges, ramp)
@@ -43,15 +43,15 @@ def shells(edges, ramp):
         behind = (w / w.sum()) @ np.clip(1.0 - chi[None] / chi_z[:, None], 0.0, None)
         kernel = 1.5 * cosmo.omega_m * to_dh**2 * chi / a * behind
         kappa.append(np.trapezoid(share * kernel, chi, axis=1))
-    for nz in cond["nz_lens"]:
+    for nz in nz_lens:
         per_chi = np.interp(chi, chi_z, nz * np.gradient(cond["z_nz"], chi_z))
         got = np.trapezoid(share / np.maximum(share.sum(0), 1e-12) * per_chi, chi, axis=1)
         lens.append(got / got.sum())
     return chi, share, np.asarray(bg.at(bg.d1, jnp.asarray(a))), np.array(kappa), np.array(lens)
 
 
-def covariance(ell, chi, share, growth):
-    k = np.concatenate([np.geomspace(2e-5, 2e-3, 60)[:-1], np.arange(2e-3, 0.15 + ell / chi[0], 1.2e-3)])
+def covariance(ell, chi, share, growth, dk=1.2e-3):
+    k = np.concatenate([np.geomspace(2e-5, 2e-3, 60)[:-1], np.arange(2e-3, 0.15 + ell / chi[0], dk)])
     pk = np.asarray(theory.linear_matter_power(cosmo, jnp.asarray(k), 0.0))
     norm = share * chi**2
     norm = norm / np.trapezoid(norm, chi, axis=1)[:, None]
@@ -77,4 +77,38 @@ for name, edges, ramp in (("shells of 100, as the box", cond["chi_edges"], study
         rows.append(dict(ell=ell, galaxies=fixed(cov, galaxies), shear=fixed(cov, shear), both=fixed(cov, np.concatenate([galaxies, shear]))))
         print(name, {k: round(v, 3) for k, v in rows[-1].items()}, flush=True)
     out[name] = rows
+
+# What the mock's survey and its shells leave out, averaged over multipoles 4 to 10. Shear feels all the
+# matter up to the sources; the numbers fixed are those of the twelve shells, with the matter outside
+# them either absent, as in the mock, or present with a known covariance.
+EDGES = np.concatenate([[20.0, 100.0, 200.0], np.arange(300.0, 1501.0, 100.0), np.arange(1700.0, 2801.0, 200.0)]) / H
+NEAR, INSIDE = np.arange(len(EDGES) - 1) < 2 + 1, slice(3, 15)
+z = np.asarray(cond["z_nz"])
+side_by_side = np.array([np.clip((z - lo) / 0.01 + 0.5, 0, 1) - np.clip((z - lo - 0.1) / 0.01 + 0.5, 0, 1) for lo in (0.12, 0.22, 0.32, 0.42)])
+
+
+def fixed_inside(cov, rows, present):
+    """`trace(1 - posterior / prior)` of the twelve shells when the shells of `present` exist."""
+    rows = rows * present
+    prior, cross = cov[INSIDE, INSIDE], cov[INSIDE] @ rows.T
+    return float(np.trace(np.linalg.solve(prior, cross @ np.linalg.solve(rows @ cov @ rows.T + np.eye(len(rows)), cross.T))))
+
+
+ells, everything = np.array([4, 6, 8, 10]), np.ones(len(EDGES) - 1)
+inside = np.zeros_like(everything)
+inside[INSIDE] = 1.0
+cases = {"as the mock": inside, "and matter beyond 1500": everything * ~NEAR, "and matter nearer than 300": inside + NEAR, "and both": everything}
+out["leaves out"] = {}
+for bins, nz_lens in (("two lens bins", cond["nz_lens"]), ("four lens bins side by side", side_by_side)):
+    chi, share, growth, kappa, lens = shells(EDGES, 0.0, nz_lens)
+    covs = [covariance(ell, chi, share, growth, 5e-4) for ell in ells]
+    for name, present in cases.items():
+        numbers = []
+        for ell, cov in zip(ells, covs):
+            galaxies = 1.5 * np.sqrt(study.NGAL_LENS * ARCMIN2 / (4 * np.pi)) * lens
+            shear = np.sqrt(study.NGAL_SOURCE * ARCMIN2 / (4 * np.pi) * (ell + 2) * (ell - 1) / (ell * (ell + 1))) / study.SIGMA_E * kappa
+            numbers.append([fixed_inside(cov, r, present) for r in (galaxies, shear, np.concatenate([galaxies, shear]))])
+        g, s, b = np.average(numbers, axis=0, weights=2 * ells + 1)
+        out["leaves out"][f"{bins}, {name}"] = dict(galaxies=g, shear=s, both=b, shear_adds=b - g)
+        print(f"{bins}, {name}: galaxies {g:.2f}, shear {s:.2f}, both {b:.2f}, shear adds {b - g:.2f}", flush=True)
 open(sys.argv[1], "w").write(json.dumps(out, indent=1))

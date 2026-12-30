@@ -161,6 +161,8 @@ def test_ramped_recipe_shares_galaxies_and_lenses_its_cells():
     """Galaxies on a ramp are shared as particles are, and the convergence is the Born sum between ramp centres."""
     ramp = 150.0
     cond, theta = _cond(ramp=ramp)
+    with pytest.raises(ValueError, match="hard edges"):
+        threextwopt._shells({**cond, "shells": _cond()[0]["shells"]})
     shares = threextwopt._shells(cond)
     z = np.linspace(float(shares[0].za[0]) * 1.001, float(shares[-1].za[-1]) * 0.999, 400)
     np.testing.assert_allclose(sum(np.interp(z, s.za, s.wa, left=0.0, right=0.0) for s in shares), 1.0, atol=5e-3)

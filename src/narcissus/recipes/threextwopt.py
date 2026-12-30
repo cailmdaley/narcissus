@@ -79,6 +79,8 @@ def _shells(cond: Mapping[str, Any]) -> Any:
         return cond["shells"]
     # NumPy, not JAX: `theory.partition_nz` needs the windows concrete when `log_density` is compiled.
     if cond.get("ramp", 0.0):
+        if any(np.asarray(near.za)[-1] <= np.asarray(far.za)[0] for near, far in zip(cond["shells"][:-1], cond["shells"][1:])):
+            raise ValueError('cond["shells"] have hard edges but cond["ramp"] is set: build them with nbody.shell_windows(..., ramp=ramp)')
         out = []
         for s in cond["shells"]:
             total = sum(np.interp(s.za, t.za, t.wa, left=0.0, right=0.0) for t in cond["shells"])
