@@ -190,63 +190,81 @@ def compute_repeating_pairs(df):
 
 
 def build_matched_control(df, cut_mask, seed=42):
-    """For every vetoed row (cut_mask == True), find a unique non-vetoed star-exposure
-    matched in (BAND, BOX_ID, R_MAG, g-i, RA, DEC) without replacement.
-    Returns boolean mask of control-removed rows (same count as cut_mask).
+    """Star-level 1-to-1 matched control: for every vetoed unique star (COADD_OBJECT_ID),
+    find a unique non-vetoed star matched in (BOX_ID, R_MAG, g-i, RA, DEC, log(N_obs))
+    without replacement, then project that star-level mask onto all exposures of those stars.
+    Guarantees identical unique-star counts and matched exposure multiplicity for repeating pairs.
     """
     rng = np.random.default_rng(seed)
     ctrl_mask = np.zeros(len(df), dtype=bool)
-    gi = np.where((df["G_MAG"] > 0) & (df["I_MAG"] > 0), df["G_MAG"] - df["I_MAG"], 1.3)
-    mr = np.where((df["R_MAG"] > 0) & (df["R_MAG"] < 30), df["R_MAG"], 19.5)
-    ra = df["RA"].values
-    dec = df["DEC"].values
-    band = df["BAND"].values
-    box = df["BOX_ID"].values
 
-    for b in ["r", "i", "z"]:
-        for bx in range(3):
-            in_grp = (band == b) & (box == bx)
-            veto_idx = np.where(in_grp & cut_mask)[0]
-            pool_idx = np.where(in_grp & (~cut_mask))[0]
-            if len(veto_idx) == 0 or len(pool_idx) == 0:
-                continue
-            # Standardize features: (m_r / 0.25, (g-i) / 0.25, RA*cos(dec) / 1.5, Dec / 1.5)
-            cosd = np.cos(np.deg2rad(np.median(dec[in_grp])))
-            feat_pool = np.column_stack([
-                mr[pool_idx] / 0.25,
-                gi[pool_idx] / 0.25,
-                (ra[pool_idx] * cosd) / 1.5,
-                dec[pool_idx] / 1.5,
-            ])
-            feat_veto = np.column_stack([
-                mr[veto_idx] / 0.25,
-                gi[veto_idx] / 0.25,
-                (ra[veto_idx] * cosd) / 1.5,
-                dec[veto_idx] / 1.5,
-            ])
-            tree = cKDTree(feat_pool)
-            # Query k=15 nearest neighbors to allow greedy 1-to-1 matching without replacement
-            k = min(15, len(pool_idx))
-            _, nbrs = tree.query(feat_veto, k=k, workers=2)
-            used = np.zeros(len(pool_idx), dtype=bool)
-            order = rng.permutation(len(veto_idx))
-            matched_local = []
-            for oi in order:
-                row_nbrs = nbrs[oi] if k > 1 else [nbrs[oi]]
-                picked = -1
-                for nb in row_nbrs:
-                    if not used[nb]:
-                        picked = nb
-                        break
-                if picked < 0:
-                    # Fallback: random unused in same band+box
-                    avail = np.where(~used)[0]
-                    if len(avail) == 0:
-                        continue
-                    picked = int(rng.choice(avail))
-                used[picked] = True
-                matched_local.append(pool_idx[picked])
-            ctrl_mask[matched_local] = True
+    # Build star-level table (assign negative unique IDs to rare rows with COADD_OBJECT_ID <= 0)
+    cid = df["COADD_OBJECT_ID"].values.copy()
+    bad = cid <= 0
+    if np.any(bad):
+        cid[bad] = -np.arange(1, int(bad.sum()) + 1, dtype=cid.dtype)
+
+    tmp = pd.DataFrame({
+        "cid": cid,
+        "box": df["BOX_ID"].values,
+        "mr": np.where((df["R_MAG"] > 0) & (df["R_MAG"] < 30), df["R_MAG"].values, 19.5),
+        "gi": np.where((df["G_MAG"] > 0) & (df["I_MAG"] > 0), (df["G_MAG"] - df["I_MAG"]).values, 1.3),
+        "ra": df["RA"].values,
+        "dec": df["DEC"].values,
+        "veto": cut_mask.astype(bool),
+    })
+    stars = tmp.groupby("cid", as_index=False).agg(
+        box=("box", "first"),
+        mr=("mr", "first"),
+        gi=("gi", "first"),
+        ra=("ra", "mean"),
+        dec=("dec", "mean"),
+        nobs=("veto", "size"),
+        veto=("veto", "any"),
+    )
+    ctrl_cids = set()
+    for bx in range(3):
+        in_bx = stars["box"].values == bx
+        veto_idx = np.where(in_bx & stars["veto"].values)[0]
+        pool_idx = np.where(in_bx & (~stars["veto"].values))[0]
+        if len(veto_idx) == 0 or len(pool_idx) == 0:
+            continue
+        cosd = np.cos(np.deg2rad(np.median(stars["dec"].values[in_bx])))
+        feat_pool = np.column_stack([
+            stars["mr"].values[pool_idx] / 0.25,
+            stars["gi"].values[pool_idx] / 0.25,
+            (stars["ra"].values[pool_idx] * cosd) / 1.5,
+            stars["dec"].values[pool_idx] / 1.5,
+            np.log1p(stars["nobs"].values[pool_idx]) / 0.35,
+        ])
+        feat_veto = np.column_stack([
+            stars["mr"].values[veto_idx] / 0.25,
+            stars["gi"].values[veto_idx] / 0.25,
+            (stars["ra"].values[veto_idx] * cosd) / 1.5,
+            stars["dec"].values[veto_idx] / 1.5,
+            np.log1p(stars["nobs"].values[veto_idx]) / 0.35,
+        ])
+        tree = cKDTree(feat_pool)
+        k = min(20, len(pool_idx))
+        _, nbrs = tree.query(feat_veto, k=k, workers=2)
+        used = np.zeros(len(pool_idx), dtype=bool)
+        order = rng.permutation(len(veto_idx))
+        for oi in order:
+            row_nbrs = nbrs[oi] if k > 1 else [nbrs[oi]]
+            picked = -1
+            for nb in row_nbrs:
+                if not used[nb]:
+                    picked = nb
+                    break
+            if picked < 0:
+                avail = np.where(~used)[0]
+                if len(avail) == 0:
+                    continue
+                picked = int(rng.choice(avail))
+            used[picked] = True
+            ctrl_cids.add(stars["cid"].values[pool_idx[picked]])
+
+    ctrl_mask = np.isin(cid, list(ctrl_cids))
     return ctrl_mask
 
 
@@ -335,11 +353,15 @@ def main():
             | (des["dr4_sep2"] < 1.5) | dr4_blended_pos | dr4_gal_pos
         )
     )
-    des["cut_dr4_C"] = (
+    # Scan-law-safe Cut C (no fixed global ipd_gof_harmonic_amplitude threshold, which varies 1.8x with ecliptic latitude)
+    des["cut_dr4_C_noamp"] = (
         des["dr4_matched"] & (
-            (des["dr4_ruwe"] > 1.2) | (des["dr4_fmp"] > 1) | (des["dr4_amp"] > 0.20)
+            (des["dr4_ruwe"] > 1.2) | (des["dr4_fmp"] > 1)
             | dr4_nss_pos | (des["dr4_sep2"] < 2.0) | dr4_blended_pos | dr4_gal_pos
         )
+    )
+    des["cut_dr4_C"] = (
+        des["cut_dr4_C_noamp"] | (des["dr4_matched"] & (des["dr4_amp"] > 0.20))
     )
     des["cut_dr4_naiveA"] = (
         des["dr4_matched"] & ((des["dr4_ruwe"] > 1.4) | (des["dr4_fmp"] > 2) | dr4_nss_pos)
@@ -356,9 +378,9 @@ def main():
     riz = des.loc[des["is_riz"]].reset_index(drop=True)
     log(f"Shear bands (r,i,z): {len(riz):,} star-exposures, {riz['COADD_OBJECT_ID'].nunique():,} unique COADD_OBJECT_IDs")
 
-    # Build 1-to-1 matched controls for each cut
-    log("Building 1-to-1 (m_r, g-i, RA, Dec, BAND) matched controls...")
-    for cname in ["cut_dr4_A", "cut_dr4_C", "cut_dr4_naiveA", "cut_dr3_A"]:
+    # Build star-level 1-to-1 matched controls for each cut
+    log("Building star-level 1-to-1 (m_r, g-i, RA, Dec, N_obs) matched controls...")
+    for cname in ["cut_dr4_A", "cut_dr4_C_noamp", "cut_dr4_C", "cut_dr4_naiveA", "cut_dr3_A"]:
         riz[f"ctrl_{cname}"] = build_matched_control(riz, riz[cname].values, seed=100 + len(cname))
 
     # Save enriched r,i,z parquet for treecorr script
@@ -496,9 +518,9 @@ def main():
     results["binary_classes"] = class_stats
 
     # 4. Matched-control veto evaluation (unweighted & DES band-S/N weighted)
-    log("Evaluating matched-control binary vetoes...")
+    log("Evaluating star-level matched-control binary vetoes...")
     veto_res = {}
-    for cname in ["cut_dr4_A", "cut_dr4_C", "cut_dr4_naiveA", "cut_dr3_A"]:
+    for cname in ["cut_dr4_A", "cut_dr4_C_noamp", "cut_dr4_C", "cut_dr4_naiveA", "cut_dr3_A"]:
         v_drop = riz[cname].values
         c_drop = riz[f"ctrl_{cname}"].values
         keep_base = np.ones(len(riz), dtype=bool)
