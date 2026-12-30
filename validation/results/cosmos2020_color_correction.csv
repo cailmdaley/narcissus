@@ -1,4 +1,4 @@
-# COSMOS2020 Farmer minus CLAUDS+HSC galaxy colors, (band - r) in mag, by observed COSMOS2020 r. Subtract from COSMOS2020 before fitting colors.
+# COSMOS2020 Farmer minus CLAUDS+HSC galaxy colors, (band - r) in mag, by observed COSMOS2020 r. Subtract from COSMOS2020 before fitting colors. The u column is 0.05 too high (CLAUDS u is too bright in COSMOS, by SDSS stars): subtract 0.05 from u_minus_r first.
 r_mag,u_minus_r,g_minus_r,i_minus_r,z_minus_r
 19.750,0.0483,-0.0231,0.0298,0.0455
 21.000,0.0628,-0.0118,0.0306,0.0430
