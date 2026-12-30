@@ -5,6 +5,9 @@
 Writes `sampled.json` in DIR. Two summaries are biased by a finite chain: noise in the posterior mean lowers its correlation
 with the truth, and spread about that mean is too small. Beside each plain value stands one corrected by the two chains, whose
 noises are independent: products of one mean with the other carry none, and the chains' difference measures it.
+
+Radial numbers compare the spread of the draws with a prior. The linear prior leaves out what particles add to the
+shells (graininess that depends on the field), so they are also given against the full model's own prior, from random fields.
 """
 
 import json
@@ -13,6 +16,7 @@ import sys
 
 import study_shear_and_galaxies_recovery as run
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -20,6 +24,18 @@ out = Path(sys.argv[1])
 linear = json.loads((out / "linear.json").read_text())
 setup = run.Setup()
 _, shells_of = setup.linear_operator()
+N_PRIOR = 100
+harm, _ells = run.shell_harmonics()
+_matter = jax.jit(setup.matter)
+_draws = np.stack([(harm @ np.asarray(_matter(jax.random.normal(jax.random.key(90000 + i), (run.N,) * 3, jnp.float64))).T).T for i in range(N_PRIOR)])
+_draws -= _draws.mean(0)
+
+
+def full_prior(ell):
+    """Shell covariance of the full model at one multipole, scaled so that its inverse is unbiased."""
+    i = np.flatnonzero(_ells == ell)
+    dof, p = (N_PRIOR - 1) * len(i), _draws.shape[1]
+    return np.einsum("dsm,dtm->st", _draws[:, :, i], _draws[:, :, i]) / (dof - p - 1)
 
 
 def rhat_ess(x):
@@ -75,19 +91,22 @@ for file in sorted(out.glob("*_s[0-9].npz")):
     da = alm - alm.mean(0)
     share = kept / kept.sum()
     gap = d["alm_0"].mean(0) - d["alm_1"].mean(0)
-    numbers, corrected_numbers = [], []
+    numbers, corrected_numbers, full_numbers = [], [], []
     for lo, hi in run.BANDS_ELL:
-        per, corrected, weight = [], [], []
+        per, corrected, full, weight = [], [], [], []
         for ell in range(lo, hi + 1):
             i = np.flatnonzero(ells == ell)
             prior = np.array(linear["prior_shell_covariance"][str(ell)])
             post = np.einsum("dsm,dtm->st", da[:, :, i], da[:, :, i]) / len(da) / len(i)
             per.append(run.fixed_numbers(prior, post))
             # Spread about the pooled mean falls short by that mean's own variance.
-            corrected.append(run.fixed_numbers(prior, post + share.prod() * gap[:, i] @ gap[:, i].T / len(i)))
+            post = post + share.prod() * gap[:, i] @ gap[:, i].T / len(i)
+            corrected.append(run.fixed_numbers(prior, post))
+            full.append(run.fixed_numbers(full_prior(ell), post))
             weight.append(len(i))
         numbers.append(float(np.average(per, weights=weight)))
         corrected_numbers.append(float(np.average(corrected, weights=weight)))
+        full_numbers.append(float(np.average(full, weights=weight)))
     b1 = np.concatenate([d["b1_0"], d["b1_1"]])
     plain = run.scores(setup, z, s, d["z_true"], d["true_shells"])
     pooled, crossed = dots(z, s, z, s), dots(d["z_0"], d["s_0"], d["z_1"], d["s_1"])
@@ -96,7 +115,7 @@ for file in sorted(out.glob("*_s[0-9].npz")):
         draws=[int(x) for x in kept], accept=[float(d[f"prob_{c}"].mean()) for c in range(2)], step=[float(d[f"eps_{c}"][-1]) for c in range(2)], convergence=diag,
         sampled=plain, sampled_corrected=corrected,
         linear_same_sky=run.scores(setup, d["linear_mean"], lin_s, d["z_true"], d["true_shells"]),
-        radial_numbers_fixed_bands=numbers, radial_numbers_fixed_corrected=corrected_numbers,
+        radial_numbers_fixed_bands=numbers, radial_numbers_fixed_corrected=corrected_numbers, radial_numbers_fixed_full_prior=full_numbers,
         b1=dict(mean=b1.mean(0).tolist(), sd=b1.std(0, ddof=1).tolist(), linear=d["linear_b1"].tolist(), linear_sd=d["linear_b1_sd"].tolist()) if case != "shear" else None,
         pulls=dict(well_measured=stat(pull[curve > 3]), poorly_measured=stat(pull[curve <= 3]),
                    shell_harmonics=stat(alm_pull[:, ells >= 2].ravel())),
