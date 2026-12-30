@@ -815,21 +815,35 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
     if len(gal["flux"]):
         x0_g, y0_g, _, _ = gal[arms[0]]
         g_size = gal["size"]
-        g_flux, g_render = make_renderer(x0_g, y0_g, gal["bright"], g_size, gal["flux"], gal.get("b_ln"))
         use_bd = "bf" in gal
-        if use_bd:
+        split_color = use_bd and ("b_ln_bulge" in gal) and ("b_ln_disk" in gal)
+        if split_color:
             w_d = (1.0 - gal["bf"]).astype(np.float32)
             w_b = gal["bf"].astype(np.float32)
             d_hlr, d_n = gal["d_hlr"], gal["d_n"]
             b_hlr, b_n = gal["b_hlr"], gal["b_n"]
-        for arm in arms:
-            x, y, g1, g2 = gal[arm]
-            if use_bd:
+            d_flux, d_render = make_renderer(x0_g, y0_g, gal["bright"] & (w_d > 0), g_size, gal["flux"] * w_d, gal["b_ln_disk"])
+            b_flux, b_render = make_renderer(x0_g, y0_g, gal["bright"] & (w_b > 0), g_size, gal["flux"] * w_b, gal["b_ln_bulge"])
+            for arm in arms:
+                x, y, g1, g2 = gal[arm]
                 bg1, bg2 = gal[f"b_{arm}"]
-                sersic = ((w_d, d_hlr, d_n, g1, g2), (w_b, b_hlr, b_n, bg1, bg2))
-            else:
-                sersic = (gal["hlr"], gal["n"], g1, g2)
-            draw_batched(out[arm], x, y, g_flux, g_size, sersic, g_render)
+                draw_batched(out[arm], x, y, d_flux, g_size, (d_hlr, d_n, g1, g2), d_render)
+                draw_batched(out[arm], x, y, b_flux, g_size, (b_hlr, b_n, bg1, bg2), b_render)
+        else:
+            g_flux, g_render = make_renderer(x0_g, y0_g, gal["bright"], g_size, gal["flux"], gal.get("b_ln"))
+            if use_bd:
+                w_d = (1.0 - gal["bf"]).astype(np.float32)
+                w_b = gal["bf"].astype(np.float32)
+                d_hlr, d_n = gal["d_hlr"], gal["d_n"]
+                b_hlr, b_n = gal["b_hlr"], gal["b_n"]
+            for arm in arms:
+                x, y, g1, g2 = gal[arm]
+                if use_bd:
+                    bg1, bg2 = gal[f"b_{arm}"]
+                    sersic = ((w_d, d_hlr, d_n, g1, g2), (w_b, b_hlr, b_n, bg1, bg2))
+                else:
+                    sersic = (gal["hlr"], gal["n"], g1, g2)
+                draw_batched(out[arm], x, y, g_flux, g_size, sersic, g_render)
     return x0, y0, out
 
 
@@ -893,6 +907,9 @@ def draw_light(
     colored = band in HSC and not achromatic and f"gal_{moment}" in truth
     if colored:
         gal["b_ln"] = truth[f"gal_{moment}"][i].astype(float)
+        if use_bd and f"gal_{moment}_BULGE" in truth and f"gal_{moment}_DISK" in truth:
+            gal["b_ln_bulge"] = truth[f"gal_{moment}_BULGE"][i].astype(float)
+            gal["b_ln_disk"] = truth[f"gal_{moment}_DISK"][i].astype(float)
     for arm, (parts, _) in arms.items():
         x, y, g1, g2 = galaxies_of(truth, layers, parts, component="disk" if use_bd else None, idx=i)
         gal[arm] = np.stack([*pixel(x, y), g1, g2])

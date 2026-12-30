@@ -60,6 +60,7 @@ def draw_five_band_block(
     colors: str | Path | None = None,
     bulge_disk: bool = True,
     binaries: bool = True,
+    match_real_morphology: bool = True,
     mode: str = "shears",
     arms: Sequence[str] | None = None,
     delivered: str | Path = "",
@@ -73,6 +74,13 @@ def draw_five_band_block(
     single_component: bool = False,
     position_errors: dict[str, float] = POSITION_ERRORS,
     color_law_shift: dict[str, tuple[float, float]] | None = None,
+    lanczos: bool | int = 7,
+    brighter_fatter_slope: float | None = None,
+    sky_slope: bool = True,
+    satellite_trail_rate: float | None = None,
+    serial_cti: bool | None = None,
+    untrimmed: bool = False,
+    gaia_bprp_noise: bool = True,
     swarp: str = "",
     workers: int | None = None,
     work_dir: str | Path | None = None,
@@ -121,6 +129,7 @@ def draw_five_band_block(
             colors=colors,
             bulge_disk=bulge_disk,
             binaries=binaries,
+            match_real_morphology=match_real_morphology,
         )
 
     bright_path: Path | str = ""
@@ -132,6 +141,16 @@ def draw_five_band_block(
     images_out = Path(work_dir) if work_dir is not None else (set_root / "images" / pair)
     images_out.mkdir(parents=True, exist_ok=True)
 
+    r_extra: dict[str, Any] = {
+        "lanczos": lanczos,
+        "sky_slope": sky_slope,
+        "serial_cti": serial_cti,
+        "untrimmed": untrimmed,
+    }
+    if brighter_fatter_slope is not None:
+        r_extra["brighter_fatter_slope"] = brighter_fatter_slope
+    if satellite_trail_rate is not None:
+        r_extra["satellite_trail_rate"] = satellite_trail_rate
     drawn_arms = draw_r_band(
         cfg,
         truth_path,
@@ -149,6 +168,7 @@ def draw_five_band_block(
         workers=workers,
         kit_dir=kit_dir,
         val_stars_path=val_stars_path,
+        **r_extra,
     )
 
     donor_paths: dict[str, str] = {}
@@ -187,8 +207,12 @@ def draw_five_band_block(
     gaia_dir = set_root / "gaia" / pair
     seed = int(pair) if pair.isdigit() else int(cfg.get("seed", 0))
     b_paths = [bright_path] if bright_path else None
-    star_cat, bin_cat = write_gaia_from_truth([truth_path], gaia_dir, seed=seed, bright_stars_paths=b_paths)
-    dr4_cat = write_gaia_dr4_from_truth([truth_path], gaia_dir / "gaia_dr4.h5", seed=seed, bright_stars_paths=b_paths)
+    star_cat, bin_cat = write_gaia_from_truth(
+        [truth_path], gaia_dir, seed=seed, bright_stars_paths=b_paths, bprp_noise=gaia_bprp_noise
+    )
+    dr4_cat = write_gaia_dr4_from_truth(
+        [truth_path], gaia_dir / "gaia_dr4.h5", seed=seed, bright_stars_paths=b_paths, bprp_noise=gaia_bprp_noise
+    )
 
     return {
         "pair": pair,

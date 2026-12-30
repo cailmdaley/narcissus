@@ -12,6 +12,7 @@ from narcissus.observe.pixels import _shapepipe_gaia_config
 from narcissus.survey.surveys.stars import (
     BINARY_VETO_RATE,
     SINGLE_STAR_KEEP,
+    add_gaia_bprp_noise,
     classify_gaia_stars,
     stars_as_gaia_lists_them,
     gaia_g_from_r,
@@ -87,7 +88,7 @@ def test_write_gaia_catalogs_merges_bright_stars_and_separates_singles(tmp_path:
     bcol = np.array([0.8, 1.4])
 
     star_path, bin_path = write_gaia_catalogs(
-        tmp_path, ra, dec, mag, bp_rp=bp_rp, bright_ra=bra, bright_dec=bdec, bright_g=bg, bright_bp_rp=bcol, seed=3
+        tmp_path, ra, dec, mag, bp_rp=bp_rp, bright_ra=bra, bright_dec=bdec, bright_g=bg, bright_bp_rp=bcol, seed=3, bprp_noise=False
     )
     stars = np.load(star_path)
     bins = np.load(bin_path)
@@ -219,3 +220,16 @@ def test_write_gaia_dr4_h5_matches_schema_and_excludes_faint_stars(tmp_path: Pat
     got = read_gaia_hdf5(out, 137.7, 138.3, 48.2, 48.8, g_max=19.0, epoch=2020.0)
     assert len(got["ra"]) >= 1
     assert np.isclose(got["phot_g_mean_mag"].min(), 11.0, atol=1e-4)
+
+
+def test_add_gaia_bprp_noise_scales_with_g_and_adds_missing():
+    rng = np.random.default_rng(7)
+    g_br = np.full(5000, 17.5)
+    g_ft = np.full(5000, 20.5)
+    col = np.full(5000, 1.5)
+    c_br = add_gaia_bprp_noise(g_br, col, rng)
+    c_ft = add_gaia_bprp_noise(g_ft, col, rng)
+    assert 0.005 < np.isnan(c_br).mean() < 0.03
+    assert 0.015 < np.isnan(c_ft).mean() < 0.06
+    assert 0.008 < np.nanstd(c_br - col) < 0.025
+    assert 0.15 < np.nanstd(c_ft - col) < 0.40

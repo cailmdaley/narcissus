@@ -1,10 +1,19 @@
+from astropy.io import fits
 import numpy as np
 
 from narcissus.images.delivered import (
+    BRIGHTER_FATTER_SLOPE,
     CEILING,
+    MEGACAM_UNTRIMMED_SHAPE,
+    SKY_SLOPE_MEDIAN,
+    apply_serial_cti,
     as_delivered,
+    brighter_fatter_dt,
     cosmic_rays,
+    pad_megacam_untrimmed,
     paired_sky_noise,
+    satellite_trails,
+    sky_gradient,
     sky_level,
     sky_photon_noise,
 )
@@ -86,3 +95,60 @@ def test_cosmic_rays_follow_the_real_counts_and_sizes():
     assert abs(out.sum() / 50 / (8000 * 1.75) - 1) < 0.02
     scaled = cosmic_rays(library, np.random.default_rng(2), (1000, 2048), scale=0.5)
     assert abs(scaled.sum() / 50 / (4000 * 1.75) - 1) < 0.03
+
+
+def test_brighter_fatter_dt_is_flux_linear_and_vanishes_faint():
+    mags = np.array([18.0, 20.0, 22.0, 26.0])
+    dt = brighter_fatter_dt(mags, BRIGHTER_FATTER_SLOPE)
+    assert np.all(dt > 0)
+    assert np.isclose(dt[0] / dt[1], 10.0 ** 0.8, rtol=1e-12)
+    assert dt[3] < 1e-5
+    # Derivative wrt x_bf equals BRIGHTER_FATTER_SLOPE
+    bf_norm = 0.4 * np.log(10.0)
+    x_bf = (1.0 - 10.0 ** (-0.4 * (mags[:3] - 20.0))) / bf_norm
+    np.testing.assert_allclose(np.diff(dt[:3]) / np.diff(x_bf), BRIGHTER_FATTER_SLOPE, rtol=1e-12)
+
+
+def test_sky_gradient_has_zero_mean_and_matches_prescribed_or_random_slope():
+    grad = sky_gradient(500.0, np.random.default_rng(1), shape=(200, 100), slope=(0.06, -0.04))
+    assert abs(float(grad.mean())) < 1e-4
+    np.testing.assert_allclose(float(grad[0, -1] - grad[0, 0]), 500.0 * 0.06, rtol=1e-5)
+    np.testing.assert_allclose(float(grad[-1, 0] - grad[0, 0]), -500.0 * 0.04, rtol=1e-5)
+    rng = np.random.default_rng(42)
+    amps = [float(np.hypot(g[0, -1] - g[0, 0], g[-1, 0] - g[0, 0]) / 500.0) for g in (sky_gradient(500.0, rng, (20, 20)) for _ in range(400))]
+    assert abs(np.median(amps) - SKY_SLOPE_MEDIAN) < 0.006
+
+
+def test_satellite_trails_rate_and_profile():
+    assert satellite_trails(13.0, np.random.default_rng(0), (200, 200), rate=0.0) == 0.0
+    hits = [satellite_trails(13.0, np.random.default_rng(s), (200, 200), rate=1.0) for s in range(30)]
+    nonempty = [h for h in hits if isinstance(h, np.ndarray) and h.max() > 0]
+    assert len(nonempty) >= 12
+    assert all(h.dtype == np.float32 and h.min() >= 0.0 for h in nonempty)
+
+
+def test_apply_serial_cti_trails_away_from_amplifier_and_preserves_flags():
+    img = np.full((4612, 2048), 400.0, dtype=np.float32)
+    img[100, 500] = 5000.0  # left half: trails to higher x (501, 502)
+    img[100, 1500] = 5000.0  # right half: trails to lower x (1499, 1498)
+    img[200, 100] = 0.0  # dead pixel
+    img[200, 200] = CEILING  # saturated pixel
+    out = apply_serial_cti(img, ccd=0, sky=400.0, rms=12.0, rhos=(0.15, 0.15))
+    assert out[100, 500] < 5000.0 and out[100, 501] > 400.0 and out[100, 499] == 400.0
+    assert out[100, 1500] < 5000.0 and out[100, 1499] > 400.0 and out[100, 1501] == 400.0
+    assert out[200, 100] == 0.0 and out[200, 200] == CEILING
+    # Zero trap density is a no-op
+    noop = apply_serial_cti(img, ccd=0, sky=400.0, rms=12.0, rhos=(0.0, 0.0))
+    np.testing.assert_array_equal(noop, img)
+
+
+def test_pad_megacam_untrimmed_geometry_and_header():
+    sci = np.full((4612, 2048), 350, dtype=np.int16)
+    sci[10, 20] = 1234
+    hdr = fits.Header({"NAXIS": 2, "NAXIS1": 2048, "NAXIS2": 4612, "CRPIX1": 1000.0, "CRPIX2": 2000.0})
+    full, h_out = pad_megacam_untrimmed(sci, hdr, rng=np.random.default_rng(3))
+    assert full.shape == MEGACAM_UNTRIMMED_SHAPE
+    assert full[10, 20 + 32] == 1234
+    assert h_out["NAXIS1"] == 2112 and h_out["NAXIS2"] == 4644
+    assert np.isclose(h_out["CRPIX1"], 1032.0)
+    assert h_out["DATASEC"] == "[33:2080,1:4612]"

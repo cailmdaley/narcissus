@@ -49,6 +49,33 @@ GAIA_SINGLE_MIN_PM_SIGMA = 6.7
 # Two sources of Gaia DR4 closer than this are one; closer than the next, a binary; closer than the last, neither is certainly single [arcsec].
 # @sc [decision:images_and_psf.gaia_star_classification]
 GAIA_SEPARATIONS = (0.4, 1.5, 4.0)
+# Empirical Gaia DR4 BP - RP photometric noise [mag] and missing-color fraction vs G,
+# measured against the UNIONS stellar locus across 1.7M Gaia DR4 stars and 40k UNIONS matches.
+GAIA_BPRP_G_KNOTS = (16.0, 17.5, 18.25, 18.75, 19.25, 19.75, 20.25, 20.75)
+GAIA_BPRP_NOISE_SIGMA = (0.008, 0.013, 0.021, 0.036, 0.061, 0.100, 0.175, 0.360)
+GAIA_BPRP_MISSING_FRAC = (0.010, 0.0125, 0.0146, 0.0161, 0.0164, 0.0180, 0.0203, 0.0391)
+
+
+def add_gaia_bprp_noise(
+    g_mag: np.ndarray, bp_rp: np.ndarray, rng: np.random.Generator
+) -> np.ndarray:
+    """Add magnitude-dependent Gaia photometric noise and missing-color rate to ``bp_rp``.
+
+    Preserves the underlying noiseless stellar colors in the truth catalog while giving ShapePipe's
+    chromatic PSF model the noisy and occasionally missing Gaia ``BP - RP`` values it sees on data.
+    """
+    g = np.asarray(g_mag, dtype=np.float64)
+    col = np.asarray(bp_rp, dtype=np.float64).copy()
+    valid = np.isfinite(col) & np.isfinite(g)
+    if not np.any(valid):
+        return col
+    sigma = np.interp(g[valid], GAIA_BPRP_G_KNOTS, GAIA_BPRP_NOISE_SIGMA)
+    p_miss = np.interp(g[valid], GAIA_BPRP_G_KNOTS, GAIA_BPRP_MISSING_FRAC)
+    noisy = col[valid] + rng.normal(0.0, sigma)
+    miss = rng.random(len(noisy)) < p_miss
+    noisy[miss] = np.nan
+    col[valid] = noisy
+    return col
 
 
 def _gaia_dr4_pm_error(g_mag: np.ndarray) -> np.ndarray:
@@ -312,6 +339,7 @@ def write_gaia_catalogs(
     bright_bp_rp: np.ndarray | None = None,
     seed: int = 0,
     binary_mag_limit: float = 22.5,
+    bprp_noise: bool = True,
 ) -> tuple[Path, Path]:
     """Write ``gaia_stars.npz`` and ``gaia_binaries.npz`` for ShapePipe from simulated stars of r magnitude ``mag``.
 
@@ -345,6 +373,8 @@ def write_gaia_catalogs(
             s_col = np.concatenate([b_col, s_col])
 
     star_path = out / "gaia_stars.npz"
+    if s_col is not None and bprp_noise:
+        s_col = add_gaia_bprp_noise(s_g, s_col, np.random.default_rng([seed, 19]))
     extra = dict(bp_rp=s_col) if s_col is not None else {}
     np.savez(star_path, ra=s_ra, dec=s_dec, phot_g_mean_mag=s_g, **extra)
 
@@ -440,6 +470,7 @@ def write_gaia_dr4_h5(
     bright_bp_rp: np.ndarray | None = None,
     seed: int = 0,
     epoch: float = 2020.0,
+    bprp_noise: bool = True,
 ) -> Path:
     """Write simulated stars brighter than ``GAIA_LIMIT`` in ShapePipe's HEALPix-indexed Gaia DR4 HDF5 format.
 
@@ -476,6 +507,9 @@ def write_gaia_dr4_h5(
         s_col = np.concatenate([b_col, s_col])
         is_bin = np.concatenate([np.zeros(len(b_ra), dtype=bool), is_bin])
         is_single = np.concatenate([np.ones(len(b_ra), dtype=bool), is_single])
+
+    if bprp_noise:
+        s_col = add_gaia_bprp_noise(s_g, s_col, np.random.default_rng([seed, 19]))
 
     n = len(s_ra)
     if n > 1:
@@ -545,6 +579,7 @@ def write_gaia_dr4_from_truth(
     seed: int = 0,
     bright_stars_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
     mag_limit: float = 22.5,
+    bprp_noise: bool = True,
 ) -> Path:
     """Write ``gaia_dr4.h5`` directly from truth and bright-star ``.npz`` files."""
     parts = [stars_as_gaia_lists_them(f, mag_limit) for f in truth_paths]
@@ -558,6 +593,7 @@ def write_gaia_dr4_from_truth(
         bright_g=bg,
         bright_bp_rp=bcol,
         seed=seed,
+        bprp_noise=bprp_noise,
     )
 
 
@@ -568,6 +604,7 @@ def write_gaia_from_truth(
     seed: int = 0,
     bright_stars_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
     binary_mag_limit: float = 22.5,
+    bprp_noise: bool = True,
 ) -> tuple[Path, Path]:
     """Write ShapePipe ``gaia_stars.npz`` and ``gaia_binaries.npz`` directly from truth and bright-star ``.npz`` files."""
     parts = [stars_as_gaia_lists_them(f, binary_mag_limit) for f in truth_paths]
@@ -582,4 +619,5 @@ def write_gaia_from_truth(
         bright_bp_rp=bcol,
         seed=seed,
         binary_mag_limit=binary_mag_limit,
+        bprp_noise=bprp_noise,
     )

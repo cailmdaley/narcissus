@@ -8,7 +8,13 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
 from deep_counts import COSMOS_BANDS, MAG, UNIONS_I, UNIONS_R, shifts, unions_r_and_i
 
-from narcissus.images.five_band.truth import like_deep_colors, like_deep_counts, resolve_counts_path
+from narcissus.images.five_band.truth import (
+    bulge_disk_chromatic_moments,
+    like_deep_colors,
+    like_deep_counts,
+    like_real_profiles_and_shapes,
+    resolve_counts_path,
+)
 
 
 def test_resolve_counts_path_defaults_to_kit_table(tmp_path, monkeypatch):
@@ -94,3 +100,53 @@ def test_like_deep_colors_tracks_redshift_inside_coarse_cells():
     resid = gi[in_cell] - 1.5 * z[in_cell]
     corr = np.corrcoef(sersic_n[in_cell], resid)[0, 1]
     assert 0.35 < corr < 0.65
+
+
+def test_bulge_disk_chromatic_moments_conserve_flux_weighted_mean():
+    from narcissus.images.morphology import band_bulge_fraction
+
+    rng = np.random.default_rng(13)
+    n_t = 4000
+    cz = rng.uniform(0.1, 1.5, n_t)
+    cgr = rng.uniform(0.2, 1.8, n_t)
+    table = {
+        "col_z": cz.astype("f4"),
+        "col_gr": cgr.astype("f4"),
+        "col_bln": (-0.015 * cgr + rng.normal(0, 0.002, n_t)).astype("f4"),
+        "col_vdcr": (-2e-4 * cgr + rng.normal(0, 2e-5, n_t)).astype("f4"),
+        "col_bln_hsc_g": (-0.020 * cgr + rng.normal(0, 0.002, n_t)).astype("f4"),
+        "col_bln_hsc_z": (-0.006 * cgr + rng.normal(0, 0.001, n_t)).astype("f4"),
+    }
+    z = rng.uniform(0.15, 1.4, 300)
+    bf_r = rng.uniform(0.0, 0.85, 300)
+    gal = {
+        "B_LN": rng.normal(0.0, 0.01, 300).astype("f4"),
+        "V_DCR": rng.uniform(3e-4, 7e-4, 300).astype("f4"),
+        "B_LN_HSC_G": rng.normal(0.0, 0.01, 300).astype("f4"),
+        "B_LN_HSC_Z": rng.normal(0.0, 0.005, 300).astype("f4"),
+    }
+    split = bulge_disk_chromatic_moments(z, bf_r, gal, table)
+    for key, band in (("B_LN", "r"), ("V_DCR", "r"), ("B_LN_HSC_G", "g"), ("B_LN_HSC_Z", "z")):
+        fb = bf_r if band == "r" else band_bulge_fraction(bf_r, band)
+        recombined = fb * split[f"{key}_BULGE"] + (1.0 - fb) * split[f"{key}_DISK"]
+        np.testing.assert_allclose(recombined, gal[key], atol=1e-6)
+        # Redder bulge has more negative b_ln and smaller V_DCR than bluer disk
+        assert np.all(split[f"{key}_BULGE"] < split[f"{key}_DISK"])
+
+
+def test_like_real_profiles_and_shapes_trends_and_bounds():
+    hlr = np.array([0.15, 0.25, 0.45, 0.75])
+    n_in = np.full(4, 1.3)
+    q_in = np.full(4, 0.6)
+    n_out, q_out = like_real_profiles_and_shapes(hlr, n_in, q_in)
+    e_in = (1.0 - q_in) / (1.0 + q_in)
+    e_out = (1.0 - q_out) / (1.0 + q_out)
+    # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e.
+    assert n_out[0] > n_in[0] and n_out[-1] < n_in[-1]
+    assert e_out[0] < e_in[0] and e_out[-1] > e_in[-1]
+    assert np.all((n_out >= 0.3) & (n_out <= 6.2))
+    assert np.all((q_out >= 0.05) & (q_out <= 1.0))
+    # Preserves rank order of Sersic n at fixed size.
+    n_sorted = np.linspace(0.5, 4.0, 20)
+    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7))
+    assert np.all(np.diff(n_mapped) > 0)
