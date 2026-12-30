@@ -8,7 +8,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
 from deep_counts import COSMOS_BANDS, MAG, UNIONS_I, UNIONS_R, shifts, unions_r_and_i
 
-from narcissus.images.five_band.truth import like_deep_counts, resolve_counts_path
+from narcissus.images.five_band.truth import like_deep_colors, like_deep_counts, resolve_counts_path
 
 
 def test_resolve_counts_path_defaults_to_kit_table(tmp_path, monkeypatch):
@@ -59,3 +59,38 @@ def test_unions_r_and_i_are_exact_for_sums_of_the_templates():
     r, i, left = unions_r_and_i(mags[:, :5], np.asarray(tables.z)[k])
     np.testing.assert_allclose(np.stack([r, i], 1), mags[:, 5:], atol=2e-3)
     np.testing.assert_allclose(left, 0, atol=2e-3)
+
+
+def test_like_deep_colors_tracks_redshift_inside_coarse_cells():
+    """Templates matched inside a coarse z cell (0.20..0.35) track z continuously while preserving n vs g-i correlation."""
+    rng = np.random.default_rng(9)
+    n_t = 40_000
+    cz = rng.uniform(0.05, 1.50, n_t)
+    cr = rng.uniform(20.0, 25.0, n_t)
+    # Synthetic color strongly correlated with z plus intrinsic spread
+    gi_t = 1.5 * cz + rng.normal(0.0, 0.25, n_t)
+    table = {
+        "col_r": cr.astype("f4"),
+        "col_z": cz.astype("f4"),
+        "col_ur": (gi_t + 0.5).astype("f4"),
+        "col_gr": (0.6 * gi_t).astype("f4"),
+        "col_ri": (0.4 * gi_t).astype("f4"),
+        "col_rz": (0.7 * gi_t).astype("f4"),
+        "col_bln": np.zeros(n_t, dtype="f4"),
+        "col_vdcr": np.zeros(n_t, dtype="f4"),
+    }
+    n_g = 4000
+    z = rng.uniform(0.20, 0.65, n_g)
+    mag_r = rng.uniform(21.0, 24.0, n_g)
+    sersic_n = rng.uniform(0.5, 4.0, n_g)
+    hlr = rng.uniform(0.15, 0.8, n_g)
+    got = like_deep_colors(mag_r, z, sersic_n, table, rng, hlr=hlr)
+    gi = got["MAG_g"] - got["MAG_i"]
+    # Inside coarse cell 0.35..0.50, slope of g-i vs z must match the input slope (1.5), not 0.
+    in_cell = (z >= 0.35) & (z < 0.50)
+    slope = np.polyfit(z[in_cell], gi[in_cell], 1)[0]
+    assert 1.1 < slope < 1.9
+    # Residual g-i after removing redshift trend stays positively correlated with Sersic n (~0.5).
+    resid = gi[in_cell] - 1.5 * z[in_cell]
+    corr = np.corrcoef(sersic_n[in_cell], resid)[0, 1]
+    assert 0.35 < corr < 0.65

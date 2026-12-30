@@ -81,19 +81,43 @@ if __name__ == "__main__":
         for k, (b, tiles) in enumerate(pairs):
             n = 50 * h + k
             cfg = part(json.load(open(f"{K}/blocks/{b:02d}.json")), tiles)
+            d = donors[n]
+            if d.get("star_density"):
+                cfg["star_density"] = float(d["star_density"])
+            if d.get("n_exp"):
+                want_n = int(d["n_exp"])
+                if 1 <= want_n < 4 and want_n < len(cfg["rms"]):
+                    # Keep the exposures whose focal plane best covers the pair's tiles.
+                    from narcissus.images.five_band.draw_r import tile_header
+
+                    tile_exps = [set(tile_header(t, kit_dir=K)[1]) for t in tiles]
+                    ranked = sorted(cfg["rms"], key=lambda e: (-sum(e in s for s in tile_exps), e))
+                    keep_e = set(ranked[:want_n])
+                    cfg["rms"] = {e: v for e, v in cfg["rms"].items() if e in keep_e}
+                    cfg["exposure_corners"] = {e: v for e, v in cfg["exposure_corners"].items() if e in keep_e}
+            if d.get("r_seeing"):
+                from narcissus.images.five_band.draw_r import tile_header
+
+                block_iqs = [float(tile_header(t, kit_dir=K)[0].get("IQFINAL", 0.0) or 0.0) for t in tiles]
+                block_iqs = [v for v in block_iqs if 0.3 < v < 1.3]
+                want_iq = float(d["r_seeing"])
+                if block_iqs and 0.3 < want_iq < 1.4:
+                    zoom_s = float(np.clip(want_iq / float(np.median(block_iqs)), 0.78, 1.38))
+                    if abs(zoom_s - 1.0) > 0.02:
+                        cfg["psf_zoom"] = {e: round(zoom_s, 4) for e in cfg["rms"]}
             w = half_width(cfg)
             dec_lo, dec_hi = SKILLS_DEC[0] + w, SKILLS_DEC[1] - w
             i, j = cells[h][k]
             dec = dec_lo + (dec_hi - dec_lo) * j / 9
             ra_w = w / np.cos(np.radians(abs(dec) + w))
             ra = SKILLS_RA[0] + ra_w + (SKILLS_RA[1] - SKILLS_RA[0] - 2 * ra_w) * i / 9
-            bands = [q for q in donors[n]["bands"].split(",") if q != "r"]
-            cfg |= dict(donor=donors[n]["tile"], bands=bands, shapepipe=a.shapepipe, seed=seed + n, patch_centre=[round(ra, 3), round(dec, 3)], quarter_turns=turns,
+            bands = [q for q in d["bands"].split(",") if q != "r"]
+            cfg |= dict(donor=d["tile"], bands=bands, shapepipe=a.shapepipe, seed=seed + n, patch_centre=[round(ra, 3), round(dec, 3)], quarter_turns=turns,
                         skills=f"{K}/kit/skills/skills_v07Ds_input_part*.feather", star_magnitudes=f"{K}/kit/trial/stars_r.npz")
             json.dump(cfg, open(out / "blocks" / f"{n:03d}.json", "w"))
-            rows.append(dict(pair=f"{n:03d}", half=h + 1, tiles=" ".join(tiles), block=f"{b:02d}", donor=donors[n]["tile"], bands=" ".join(bands),
+            rows.append(dict(pair=f"{n:03d}", half=h + 1, tiles=" ".join(tiles), block=f"{b:02d}", donor=d["tile"], bands=" ".join(bands),
                              seed=seed + n, patch_ra=round(ra, 3), patch_dec=round(dec, 3), half_width=round(w, 3),
-                             exposures=len(cfg["rms"]), star_density=cfg["star_density"]))
+                             exposures=len(cfg["rms"]), star_density=round(cfg["star_density"], 1)))
     with open(out / "pairs.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader(), writer.writerows(rows)

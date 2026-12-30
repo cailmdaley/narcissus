@@ -10,7 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
-from narcissus.survey.surveys.stars import stars_as_gaia_lists_them, write_gaia_from_truth
+from narcissus.survey.surveys.stars import (
+    stars_as_gaia_lists_them,
+    write_gaia_dr4_from_truth,
+    write_gaia_from_truth,
+)
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
@@ -25,7 +29,9 @@ if __name__ == "__main__":
         if candidate.is_file():
             bpath = candidate
     seed = int(a.truth.stem) if a.truth.stem.isdigit() else 0
-    star_path, bin_path = write_gaia_from_truth([a.truth], a.out, seed=seed, bright_stars_paths=[bpath] if bpath else None)
+    b_paths = [bpath] if bpath else None
+    star_path, bin_path = write_gaia_from_truth([a.truth], a.out, seed=seed, bright_stars_paths=b_paths)
+    dr4_path = write_gaia_dr4_from_truth([a.truth], a.out / "gaia_dr4.h5", seed=seed, bright_stars_paths=b_paths)
     gaia, binaries, every = np.load(star_path), np.load(bin_path), stars_as_gaia_lists_them(a.truth)
     in_range = every["mag"] >= 17.5
     ra, dec = every["ra"][in_range], every["dec"][in_range]

@@ -221,10 +221,12 @@ decisions:
       stars from 96% to 8%. The simulated pairs that Gaia cannot resolve are called
       binaries first. Two sources Gaia does resolve are binaries within 1.5 arcsec
       and never certainly single within 4 arcsec, as in ShapePipe's reading of DR4.
-      `write_gaia_catalogs` writes the two as separate lists in
-      `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
-      same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
-      at r = 21.5 to 22, off `STAR_FLAG`.
+      `write_gaia_catalogs` and `write_gaia_dr4_h5` restrict binary and single
+      labels to stars brighter than `GAIA_LIMIT` (G < 21), so faint stars
+      outside Gaia's limit are never certified single. `write_gaia_dr4_h5`
+      writes the full HEALPix-indexed Gaia DR4 HDF5 schema (`gaia_dr4.h5`) so
+      ShapePipe runs its exact real-tile Gaia zero-point calibration, star
+      classification, color lookup, and WCS refinement paths on simulated tiles.
       Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
       BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
       SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010);
@@ -264,13 +266,16 @@ decisions:
       in `ln lambda` between HSC `r` and `i` leaves passive galaxies at
       `z = 0.6` to `0.8` 0.1 mag too blue in `r - i`, and evaluates
       noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
-      `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
-      in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
-      between Sersic index `n` and `g - i`. At fixed `n` color also goes with
-      size, with strength `COLOR_SIZE_RHO` in each bin of `COLOR_Z_EDGES`: in
-      Euclid Q1, redder galaxies beyond `z = 1.25` are larger. The strengths are
-      fitted on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r`
-      agree within 0.05 or 2 sigma, against 6 with no such link.
+      `truth.py:like_deep_colors` computes a Gaussian-copula color quantile
+      (`COLOR_MORPH_RHO = 0.5` with Sersic index `n`, plus orthogonalized
+      `COLOR_SIZE_RHO` with size in each bin of `COLOR_Z_EDGES`) and matches
+      each galaxy to a COSMOS2020 template in its narrow redshift bin
+      (`COLOR_Z_FINE_EDGES`, 0.025 wide below z = 1.5), widening only in
+      redshift when a fine cell holds fewer than 25 templates. That keeps
+      simulated photo-z tracking redshift continuously while preserving the
+      morphology-color correlations. The strengths `COLOR_SIZE_RHO` are fitted
+      on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r` agree
+      within 0.05 or 2 sigma, against 6 with no such link.
       Values: COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09,
       0.09, 0.285, 0.285, 0.285, 0.285); COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
@@ -376,18 +381,16 @@ decisions:
   position_errors:
     label: Position errors of the simulated exposures and coadds
     rationale: >-
-      `images.five_band.draw_r.displaced_wcs` shifts the light of each r chip,
-      and of each g and z coadd, off the WCS that its header states, by
-      a normal draw per axis. The headers don't change, so the measurement cannot
-      know. In r the rms is what ShapePipe's fit to Gaia DR4 leaves on held-out
-      stars (5.8 mas per exposure), because that fit doesn't run on simulations.
-      In g and z it is the full offset from the r coadd, measured on
-      21,000 isolated galaxies of r = 19.5 to 21.5 on 35 real tiles from the
-      covariance of random halves; ShapePipe measures it on each tile and takes
-      it out of g and z. Within a tile the real offsets vary by a further 6 mas
-      in g and 9 mas in z, which is left out. In u and i the PSF is stacked on the
-      donor's stars at their r positions, so it carries that tile's own offset (14
-      and 27 mas rms on the sky) and nothing is added.
+      `images.five_band.draw_r._chip_astrometry_shift` displaces objects on
+      each `r` chip by a spatially correlated Matérn-5/6 astrometric field
+      (`ASTROMETRY_LENGTH_ARCMIN = 2.0`), so ShapePipe's Gaia DR4 WCS
+      refinement runs on simulated exposures and leaves a realistic ~5 mas
+      residual. `displaced_wcs` shifts each `g` and `z` coadd off the WCS that
+      its header states by a normal draw per axis (`POSITION_ERRORS_GRZ`);
+      ShapePipe measures and removes that tile-level offset in `g` and `z`. In
+      `u` and `i` the PSF is stacked on the donor's stars at their `r`
+      positions, so it carries that tile's own offset (14 and 27 mas rms on the
+      sky) and nothing is added.
       Values: POSITION_ERRORS_GRZ = (9.0, 6.0, 28.0).
     options:
       as_measured_on_the_sky:
@@ -403,9 +406,10 @@ decisions:
       bright as the model at 2.6 arcsec. `five_band.draw_coadd.light_beyond_psf`
       measures star minus model on the donor's own stars, with ShapePipe's
       `missing_light`, and every star and galaxy in g and z is drawn with it. The
-      coadd still carries the model alone, so ShapePipe meets the same mismatch
-      as on the sky. The light comes on top of a model of unit sum, because
-      fluxes are calibrated on fits of that model. It doesn't follow color, which
+      coadd still carries the model alone, and the combined PSF plus outer wing
+      is normalized to unit total flux so Tractor (which adds `with_missing_light`
+      and normalizes to unit sum) recovers unbiased total fluxes while meeting
+      the same wing mismatch as on the sky. It doesn't follow color, which
       it doesn't on real stars beyond 2 arcsec.
     options:
       measured_on_donor_stars:

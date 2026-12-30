@@ -25,6 +25,7 @@ from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import (
     CEILING,
+    COSMIC_RAY_REF_EXPTIME,
     cosmic_rays,
     paired_sky_noise,
     sky_level,
@@ -190,6 +191,35 @@ def displaced_wcs(header: fits.Header, mas: float, seed: Sequence[int]) -> WCS:
     return wcs
 
 
+ASTROMETRY_LENGTH_ARCMIN = 2.0  # coherence length of MegaCam archive astrometric errors [arcmin]
+
+
+def _chip_astrometry_shift(
+    x: np.ndarray, y: np.ndarray, header: fits.Header, mas: float, seed: Sequence[int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Spatially correlated astrometric displacement ``(dx, dy)`` [pixels] on one CCD (Matérn-5/6, ``mas`` rms per axis)."""
+    if mas <= 0.0 or len(x) == 0:
+        return x, y
+    from scipy.ndimage import map_coordinates
+
+    from narcissus.images.psf.residual_draw import _FFT_STEP, _matern_field
+
+    wcs = WCS(header)
+    pixel_mas = 3600e3 * abs(np.linalg.det(wcs.pixel_scale_matrix)) ** 0.5
+    pixel_arcmin = pixel_mas / 60e3
+    pad_arcmin = 6.0 * ASTROMETRY_LENGTH_ARCMIN
+    ny_fft = int(np.ceil((NY * pixel_arcmin + pad_arcmin) / _FFT_STEP))
+    nx_fft = int(np.ceil((NX * pixel_arcmin + pad_arcmin) / _FFT_STEP))
+    rng = np.random.default_rng(seed)
+    fields = _matern_field((ny_fft, nx_fft), ASTROMETRY_LENGTH_ARCMIN, 2, rng) * (mas / pixel_mas)
+    scale = pixel_arcmin / _FFT_STEP
+    coords = [np.clip((np.asarray(y, dtype=np.float64) - 1.0) * scale, 0.0, ny_fft - 1.0),
+              np.clip((np.asarray(x, dtype=np.float64) - 1.0) * scale, 0.0, nx_fft - 1.0)]
+    dx = map_coordinates(fields[0], coords, order=1)
+    dy = map_coordinates(fields[1], coords, order=1)
+    return x + dx, y + dy
+
+
 TRUTH: dict[str, Any] = {}
 LAYERS: dict[str, Any] = {}
 ARMS: dict[str, Any] = {}
@@ -264,7 +294,9 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     exp, ccd, cfg, out = task
     psf, heads = _load_exposure_cache(exp, out, cfg.get("_kit_dir"))
     header = chip_header(heads[ccd + 1])
-    wcs = displaced_wcs(header, cfg.get("position_errors", 0.0), [cfg["seed"], int(exp), ccd, 2])
+    pos_err = float(cfg.get("position_errors", 0.0))
+    wcs = WCS(header)
+    astro_seed = [cfg["seed"], int(exp), ccd, 2]
     centre_key = tuple(float(v) for v in TRUTH["centre"])
     plane = PLANE[1] if (PLANE is not None and PLANE[0] == centre_key) else tangent_plane(*centre_key)
     zp = header["PHOTZP"]
@@ -276,13 +308,17 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     obs_geom = exposure_geometry_from_header(header) if use_chromatic else None
     g1_psf, g2_psf, t_psf = chip_psf_moments(psf["basis"][ccd, 0]) if use_chromatic else (0.0, 0.0, 0.18)
     g_psf = np.array([g1_psf, g2_psf], dtype=np.float64)
+    color_shift = cfg.get("color_law_shift")
 
     def chrom_shift(x, y, b_ln, v_dcr):
         if not use_chromatic:
             return 0.0
-        return megacam_chromatic_distortion(b_ln, v_dcr, ccd, x, y, obs_geom, t_psf, g_psf=g_psf)
+        return megacam_chromatic_distortion(
+            b_ln, v_dcr, ccd, x, y, obs_geom, t_psf, g_psf=g_psf, shift=color_shift
+        )
 
     i, sx, sy = on_chip(wcs, plane, TRUTH["star_X"], TRUTH["star_Y"])
+    sx, sy = _chip_astrometry_shift(sx, sy, header, pos_err, astro_seed)
     mag = TRUTH["star_MAG"][i]
     star_dist = error(sx, sy) + (
         chrom_shift(sx, sy, TRUTH["star_B_LN"][i], TRUTH["star_V_DCR"][i]) if use_chromatic else 0.0
@@ -295,6 +331,7 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
         near = (bx > -BRIGHT_MARGIN) & (bx < NX + BRIGHT_MARGIN) & (by > -BRIGHT_MARGIN) & (by < NY + BRIGHT_MARGIN)
         if near.any():
             bx, by = bx[near], by[near]
+            bx, by = _chip_astrometry_shift(bx, by, header, pos_err, astro_seed)
             center = wcs.all_world2pix([[header["CRVAL1"], header["CRVAL2"]]], 1)[0]
             add_stars(
                 stars,
@@ -324,6 +361,7 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
         if part is not None:
             mine = TRUTH["gal_SLICE"][i] == part
             i, px, py = i[mine], px[mine], py[mine]
+        px, py = _chip_astrometry_shift(px, py, header, pos_err, astro_seed)
         mag = TRUTH["gal_MAG"][i]
         gal_dist = error(px, py) + (
             chrom_shift(px, py, TRUTH["gal_B_LN"][i], TRUTH["gal_V_DCR"][i]) if use_chromatic else 0.0
@@ -351,7 +389,11 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
             drawer.add(drawn[name], px, py, flux(mag), stamp_index(mag, hlr), (hlr, n, g1[i], g2[i]), gal_dist)
         n_gal += len(i)
     if cfg["rays"]:
-        rays = rms * cosmic_rays(_load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]))
+        exptime = float(header.get("EXPTIME", 0.0) or 0.0)
+        cr_scale = exptime / COSMIC_RAY_REF_EXPTIME if exptime > 0.0 else 1.0
+        rays = rms * cosmic_rays(
+            _load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]), scale=cr_scale
+        )
     for arm, (parts, sign) in ARMS.items():
         light = stars + sum(drawn[p] for p in parts)
         if cfg["bright_stars"]:
@@ -427,6 +469,8 @@ def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, from the arm's own exposures."""
     tile, arm, out, threads, cfg = task
     header, exps = tile_header(tile, kit_dir=cfg.get("_kit_dir"))
+    exps = [e for e in exps if e in cfg["rms"]]
+    kept = set(exps)
     name = tile.replace(".", "-")
     tmp, sp = out / f"tmp/swarp-{name}-{arm}", out / f"{arm}/images"
     tmp.mkdir(parents=True, exist_ok=True)
@@ -441,7 +485,11 @@ def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
         h = f[0].header
         h.remove("HISTORY", ignore_missing=True, remove_all=True)
         for line in header["HISTORY"]:
-            h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", str(line).strip()))
+            s = str(line).strip()
+            m = re.search(r"(\d{7})p\.fits", s)
+            if m and m.group(1) not in kept:
+                continue
+            h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", s))
     for f in (weight, image):
         shutil.move(f, sp / "SP_tiles" / f.name)
     shutil.rmtree(tmp)
@@ -467,6 +515,7 @@ def draw_r_band(
     achromatic: bool = False,
     single_component: bool = False,
     position_errors: float = 0.0,
+    color_law_shift: tuple[float, float] | None = None,
     swarp: str = "",
     workers: int | None = None,
     kit_dir: str | Path | None = None,
@@ -474,7 +523,8 @@ def draw_r_band(
 ) -> list[str]:
     """Draw MegaCam ``r`` exposures and SWarp tile coadds for one block into ``out``.
 
-    ``position_errors`` [mas, rms per axis] shifts each chip of each exposure off its header's WCS.
+    ``position_errors`` [mas, rms per axis] displaces objects on each chip with a spatially correlated
+    astrometric field (`ASTROMETRY_LENGTH_ARCMIN`).
     Returns the list of drawn arm names (including ``<arm>-rays`` when ``delivered`` is set).
     """
     if bright_stars and not smooth_wings:
@@ -488,6 +538,7 @@ def draw_r_band(
         "achromatic": bool(achromatic),
         "single_component": bool(single_component),
         "position_errors": float(position_errors),
+        "color_law_shift": color_law_shift,
         "swarp": str(swarp),
         "_kit_dir": str(kit_root),
     }

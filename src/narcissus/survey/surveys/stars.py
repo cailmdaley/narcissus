@@ -43,9 +43,18 @@ BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000)
 # @sc [decision:images_and_psf.gaia_star_classification]
 SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010)
 GAIA_LIMIT = 21.0  # G of the faintest sources
+GAIA_DR4_EPOCH = 2017.5
+GAIA_DR4_NSIDE = 64
+GAIA_SINGLE_MIN_PM_SIGMA = 6.7
 # Two sources of Gaia DR4 closer than this are one; closer than the next, a binary; closer than the last, neither is certainly single [arcsec].
 # @sc [decision:images_and_psf.gaia_star_classification]
 GAIA_SEPARATIONS = (0.4, 1.5, 4.0)
+
+
+def _gaia_dr4_pm_error(g_mag: np.ndarray) -> np.ndarray:
+    """Typical Gaia DR4 proper-motion error along RA [mas/yr] at magnitude ``g_mag``."""
+    z = 10.0 ** (0.4 * (np.maximum(np.asarray(g_mag, dtype=np.float64), 13.0) - 15.0))
+    return 0.58 * 0.749e-3 * np.sqrt(40.0 + 800.0 * z + 30.0 * z**2)
 
 
 def fetch_gaia_dr3(
@@ -349,8 +358,12 @@ def write_gaia_catalogs(
         near = cKDTree(_unit_vectors(s_ra, s_dec)).query(_unit_vectors(p_ra, p_dec), k=2)[0]
         near = np.degrees(np.where(near[:, 0] < 1e-9, near[:, 1], near[:, 0])) * 3600
         listed = keep_star[in_psf_range]
-        is_binary |= listed & (near < GAIA_SEPARATIONS[1])
-        is_single &= ~is_binary & ~(listed & (near < GAIA_SEPARATIONS[2]))
+        is_binary = listed & (is_binary | (near < GAIA_SEPARATIONS[1]))
+        is_single = listed & is_single & ~is_binary & ~(near < GAIA_SEPARATIONS[2])
+    else:
+        listed = keep_star[in_psf_range]
+        is_binary &= listed
+        is_single &= listed & ~is_binary
     bin_path = out / "gaia_binaries.npz"
     np.savez(
         bin_path,
@@ -411,6 +424,141 @@ def _load_bright_stars(
     keys = np.round(ra, 6) * 1e9 + np.round(dec + 90.0, 6)
     _, unique = np.unique(keys, return_index=True)
     return ra[unique], dec[unique], g[unique], col[unique]
+
+
+def write_gaia_dr4_h5(
+    out_path: str | Path,
+    ra: np.ndarray,
+    dec: np.ndarray,
+    mag: np.ndarray,
+    *,
+    bp_rp: np.ndarray | None = None,
+    unresolved: np.ndarray | None = None,
+    bright_ra: np.ndarray | None = None,
+    bright_dec: np.ndarray | None = None,
+    bright_g: np.ndarray | None = None,
+    bright_bp_rp: np.ndarray | None = None,
+    seed: int = 0,
+    epoch: float = 2020.0,
+) -> Path:
+    """Write simulated stars brighter than ``GAIA_LIMIT`` in ShapePipe's HEALPix-indexed Gaia DR4 HDF5 format.
+
+    Produces the exact schema read by ShapePipe's `gaia_zp` zero-point calibration, `str_handler`
+    binary/single star classification, `native_detection` bright-star masks, `colour_term` PSF star
+    colors, and `wcs_refine` astrometric refinement, so one file serves all Gaia inputs as on real
+    tiles. Only stars brighter than ``GAIA_LIMIT`` (G < 21) are listed, so faint stars outside
+    Gaia's limit are never certified single.
+    """
+    import h5py
+
+    ra = np.asarray(ra, dtype=np.float64)
+    dec = np.asarray(dec, dtype=np.float64)
+    mag = np.asarray(mag, dtype=np.float64)
+    col = np.full(len(mag), np.nan, dtype=np.float64) if bp_rp is None else np.asarray(bp_rp, dtype=np.float64)
+    g_mag = gaia_g_from_r(mag, col)
+    keep = np.isfinite(g_mag) & (g_mag < GAIA_LIMIT)
+
+    rng = np.random.default_rng(seed)
+    unres = None if unresolved is None else np.asarray(unresolved, dtype=bool)[keep]
+    is_bin, is_single = classify_gaia_stars(mag[keep], rng, unres)
+    s_ra, s_dec, s_g, s_col = ra[keep], dec[keep], g_mag[keep], col[keep]
+
+    if bright_ra is not None and len(bright_ra):
+        b_ra = np.asarray(bright_ra, dtype=np.float64)
+        b_dec = np.asarray(bright_dec, dtype=np.float64)
+        b_g = np.asarray(bright_g, dtype=np.float64)
+        b_col = np.asarray(bright_bp_rp, dtype=np.float64) if bright_bp_rp is not None else np.full(len(b_ra), np.nan)
+        b_keep = np.isfinite(b_g) & (b_g < GAIA_LIMIT)
+        b_ra, b_dec, b_g, b_col = b_ra[b_keep], b_dec[b_keep], b_g[b_keep], b_col[b_keep]
+        s_ra = np.concatenate([b_ra, s_ra])
+        s_dec = np.concatenate([b_dec, s_dec])
+        s_g = np.concatenate([b_g, s_g])
+        s_col = np.concatenate([b_col, s_col])
+        is_bin = np.concatenate([np.zeros(len(b_ra), dtype=bool), is_bin])
+        is_single = np.concatenate([np.ones(len(b_ra), dtype=bool), is_single])
+
+    n = len(s_ra)
+    if n > 1:
+        near = cKDTree(_unit_vectors(s_ra, s_dec)).query(_unit_vectors(s_ra, s_dec), k=2)[0]
+        sep2 = np.degrees(near[:, 1]) * 3600.0
+    else:
+        sep2 = np.full(n, 999.0, dtype=np.float64)
+
+    veto = (is_bin | (sep2 < GAIA_SEPARATIONS[1])).astype(np.uint8)
+    blended = (is_bin | (sep2 < 2.0)).astype(np.int8)
+    cert_single = is_single & (veto == 0) & (sep2 > GAIA_SEPARATIONS[2])
+
+    pm_err = _gaia_dr4_pm_error(s_g)
+    pm_mag = np.where(cert_single, 1.25 * GAIA_SINGLE_MIN_PM_SIGMA * pm_err, 0.5 * GAIA_SINGLE_MIN_PM_SIGMA * pm_err)
+    theta = rng.uniform(0.0, 2.0 * np.pi, n)
+    pmra = (pm_mag * np.cos(theta)).astype(np.float32)
+    pmdec = (pm_mag * np.sin(theta)).astype(np.float32)
+    # Store positions at GAIA_DR4_EPOCH so propagation to `epoch` (2020.0) recovers drawn sky coordinates.
+    ra_ref, dec_ref = propagate(s_ra, s_dec, pmra, pmdec, GAIA_DR4_EPOCH - epoch)
+
+    nside = GAIA_DR4_NSIDE
+    try:
+        import hpgeom
+
+        pix = hpgeom.angle_to_pixel(nside, ra_ref, dec_ref, nest=True) if n else np.empty(0, dtype=np.int64)
+        own = np.unique(pix)
+        nbr = hpgeom.neighbors(nside, own, nest=True).ravel() if len(own) else np.empty(0, dtype=np.int64)
+    except ImportError:
+        import healpy as hp
+
+        pix = hp.ang2pix(nside, ra_ref, dec_ref, nest=True, lonlat=True) if n else np.empty(0, dtype=np.int64)
+        own = np.unique(pix)
+        nbr = hp.get_all_neighbours(nside, own, nest=True).ravel() if len(own) else np.empty(0, dtype=np.int64)
+
+    order = np.argsort(pix, kind="stable")
+    offsets = np.searchsorted(pix[order], np.arange(12 * nside**2 + 1, dtype=np.int64)).astype(np.int64)
+    footprint = np.union1d(own, nbr[nbr >= 0]).astype(np.int64)
+
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as h:
+        h.attrs["healpix_nside"] = nside
+        h.attrs["healpix_order"] = 6
+        h.attrs["healpix_scheme"] = "NESTED"
+        h.attrs["ref_epoch"] = GAIA_DR4_EPOCH
+        h.attrs["gaia_release"] = "DR4"
+        h["hpx6_offsets"] = offsets
+        h["footprint_pix6"] = footprint
+        h["ra"] = ra_ref[order].astype(np.float64)
+        h["dec"] = dec_ref[order].astype(np.float64)
+        h["phot_g_mean_mag"] = s_g[order].astype(np.float32)
+        h["bp_rp"] = s_col[order].astype(np.float32)
+        h["pmra"] = pmra[order]
+        h["pmdec"] = pmdec[order]
+        h["sep2_arcsec"] = sep2[order].astype(np.float32)
+        h["veto_cut_a"] = veto[order]
+        h["blended"] = blended[order]
+        h["nss_flags"] = np.zeros(n, dtype=np.uint8)
+        h["source_id"] = np.arange(1, n + 1, dtype=np.int64)
+    return path
+
+
+def write_gaia_dr4_from_truth(
+    truth_paths: list[str | Path] | tuple[str | Path, ...],
+    out_path: str | Path,
+    *,
+    seed: int = 0,
+    bright_stars_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+    mag_limit: float = 22.5,
+) -> Path:
+    """Write ``gaia_dr4.h5`` directly from truth and bright-star ``.npz`` files."""
+    parts = [stars_as_gaia_lists_them(f, mag_limit) for f in truth_paths]
+    stars = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    bra, bdec, bg, bcol = _load_bright_stars(list(bright_stars_paths)) if bright_stars_paths else (None, None, None, None)
+    return write_gaia_dr4_h5(
+        out_path,
+        **stars,
+        bright_ra=bra,
+        bright_dec=bdec,
+        bright_g=bg,
+        bright_bp_rp=bcol,
+        seed=seed,
+    )
 
 
 def write_gaia_from_truth(

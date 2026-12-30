@@ -61,6 +61,43 @@ PANSTARRS_SKY = {"i": 19.4, "z2": 19.2}  # sky brightness, AB mag per square arc
 # z2 - z over i - z, from the galaxy templates (z < 3) and the 28 Pickles stars of `galaxies.population.sed_tables`
 # @sc [decision:images_and_psf.panstarrs_z]
 Z2_COLOR = (0.15, 0.11)  # galaxies, stars
+# Spatially correlated PSF model error on Subaru g and z coadds (star minus HscCoaddPsf):
+# real bright stars scatter by 0.6-0.8% rms in area and 0.002-0.003 per ellipticity component.
+SUBARU_PSF_ERR_E = {"g": 0.0030, "z": 0.0025}
+SUBARU_PSF_ERR_T = {"g": 0.0070, "z": 0.0065}
+SUBARU_PSF_ERR_LENGTH_ARCMIN = 2.0
+SUBARU_PSF_ERR_STEP = 100  # pixels between nodes of the coadd PSF error grid (101 x 101)
+# Tile-to-tile zero-point scatter [mag] of real UNIONS coadds before Gaia DR4 calibration
+# (measured across 995 tiles: u 18.4, g 23.2, i 13.9, z 13.7, z2 14.8 mmag).
+COADD_ZP_SCATTER = {"u": 0.0184, "g": 0.0232, "i": 0.0139, "z": 0.0137, "z2": 0.0148}
+
+
+def _subaru_psf_error_grid(band: str, seed: Sequence[int]) -> np.ndarray:
+    """Draw a smooth ``(3, ny, nx)`` ``(de1, de2, dT/T)`` PSF residual grid over one Subaru coadd."""
+    from scipy.ndimage import map_coordinates
+
+    from narcissus.images.psf.residual_draw import _FFT_STEP, _matern_field
+
+    survey = _survey_module()
+    n_grid = N // SUBARU_PSF_ERR_STEP + 1
+    tile_arcmin = N * survey.PIX_SCALE / 60.0
+    pad_arcmin = 6.0 * SUBARU_PSF_ERR_LENGTH_ARCMIN
+    n_fft = int(np.ceil((tile_arcmin + pad_arcmin) / _FFT_STEP))
+    rng = np.random.default_rng(seed)
+    fields = _matern_field((n_fft, n_fft), SUBARU_PSF_ERR_LENGTH_ARCMIN, 3, rng)
+    at = np.linspace(0.0, tile_arcmin / _FFT_STEP, n_grid)
+    yy, xx = np.meshgrid(at, at, indexing="ij")
+    amps = (SUBARU_PSF_ERR_E[band], SUBARU_PSF_ERR_E[band], SUBARU_PSF_ERR_T[band])
+    return np.stack([map_coordinates(f, [yy, xx], order=1) * a for f, a in zip(fields, amps)]).astype(np.float32)
+
+
+def _interp_coadd_grid(grid: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Bilinearly interpolate a ``(3, ny, nx)`` coadd PSF error grid at 0-based pixel positions ``(x, y)``."""
+    from scipy.ndimage import map_coordinates
+
+    coords = [np.clip(np.asarray(y, dtype=np.float64) / SUBARU_PSF_ERR_STEP, 0.0, grid.shape[1] - 1.0),
+              np.clip(np.asarray(x, dtype=np.float64) / SUBARU_PSF_ERR_STEP, 0.0, grid.shape[2] - 1.0)]
+    return np.stack([map_coordinates(grid[c], coords, order=1) for c in range(3)], axis=-1).astype(np.float32)
 
 
 def _kit_root(kit_dir: str | Path | None = None) -> Path:
@@ -322,7 +359,7 @@ def star_wing(
             t = len(stamp) // 2
             if light is not None:
                 m = len(light) // 2
-                stamp = stamp + light[m - t : m + t + 1, m - t : m + t + 1]
+                stamp = (stamp + light[m - t : m + t + 1, m - t : m + t + 1]) / (1.0 + float(light.sum()))
             cut = cut[h - t : h + t + 1, h - t : h + t + 1]
             on = core[h - t : h + t + 1, h - t : h + t + 1] & np.isfinite(cut)
             flux = (np.median(cut[on]) - rings[-1]) / np.median(stamp[on])
@@ -635,12 +672,13 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
     from narcissus.images.fast_jax import (
         _psf_kspace_numpy,
         growth_kspace,
+        psf_basis_kspace,
         render_batch_psf_basis,
         render_batch_psf_k,
     )
 
     header, x0, y0, (sx, sy, sf, sb), gal, arms, *rest = task
-    psf_spec, color_band, star_b_ln, light = (*rest, None, None, None, None)[:4]
+    psf_spec, color_band, star_b_ln, light, psf_err_grid, color_shift = (*rest, None, None, None, None, None, None)[:6]
     psf = _resolve_psf(psf_spec)
     n = PATCH + 2 * MARGIN
 
@@ -724,21 +762,40 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
             growth = None
             if color_band is not None:
                 area = np.array([chip_psf_moments(p, pixel_scale=pixel_scale)[2] if v else 1.0 for p, v in zip(u_stamps, u_valid)])
-                growth = subaru_growth(color_band, b_ln, area[ids]).astype(np.float32)[:, None, None]
+                growth = subaru_growth(color_band, b_ln, area[ids], shift=color_shift).astype(np.float32)[:, None, None]
+            u_err = _interp_coadd_grid(psf_err_grid, qx, qy) if psf_err_grid is not None else None
+            light_k_cache = {}
+            inv_total = np.float32(1.0 / (1.0 + float(light.sum()))) if light is not None else np.float32(1.0)
             psf_k_by_s = {}
             for s, (_, fft) in enumerate(STAMPS):
                 used = np.unique(ids[active_mask & (size == s)])
                 if len(used):
                     remap = np.empty(len(u_stamps), dtype=np.int32)
                     remap[used] = np.arange(len(used), dtype=np.int32)
-                    psf_k = _psf_kspace_numpy(u_stamps[used], fft)
+                    if u_err is not None:
+                        b_len = len(used)
+                        bk = np.asarray(psf_basis_kspace(u_stamps[used], jac, fft))
+                        f_k = bk[:b_len]
+                        dg1_k = bk[b_len : 2 * b_len]
+                        dg2_k = bk[2 * b_len : 3 * b_len]
+                        dt_k = bk[3 * b_len :]
+                        eu = u_err[used]
+                        psf_k = (
+                            f_k
+                            + eu[:, 0, None, None] * dg1_k
+                            + eu[:, 1, None, None] * dg2_k
+                            + eu[:, 2, None, None] * dt_k
+                        )
+                        grown_k = None if growth is None else dt_k
+                    else:
+                        psf_k = _psf_kspace_numpy(u_stamps[used], fft)
+                        grown_k = None if growth is None else growth_kspace(u_stamps[used], fft)
                     if light is not None:
-                        psf_k += _psf_kspace_numpy(light[None], fft)
-                    psf_k_by_s[s] = (
-                        psf_k,
-                        None if growth is None else growth_kspace(u_stamps[used], fft),
-                        remap,
-                    )
+                        lk = light_k_cache.setdefault(fft, _psf_kspace_numpy(light[None], fft))
+                        psf_k = (psf_k + lk) * inv_total
+                        if grown_k is not None:
+                            grown_k = grown_k * inv_total
+                    psf_k_by_s[s] = (psf_k, grown_k, remap)
 
             def render(s, side, fft, fl, dx, dy, j, sb, jb):
                 psf_k, grown_k, remap = psf_k_by_s[s]
@@ -795,6 +852,9 @@ def draw_light(
     *,
     achromatic: bool = False,
     position_errors: float = 0.0,
+    psf_err_grid: np.ndarray | None = None,
+    zp_offset: float = 0.0,
+    color_law_shift: tuple[float, float] | None = None,
     kit_dir: str | Path | None = None,
 ) -> tuple[fits.Header, dict[str, np.ndarray], int]:
     """Noiseless image of tile ``k`` in every arm."""
@@ -805,7 +865,7 @@ def draw_light(
     pixel = lambda x, y: wcs.all_world2pix(plane.all_pix2world(np.stack([x, y], 1).astype(float) / 3600, 0), 0).T
     centre = plane.all_world2pix([cfg["tile_centres"][k]], 0)[0] * 3600
     near = lambda x, y: np.flatnonzero((np.abs(x - centre[0]) < 960) & (np.abs(y - centre[1]) < 960))
-    flux = lambda m: 10 ** (-0.4 * (m - band_zp[band]))
+    flux = lambda m: 10 ** (-0.4 * (m + zp_offset - band_zp[band]))
     i = near(truth["gal_X0"], truth["gal_Y0"])
     r, hlr = truth["gal_MAG"][i], truth["gal_HLR"][i]
     use_bd = ("gal_BULGE_FRAC" in truth) and not single_component
@@ -860,7 +920,7 @@ def draw_light(
     tasks = [
         (header, b % 8 * PATCH, b // 8 * PATCH, stars[:, si == b], {q: v[..., gi == b] for q, v in gal.items()}, names, psf_spec)
         + ((band, star_b_ln[si == b]) if colored else (None, None))
-        + (light,)
+        + (light, psf_err_grid, color_law_shift)
         for b in range(64)
     ]
     full = {arm: np.zeros((N + 2 * MARGIN,) * 2, "f4") for arm in names}
@@ -924,7 +984,10 @@ def draw_coadd_bands(
     single_component: bool = False,
     achromatic: bool = False,
     star_light: bool = True,
+    psf_errors: bool = True,
+    zp_scatter: bool = True,
     position_errors: dict[str, float] | None = None,
+    color_law_shift: dict[str, tuple[float, float]] | None = None,
     workers: int | None = None,
     kit_dir: str | Path | None = None,
     skills_glob: str | None = None,
@@ -933,6 +996,10 @@ def draw_coadd_bands(
 
     ``achromatic`` draws ``g`` and ``z`` with the donor's PSF model as it is, one for every color.
     ``star_light=False`` ends the PSF in ``g`` and ``z`` where that model ends, at 2 to 3.4 arcsec.
+    ``psf_errors=False`` leaves the Subaru ``g`` and ``z`` PSF models exact; by default draws a
+    spatially correlated residual field matching real stars.
+    ``zp_scatter=False`` leaves coadd zero points exact; by default shifts each tile by a random
+    zero-point error of `COADD_ZP_SCATTER` [mag] so ShapePipe's Gaia calibration acts as on the sky.
     ``position_errors`` [mas, rms per axis] by band shifts each coadd off its header's WCS.
     Returns ``{band: donor_file_path}`` so callers can attach rotated HSC PSF archives for ``g`` and ``z``.
     """
@@ -989,6 +1056,17 @@ def draw_coadd_bands(
             noise_power = _correlation_power(donor_info["correlation"], workers=fft_workers)
             sky_scale = np.sqrt(donor_info["depth"] * donor_info["scale"]).astype(np.float32)
             for k, tile in enumerate(cfg["tiles"]):
+                band_id = int.from_bytes(band.encode())
+                psf_err_grid = (
+                    _subaru_psf_error_grid(band, [cfg["seed"], k, band_id, 4])
+                    if psf_errors and band in HSC
+                    else None
+                )
+                dzp = (
+                    float(np.random.default_rng([cfg["seed"], k, band_id, 5]).normal(0.0, COADD_ZP_SCATTER[band]))
+                    if zp_scatter and band in COADD_ZP_SCATTER
+                    else 0.0
+                )
                 header, light, n_gal = draw_light(
                     pool,
                     cfg,
@@ -1007,6 +1085,9 @@ def draw_coadd_bands(
                     light=donor_info["light"],
                     achromatic=achromatic,
                     position_errors=(position_errors or {}).get(band, 0.0),
+                    psf_err_grid=psf_err_grid,
+                    zp_offset=dzp,
+                    color_law_shift=(color_law_shift or {}).get(band),
                     kit_dir=kit_dir,
                 )
                 rng = np.random.default_rng([cfg["seed"], k, int.from_bytes(band.encode())])
@@ -1045,5 +1126,5 @@ def draw_coadd_bands(
                 else:
                     for arm in arm_map:
                         _finalize_arm(arm)
-                print(f"{band} {tile}: {n_gal} galaxies in {len(arm_map)} arms", flush=True)
+                print(f"{band} {tile}: {n_gal} galaxies in {len(arm_map)} arms (dzp={dzp:+.4f} mag)", flush=True)
     return donor_paths

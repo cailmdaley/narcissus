@@ -16,7 +16,7 @@ from narcissus.images.five_band.draw_coadd import draw_coadd_bands
 from narcissus.images.five_band.draw_r import draw_r_band
 from narcissus.images.five_band.hsc_psf import attach_hsc_psf_in_place, axes
 from narcissus.images.five_band.truth import build_truth, resolve_counts_path
-from narcissus.survey.surveys.stars import write_gaia_from_truth
+from narcissus.survey.surveys.stars import write_gaia_dr4_from_truth, write_gaia_from_truth
 
 # mas, rms per axis, in g, r, z: a chip of an r exposure, a whole coadd in g and z. The PSF of u and i is
 # stacked on the donor's stars at their r positions, so it holds that tile's own offset.
@@ -68,8 +68,11 @@ def draw_five_band_block(
     bright_stars: bool = True,
     achromatic: bool = False,
     star_light: bool = True,
+    psf_errors: bool = True,
+    zp_scatter: bool = True,
     single_component: bool = False,
     position_errors: dict[str, float] = POSITION_ERRORS,
+    color_law_shift: dict[str, tuple[float, float]] | None = None,
     swarp: str = "",
     workers: int | None = None,
     work_dir: str | Path | None = None,
@@ -141,6 +144,7 @@ def draw_five_band_block(
         achromatic=achromatic,
         single_component=single_component,
         position_errors=position_errors.get("r", 0.0),
+        color_law_shift=(color_law_shift or {}).get("r"),
         swarp=swarp,
         workers=workers,
         kit_dir=kit_dir,
@@ -162,7 +166,10 @@ def draw_five_band_block(
             single_component=single_component,
             achromatic=achromatic,
             star_light=star_light,
+            psf_errors=psf_errors,
+            zp_scatter=zp_scatter,
             position_errors=position_errors,
+            color_law_shift=color_law_shift,
             workers=workers,
             kit_dir=kit_dir,
             skills_glob=cfg.get("skills"),
@@ -179,12 +186,9 @@ def draw_five_band_block(
 
     gaia_dir = set_root / "gaia" / pair
     seed = int(pair) if pair.isdigit() else int(cfg.get("seed", 0))
-    star_cat, bin_cat = write_gaia_from_truth(
-        [truth_path],
-        gaia_dir,
-        seed=seed,
-        bright_stars_paths=[bright_path] if bright_path else None,
-    )
+    b_paths = [bright_path] if bright_path else None
+    star_cat, bin_cat = write_gaia_from_truth([truth_path], gaia_dir, seed=seed, bright_stars_paths=b_paths)
+    dr4_cat = write_gaia_dr4_from_truth([truth_path], gaia_dir / "gaia_dr4.h5", seed=seed, bright_stars_paths=b_paths)
 
     return {
         "pair": pair,
@@ -195,6 +199,7 @@ def draw_five_band_block(
         "images_dir": images_out,
         "gaia_stars": star_cat,
         "gaia_binaries": bin_cat,
+        "gaia_dr4": dr4_cat,
         "dust_map": dust_path,
         "donor_paths": donor_paths,
     }

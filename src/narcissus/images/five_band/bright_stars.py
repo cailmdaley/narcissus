@@ -15,6 +15,7 @@ import numpy as np
 from astropy.io import fits
 
 from narcissus.images.bright_stars import HALOS, wing_of
+from narcissus.images.five_band.hsc_psf import axes
 from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.stars import (
     fetch_gaia_dr3,
@@ -69,6 +70,26 @@ def _trilegal_feather(cfg: dict[str, Any]) -> Path:
     return Path(cfg["star_magnitudes"]).parents[1] / "skills/stars" / f"trilegal_9band_{pop}_10deg2_default.feather"
 
 
+def _donor_center(donor: str) -> tuple[float, float]:
+    """Sky centre ``(ra, dec)`` [deg] of a UNIONS tile ID ``column.row``."""
+    col, row = map(int, donor.split("."))
+    dec = row / 2.0 - 90.0
+    ra = (col / 2.0 / np.cos(np.radians(dec))) % 360.0
+    return float(ra), float(dec)
+
+
+def _rotate_sky(
+    ra: np.ndarray, dec: np.ndarray, src: tuple[float, float], dst: tuple[float, float]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rotate sky coordinates ``(ra, dec)`` [deg] from tangent center ``src`` to ``dst``."""
+    h_src = fits.Header([("CRVAL1", src[0]), ("CRVAL2", src[1])])
+    h_dst = fits.Header([("CRVAL1", dst[0]), ("CRVAL2", dst[1])])
+    rot = axes(h_dst) @ axes(h_src).T
+    a, d = np.radians(ra), np.radians(dec)
+    x, y, z = rot @ np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)])
+    return np.degrees(np.arctan2(y, x)) % 360.0, np.degrees(np.arcsin(np.clip(z, -1.0, 1.0)))
+
+
 def load_block_stars(
     cfg: dict[str, Any],
     ra0: float,
@@ -97,7 +118,24 @@ def load_block_stars(
     else:
         paths = [Path(gaia)] if gaia else default_gaia_paths(kit_dir=kit_dir)
         g, source = None, ""
+        donor = cfg.get("donor")
+        dst_centre = tuple(float(v) for v in np.mean(cfg["tile_centres"], 0)) if "tile_centres" in cfg else None
+        half_dec = 0.5 * (dec1 - dec0)
+        half_ra_sky = 0.5 * (ra1 - ra0) * np.cos(np.radians(0.5 * (dec0 + dec1)))
         for path in paths:
+            if donor and dst_centre is not None and path.suffix in (".h5", ".hdf5"):
+                src_centre = _donor_center(donor)
+                d_dec0, d_dec1 = max(-89.9, src_centre[1] - half_dec), min(89.9, src_centre[1] + half_dec)
+                cos_d = max(float(np.cos(np.radians(max(abs(d_dec0), abs(d_dec1))))), 0.05)
+                d_ra0, d_ra1 = src_centre[0] - half_ra_sky / cos_d, src_centre[0] + half_ra_sky / cos_d
+                try:
+                    gd = read_gaia_hdf5(path, d_ra0, d_ra1, d_dec0, d_dec1, 19.0)
+                    rra, rdec = _rotate_sky(gd["ra"], gd["dec"], src_centre, dst_centre)
+                    g = gd | {"ra": rra, "dec": rdec}
+                    source = f"{path} (donor {donor})"
+                    break
+                except ValueError:
+                    pass
             try:
                 if path.suffix in (".h5", ".hdf5"):
                     g = read_gaia_hdf5(path, ra0, ra1, dec0, dec1, 19.0)

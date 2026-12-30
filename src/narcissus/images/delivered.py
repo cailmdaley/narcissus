@@ -16,9 +16,19 @@ import numpy as np
 
 from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, GAIN, READ_NOISE
 
-__all__ = ["CEILING", "as_delivered", "cosmic_rays", "paired_sky_noise", "pixel_noise", "sky_level", "sky_photon_noise"]
+__all__ = [
+    "CEILING",
+    "COSMIC_RAY_REF_EXPTIME",
+    "as_delivered",
+    "cosmic_rays",
+    "paired_sky_noise",
+    "pixel_noise",
+    "sky_level",
+    "sky_photon_noise",
+]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
+COSMIC_RAY_REF_EXPTIME = 150.0  # reference exposure time [s] of `cosmic_rays.npz` (`n_per_ccd`)
 _COSMIC_RAY_INDEX_CACHE: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int] | None = None
 
 
@@ -82,20 +92,27 @@ def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np
     return start, size_sorted, order, smin, smax
 
 
-def cosmic_rays(library: Mapping[str, np.ndarray], rng: np.random.Generator, shape: tuple[int, int] = (CCD_NY, CCD_NX)) -> np.ndarray:
+def cosmic_rays(
+    library: Mapping[str, np.ndarray],
+    rng: np.random.Generator,
+    shape: tuple[int, int] = (CCD_NY, CCD_NX),
+    *,
+    scale: float = 1.0,
+) -> np.ndarray:
     """One chip's cosmic rays at random pixels, in units of the sky noise.
 
     ``library`` holds patches cut around real cosmic rays, one after the other: their ``light``,
     ``core`` (the ray's own pixels), and ``shape``. ``n_per_ccd`` is the number of rays on real chips
     with ``good`` usable pixels, and ``size_all`` the pixel counts of all real rays. The number of
-    rays and their sizes follow these last three.
+    rays and their sizes follow these last three, multiplied by ``scale`` (for example
+    ``exptime / COSMIC_RAY_REF_EXPTIME``).
     """
     ny, nx = shape
     side = library["shape"]
     light_all = library["light"]
     start, size_sorted, order, size_min, size_max = _cosmic_ray_index(library)
     chip = rng.integers(len(library["n_per_ccd"]))
-    n = round(library["n_per_ccd"][chip] * ny * nx / library["good"][chip])
+    n = round(library["n_per_ccd"][chip] * ny * nx / library["good"][chip] * float(scale))
     want = np.clip(rng.choice(library["size_all"], n), size_min, size_max)
     low, high = (np.searchsorted(size_sorted, want, s) for s in ("left", "right"))
     # A size that no patch has takes the next larger one.

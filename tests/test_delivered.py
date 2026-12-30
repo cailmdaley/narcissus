@@ -84,3 +84,5 @@ def test_cosmic_rays_follow_the_real_counts_and_sizes():
     }
     out = cosmic_rays(library, np.random.default_rng(2), (1000, 2048))
     assert abs(out.sum() / 50 / (8000 * 1.75) - 1) < 0.02
+    scaled = cosmic_rays(library, np.random.default_rng(2), (1000, 2048), scale=0.5)
+    assert abs(scaled.sum() / 50 / (4000 * 1.75) - 1) < 0.03

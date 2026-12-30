@@ -46,7 +46,14 @@ N_SLICES = len(SLICES) + 1
 SHEAR = 0.025  # per component
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2.20, 3.00, 10.0])
+COLOR_Z_FINE_EDGES = np.concatenate(
+    [np.arange(0.0, 1.5, 0.025), np.arange(1.5, 2.5, 0.05), np.arange(2.5, 3.5, 0.1), [3.5, 4.0, 10.0]]
+)
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
+# Median SFD E(B-V) [mag] of the real UNIONS stars stored in `deep_counts_and_colors.npz`.
+STAR_COLOR_REF_EBV = 0.025
+# Bandpass extinction coefficients A_b / E(B-V) matching ShapePipe's Tractor dereddening.
+_STAR_EXT_COEFF = {"u": 4.239, "g": 3.303, "r": 2.285, "i": 1.698, "z": 1.263}
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
 # The same between size and g - i at fixed n, for each bin of COLOR_Z_EDGES: from two Euclid Q1 tiles, tested on three others
@@ -165,53 +172,34 @@ def like_deep_colors(
 
     The moments are ``(b_ln, V_DCR)`` of `r`, and ``b_ln`` of Subaru `g` and `z` where the table has them.
 
-    Within each ``(z, r)`` cell, pairs galaxies to COSMOS2020 templates via a Gaussian copula
-    between Sérsic index ``n`` and ``g - i`` color (correlation ``COLOR_MORPH_RHO``), preserving
-    the full joint 4D COSMOS2020 color distribution while keeping redder galaxies more concentrated.
-    With ``hlr``, color also goes with size at the same ``n``, with correlation ``COLOR_SIZE_RHO`` in each
-    redshift bin; the correlation with ``n`` stays as it is.
+    Within each coarse ``(z, r)`` cell (`COLOR_Z_EDGES`, `COLOR_R_EDGES`), computes a Gaussian-copula
+    color quantile ``q`` from Sérsic index ``n`` (correlation ``COLOR_MORPH_RHO``) and, when ``hlr`` is
+    supplied, size at fixed ``n`` (``COLOR_SIZE_RHO``). Each galaxy then takes the ``q``-th ``g - i``
+    quantile among COSMOS2020 templates in its narrow redshift bin (`COLOR_Z_FINE_EDGES`, widening only
+    in redshift when a bin holds fewer than 25 templates), so colors track redshift continuously while
+    preserving the joint 4D color distribution and morphology-color correlations.
     """
     n_gal = len(mag_r)
-    cr, cz = table["col_r"], table["col_z"]
-    cgi = table["col_gr"] + table["col_ri"]
+    cr, cz = np.asarray(table["col_r"], dtype=np.float64), np.asarray(table["col_z"], dtype=np.float64)
+    cgi = np.asarray(table["col_gr"], dtype=np.float64) + np.asarray(table["col_ri"], dtype=np.float64)
     n_z = len(COLOR_Z_EDGES) - 1
     n_r = len(COLOR_R_EDGES) - 1
     gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, n_z - 1)
     gr = np.clip(np.digitize(mag_r, COLOR_R_EDGES) - 1, 0, n_r - 1)
-    tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, n_z - 1)
-    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, n_r - 1)
 
-    # Bucket galaxies and templates by (iz, ir) in one stable pass (preserves exact row order per cell).
+    # Step 1: copula color quantile q in each coarse (iz, ir) cell where sample size is large.
     g_cell = gz * n_r + gr
     g_idx = np.argsort(g_cell, kind="stable")
     g_bounds = np.searchsorted(g_cell[g_idx], np.arange(n_z * n_r + 1))
-
-    t_cell = tz * n_r + tr
-    t_idx = np.argsort(t_cell, kind="stable")
-    t_bounds = np.searchsorted(t_cell[t_idx], np.arange(n_z * n_r + 1))
-    tz_idx = np.argsort(tz, kind="stable")
-    tz_bounds = np.searchsorted(tz[tz_idx], np.arange(n_z + 1))
-    all_t = np.arange(len(cr))
     sqrt_one_minus_rho2 = np.sqrt(1.0 - COLOR_MORPH_RHO**2)
 
-    pick = np.empty(n_gal, dtype=np.int64)
+    q_all = np.empty(n_gal, dtype=np.float64)
     for iz in range(n_z):
-        in_z_t = tz_idx[tz_bounds[iz] : tz_bounds[iz + 1]]
-        if len(in_z_t) == 0:
-            in_z_t = all_t
-        in_z_sorted = None
         for ir in range(n_r):
             c = iz * n_r + ir
             gi = g_idx[g_bounds[c] : g_bounds[c + 1]]
             if len(gi) == 0:
                 continue
-            ti = t_idx[t_bounds[c] : t_bounds[c + 1]]
-            if len(ti) < 20:
-                if in_z_sorted is None:
-                    in_z_sorted = in_z_t[np.argsort(cgi[in_z_t], kind="stable")]
-                ti_sorted = in_z_sorted
-            else:
-                ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
             perm = np.argsort(sersic_n[gi], kind="stable")
             order = np.empty(len(gi), dtype=np.intp)
             order[perm] = np.arange(len(gi))
@@ -220,12 +208,63 @@ def like_deep_colors(
             if hlr is not None and len(gi) > 20:
                 score_size = ndtri((rankdata(hlr[gi], method="ordinal") - 0.5) / len(gi))
                 score_size -= score_n * (score_size @ score_n) / (score_n @ score_n)
-                score_size /= score_size.std()
-                rho = COLOR_SIZE_RHO[iz]
-                rest = rho * score_size + np.sqrt(1.0 - rho**2) * rest
+                std = score_size.std()
+                if std > 0:
+                    score_size /= std
+                    rho = COLOR_SIZE_RHO[iz]
+                    rest = rho * score_size + np.sqrt(1.0 - rho**2) * rest
             score = COLOR_MORPH_RHO * score_n + sqrt_one_minus_rho2 * rest
-            q = ndtr(score)
-            idx = np.clip((q * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
+            q_all[gi] = ndtr(score)
+
+    # Step 2: match each galaxy to a COSMOS2020 template in its fine (iz_fine, ir) cell.
+    n_zf = len(COLOR_Z_FINE_EDGES) - 1
+    gzf = np.clip(np.digitize(z, COLOR_Z_FINE_EDGES) - 1, 0, n_zf - 1)
+    tzf = np.clip(np.digitize(cz, COLOR_Z_FINE_EDGES) - 1, 0, n_zf - 1)
+    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, n_r - 1)
+
+    gf_cell = gzf * n_r + gr
+    gf_idx = np.argsort(gf_cell, kind="stable")
+    gf_bounds = np.searchsorted(gf_cell[gf_idx], np.arange(n_zf * n_r + 1))
+
+    tf_cell = tzf * n_r + tr
+    tf_idx = np.argsort(tf_cell, kind="stable")
+    tf_bounds = np.searchsorted(tf_cell[tf_idx], np.arange(n_zf * n_r + 1))
+
+    # Templates sorted by redshift within each r bin and globally for sparse-cell fallback.
+    r_z_order = []
+    for ir in range(n_r):
+        in_r = np.flatnonzero(tr == ir)
+        ord_r = in_r[np.argsort(cz[in_r], kind="stable")] if len(in_r) else in_r
+        r_z_order.append((ord_r, cz[ord_r] if len(ord_r) else np.empty(0, dtype=np.float64)))
+    all_z_ord = np.argsort(cz, kind="stable")
+    all_cz = cz[all_z_ord]
+
+    def _nearest_in_z(ord_idx: np.ndarray, z_sorted: np.ndarray, z_target: float, k: int = 40) -> np.ndarray:
+        m = len(ord_idx)
+        if m <= k:
+            return ord_idx
+        pos = int(np.searchsorted(z_sorted, z_target))
+        lo = max(0, min(pos - k // 2, m - k))
+        return ord_idx[lo : lo + k]
+
+    pick = np.empty(n_gal, dtype=np.int64)
+    for izf in range(n_zf):
+        for ir in range(n_r):
+            c = izf * n_r + ir
+            gi = gf_idx[gf_bounds[c] : gf_bounds[c + 1]]
+            if len(gi) == 0:
+                continue
+            ti = tf_idx[tf_bounds[c] : tf_bounds[c + 1]]
+            if len(ti) < 25:
+                z_mid = float(np.median(z[gi]))
+                ord_r, z_r = r_z_order[ir]
+                cand = _nearest_in_z(ord_r, z_r, z_mid, k=40) if len(ord_r) >= 25 else np.empty(0, dtype=np.int64)
+                if len(cand) >= 25 and float(np.max(np.abs(cz[cand] - z_mid))) <= 0.25:
+                    ti = cand
+                else:
+                    ti = _nearest_in_z(all_z_ord, all_cz, z_mid, k=40)
+            ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
+            idx = np.clip((q_all[gi] * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
             pick[gi] = ti_sorted[idx]
 
     r = np.asarray(mag_r, dtype=np.float64)
@@ -449,6 +488,39 @@ def resolve_counts_path(
     raise FileNotFoundError(f"No table of deep counts and colors at {table}; pass counts=TABLE or no_counts=True.")
 
 
+def _apply_star_dust_and_bprp(star_cols: dict[str, np.ndarray], star_ebv: np.ndarray) -> dict[str, np.ndarray]:
+    """Adjust five-band star colors from `STAR_COLOR_REF_EBV` to ``star_ebv`` and align ``BP_RP`` to ShapePipe's Gaia locus."""
+    out = dict(star_cols)
+    out["EBV"] = star_ebv.astype("f4")
+    if "MAG_g" not in out or "MAG_i" not in out:
+        return out
+    delta = star_ebv - STAR_COLOR_REF_EBV
+    r = out["MAG"].astype(np.float64)
+    for b in "ugiz":
+        key = f"MAG_{b}"
+        if key in out:
+            out[key] = (out[key].astype(np.float64) + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * delta).astype("f4")
+    g, i = out["MAG_g"].astype(np.float64), out["MAG_i"].astype(np.float64)
+    b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
+    try:
+        from shapepipe.modules.tractor_package import gaia_zp
+
+        g0 = g - _STAR_EXT_COEFF["g"] * star_ebv
+        i0 = i - _STAR_EXT_COEFF["i"] * star_ebv
+        loc_gi = gaia_zp.LOCUS_TABLES["g"][2] - gaia_zp.LOCUS_TABLES["i"][2]
+        ord_gi = np.argsort(loc_gi)
+        bp0 = np.interp(g0 - i0, loc_gi[ord_gi], gaia_zp.BPRP_KNOTS[ord_gi])
+        bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * star_ebv
+    except ImportError:
+        bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)
+    out["BP_RP"] = bp_rp.astype("f4")
+    out["B_LN"] = b_ln.astype("f4")
+    out["V_DCR"] = v_dcr.astype("f4")
+    for b in SUBARU_LAM_REF_NM:
+        out[f"B_LN_HSC_{b.upper()}"] = subaru_star_moments(b, bp_rp).astype("f4")
+    return out
+
+
 def build_truth(
     cfg: dict[str, Any],
     out: str | Path,
@@ -570,6 +642,9 @@ def build_truth(
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
     pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None, real=color_table)
+    star_ebv = lookup_ebv(*plane.all_pix2world(np.stack([sx[on], sy[on]], 1), 0).T, dust_map).astype(float)
+    assert np.isfinite(star_ebv).all(), f"{dust_map} has no dust at some of the stars"
+    star_cols = _apply_star_dust_and_bprp(star_cols, star_ebv)
     sx, sy = 3600 * sx[on], 3600 * sy[on]
     if binaries:
         sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))
