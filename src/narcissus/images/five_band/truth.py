@@ -4,7 +4,7 @@ SKiLLS galaxies (`r < 27`) keep their own clustering: their patch is moved onto 
 By default their magnitudes are shifted to the deep-field counts in each redshift slice
 (`deep_counts_and_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
 moments, and the colors of real stars). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
-1 mas. A block with `ebv` (SFD E(B-V), mag) dims and reddens its galaxies by the Milky Way's dust
+1 mas. The Milky Way's dust dims and reddens each galaxy by the E(B-V) [mag] that ShapePipe reads at its place
 (`milky_way_dust`); every `gal_` magnitude and spectral moment is then as observed. Stars are
 uniform at the block's density, with TRILEGAL magnitudes and the colors of real stars, and a few in a hundred
 are close pairs.
@@ -271,6 +271,15 @@ def milky_way_dust(ebv: float) -> tuple[dict[str, float], dict[str, float]]:
     return extinction, shifts
 
 
+def dust_changes(ebv: np.ndarray) -> dict[str, np.ndarray]:
+    """What `milky_way_dust` adds to the magnitudes and spectral moments of galaxies behind the reddening ``ebv`` of each."""
+    if not ebv.any():
+        return {}
+    nodes = np.linspace(0, ebv.max(), 9)[1:]
+    found = [{"MAG": a["r"]} | shifts | {f"MAG_{b}": a[b] for b in "ugiz"} for a, shifts in map(milky_way_dust, nodes)]
+    return {k: np.interp(ebv, [0, *nodes], [0, *(f[k] for f in found)]) for k in found[0]}
+
+
 # @sc [decision:images_and_psf.star_colors]
 def like_real_stars(mag_r: np.ndarray, table: Any, rng: np.random.Generator) -> dict[str, np.ndarray]:
     """``u``, ``g``, ``i`` and ``z`` of stars, each with the colors of a real star of nearly its `r` magnitude.
@@ -444,6 +453,7 @@ def build_truth(
     cfg: dict[str, Any],
     out: str | Path,
     *,
+    dust_map: str | Path,
     mode: str = "shears",
     make_arms: Callable | None = None,
     counts: str | Path | None = None,
@@ -457,10 +467,12 @@ def build_truth(
     ----------
     cfg
         Block description dict (tiles, tile_centres, exposure_corners, star_density, seed,
-        patch_centre, skills, star_magnitudes, optional ebv). ``quarter_turns`` turns the galaxy catalog
+        patch_centre, skills, star_magnitudes). ``quarter_turns`` turns the galaxy catalog
         that many times by 90 degrees about the patch's center.
     out
         Output ``.npz`` path.
+    dust_map
+        HEALPix map of E(B-V), the one that ShapePipe corrects the fluxes with.
     mode
         Arm layout name: ``"shears"`` (default), ``"slices"``, or ``"quarter_turns"``. Ignored
         when ``make_arms`` is supplied explicitly.
@@ -544,12 +556,13 @@ def build_truth(
     )
     if color_table is not None:
         gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]), hlr)
-    ebv = cfg.get("ebv", 0.0)
-    if ebv:
-        extinction, moments = milky_way_dust(ebv)
-        shift = {"MAG": extinction["r"]} | moments | {f"MAG_{b}": extinction[b] for b in "ugiz"}
-        gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
-        print(f"Milky Way dust E(B-V) = {ebv}: " + ", ".join(f"{k} {v:+.3g}" for k, v in shift.items()))
+    from shapepipe.modules.tractor_package.tile import lookup_ebv
+
+    gal["EBV"] = lookup_ebv(*plane.all_pix2world(np.stack([x, y], 1) / 3600, 0).T, dust_map).astype(float)
+    assert np.isfinite(gal["EBV"]).all(), f"{dust_map} has no dust at some of the galaxies"
+    shift = dust_changes(gal["EBV"])
+    gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
+    print(f"Milky Way dust, median E(B-V) = {np.median(gal['EBV']):.4f}: " + ", ".join(f"{k} {np.median(v):+.3g}" for k, v in shift.items()))
     gal = {k: v.astype("i4" if v.dtype.kind == "i" else "f4") for k, v in gal.items()}
 
     rng = np.random.default_rng([cfg["seed"], 1])
@@ -568,7 +581,6 @@ def build_truth(
         **{f"gal_{k}": v for k, v in gal.items()},
         arms=json.dumps({"layers": layers, "arms": arms}),
         centre=centre,
-        ebv=ebv,
         star_X=sx.astype("f4"),
         star_Y=sy.astype("f4"),
         **{f"star_{k}": v for k, v in star_cols.items()},

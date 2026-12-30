@@ -413,6 +413,35 @@ decisions:
       model_alone:
         label: Nothing beyond the model, so the PSF that ShapePipe reads is exact
 
+  subaru_visits:
+    label: Visits that a simulated Subaru coadd lacks where its PSF model counts them
+    rationale: >-
+      Subaru coadds hold nothing of a visit on dead amplifiers and at the edges of
+      its chips, although the PSF model inside the coadd counts it there, and
+      ShapePipe takes such visits out of the PSF. `five_band.draw_coadd.HscPsf`
+      draws with the visits that ShapePipe finds in the donor. The drawn coadd
+      carries the donor's mask planes (all but those that mark its own objects)
+      and, through `visit_depth`, its steps in depth, so that ShapePipe finds them
+      again as on the sky. A coadd without the plane REJECTED would skip that step.
+    options:
+      as_in_the_donor:
+        label: The donor's visits at each place, with its mask planes and steps in depth
+      every_visit_of_the_model:
+        label: Every visit that the PSF model counts, with a smooth depth
+
+  panstarrs_z:
+    label: Magnitudes in Pan-STARRS z
+    rationale: >-
+      A quarter of the survey's tiles have z from Pan-STARRS alone. Its z - z(Subaru)
+      is a multiple of i - z, fitted to the galaxy templates below z = 3 and to 28
+      Pickles stars; the first number is for galaxies and leaves 0.05 mag rms, the second for stars and leaves 0.006.
+      Values: Z2_COLOR = (0.15, 0.11).
+    options:
+      linear_in_i_minus_z:
+        label: Subaru z plus a multiple of i - z
+      same_as_subaru:
+        label: Subaru z unchanged
+
   dead_pixels:
     label: What a simulated exposure holds on the dead pixels of its chip
     rationale: >-

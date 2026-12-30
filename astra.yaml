@@ -275,6 +275,8 @@ universes:
       images_and_psf.bulge_disk_morphology: two_component_bulge_disk
       images_and_psf.megacam_chromatic_psf: megacam_spectral_moments
       images_and_psf.subaru_chromatic_psf: fitted_on_stars
+      images_and_psf.subaru_visits: as_in_the_donor
+      images_and_psf.panstarrs_z: linear_in_i_minus_z
       images_and_psf.position_errors: as_measured_on_the_sky
       images_and_psf.subaru_light_beyond_psf: measured_on_donor_stars
       images_and_psf.dead_pixels: zero_as_delivered

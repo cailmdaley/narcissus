@@ -5,9 +5,10 @@
 Each pair and shear is one `sp run` of two tiles on CORES cores, in the layout `default_shear_bias/score.py` reads:
 SET/runs/RUN/out/<pair>_<first tile>_<shear>. A pair already finished is skipped; another call with other
 pairs adds them. The first call copies CHECKOUT to SET/runs/RUN/shapepipe and CONFIG to SET/runs/RUN/config.yaml,
-and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A pair without Subaru z
-(SET/pairs.csv) is measured in u, g, r and i, without hsc_z_dir (so r + g + z becomes r + g), and not at all where CONFIG
-fits r and z alone."""
+and later calls use those. In CONFIG, {pair} and {shear} stand for the job's. A pair is measured as the
+survey measures the tile it takes after (SET/blocks/PAIR.json): of the bands in CONFIG in those that it has, with
+shapes from r and from its Subaru g and z where CONFIG fits them. CHECKOUT must be the ShapePipe that the block names,
+or --drawn-with gives that one, to test another version on the same images."""
 import argparse
 import csv
 import importlib.util
@@ -40,25 +41,25 @@ def image(run):
     return LOCAL / f"image-{tag}", mod.CACHE / f"shapepipe-{tag}.sif"
 
 
-def config_for(run, pair, shear, with_z):
+def config_for(run, block, pair, shear):
     text = (run / "config.yaml").read_text().replace("{pair}", pair).replace("{shear}", shear)
     config = yaml.safe_load(text)
-    if not with_z:
-        for key in ("photometry", "tractor"):
-            if key in config and "bands" in config[key]:
-                config[key]["bands"] = ",".join(b for b in config[key]["bands"].split(",") if b != "z")
-        config.pop("hsc_z_dir", None)
+    has = ["r", *block["bands"]]
+    config["photometry"]["bands"] = ",".join(b for b in config["photometry"]["bands"].split(",") if b in has)
+    for band in "gz":
+        if band not in has:
+            config[f"hsc_{band}_dir"] = ""
     return {"machine": "trillium", "shards": {"tmp_reserve_gb": 0}, "container": str(image(run)[0])} | config
 
 
-def one(run, pair, tiles, shear, with_z, cores):
+def one(run, block, pair, tiles, shear, cores):
     from narcissus.measure.shapepipe import run_shapepipe
 
     images = run.parents[1] / "images" / pair / f"{shear}-rays" / "images"
     out = run / "out" / f"{pair}_{tiles[0]}_{shear}"
     os.environ["SLURM_TMPDIR"] = str(LOCAL / run.name)  # ShapePipe works in SLURM_TMPDIR/sp-<pair>_<tile>_<shear>: one per run
     os.environ["SLURM_MEM_PER_NODE"] = str(cores * MB_PER_CORE)
-    run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, config_for(run, pair, shear, with_z), out, shapepipe=run / "shapepipe")
+    run_shapepipe(images / "SP_tiles", images / "SP_exp", tiles, config_for(run, block, pair, shear), out, shapepipe=run / "shapepipe")
 
 
 if __name__ == "__main__":
@@ -68,13 +69,15 @@ if __name__ == "__main__":
     p.add_argument("--cores", type=int, default=16)
     p.add_argument("--pairs", nargs="+", default=[])
     p.add_argument("--shears", nargs="+", default=SHEARS, choices=SHEARS)
-    p.add_argument("--one", nargs=4, help=argparse.SUPPRESS)  # pair, shear, with_z, cores: a single job, in its own process
+    p.add_argument("--drawn-with", help="the ShapePipe that the images take their PSF from, if not CHECKOUT")
+    p.add_argument("--one", nargs=3, help=argparse.SUPPRESS)  # pair, shear, cores: a single job, in its own process
     a = p.parse_args()
     run = a.set.resolve() / "runs" / a.run
     pairs = {r["pair"]: r for r in csv.DictReader(open(a.set / "pairs.csv"))}
+    blocks = {n: json.loads((a.set / "blocks" / f"{n}.json").read_text()) for n in (a.one[:1] if a.one else a.pairs)}
     if a.one:
-        pair, shear, with_z, cores = a.one
-        one(run, pair, pairs[pair]["tiles"].split(), shear, with_z == "1", int(cores))
+        pair, shear, cores = a.one
+        one(run, blocks[pair], pair, pairs[pair]["tiles"].split(), shear, int(cores))
         sys.exit()
     if not (run / "run.json").exists():
         (run / "logs").mkdir(parents=True)
@@ -88,11 +91,12 @@ if __name__ == "__main__":
         mc.write_text(mc.read_text().replace("SHAPE_MEASUREMENT_TYPE = ngmix\n", "SHAPE_MEASUREMENT_TYPE = ngmix\n\nSAVE_PSF_DATA = True\n\nN_EPOCH_SLOTS = 12\n", 1))
         facts["per_exposure_psf"] = "SAVE_PSF_DATA" in mc.read_text()
         (run / "run.json").write_text(json.dumps(facts, indent=1))
-    cfg = yaml.safe_load((run / "config.yaml").read_text()) or {}
-    only_z = bool(cfg.get("hsc_z_dir")) and bool(cfg.get("hsc_z_fit", True)) and not cfg.get("hsc_g_dir")  # r + z: nothing to add without z
+    commit = json.loads((run / "run.json").read_text())["commit"]
+    for n, block in blocks.items():
+        if not (a.drawn_with or commit).startswith(block["shapepipe"]):
+            sys.exit(f"pair {n} was drawn with ShapePipe {block['shapepipe']}, and this run is {commit}: say --drawn-with to compare versions")
     todo = [(pair, shear) for pair in a.pairs for shear in a.shears
-            if (pairs[pair]["subaru_z"] == "1" or not only_z)
-            and not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
+            if not (run / "out" / f"{pair}_{pairs[pair]['tiles'].split()[0]}_{shear}" / "COMPLETE.json").exists()]
     sandbox, sif = image(run)
     if todo and not sandbox.is_dir():  # several sp runs that unpack the image at once fail
         LOCAL.mkdir(parents=True, exist_ok=True)
@@ -126,7 +130,7 @@ if __name__ == "__main__":
             return
         mine = free.pop()
         with open(run / "logs" / f"{pair}_{shear}-{os.environ['SLURM_JOB_ID']}.out", "w") as log:
-            done = subprocess.run([sys.executable, __file__, a.set, a.run, "--one", pair, shear, pairs[pair]["subaru_z"], str(a.cores)],
+            done = subprocess.run([sys.executable, __file__, a.set, a.run, "--one", pair, shear, str(a.cores)],
                                   stdout=log, stderr=log, env=os.environ | {"SLURM_CPUS_PER_TASK": str(a.cores)},
                                   preexec_fn=lambda: os.sched_setaffinity(0, mine))
         free.append(mine)
