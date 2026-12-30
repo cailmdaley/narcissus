@@ -613,7 +613,31 @@ def _assemble(task: tuple) -> None:
         else:
             inv_var = (1.0 / np.square(np.asarray(rms, dtype=np.float32)))[:, None, None]
             data = np.where(flag == 0, inv_var, np.float32(0.0)).astype(np.float32)
-        files, path = [], out / f"shared/simu_{part}-{exp}.fits"
+        trimmed_arms = [a for a in arms if not (untrimmed and a.endswith("-rays"))]
+        untrimmed_arms = [a for a in arms if untrimmed and a.endswith("-rays")]
+        primary = fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))
+        if trimmed_arms:
+            path = out / f"shared/simu_{part}-{exp}.fits"
+            _replace([primary] + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)], path)
+            for arm in trimmed_arms:
+                link = out / f"{arm}/images/SP_exp/simu_{part}-{exp}.fits"
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.unlink(missing_ok=True)
+                os.link(path, link)
+        if untrimmed_arms:
+            padded, padded_heads = [], []
+            for d, h in zip(data, heads):
+                d_u, h_u = pad_megacam_untrimmed(d, h, rng=None)
+                padded.append(d_u)
+                padded_heads.append(h_u)
+            path_u = out / f"shared/simu_{part}_untrimmed-{exp}.fits"
+            _replace([primary] + [fits.ImageHDU(d, header=h) for d, h in zip(padded, padded_heads)], path_u)
+            for arm in untrimmed_arms:
+                link = out / f"{arm}/images/SP_exp/simu_{part}-{exp}.fits"
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.unlink(missing_ok=True)
+                os.link(path_u, link)
+        return
     _replace(
         [fits.PrimaryHDU(header=fits.Header.fromstring(str(kit["heads"][0])))]
         + [fits.ImageHDU(d, header=h) for d, h in zip(data, heads)],
@@ -621,12 +645,6 @@ def _assemble(task: tuple) -> None:
     )
     for f in files:
         f.unlink()
-    if part not in arms:
-        for arm in arms:
-            link = out / f"{arm}/images/SP_exp/{path.name}"
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.unlink(missing_ok=True)
-            os.link(path, link)
 
 
 def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
