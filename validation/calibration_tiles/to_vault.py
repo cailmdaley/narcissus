@@ -33,7 +33,7 @@ def md5(path):
 def finished(s, runs, row):
     tile = row["tiles"].split()[0]
     runs = [s / "runs" / r for r in runs]
-    runs = [r for r in runs if row["subaru_z"] == "1" or "r-and-z" not in r.name]
+    runs = [r for r in runs if "z" in row["bands"].split() or "r-and-z" not in r.name]
     return all((r / "out" / f"{row['pair']}_{tile}_{shear}" / "COMPLETE.json").exists() for r in runs for shear in SHEARS)
 
 

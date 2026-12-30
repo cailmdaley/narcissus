@@ -14,11 +14,12 @@ from narcissus.images.five_band import draw_five_band_block
 drawn = draw_five_band_block(
     "block.json", "SET", "00",                                  # the tiles, where to write, and a name for the pair
     prior_path="residual_prior.npz", counts="deep_counts_and_colors.npz", delivered="cosmic_rays.npz",
-    arms=["1p2z", "1m2z"], bands=("u", "g", "i", "z"),
-    donor="254.289", real_dir="TILES", donor_catalogue="final_cat-254.289.hdf5",
+    arms=["1p2z", "1m2z"], dust_map="sfd_ebv.fits", real_dir="TILES", donor_catalogue="final_cat-254.289.hdf5",
     workers=16,
 )
 ```
+
+The block names the real tile that the pair takes after, the bands that the survey has of it besides `r`, and the ShapePipe that will measure the pair: `"donor": "254.289", "bands": ["u", "g", "i", "z"], "shapepipe": "aa8671542"`. Pan-STARRS $z$ is `z2`. The function stops if one is missing, or if `$SHAPEPIPE_COMMIT` is another commit.
 
 It returns the paths of what it wrote: truth, bright stars, images, Gaia catalogs, and a dust map.
 Name the last two and the coadds in ShapePipe's run config, then call [`run_shapepipe`](measure.md):
@@ -38,11 +39,12 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 - **Stars** have TRILEGAL's magnitudes and the colors of real UNIONS stars of the same $r$. Of these, 3.9% are pairs of stars 0.15 to 3″ apart, at the rate measured in Gaia DR4; `star_PAIR` in the truth file links the two, and `binaries=False` turns them off. Stars brighter than $r = 17.5$ are Gaia's, at their real positions ([`bright_stars`](bright_stars.md)).
 - **The `r` PSF** follows each object's color through seeing, optics, and refraction ([`psf`](psf.md)).
 - **The `g` and `z` PSF** follows each object's color as real stars do: from the bluest to the reddest stars its area changes by 1.2% in `g` and 0.2% in `z`. ShapePipe corrects its `g` model for this and has no term in `z`. `achromatic=True` turns color off in every band.
-- **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u` and `i`. In `g` and `z` the noise correlation is read at frequencies above 0.3 cycles per pixel, where the PSF leaves no light of faint galaxies. On 17 real tiles it follows a Lanczos-5 resampling of HSC's pixels with one pixel scale per coadd, to 0.004 at lags of 1 to 3 pixels.
+- **The coadds** take their depth, noise correlations, unusable pixels, and PSF from a real tile, the `donor`: Hyper Suprime-Cam's own coadd PSF in `g` and `z`, stacked stars in `u`, `i`, and `z2`. The `g` and `z` PSF counts the visits that the donor holds at each place, by ShapePipe's rules, and the coadd carries the donor's mask planes and its steps in depth, so ShapePipe has to find the missing visits as on the sky. In `g` and `z` the noise correlation is read at frequencies above 0.3 cycles per pixel, where the PSF leaves no light of faint galaxies. On 17 real tiles it follows a Lanczos-5 resampling of HSC's pixels with one pixel scale per coadd, to 0.004 at lags of 1 to 3 pixels.
 - **Light beyond the PSF model.** Real stars in `g` and `z` shine on where Hyper Suprime-Cam's PSF model ends, at 2 to 3.4″. ShapePipe's `missing_light` measures that light on the donor's stars, and every star and galaxy is drawn with it, while the coadd carries the model alone, as on the sky. `star_light=False` turns it off.
 - **Position errors.** Each `r` chip and each `g` and `z` coadd sits off its WCS by a random shift, as real ones do: 6 mas rms per axis in `r`, 9 in `g`, and 28 in `z`. In `u` and `i` the donor's PSF carries its own offset. `position_errors={}` turns this off.
+- **The `r` coadd** is SWarp's of the drawn exposures, cosmic rays included, less SWarp's own map of the sky.
 - **Dead pixels** of the `r` exposures are those of the real exposure, and hold 0 ADU as on the sky. The coadds have gaps where the donor does.
-- **Dust.** If the block has `"ebv"`, galaxies are dimmed and reddened by it. Stars keep the colors that Gaia observes.
+- **Dust.** Galaxies are dimmed and reddened by the dust around the donor in SFD's map, moved to the drawn tiles. ShapePipe reads the same map. Stars keep the colors that Gaia observes.
 
 ## Validation
 

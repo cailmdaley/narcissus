@@ -1,10 +1,10 @@
-"""Draw a block's tiles in `u`, `g`, `i`, and `z` as the coadds that ShapePipe reads.
+"""Draw a block's tiles in `u`, `g`, `i`, `z` (Subaru) and `z2` (Pan-STARRS z) as the coadds that ShapePipe reads.
 
 Every galaxy and star keeps its place, shape, and shear from the block's truth file, and takes its
 five-band magnitude and bulge-plus-disk band fraction. In `g` and `z` its PSF follows its color, where
 the truth file has the spectral moments `B_LN_HSC_G` and `B_LN_HSC_Z`. A real donor tile lends each band its PSF
-(`HscCoaddPsf` with 12-px aperture weight normalization for `g` and `z`, plus the light that the donor's stars
-have beyond it, and smooth quadratic star stacks for `u` and `i`), depth map, bad pixels, noise correlation, photon noise, bright-star wing,
+(for `g` and `z` the model of the visits that the coadd holds at each place, plus the light that the donor's stars
+have beyond it, and smooth quadratic star stacks for `u`, `i` and `z2`), depth map, mask planes, noise correlation, photon noise, bright-star wing,
 and bright-pixel weight scaling. Renders with `lanczos=False` via `narcissus.images.fast_jax`.
 """
 
@@ -13,8 +13,10 @@ from __future__ import annotations
 import glob
 import hashlib
 import os
+import warnings
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -29,10 +31,9 @@ from astropy.io import fits
 from scipy.fft import irfft2, rfft2
 from scipy.ndimage import (
     distance_transform_cdt,
+    distance_transform_edt,
     gaussian_filter,
     gaussian_filter1d,
-    map_coordinates,
-    spline_filter,
 )
 from scipy.spatial import cKDTree
 
@@ -53,9 +54,13 @@ N = 10000  # tile side, pixels
 PATCH, CELL, MARGIN = 1250, 100, 260  # pixels: one task, faint galaxies sharing a PSF, light over a task's edge
 WING_JOIN = (8.0, 12.0)  # radius [px] where a coadd's PSF stamp gives way to the donor's star wing
 WING_REACH = 100  # pixels; the coadds' own sky subtraction takes a star's light away beyond
-SATURATION = {"u": 32760.0, "g": 1500.0, "i": 500000.0, "z": 1500.0}
+VISIT_CELL = 20  # pixels: cells of the sky's variance under objects in a Subaru coadd
+SATURATION = {"u": 32760.0, "g": 1500.0, "i": 500000.0, "z": 1500.0, "z2": 500000.0}
 HSC = ("g", "z")
-SKY_I = 19.4  # sky brightness of Pan-STARRS i, AB mag per square arcsec
+PANSTARRS_SKY = {"i": 19.4, "z2": 19.2}  # sky brightness, AB mag per square arcsec
+# z2 - z over i - z, from the galaxy templates (z < 3) and the 28 Pickles stars of `galaxies.population.sed_tables`
+# @sc [decision:images_and_psf.panstarrs_z]
+Z2_COLOR = (0.15, 0.11)  # galaxies, stars
 
 
 def _kit_root(kit_dir: str | Path | None = None) -> Path:
@@ -97,178 +102,52 @@ class StackedPsf:
 
 
 class HscPsf:
-    """The PSF model inside an HSC coadd, read in each process that asks."""
+    """The PSF of a Subaru coadd, of the visits that the coadd holds at each place, as ShapePipe makes it."""
 
     def __init__(self, path: str | Path):
-        self.path, self.model, self._prefilt = path, None, {}
+        from shapepipe.utilities.hsc import HscCoadd
 
-    def _ensure_model(self):
-        if self.model is None:
+        self.path, coadd = os.fspath(path), HscCoadd(path)
+        self.missing = replace(coadd.defect_model, c_clean_grid=None)  # its map of depth is large, and only the fit reads it
+        self.model = None
+
+    def evaluate(self, x: float, y: float) -> np.ndarray | None:
+        if self.model is None:  # each process reads it anew
             from shapepipe.utilities.hsc import HscCoaddPsf
 
             self.model = HscCoaddPsf(self.path)
-        return self.model
+        there = self.model._project_covering_entries(x, y)
+        gone = {n for n, _, chip_x, chip_y, *_ in there if self.missing.lacks(n, chip_x, chip_y)}
+        return self.model._render_from_covering(there, 51, (0.0, 0.0), exclude_entries=gone if len(gone) < len(there) else None)
 
-    def evaluate(self, x: float, y: float) -> np.ndarray | None:
-        return self._ensure_model().evaluate(x, y, 51)
+    def __getstate__(self) -> dict[str, Any]:
+        return self.__dict__ | {"model": None}
 
-    def evaluate_batch(self, qx: np.ndarray, qy: np.ndarray, stamp_size: int = 51) -> tuple[np.ndarray, np.ndarray]:
-        """Evaluate ``HscCoaddPsf`` at ``(qx, qy)`` inside one patch using a 4x4 cubic warped PSFEx basis per CCD."""
-        model = self._ensure_model()
-        n = len(qx)
-        if n == 0:
-            return np.empty((0, stamp_size, stamp_size), dtype=np.float32), np.zeros(0, dtype=bool)
-        if n <= 16:
-            stamps = [model.evaluate(float(a), float(b), stamp_size) for a, b in zip(qx, qy)]
-            valid = np.array([s is not None for s in stamps], dtype=bool)
-            out = np.zeros((n, stamp_size, stamp_size), dtype=np.float32)
-            for i, s in enumerate(stamps):
-                if s is not None:
-                    out[i] = s
-            return out, valid
 
-        x0, x1 = float(qx.min()), float(qx.max())
-        y0, y1 = float(qy.min()), float(qy.max())
-        candidates = [
-            e
-            for e in model.entries
-            if e.coadd_bbox[0] <= x1
-            and e.coadd_bbox[1] >= x0
-            and e.coadd_bbox[2] <= y1
-            and e.coadd_bbox[3] >= y0
-        ]
-        if not candidates:
-            return np.zeros((n, stamp_size, stamp_size), dtype=np.float32), np.zeros(n, dtype=bool)
+# @sc [decision:images_and_psf.subaru_visits]
+def visit_depth(variance: np.ndarray, sky: np.ndarray) -> np.ndarray:
+    """Variance of a Subaru coadd's sky, with the steps where a visit begins or ends.
 
-        ras, decs = model.wcs.all_pix2world(qx, qy, 0)
-        half = stamp_size // 2
-        ox = np.arange(stamp_size, dtype=np.float64) - half
-        gx, gy = np.meshgrid(ox, ox)
+    That is the coadd's own on blank sky, and under objects, whose photons add to it, the median of the blank
+    sky in the same cell of ``VISIT_CELL`` pixels, or in the nearest cell that has any.
+    """
+    n = N // VISIT_CELL
+    cells = np.where(sky, variance, np.float32(np.nan)).reshape(n, VISIT_CELL, n, VISIT_CELL).swapaxes(1, 2).reshape(n, n, -1)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        depth = np.nanmedian(cells, -1)
+    nearest = distance_transform_edt(np.isnan(depth), return_distances=False, return_indices=True)
+    return np.where(sky, variance, depth[tuple(nearest)].repeat(VISIT_CELL, 0).repeat(VISIT_CELL, 1)).astype("f4")
 
-        nodes_t = np.array([-1.0, -0.5, 0.5, 1.0])
-        eps = 0.5
-        nc = 16
 
-        def _lagrange4(t):
-            t2 = t * t
-            return (
-                -(t2 - 0.25) * (t - 1.0) / 1.5,
-                (t2 - 1.0) * (t - 0.5) / 0.75,
-                -(t2 - 1.0) * (t + 0.5) / 0.75,
-                (t2 - 0.25) * (t + 1.0) / 1.5,
-            )
-
-        accum = np.zeros((n, stamp_size * stamp_size), dtype=np.float64)
-        wsum = np.zeros(n, dtype=np.float64)
-        order = model.warp_order
-
-        for entry in candidates:
-            idx = np.flatnonzero(
-                (qx >= entry.coadd_bbox[0])
-                & (qx <= entry.coadd_bbox[1])
-                & (qy >= entry.coadd_bbox[2])
-                & (qy <= entry.coadd_bbox[3])
-            )
-            if not idx.size:
-                continue
-            xc, yc = entry.wcs.sky_to_pixel(ras[idx], decs[idx])
-            ok = (xc >= entry.bbox[0]) & (xc <= entry.bbox[2]) & (yc >= entry.bbox[1]) & (yc <= entry.bbox[3])
-            if not np.any(ok):
-                continue
-            idx, xc, yc = idx[ok], xc[ok], yc[ok]
-            if entry.polygon is not None:
-                vx, vy = entry.polygon[:, 0], entry.polygon[:, 1]
-                inside = np.zeros(len(xc), dtype=bool)
-                j = len(vx) - 1
-                for i in range(len(vx)):
-                    yi, yj = vy[i], vy[j]
-                    cond = (yi > yc) != (yj > yc)
-                    if np.any(cond):
-                        inside[cond] ^= xc[cond] < vx[i] + (yc[cond] - yi) * (vx[j] - vx[i]) / (yj - yi)
-                    j = i
-                if not np.any(inside):
-                    continue
-                idx, xc, yc = idx[inside], xc[inside], yc[inside]
-
-            qxi, qyi = qx[idx], qy[idx]
-            ex0, ex1 = float(qxi.min()), float(qxi.max())
-            ey0, ey1 = float(qyi.min()), float(qyi.max())
-            gx_r, gy_r = np.meshgrid(
-                0.5 * (ex0 + ex1) + 0.5 * (ex1 - ex0) * nodes_t,
-                0.5 * (ey0 + ey1) + 0.5 * (ey1 - ey0) * nodes_t,
-            )
-            rx, ry = gx_r.ravel(), gy_r.ravel()
-            xs_fd = np.concatenate([rx + eps, rx - eps, rx, rx])
-            ys_fd = np.concatenate([ry, ry, ry + eps, ry - eps])
-            ras_fd, decs_fd = model.wcs.all_pix2world(xs_fd, ys_fd, 0)
-            xfd, yfd = entry.wcs.sky_to_pixel(ras_fd, decs_fd)
-            dxc_dx = (xfd[0:nc] - xfd[nc : 2 * nc]) / (2.0 * eps)
-            dyc_dx = (yfd[0:nc] - yfd[nc : 2 * nc]) / (2.0 * eps)
-            dxc_dy = (xfd[2 * nc : 3 * nc] - xfd[3 * nc : 4 * nc]) / (2.0 * eps)
-            dyc_dy = (yfd[2 * nc : 3 * nc] - yfd[3 * nc : 4 * nc]) / (2.0 * eps)
-
-            tx = np.zeros(len(idx)) if ex1 == ex0 else 2.0 * (qxi - ex0) / (ex1 - ex0) - 1.0
-            ty = np.zeros(len(idx)) if ey1 == ey0 else 2.0 * (qyi - ey0) / (ey1 - ey0) - 1.0
-            lx, ly = _lagrange4(tx), _lagrange4(ty)
-            cw_e = np.stack([ly[j] * lx[i] for j in range(4) for i in range(4)], axis=1)
-
-            ncomp, ny, nx = entry.basis.shape
-            key = id(entry)
-            basis_pf = self._prefilt.get(key)
-            if basis_pf is None:
-                basis_pf = (
-                    np.stack([spline_filter(entry.basis[k], order=order, mode="constant") for k in range(ncomp)])
-                    if order > 1
-                    else entry.basis
-                )
-                self._prefilt[key] = basis_pf
-
-            inv_step = 1.0 / entry.pixstep
-            u = (xc - entry.ctx_offset[0]) / entry.ctx_scale[0]
-            v = (yc - entry.ctx_offset[1]) / entry.ctx_scale[1]
-            poly_m = np.column_stack(
-                [(u**ix) * (v**iy) for iy in range(entry.degree + 1) for ix in range(entry.degree + 1 - iy)]
-            )
-
-            mx = (nx // 2) + (dxc_dx[:, None, None] * gx + dxc_dy[:, None, None] * gy) * inv_step
-            my = (ny // 2) + (dyc_dx[:, None, None] * gx + dyc_dy[:, None, None] * gy) * inv_step
-            coords = np.stack([my.ravel(), mx.ravel()], axis=0)
-            wb = np.empty((nc, ncomp, stamp_size * stamp_size), dtype=np.float64)
-            for k in range(ncomp):
-                wb[:, k, :] = map_coordinates(
-                    basis_pf[k], coords, order=order, mode="constant", cval=0.0, prefilter=False
-                ).reshape(nc, -1)
-            weights_c = (cw_e[:, :, None] * poly_m[:, None, :]).reshape(len(idx), nc * ncomp)
-            stamps_e = weights_c @ wb.reshape(nc * ncomp, -1)
-
-            if hasattr(model, "entry_weight"):
-                wt = model.entry_weight(entry, poly_m)
-            elif getattr(model, "ap12_normalize", False) and getattr(entry, "ap12_mask", None) is not None:
-                msum = poly_m @ entry.basis.sum(axis=(1, 2))
-                ap12 = poly_m @ entry.basis[:, entry.ap12_mask].sum(axis=1)
-                good_m = msum > 0.0
-                f12 = np.divide(ap12, msum, out=np.zeros_like(msum), where=good_m)
-                ok_f = good_m & (f12 >= 0.5) & (f12 <= 1.2)
-                wt = np.where(ok_f, entry.weight / np.where(ok_f, f12, 1.0), entry.weight)
-            else:
-                wt = np.full(len(idx), entry.weight, dtype=np.float64)
-
-            flux = stamps_e.sum(axis=1)
-            good_f = np.isfinite(flux) & (flux > 0.0)
-            if np.any(good_f):
-                idx_g = idx[good_f]
-                wt_g = wt[good_f]
-                accum[idx_g] += (wt_g / flux[good_f])[:, None] * stamps_e[good_f]
-                wsum[idx_g] += wt_g
-
-        valid = wsum > 0.0
-        out = np.zeros((n, stamp_size, stamp_size), dtype=np.float32)
-        if np.any(valid):
-            st = accum[valid] / wsum[valid, None]
-            tot = st.sum(axis=1, keepdims=True)
-            st = np.where(tot > 0.0, st / np.where(tot > 0.0, tot, 1.0), st)
-            out[valid] = st.reshape(-1, stamp_size, stamp_size).astype(np.float32)
-        return out, valid
+def donor_planes(path: str | Path) -> tuple[np.ndarray, dict[str, int]]:
+    """Mask of a Subaru coadd and the bit of each plane, without the planes that mark its own objects."""
+    with fits.open(path, memmap=False) as f:
+        mask, bits = f[2].data.astype("i4"), {k[3:]: int(v) for k, v in f[2].header.items() if k.startswith("MP_")}
+    for plane in ("DETECTED", "DETECTED_NEGATIVE"):
+        if plane in bits:
+            mask &= ~np.int32(1 << bits.pop(plane))
+    return mask, bits
 
 
 def pixel_covariance(image: np.ndarray, sky: np.ndarray, reach: int) -> np.ndarray:
@@ -497,7 +376,7 @@ def read_donor(
         depth_cells = np.nanmedian(cells, -1)
     del cells
     depth_cells[~np.isfinite(depth_cells)] = np.nanmedian(depth_cells)
-    depth = _upsample_cells_bilinear(depth_cells)
+    depth = visit_depth(variance, sky) if band in HSC else _upsample_cells_bilinear(depth_cells)
 
     inv_sqrt_depth = np.float32(1.0) / np.sqrt(depth)
     level = image * inv_sqrt_depth
@@ -513,7 +392,7 @@ def read_donor(
     added = np.array([0.0, *(np.median(ex_s[k]) for k in bins)])
     del lv_s, im_s, ex_s, bins
     per_count = 1 / gain if band == "u" else np.nanmin(added[1:] / counts[1:])
-    if band == "i":
+    if band in PANSTARRS_SKY:
         steep = steepness(image)
         cores = np.zeros((N, N), bool)
         clean = (cat["FLAGS"] == 0) & (cat["MAG_AUTO"] > 18) & (cat["MAG_AUTO"] < 23)
@@ -531,8 +410,8 @@ def read_donor(
     np.clip(level, np.float32(-5.0), np.float32(5.0), out=level)
     scale, correlation = (subaru_correlation if band in HSC else pixel_correlation)(level, sky)
     del level, sky
-    if band == "i":
-        per_count = np.median(depth) * scale / (10 ** (-0.4 * (SKY_I - band_zp["i"])) * survey.PIX_SCALE**2)
+    if band in PANSTARRS_SKY:
+        per_count = np.median(depth) * scale / (10 ** (-0.4 * (PANSTARRS_SKY[band] - band_zp[band])) * survey.PIX_SCALE**2)
     return {
         "path": str(path),
         "psf": psf,
@@ -540,6 +419,7 @@ def read_donor(
         "wing": wing,
         "depth": depth.astype("f4", copy=False),
         "bad": bad,
+        "planes": donor_planes(path) if band in HSC else None,
         "scale": scale,
         "correlation": correlation,
         "per_count": per_count,
@@ -704,13 +584,8 @@ def _start(psf: Any = None) -> None:
 def _resolve_psf(psf_spec: Any) -> Any:
     if psf_spec is None:
         return PSF
-    if isinstance(psf_spec, (str, os.PathLike)):
-        key = os.fspath(psf_spec)
-        model = _HSC_CACHE.get(key)
-        if model is None:
-            model = HscPsf(key)
-            _HSC_CACHE[key] = model
-        return model
+    if isinstance(psf_spec, HscPsf):
+        return _HSC_CACHE.setdefault(psf_spec.path, psf_spec)
     return psf_spec
 
 
@@ -841,14 +716,9 @@ def patch(task: tuple) -> tuple[int, int, dict[str, np.ndarray]]:
                     qy.append(np.clip(b, 0, N - 1))
             if not qx:
                 return np.zeros_like(flux), lambda *args: np.empty((0, 0, 0), dtype=np.float32)
-            qxa, qya = np.asarray(qx, dtype=np.float64), np.asarray(qy, dtype=np.float64)
-            if hasattr(psf, "evaluate_batch"):
-                u_stamps, u_valid = psf.evaluate_batch(qxa, qya, 51)
-            else:
-                raw = [psf.evaluate(float(a), float(b)) for a, b in zip(qxa, qya)]
-                u_valid = np.array([st is not None for st in raw], dtype=bool)
-                sz = next((len(st) for st in raw if st is not None), 51)
-                u_stamps = np.array([np.zeros((sz, sz)) if st is None else st for st in raw], dtype=np.float32)
+            raw = [psf.evaluate(float(a), float(b)) for a, b in zip(qx, qy)]
+            u_valid = np.array([st is not None for st in raw], dtype=bool)
+            u_stamps = np.array([np.zeros((51, 51)) if st is None else st for st in raw], dtype=np.float32)
             active_flux = u_valid[ids] * flux
             active_mask = active_flux > 0
             growth = None
@@ -930,7 +800,7 @@ def draw_light(
     """Noiseless image of tile ``k`` in every arm."""
     band_zp = _band_zp()
     header = tile_header(cfg["tiles"][k], kit_dir=kit_dir)[0]
-    wcs = displaced_wcs(header, position_errors, [cfg["seed"], k, ord(band), 2])
+    wcs = displaced_wcs(header, position_errors, [cfg["seed"], k, int.from_bytes(band.encode()), 2])
     plane = tangent_plane(*truth["centre"])
     pixel = lambda x, y: wcs.all_world2pix(plane.all_pix2world(np.stack([x, y], 1).astype(float) / 3600, 0), 0).T
     centre = plane.all_world2pix([cfg["tile_centres"][k]], 0)[0] * 3600
@@ -944,7 +814,7 @@ def draw_light(
         gal = {
             "flux": flux(gal_mag[i]),
             "bright": (r < 25) | (gal_mag[i] < 24.5),
-            "bf": band_bulge_fraction(truth["gal_BULGE_FRAC"][i], band).astype("f4"),
+            "bf": band_bulge_fraction(truth["gal_BULGE_FRAC"][i], band[0]).astype("f4"),
             "d_hlr": d_hlr,
             "b_hlr": b_hlr,
             "d_n": truth["gal_DISK_N"][i],
@@ -1027,8 +897,9 @@ def write_coadd(
     path = out / survey.band_filenames(tile, band)[0]
     sat = np.zeros(image.shape, bool) if saturated is None else np.asarray(saturated, bool)
     if band in HSC:
-        mask = donor["bad"].astype("i4") | (np.int32(2) * sat.astype("i4"))
-        planes = fits.Header([*wcs.cards, ("MP_BAD", 0), ("MP_SAT", 1)])
+        mask, bits = donor["planes"]
+        mask = mask | (np.int32(1 << bits["SAT"]) * sat.astype("i4"))
+        planes = fits.Header([*wcs.cards, *((f"MP_{name}", bit) for name, bit in bits.items())])
         fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(image, wcs), fits.ImageHDU(mask, planes), fits.ImageHDU(variance, wcs)]).writeto(
             path, overwrite=True
         )
@@ -1071,19 +942,24 @@ def draw_coadd_bands(
     bright = dict(np.load(bright_stars)) if bright_stars else None
     layers, arm_map = arms_of(truth, arms)
 
-    missing_gal = [b for b in bands if f"gal_MAG_{b}" not in truth]
-    gal_mag = {b: truth[f"gal_MAG_{b}"] for b in bands if f"gal_MAG_{b}" in truth}
+    drawn = [b for b in bands if b != "z2"] + [b for b in "iz" if "z2" in bands and b not in bands]  # z2 follows from i and z
+    missing_gal = [b for b in drawn if f"gal_MAG_{b}" not in truth]
+    gal_mag = {b: truth[f"gal_MAG_{b}"] for b in drawn if f"gal_MAG_{b}" in truth}
     if missing_gal:
         gal_mag |= galaxy_magnitudes(
             truth["gal_SKILLS_INDEX"],
             missing_gal,
             skills_glob=skills_glob or os.environ.get("SKILLS") or cfg.get("skills"),
         )
-    missing_star = [b for b in bands if f"star_MAG_{b}" not in truth]
-    star_mag = {b: truth[f"star_MAG_{b}"] for b in bands if f"star_MAG_{b}" in truth}
+    missing_star = [b for b in drawn if f"star_MAG_{b}" not in truth]
+    star_mag = {b: truth[f"star_MAG_{b}"] for b in drawn if f"star_MAG_{b}" in truth}
     if missing_star:
         star_mag |= star_magnitudes(truth["star_MAG"], missing_star, cfg, kit_dir=kit_dir)
-    bright_mag = bright_star_magnitudes(bright, bands, cfg, kit_dir=kit_dir) if bright is not None else {}
+    bright_mag = bright_star_magnitudes(bright, drawn, cfg, kit_dir=kit_dir) if bright is not None else {}
+    if "z2" in bands:
+        for mags, slope in zip((gal_mag, star_mag, bright_mag), (Z2_COLOR[0], Z2_COLOR[1], Z2_COLOR[1])):
+            if mags:
+                mags["z2"] = mags["z"] + slope * (mags["i"] - mags["z"])
 
     donor_base = _read_donor_base(real_dir, donor, catalogue)
     donor_workers = max(1, min(len(bands), n_workers, 4))
@@ -1106,11 +982,10 @@ def draw_coadd_bands(
                 f"photon noise {donor_info['per_count']:.4f} per count, "
                 f"wing of {donor_info['wing'][2]} stars [1e-8] {np.round(1e8 * donor_info['wing'][1], 1)}, "
                 + ("" if donor_info["light"] is None else f"light beyond the PSF {donor_info['light'].sum():.4f} of the flux, ")
-                + f"variance added at {'steepness' if band == 'i' else 'counts'} {np.round(donor_info['in_weight'][0], 1)}: "
+                + f"variance added at {'steepness' if band in PANSTARRS_SKY else 'counts'} {np.round(donor_info['in_weight'][0], 1)}: "
                 f"{np.round(donor_info['in_weight'][1], 3)}, unusable {donor_info['bad'].mean():.4f}",
                 flush=True,
             )
-            psf_spec = os.fspath(donor_info["psf"].path) if isinstance(donor_info["psf"], HscPsf) else donor_info["psf"]
             noise_power = _correlation_power(donor_info["correlation"], workers=fft_workers)
             sky_scale = np.sqrt(donor_info["depth"] * donor_info["scale"]).astype(np.float32)
             for k, tile in enumerate(cfg["tiles"]):
@@ -1125,7 +1000,7 @@ def draw_coadd_bands(
                     star_mag[band],
                     band,
                     single_component=single_component,
-                    psf_spec=psf_spec,
+                    psf_spec=donor_info["psf"],
                     bright=bright,
                     bright_mag=bright_mag.get(band),
                     wing=donor_info["wing"],
@@ -1134,7 +1009,7 @@ def draw_coadd_bands(
                     position_errors=(position_errors or {}).get(band, 0.0),
                     kit_dir=kit_dir,
                 )
-                rng = np.random.default_rng([cfg["seed"], k, ord(band)])
+                rng = np.random.default_rng([cfg["seed"], k, int.from_bytes(band.encode())])
                 sky = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers) * sky_scale
                 photons = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers)
 
@@ -1151,7 +1026,7 @@ def draw_coadd_bands(
                 ) -> None:
                     saturated = _light[arm] >= SATURATION[_band]
                     img_light = np.minimum(_light[arm], SATURATION[_band])
-                    steps = steepness(img_light) if _band == "i" else img_light
+                    steps = steepness(img_light) if _band in PANSTARRS_SKY else img_light
                     noise = _sky + _photons * np.sqrt(np.maximum(img_light, 0) * _donor["per_count"])
                     write_coadd(
                         out_dir / arm / "bands",

@@ -5,7 +5,7 @@
 RUN_DIR (default SET/runs/r-alone) is a run whose final_cat has the per-exposure PSF columns (HSM_T_PSF_n, EXP_ID_n) for PAIR. Each exposure's
 native FWHM is the median over the pair's galaxies of its HSM_T_PSF; the sharp exposures are the subset that brings the
 median over galaxies of harmonic over arithmetic mean T_PSF closest to 0.7 (real tile 439.239), with the fewest galaxies
-left without spread, and among those the smallest zoom. Writes TWIN/{pairs.csv, donors.csv, blocks/PAIR.json (with
+left without spread, and among those the smallest zoom. Writes TWIN/{pairs.csv, blocks/PAIR.json (with
 psf_zoom), truth/PAIR.npz, configs/*.yaml}, and links TWIN/runs/PAIR-<run> to SET's runs, so that
 score.sh TWIN r-and-z --against PAIR-r-and-z --tiles ... compares the twins. Then: run_draw.sh TWIN 1 PAIR, measure.py
 TWIN <run> --config TWIN/configs/<run>.yaml --shapepipe CHECKOUT (once), run_measure.sh TWIN <run> 48 PAIR."""
@@ -85,8 +85,6 @@ if __name__ == "__main__":
     with open(a.twin / "pairs.csv", "w") as f:
         w = csv.DictWriter(f, rows[0].keys())
         w.writeheader(), w.writerow(next(r for r in rows if r["pair"] == a.pair))
-    donors = {r["pair"]: r["donor"] for r in csv.DictReader(open(a.set / "donors.csv"))}
-    (a.twin / "donors.csv").write_text(f"pair,donor\n{a.pair},{donors.get(a.pair, '254.289')}\n")
     block = json.load(open(a.set / "blocks" / f"{a.pair}.json")) | {"psf_zoom": zoom}
     assert set(zoom) == {e for v in block["tile_exposures"].values() for e in v}, "every exposure of the block needs a zoom"
     json.dump(block, open(a.twin / "blocks" / f"{a.pair}.json", "w"))

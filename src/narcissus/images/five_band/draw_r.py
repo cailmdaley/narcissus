@@ -424,7 +424,7 @@ def _assemble(task: tuple) -> None:
 
 
 def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
-    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, sky removed."""
+    """The arm's tile on the real tile's pixel grid, coadded by SWarp as the real one is, from the arm's own exposures."""
     tile, arm, out, threads, cfg = task
     header, exps = tile_header(tile, kit_dir=cfg.get("_kit_dir"))
     name = tile.replace(".", "-")
@@ -435,7 +435,7 @@ def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
     files = lambda kind: [sp / f"SP_exp/simu_{kind}-{e}.fits" for e in exps]
     run_swarp(
         files("image"), files("weight"), image, weight, header,
-        sky=[exposure_sky(cfg, e) for e in exps], threads=threads, swarp=cfg["swarp"], libraries=_kit_root(cfg["_kit_dir"]) / "lib",
+        sky="mesh" if cfg["rays"] else None, threads=threads, swarp=cfg["swarp"], libraries=_kit_root(cfg["_kit_dir"]) / "lib",
     )
     with fits.open(image, mode="update") as f:
         h = f[0].header
@@ -444,9 +444,6 @@ def _coadd(task: tuple[str, str, Path, int, dict[str, Any]]) -> None:
             h.add_history(re.sub(r"(\d{7})p\.fits", r"simu_image-\1.fits", str(line).strip()))
     for f in (weight, image):
         shutil.move(f, sp / "SP_tiles" / f.name)
-        if cfg["rays"]:
-            (out / f"{arm}-rays/images/SP_tiles").mkdir(parents=True, exist_ok=True)
-            os.link(sp / "SP_tiles" / f.name, out / f"{arm}-rays/images/SP_tiles" / f.name)
     shutil.rmtree(tmp)
 
 
@@ -530,7 +527,7 @@ def draw_r_band(
     with ProcessPoolExecutor(max(1, min(n_workers, len(assemble_tasks))), mp_context=mp_ctx) as pool:
         list(pool.map(_assemble, assemble_tasks))
     if not exposures:
-        coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in clean]
+        coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in drawn_arms]
         if coadd_pairs:
             swarp_threads = max(1, min(8, max(1, n_workers // len(coadd_pairs))))
             coadd_workers = max(1, min(len(coadd_pairs), max(1, n_workers // swarp_threads)))
