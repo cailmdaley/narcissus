@@ -369,14 +369,17 @@ decisions:
       their color: from BP - RP = 0.6 to 2.9 the area changes by 1.2% in g and
       0.19% in z. `images.psf.chromatic.subaru_growth` grows each object's PSF
       by ln(T / T_model) = offset + (p + k / T)(b_ln - ref), with
-      b_ln = -<ln(wavelength / reference)> over the band. In g the constants are
-      ShapePipe's (`colour_term.hsc_g_dlnT`), which corrects the model by them.
-      In z they come from 87,429 single stars in 624 coadds, and ShapePipe has no
-      such term; the slope is 2.5 times the atmosphere's. Galaxies take b_ln
-      from the frostz templates that fit their COSMOS2020 colors, one value for
-      bulge and disk. Refraction is left out: Subaru's corrector removes 97% of it.
-      Values: HSC_Z_P_SEE = 0.158; HSC_Z_DT_OPT_ARCSEC2 = 0.136;
-      HSC_Z_BLN_REF = -0.00158; HSC_Z_OFFSET = 0.00084.
+      b_ln = -<ln(wavelength / reference)> over the band, calling ShapePipe's
+      `colour_term.hsc_g_dlnT` and `colour_term.hsc_z_dlnT` (falling back to the
+      matching `HSC_Z_*` constants when run against older ShapePipe commits). In z
+      the constants come from 88,362 clean single Gaia DR4 stars (G = 18 to 19.5
+      for slopes; 127,372 G = 18 to 20 for offset) in 742 coadds with exact WCS
+      pixel scale and 51x51 ngmix stamps (ShapePipe `9a641618c`). Galaxies take
+      b_ln from the frostz templates that fit their COSMOS2020 colors, split into
+      redder bulge and bluer disk components when `bulge_disk_color_gradient` is
+      enabled. Refraction is left out: Subaru's corrector removes 97% of it.
+      Values: HSC_Z_P_SEE = 0.249; HSC_Z_DT_OPT_ARCSEC2 = 0.1119;
+      HSC_Z_BLN_REF = -0.00160; HSC_Z_OFFSET = 0.00085.
     options:
       fitted_on_stars:
         label: Growth with the object's color, as fitted on single stars

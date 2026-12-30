@@ -456,16 +456,17 @@ _STAR_BLN_SUBARU = {
         dtype=np.float64,
     ),
 }
-# The color term of Subaru z: 87,429 single stars of G = 18 to 19.5 in 624 coadds against ShapePipe's `HscCoaddPsf`.
-# Its slope near 1 is 2.5 times the atmosphere's and falls with seeing, so it belongs to the optics or the detector.
+# The color term of Subaru z: 88,362 clean single Gaia DR4 stars (G = 18 to 19.5 for slopes;
+# 127,372 stars G = 18 to 20 for offset) in 742 coadds against ShapePipe's `HscCoaddPsf`
+# (exact WCS pixel scale and 51x51 ngmix stamps; matches ShapePipe `colour_term.hsc_z_dlnT`).
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_P_SEE = 0.158
+HSC_Z_P_SEE = 0.249
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_DT_OPT_ARCSEC2 = 0.136
+HSC_Z_DT_OPT_ARCSEC2 = 0.1119
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_BLN_REF = -0.00158
+HSC_Z_BLN_REF = -0.00160
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_OFFSET = 0.00084
+HSC_Z_OFFSET = 0.00085
 
 
 def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
@@ -483,10 +484,10 @@ def subaru_growth(
 ) -> np.ndarray:
     """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
 
-    In `g` it is what ShapePipe stretches the model by (``colour_term.hsc_g_dlnT``). In `z` it is the same form,
-    fitted on single stars; ShapePipe has no such term. An object without a color takes that of the reference stars.
-    Optional ``shift = (dp_see, ddT_opt_arcsec2)`` perturbs the slope about the reference color to test sensitivity
-    to color-law fit errors.
+    Calls ShapePipe's ``colour_term.hsc_g_dlnT`` / ``colour_term.hsc_z_dlnT`` (falling back to the matching
+    ``HSC_Z_*`` constants when running against an older ShapePipe commit without ``hsc_z_dlnT``). An object
+    without a color takes that of the reference stars. Optional ``shift = (dp_see, ddT_opt_arcsec2)`` perturbs
+    the slope about the reference color to test sensitivity to color-law fit errors.
     """
     from shapepipe.modules.jax_psf_package import colour_term
 
@@ -496,6 +497,10 @@ def subaru_growth(
         b_ref = colour_term.HSC_G_BLN_REF
         b_eff = np.where(np.isfinite(b), b, b_ref)
         dln_t = colour_term.hsc_g_dlnT(b_eff, t)
+    elif hasattr(colour_term, "hsc_z_dlnT"):
+        b_ref = colour_term.HSC_Z_BLN_REF
+        b_eff = np.where(np.isfinite(b), b, b_ref)
+        dln_t = colour_term.hsc_z_dlnT(b_eff, t)
     else:
         b_ref = HSC_Z_BLN_REF
         b_eff = np.where(np.isfinite(b), b, b_ref)
