@@ -85,11 +85,11 @@ def _compute_band_response(
     filters : sequence of (lam_um, transmission)
         One ``(wavelength_um, throughput)`` pair per photometric band.
     apply_igm : bool
-        Multiply by Madau (1995) Lyman-series IGM transmission via ShapePipe's
-        ``frostz_package.train.igm_transmission`` (default ``True``).
+        Multiply by Madau (1995) Lyman-series IGM transmission via
+        ``frostz.response.igm_transmission`` (default ``True``).
     """
     if apply_igm:
-        from shapepipe.modules.frostz_package.train import igm_transmission
+        from frostz.response import igm_transmission
     w = np.asarray(wave_um, dtype=np.float64)
     z_arr = np.asarray(zg, dtype=np.float64)
     dln = float(np.log(w[1] / w[0]))
@@ -717,7 +717,7 @@ def build_grid(
     dtype=jnp.float32,
 ) -> FrostzGrid:
     """Build a ``FrostzGrid`` from a rest-frame template library and filter curves."""
-    from shapepipe.modules.frostz_package import train
+    import frostz
 
     w = np.asarray(wave_um, dtype=np.float64)
     keep = w <= lmax_um
@@ -726,11 +726,18 @@ def build_grid(
     ref = np.median(t[:, (w > 0.4) & (w < 1.0)], axis=1, keepdims=True)
     t_norm = np.maximum(t / np.maximum(ref, 1e-30), 1e-8)
 
-    z_arr = train.redshift_grid() if zg is None else np.asarray(zg, dtype=np.float64)
+    z_arr = (
+        frostz.log_zgrid(z_min=0.005, z_max=3.5, dlnz=0.008)
+        if zg is None
+        else np.asarray(zg, dtype=np.float64)
+    )
     np_dtype = np.float64 if dtype == jnp.float64 else np.float32
-    _, H = train.make_hat_basis(w, lmin_um=lmin_um, lmax_um=lmax_um, step=knot_step, dtype=np_dtype)
+    H_f64, _ = frostz.hat_basis(
+        w, step=knot_step, lam_min_um=lmin_um, lam_max_um=lmax_um
+    )
+    H = H_f64.astype(np_dtype, copy=False)
     R = _compute_band_response(w, z_arr, filters, apply_igm=apply_igm, dtype=np_dtype)
-    grp, _ = train.colour_groups(w, t_norm, n_groups=n_groups)
+    grp = frostz.colour_groups(w, t_norm, n_groups=n_groups)
     z_j = jnp.asarray(z_arr, dtype=dtype)
     lntw = jnp.log(trap_weights(z_j))
     return FrostzGrid(

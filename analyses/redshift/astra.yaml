@@ -42,9 +42,9 @@ decisions:
   photo_z:
     label: Photometric redshifts of simulated galaxies
     rationale: >-
-      `redshift.frostz` fits redshifted templates to fluxes on ShapePipe's
-      `frostz_package.train.redshift_grid` (and uses ShapePipe's `make_hat_basis`,
-      `igm_transmission`, and `colour_groups` to build the grid) and gives p(z)
+      `redshift.frostz` fits redshifted templates to fluxes on `frostz`'s
+      redshift grid (`frostz.log_zgrid`, `frostz.hat_basis`,
+      `frostz.response.igm_transmission`, and `frostz.colour_groups`) and gives p(z)
       with derivatives with respect to fluxes, zero points and priors;
       `tomographic_weights` then shares each galaxy between bins. Its learnt
       prior is a single trained prior. ShapePipe's `FrostzBundle.fit` evaluates
