@@ -16,6 +16,11 @@ lightcone products use; `shell_windows` returns the same shells as redshift wind
 so `theory.shell_cls` and `lognormal` model them on the same footing, and the maps
 feed `lensing`, `galaxies.clustering` and `condition` unchanged.
 
+With hard edges the maps jump when a particle crosses from one shell to the next, and no
+gradient sees the jump. To sample or climb a likelihood built on the shells, pass `ramp`:
+across that distance a particle passes gradually from one shell to the other, and the maps
+are continuous in the particle's position (`ramp_centres`).
+
 Particles can also carry weights built from the linear field at their Lagrangian
 position `q` (`lagrangian_fields`): the operators of hybrid Lagrangian bias and of
 Lagrangian intrinsic alignments, scaled by the linear growth at each particle's own
@@ -53,6 +58,7 @@ __all__ = [
     "constrained_linear_field",
     "lpt",
     "pm_particles",
+    "ramp_centres",
     "shell_windows",
     "lagrangian_fields",
     "SCALAR_OPERATORS",
@@ -584,7 +590,37 @@ def pm_particles(
     return x, p
 
 
-def shell_windows(cosmo: Cosmology, chi_edges: ArrayLike | Sequence[float], *, n_nodes: int = 64) -> list[RadialWindow]:
+def ramp_centres(chi_edges: ArrayLike | Sequence[float], ramp: float) -> np.ndarray:
+    """Centres `(S + 1,)` of the ramps across which neighbouring shells share their particles.
+
+    A particle at distance `chi` from the observer counts as `1 - u` in the shell below a
+    centre `c` and as `u` in the shell above it, with `u = t^2 (3 - 2 t)` and
+    `t = (chi - c) / ramp + 1/2` clipped to `[0, 1]`. The ramps between shells are centred on
+    their common edge. The two outer ones lie just inside the lightcone, so it holds nothing
+    from beyond its edges, and a lightcone that starts at the observer has no ramp there. The
+    centres are also the edges of the cells to lens the shells with (`born_weights`): the
+    integral of a kernel over a ramped shell is its integral between the centres, exactly for
+    a kernel linear across each ramp.
+    """
+    centres = np.array(chi_edges, dtype=np.float64)
+    if ramp:
+        if centres[0] > 0.0:
+            centres[0] += 0.5 * ramp
+        centres[-1] -= 0.5 * ramp
+        if ramp < 0.0 or np.diff(centres).min() < ramp:
+            raise ValueError(f"ramp={ramp} must be positive and narrow enough that the ramps of a shell do not overlap")
+    return centres
+
+
+def _rise(chi, centre, ramp: float, xp=jnp):
+    """Share `u` of a particle at `chi` that lies in the shell beyond the ramp at `centre`."""
+    t = xp.clip((chi - centre) / ramp + 0.5, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def shell_windows(
+    cosmo: Cosmology, chi_edges: ArrayLike | Sequence[float], *, ramp: float = 0.0, n_nodes: int = 64
+) -> list[RadialWindow]:
     """Redshift windows equivalent to the comoving-distance shells of `lpt_shells` and `pm_shells`.
 
     A shell between `chi_lo` and `chi_hi` is the volume-weighted mean of the density
@@ -598,6 +634,9 @@ def shell_windows(cosmo: Cosmology, chi_edges: ArrayLike | Sequence[float], *, n
         Cosmology (`background`); must be concrete.
     chi_edges
         `(S + 1,)` increasing comoving distances in Mpc.
+    ramp
+        Width in Mpc of the ramps between shells, as given to `lpt_shells`. The windows then
+        overlap, and each is multiplied by the shell's share of the particles.
     n_nodes
         Sampling nodes per window.
     """
@@ -606,11 +645,14 @@ def shell_windows(cosmo: Cosmology, chi_edges: ArrayLike | Sequence[float], *, n
     chi_grid = np.asarray(bg.chi)[::-1]
     z_grid = np.expm1(-np.asarray(bg.ln_a))[::-1]
     e_grid = np.asarray(bg.e)[::-1]
+    centres = ramp_centres(edges, ramp)
     windows = []
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        chi = np.linspace(lo, hi, n_nodes)
+    for lo, hi, c_lo, c_hi in zip(edges[:-1], edges[1:], centres[:-1], centres[1:]):
+        chi = np.linspace(max(c_lo - 0.5 * ramp, 0.0), c_hi + 0.5 * ramp, n_nodes)
         z = np.interp(chi, chi_grid, z_grid)
         wa = chi**2 / np.interp(chi, chi_grid, e_grid)
+        if ramp:
+            wa = wa * ((_rise(chi, c_lo, ramp, np) if c_lo > 0.0 else 1.0) - _rise(chi, c_hi, ramp, np))
         zeff = float(np.interp(0.5 * (lo + hi), chi_grid, z_grid))
         windows.append(RadialWindow(za=jnp.asarray(z), wa=jnp.asarray(wa), zeff=zeff))
     return windows
@@ -789,9 +831,9 @@ def _operator_channels(operators: Sequence[str], background_of: Callable):
     return channels
 
 
-def _basis(counts: jax.Array, operators: Sequence[str], chi_edges: np.ndarray, n_particles: int, box_size: float) -> dict:
+def _basis(counts: jax.Array, operators: Sequence[str], chi_edges: np.ndarray, n_particles: int, box_size: float, ramp: float = 0.0) -> dict:
     """Painted operator sums `(S, npix, K)` per mean particle count per pixel, split by operator."""
-    norm = _counts_to_delta(jnp.moveaxis(counts, -1, 0), chi_edges, n_particles, box_size) + 1.0
+    norm = _counts_to_delta(jnp.moveaxis(counts, -1, 0), chi_edges, n_particles, box_size, ramp) + 1.0
     out, i = {}, 0
     for name in operators:
         width = 2 if name in SPIN2_OPERATORS else 1
@@ -807,6 +849,7 @@ def lpt_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    ramp: float = 0.0,
     observer: Sequence[float] = (0.0, 0.0, 0.0),
     periodic: bool = True,
     n_blocks: int = 8,
@@ -835,6 +878,10 @@ def lpt_shells(
         `(S + 1,)` increasing comoving shell edges in Mpc (static).
     nside
         HEALPix resolution of the output shells.
+    ramp
+        Width in Mpc of the ramps across which neighbouring shells share their particles
+        (`ramp_centres`; static). With `0`, each particle belongs to one shell, the maps jump
+        when it crosses an edge, and gradients miss the jumps.
     observer
         `(x, y, z)` comoving coordinates of the observer in the box in Mpc (default
         `(0, 0, 0)`); pass `(box_size / 2,) * 3` for an observer-centred survey box.
@@ -899,10 +946,10 @@ def lpt_shells(
         edges[0], edges[-1], box_size, n_blocks, margin, chunk,
         observer=_parse_observer(observer), periodic=periodic,
     )
-    counts = _painter(crossing, tiling, edges, nside, channels)(fields, bg)
+    counts = _painter(crossing, tiling, edges, nside, channels, ramp=ramp)(fields, bg)
     if operators is None:
-        return _counts_to_delta(counts, edges, n**3, box_size)
-    return _basis(counts, operators, edges, n**3, box_size)
+        return _counts_to_delta(counts, edges, n**3, box_size, ramp)
+    return _basis(counts, operators, edges, n**3, box_size, ramp)
 
 
 # @sc [decision:lightcone_engine.matter_field_model,decision:lightcone_engine.nbody_neutrino_response,label:adjoint] pm-kdk-reversible-pgd-decoupled
@@ -914,6 +961,7 @@ def pm_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    ramp: float = 0.0,
     observer: Sequence[float] = (0.0, 0.0, 0.0),
     periodic: bool = True,
     a_init: float = 0.1,
@@ -955,6 +1003,8 @@ def pm_shells(
         `(S + 1,)` increasing comoving shell edges in Mpc (static).
     nside
         HEALPix resolution of the output shells.
+    ramp
+        As in `lpt_shells`.
     a_init
         Scale factor of the 2LPT initial conditions.
     n_steps_init
@@ -1030,9 +1080,11 @@ def pm_shells(
         _painter(
             crossing,
             _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk, observer=obs, periodic=periodic),
-            edges[lo : hi + 1],
+            edges,
             nside,
             channels,
+            ramp=ramp,
+            group=(lo, hi),
         )
         for lo, hi in groups
     )
@@ -1045,10 +1097,10 @@ def pm_shells(
     x, p = _lpt_state(bg, q, psi1_b, psi2_b, a_steps[0], psi1_v)
     evolve = _evolve(mesh_factor * n, box_size, painters, n_blocks, displace)
     _, _, counts = evolve(x, p, a_steps, bg, extra, () if pgd is None else pgd)
-    counts = jnp.concatenate(counts[::-1], axis=0)
+    counts = _join_groups(counts, groups, n_shells, ramp)
     if operators is None:
-        return _counts_to_delta(counts, edges, n**3, box_size)
-    return _basis(counts, operators, edges, n**3, box_size)
+        return _counts_to_delta(counts, edges, n**3, box_size, ramp)
+    return _basis(counts, operators, edges, n**3, box_size, ramp)
 
 
 class Pgd(NamedTuple):
@@ -1174,6 +1226,7 @@ def emulator_shells(
     box_size: float,
     chi_edges: ArrayLike | Sequence[float],
     nside: int,
+    ramp: float = 0.0,
     observer: Sequence[float] = (0.0, 0.0, 0.0),
     periodic: bool = True,
     shells_per_node: int = 1,
@@ -1208,6 +1261,8 @@ def emulator_shells(
         `(S + 1,)` increasing comoving shell edges in Mpc (static).
     nside
         HEALPix resolution of the output shells.
+    ramp
+        As in `lpt_shells`.
     shells_per_node
         Shells between successive emulator evaluations.
     tile
@@ -1258,28 +1313,30 @@ def emulator_shells(
         channels = _operator_channels(operators, lambda params: params[2])
 
     obs = _parse_observer(observer)
+    groups = [(max(0, hi - shells_per_node), hi) for hi in range(n_shells, 0, -shells_per_node)]
     counts = []
     a_hi = a_of_edge(edges[-1])
     x_hi = node(a_hi)
-    for hi in range(n_shells, 0, -shells_per_node):
-        lo = max(0, hi - shells_per_node)
+    for lo, hi in groups:
         a_lo = a_of_edge(edges[lo])
         x_lo = node(a_lo)
         paint = _painter(
             crossing,
             _tiling(edges[lo], edges[hi], box_size, n_blocks, margin, chunk, observer=obs, periodic=periodic),
-            edges[lo : hi + 1],
+            edges,
             nside,
             channels,
+            ramp=ramp,
+            group=(lo, hi),
         )
         c = paint((x_hi, x_lo) + extra, (a_hi, a_lo, bg))
         x_lo, c = jax.lax.optimization_barrier((x_lo, c))
         counts.append(c)
         a_hi, x_hi = a_lo, x_lo
-    counts = jnp.concatenate(counts[::-1], axis=0)
+    counts = _join_groups(counts, groups, n_shells, ramp)
     if operators is None:
-        return _counts_to_delta(counts, edges, n**3, box_size)
-    return _basis(counts, operators, edges, n**3, box_size)
+        return _counts_to_delta(counts, edges, n**3, box_size, ramp)
+    return _basis(counts, operators, edges, n**3, box_size, ramp)
 
 
 def healpix_interp_weights(theta: ArrayLike, phi: ArrayLike, nside: int) -> tuple[jax.Array, jax.Array]:
@@ -1872,11 +1929,40 @@ def _tiling(
     return _Tiling(block=block, offset=offset, chunk=chunk)
 
 
-def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: int, channels: Callable | None = None):
+def _painted_shells(group: tuple[int, int], n_shells: int, ramp: float) -> tuple[int, int]:
+    """Range of shells that particles between the edges `group` reach: with a ramp, one more on each side."""
+    lo, hi = group
+    return (max(lo - 1, 0), min(hi + 1, n_shells)) if ramp else (lo, hi)
+
+
+def _join_groups(counts: Sequence[jax.Array], groups: Sequence[tuple[int, int]], n_shells: int, ramp: float) -> jax.Array:
+    """Counts of all shells from those painted group by group, far to near."""
+    if not ramp:
+        return jnp.concatenate(counts[::-1], axis=0)
+    out = jnp.zeros((n_shells, *counts[0].shape[1:]), dtype=counts[0].dtype)
+    for c, group in zip(counts, groups):
+        first, last = _painted_shells(group, n_shells, ramp)
+        out = out.at[first:last].add(c)
+    return out
+
+
+def _painter(
+    crossing: Callable,
+    tiling: _Tiling,
+    chi_edges: np.ndarray,
+    nside: int,
+    channels: Callable | None = None,
+    *,
+    ramp: float = 0.0,
+    group: tuple[int, int] | None = None,
+):
     """Paint the lightcone crossings of block-replica pairs onto HEALPix shells.
 
     Returns `paint(fields, params) -> counts`, with `counts` of shape `(S, npix)` for the
-    `S` shells between `chi_edges`. `fields` is a tuple of `(n_blocks^3, m, c)` particle
+    `S` shells between `chi_edges`. With `group = (lo, hi)`, only images between edges `lo`
+    and `hi` are painted, onto the shells `_painted_shells` they reach: a time step paints
+    its own stretch of the lightcone, and an image near its boundary gets the same shares of
+    the two shells from the step on either side. `fields` is a tuple of `(n_blocks^3, m, c)` particle
     arrays and `crossing(fields_of_one_block, params, block, offset)` returns the `(m, 3)`
     positions, relative to the observer, of that block's images at their lightcone
     crossing and the `(m,)` scale factors there. With `channels`, each image is painted
@@ -1887,7 +1973,12 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
     `fields` to `fields_bar`, so a caller accumulating over several paintings keeps one
     copy.
     """
-    n_shells = len(chi_edges) - 1
+    centres = ramp_centres(chi_edges, ramp)
+    if centres[0] == 0.0:
+        centres[0] = -ramp  # no ramp at the observer
+    lo, hi = (0, len(chi_edges) - 1) if group is None else group
+    first, last = _painted_shells((lo, hi), len(chi_edges) - 1, ramp)
+    n_shells = last - first
     npix = 12 * nside * nside
     blocks_np = tiling.block.reshape(-1, tiling.chunk)
     offsets_np = tiling.offset.reshape(-1, tiling.chunk, 3)
@@ -1897,12 +1988,20 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
         r, a = r.reshape(-1, 3), a.reshape(-1)
         rho = jnp.sqrt(r[:, 0] ** 2 + r[:, 1] ** 2)
         chi = jnp.sqrt(rho**2 + r[:, 2] ** 2)
-        shell = jnp.searchsorted(jnp.asarray(chi_edges, dtype=chi.dtype), chi, side="right") - 1
-        shell = jnp.where((shell >= 0) & (shell < n_shells), shell, n_shells)
+        shell = jnp.searchsorted(jnp.asarray(chi_edges[lo : hi + 1], dtype=chi.dtype), chi, side="right") - 1
+        inside = (shell >= 0) & (shell < hi - lo)
         pix, w = healpix_interp_weights(jnp.arctan2(rho, r[:, 2]), jnp.mod(jnp.arctan2(r[:, 1], r[:, 0]), 2.0 * math.pi), nside)
+        shell = shell[:, None]
+        if ramp:
+            # The nearest ramp, between shells `j - 1` and `j`, sets the shares of the two.
+            j = jnp.searchsorted(jnp.asarray(0.5 * (centres[1:] + centres[:-1]), dtype=chi.dtype), chi)
+            u = _rise(chi, jnp.asarray(centres, dtype=chi.dtype)[j], ramp)[:, None]
+            w, pix = jnp.concatenate([(1.0 - u) * w, u * w], axis=1), jnp.concatenate([pix, pix], axis=1)
+            shell = jnp.repeat(jnp.stack([j - 1, j], axis=1), 4, axis=1) - first
+        shell = jnp.where(inside[:, None] & (shell >= 0) & (shell < n_shells), shell, n_shells)
         if channels is not None:
             w = w[:, :, None] * channels(gathered[-1].reshape(r.shape[0], -1), params, r, a)[:, None, :]
-        return w, (jnp.broadcast_to(shell[:, None], pix.shape), pix)
+        return w, (jnp.broadcast_to(shell, pix.shape), pix)
 
     def pairs(fields):
         return jnp.asarray(blocks_np), jnp.asarray(offsets_np, dtype=fields[0].dtype)
@@ -1943,11 +2042,15 @@ def _painter(crossing: Callable, tiling: _Tiling, chi_edges: np.ndarray, nside: 
     return paint
 
 
-def _counts_to_delta(counts: jax.Array, chi_edges: np.ndarray, n_particles: int, box_size: float) -> jax.Array:
+def _counts_to_delta(counts: jax.Array, chi_edges: np.ndarray, n_particles: int, box_size: float, ramp: float = 0.0) -> jax.Array:
     """Convert painted particle counts `(S, npix)` to surface-density contrast."""
     npix = counts.shape[-1]
     density = n_particles / box_size**3
-    volume = (4.0 * math.pi / npix) * (chi_edges[1:] ** 3 - chi_edges[:-1] ** 3) / 3.0
+    # The volume below a ramp at `c` is that below a hard edge drawn from the slope of its
+    # smoothstep, whose variance is `ramp^2 / 20`: the mean of `x^3` is `c^3 + 3 c ramp^2 / 20`.
+    c = ramp_centres(chi_edges, ramp)
+    cubed = c**3 + 0.15 * c * ramp**2
+    volume = (4.0 * math.pi / npix) * (cubed[1:] - cubed[:-1]) / 3.0
     return counts / jnp.asarray(density * volume, dtype=counts.dtype)[:, None] - 1.0
 
 

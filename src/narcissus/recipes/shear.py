@@ -22,7 +22,7 @@ import numpy as np
 import numpyro.distributions as dist
 
 from ..cosmology import spectra, theory
-from ..fields import alignments, lensing, lognormal, sht
+from ..fields import alignments, lensing, lognormal, nbody, sht
 from ..galaxies import catalog, sources
 from ..observe import selection
 
@@ -53,7 +53,7 @@ def _source_fields(
     # Shells of given comoving edges (`cond["chi_edges"]`, Mpc) are lensed as those cells.
     edges = cond.get("chi_edges")
     if edges is not None:
-        edges = jnp.asarray(edges, dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
+        edges = jnp.asarray(nbody.ramp_centres(edges, cond.get("ramp", 0.0)), dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
     kappa = lensing.born_tomographic_convergence(cosmo, shells, delta, z_nz, nz, chi_edges=edges)
 
     z_eff = jnp.asarray([s.zeff for s in shells], dtype=rdtype)

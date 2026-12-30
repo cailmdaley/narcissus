@@ -24,12 +24,14 @@ gives it the linear spectrum of `theta`, and `nbody.lpt_shells` or `nbody.pm_she
 particles to their lightcone crossing and paints the shells. Lens counts, convergence, shear
 and alignments are then functions of that one field. `cond` needs `n_particles`, `box_size`
 (Mpc), `chi_edges` (Mpc), `k_lin` (Mpc^-1) and `shells = nbody.shell_windows(cosmo, chi_edges)`;
-`observer`, `periodic` and `gravity_kwargs` are passed on. Three limits. `k_lin` must span
+`observer`, `periodic` and `gravity_kwargs` are passed on. To sample the field, or to follow
+any gradient of `log_density`, also give `ramp` (Mpc), the width across which neighbouring
+shells share their particles, to `cond` and to `nbody.shell_windows`: without it each particle
+is in one shell, `log_density` jumps when a particle crosses an edge, and the gradient does
+not see the jumps. Two limits. `k_lin` must span
 the box's modes: outside it the spectrum is held at its end value. `shells` stay at the
 cosmology they were made with, so redshift distributions and lensing cells drift from the
-matter if `omega_m` is sampled far from it. And `lpt_shells` and `pm_shells` put each
-particle in one shell, so `log_density` jumps when a particle crosses a shell edge; the
-gradient is right between crossings and does not see the jumps.
+matter if `omega_m` is sampled far from it.
 
 Lens galaxies are represented on a fixed HEALPix grid as a count map multiplied by
 a pixel weight (mask times selection), keeping shapes static and differentiable.
@@ -69,11 +71,21 @@ def _shells(cond: Mapping[str, Any]) -> Any:
 
     `nbody.shell_windows` weights each shell by volume, `chi^2 / E`, which is right for its
     spectrum. A galaxy at redshift `z` belongs to the shell that holds `z`, whatever the
-    volume there, so the division uses windows of height one.
+    volume there, so the division uses windows of height one. With `cond["ramp"]` the windows
+    overlap, and a galaxy on a ramp is shared as a particle there is: each window over the
+    sum of all, in which the volume cancels.
     """
     if cond.get("gravity") is None:
         return cond["shells"]
-    return [theory.RadialWindow(za=s.za, wa=jnp.ones_like(jnp.asarray(s.wa)), zeff=s.zeff) for s in cond["shells"]]
+    # NumPy, not JAX: `theory.partition_nz` needs the windows concrete when `log_density` is compiled.
+    if cond.get("ramp", 0.0):
+        out = []
+        for s in cond["shells"]:
+            total = sum(np.interp(s.za, t.za, t.wa, left=0.0, right=0.0) for t in cond["shells"])
+            share = np.divide(np.asarray(s.wa), total, out=np.ones_like(total), where=total > 0.0)
+            out.append(theory.RadialWindow(za=s.za, wa=share, zeff=s.zeff))
+        return out
+    return [theory.RadialWindow(za=s.za, wa=np.ones(len(s.wa)), zeff=s.zeff) for s in cond["shells"]]
 
 
 def _forward_matter(
@@ -93,7 +105,7 @@ def _forward_matter(
     )
     shells_fn = {"lpt": nbody.lpt_shells, "pm": nbody.pm_shells}[gravity]
     delta = shells_fn(
-        cosmo, linear, box_size=float(cond["box_size"]), chi_edges=cond["chi_edges"], nside=nside,
+        cosmo, linear, box_size=float(cond["box_size"]), chi_edges=cond["chi_edges"], nside=nside, ramp=float(cond.get("ramp", 0.0)),
         observer=cond.get("observer", (0.0, 0.0, 0.0)), periodic=cond.get("periodic", True),
         **cond.get("gravity_kwargs", {}),
     )
@@ -152,7 +164,7 @@ def _lens_fields(
     if lens_mag_alpha is not None:
         edges = cond.get("chi_edges")
         if edges is not None:
-            edges = jnp.asarray(edges, dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
+            edges = jnp.asarray(nbody.ramp_centres(edges, cond.get("ramp", 0.0)), dtype=rdtype) * (100.0 * cosmo.h / theory.C_KMS)
         kappa_lens = lensing.born_tomographic_convergence(cosmo, shells, delta, z_lens, nz_lens, chi_edges=edges)
         alpha_l = jnp.broadcast_to(jnp.asarray(lens_mag_alpha, dtype=rdtype), (n_lens,))[:, None]
         lam = lam * jnp.maximum(1.0 + 2.0 * (alpha_l - 1.0) * kappa_lens, 0.0)

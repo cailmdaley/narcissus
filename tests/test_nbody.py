@@ -605,3 +605,85 @@ def test_constrained_linear_field_modes_and_gradients():
     fd_l = (loss(delta_obs, lat_fill + eps * dir_l, r_k_unit) - loss(delta_obs, lat_fill - eps * dir_l, r_k_unit)) / (2 * eps)
     np.testing.assert_allclose(jnp.vdot(g_do, dir_o), fd_o, rtol=1e-6)
     np.testing.assert_allclose(jnp.vdot(g_lat, dir_l), fd_l, rtol=1e-6)
+
+
+@pytest.mark.parametrize("steps", [None, 2])
+@pytest.mark.parametrize("ramp", [0.0, 60.0])
+def test_gradient_sees_particles_cross_shell_edges(steps, ramp):
+    """Along a path on which particles change shells, the integral of the gradient is the change
+    of a function of the maps when the edges are ramps, and is not when they are hard."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    edges = np.array([100.0, 250.0, 400.0])
+    one, two = jax.random.normal(jax.random.key(3), (2, n, n, n))
+    npix = 12 * nside**2
+    x, y, z = hp.pix2vec(nside, np.arange(npix))
+    # Smooth on the sky, so the kinks where particles cross pixels average out; opposite in the two shells.
+    weights = jnp.asarray(np.stack([1.0 + x + y * z, -1.0 - x - y * z]))
+
+    @jax.jit
+    @jax.value_and_grad
+    def both(t):
+        delta = nbody.linear_field(jnp.cos(t) * one + jnp.sin(t) * two, box, jnp.asarray(k), jnp.asarray(pk))
+        kw = dict(box_size=box, chi_edges=edges, nside=nside, ramp=ramp, n_blocks=2, margin=40.0)
+        if steps is None:
+            return jnp.sum(weights * nbody.lpt_shells(COSMO, delta, **kw))
+        return jnp.sum(weights * nbody.pm_shells(COSMO, delta, n_steps_init=steps, mesh_factor=1, **kw))
+
+    t = np.linspace(0.0, 1.2, 13)
+    value, slope = np.array([[float(v) for v in both(ti)] for ti in t]).T
+    change = value - value[0]
+    integral = np.concatenate([[0.0], np.cumsum(0.5 * (slope[1:] + slope[:-1]) * np.diff(t))])
+    miss = np.abs(integral - change).max() / np.ptp(change)
+    print(f"steps {steps} ramp {ramp}: change {change[-1]:.4f}, integral of the gradient {integral[-1]:.4f}, largest gap {miss:.4f}")
+    assert miss < 1e-2 if ramp else miss > 0.1
+
+
+def test_ramped_shells_keep_the_mass():
+    """Ramps move particles between shells without losing any, and each shell is divided by its own mean count."""
+    n, box, nside = 32, 800.0, 8
+    k, pk = _toy_pk()
+    delta = nbody.linear_field(jax.random.normal(jax.random.key(5), (n, n, n)), box, jnp.asarray(k), jnp.asarray(pk))
+    kw = dict(box_size=box, nside=nside, n_blocks=2, margin=40.0)
+    edges, ramp = np.array([0.0, 200.0, 350.0, 500.0, 600.0]), 60.0
+
+    def mean_counts(ramp):
+        # Particles per shell for a uniform universe, by quadrature of each shell's share.
+        c = nbody.ramp_centres(edges, ramp)
+        chi = np.linspace(0.0, edges[-1], 600001)
+        rise = [np.ones_like(chi)] + [np.asarray(nbody._rise(chi, ci, ramp, np)) if ramp else (chi >= ci) * 1.0 for ci in c[1:]]
+        return np.array([np.trapezoid((a - b) * chi**2, chi) for a, b in zip(rise[:-1], rise[1:])]) * 4 * np.pi * n**3 / box**3
+
+    maps = {r: 1.0 + np.asarray(nbody.lpt_shells(COSMO, delta, chi_edges=edges, ramp=r, **kw)) for r in (0.0, ramp)}
+    total = {r: m.mean(axis=1) @ mean_counts(r) for r, m in maps.items()}
+    np.testing.assert_allclose(maps[ramp].mean(axis=1), 1.0, atol=0.05)
+    # A lightcone of one shell with the same outer ramp must hold the same particles as the four together.
+    one = 1.0 + np.asarray(nbody.lpt_shells(COSMO, delta, chi_edges=edges[[0, -1]], ramp=ramp, **kw))
+    c = nbody.ramp_centres(edges, ramp)[-1]
+    n_one = 4 * np.pi / 3 * (c**3 + 0.15 * c * ramp**2) * n**3 / box**3
+    weights = mean_counts(ramp)
+    np.testing.assert_allclose(weights.sum(), n_one, rtol=1e-6)
+    np.testing.assert_allclose(weights @ maps[ramp], n_one * one[0], rtol=1e-5)
+    # Hard shells likewise, and a ramp narrower than any gap between particles changes nothing.
+    np.testing.assert_allclose(total[0.0], n**3 / box**3 * 4 * np.pi / 3 * edges[-1] ** 3, rtol=0.02)
+    sharp = 1.0 + np.asarray(nbody.lpt_shells(COSMO, delta, chi_edges=edges, ramp=1e-7, **kw))
+    np.testing.assert_allclose(sharp, maps[0.0], atol=1e-5)
+    # A galaxy or a unit of volume is shared as a particle is: the windows add up to the unshared one.
+    windows = nbody.shell_windows(COSMO, edges, ramp=ramp)
+    z = np.linspace(0.01, float(nbody.shell_windows(COSMO, [0.0, 540.0])[0].za[-1]), 50)
+    summed = sum(np.interp(z, w.za, w.wa, left=0.0, right=0.0) for w in windows)
+    whole = nbody.shell_windows(COSMO, [0.0, 600.0], n_nodes=2000)[0]
+    np.testing.assert_allclose(summed, np.interp(z, whole.za, whole.wa), rtol=5e-3)
+
+
+@pytest.mark.parametrize("shells_per_step", [1, 2])
+def test_ramped_shells_do_not_depend_on_the_time_steps(shells_per_step):
+    """With one frozen displacement for all times, painting step by step and all at once agree across the ramps."""
+    n, box, nside = 16, 400.0, 8
+    k, pk = _toy_pk()
+    delta = 1e-4 * nbody.linear_field(jax.random.normal(jax.random.key(6), (n, n, n)), box, jnp.asarray(k), jnp.asarray(pk))
+    kw = dict(box_size=box, chi_edges=np.array([0.0, 100.0, 220.0, 330.0, 450.0]), nside=nside, ramp=60.0, n_blocks=2, margin=40.0,
+              observer=(11.3, 7.1, 5.9))  # off the lattice: a particle at the observer has no direction
+    lpt = np.asarray(nbody.lpt_shells(COSMO, delta, **kw))
+    pm = np.asarray(nbody.pm_shells(COSMO, delta, n_steps_init=2, mesh_factor=1, shells_per_step=shells_per_step, **kw))
+    np.testing.assert_allclose(pm, lpt, atol=2e-3)
