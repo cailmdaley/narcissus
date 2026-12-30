@@ -364,8 +364,12 @@ def star_wing(
             on = core[h - t : h + t + 1, h - t : h + t + 1] & np.isfinite(cut)
             flux = (np.median(cut[on]) - rings[-1]) / np.median(stamp[on])
         profiles.append((rings[:-1] - rings[-1]) / flux)
-    light = np.nanmedian(profiles, 0)
-    return np.sqrt(edges[1:-1] * edges[:-2]), np.maximum(np.minimum.accumulate(light), 0), len(profiles)
+    radius = np.sqrt(edges[1:-1] * edges[:-2])
+    if not profiles:
+        return radius, np.zeros(len(radius)), 0
+    with np.errstate(all="ignore"):
+        wing = np.nan_to_num(np.nanmedian(profiles, 0), nan=0.0)
+    return radius, np.maximum(np.minimum.accumulate(wing), 0), len(profiles)
 
 
 def read_donor(
