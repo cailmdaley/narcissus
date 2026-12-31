@@ -426,7 +426,7 @@ def test_coadd_psf_follows_color_as_shapepipe_stretches_it():
 
 @pytest.mark.parametrize("flux, reach", [(1e5, 42), (500.0, 31)])
 def test_subaru_stars_have_the_light_beyond_the_psf_model(flux, reach):
-    """What a star has beyond the coadd's PSF model is the light asked for, whatever its color."""
+    """What a star has beyond the coadd's PSF model is the light asked for, normalized to unit total flux."""
     scale = 0.1858
     model = galsim.Moffat(beta=3.0, fwhm=0.75).drawImage(nx=51, ny=51, scale=scale, method="no_pixel", dtype=float).array
     header = fits.Header([
@@ -442,4 +442,7 @@ def test_subaru_stars_have_the_light_beyond_the_psf_model(flux, reach):
     m = draw_coadd.MARGIN
     drawn = [draw_coadd.patch((*task, x))[2]["a"][600 + m - 43 : 600 + m + 44, 500 + m - 43 : 500 + m + 44] / flux for x in (light, None)]
     inside = np.maximum(abs(at), abs(at[:, None])) <= reach
-    np.testing.assert_allclose((drawn[0] - drawn[1])[inside], light[inside], atol=2e-7)
+    scale_total = 1.0 + float(light.sum())
+    np.testing.assert_allclose((drawn[0] * scale_total - drawn[1])[inside], light[inside], atol=2e-7)
+    if reach == 42:
+        np.testing.assert_allclose(drawn[0].sum(), 1.0, atol=1e-4)

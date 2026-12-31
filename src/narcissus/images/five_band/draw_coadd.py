@@ -324,8 +324,8 @@ def light_beyond_psf(path: str | Path, cat: dict[str, np.ndarray], size: float) 
     """Light per unit of flux that the stars of a Subaru coadd have beyond its PSF model, as an image centred on the star.
 
     ShapePipe's `missing_light` measures it in rings of 8 to 42 pixels on the stars that ShapePipe takes, those of
-    S/N above 500 with a half-light radius within 10% of ``size``, the stars' own. The PSF model keeps its unit sum
-    and this comes on top, because fluxes are calibrated on fits of that model.
+    S/N above 500 with a half-light radius within 10% of ``size``, the stars' own. When drawn in `patch` and
+    `star_wing`, the PSF model plus this outer light is normalized to unit total flux.
     """
     from shapepipe.utilities.hsc import MISSING_LIGHT_RINGS, HscCoadd, missing_light, with_missing_light
 
