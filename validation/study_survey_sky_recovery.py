@@ -99,7 +99,7 @@ def mock(out, seed, kind, survey, b1=(sky.B1, sky.B1)):
         y = survey.model(z, np.array(b1)) + np.linalg.cholesky(survey.cov) @ rng.standard_normal(6 * survey.n)
     else:
         velocity = "rsd" in kind
-        maps = sky.particle_maps(z, survey.kern, seed=seed, velocity=velocity, n_field=192 if "fine" in kind else 96)
+        maps = sky.particle_maps(z, survey.kern, seed=seed, velocity=velocity, n_field=(6 if "fine" in kind else 3) * sky.N)
         y = sky.observe(survey, maps, np.array(b1), 2000 + seed, velocity=velocity, far_seed=3000 + seed)
         np.savez(out / f"maps_{kind}_s{seed}.npz", maps=maps)
     np.savez(mock_name(out, seed, kind), z=z, y=y, b1=np.array(b1))

@@ -1,0 +1,179 @@
+"""Does the scatter of the lens maps, rather than their mean, move the lens bias?
+
+    python validation/study_survey_sky_scatter.py spectra     power the particle maps hold beyond the fit model, against the power the fit's noise assumes
+    python validation/study_survey_sky_scatter.py marginal    lens biases with the field integrated out, on many noise draws
+
+With the field integrated out, `1 + b1` is read partly from the variance of the lens maps. A mock with less unresolved power than the
+noise model assumes then looks like a smaller bias. `study_survey_sky_device.py build` comes first. Files are read from and written to `survey_sky.CACHE`.
+"""
+
+import json
+import pickle
+import sys
+from types import SimpleNamespace
+
+import survey_sky as sky
+import survey_sky_device as device
+
+import healpy as hp
+import jax.numpy as jnp
+import numpy as np
+import scipy.linalg
+
+OUT = sky.CACHE / "out"
+MAPS = sky.Path("/mnt/calum/work/narcissus_survey_sky/out")  # particle maps of the earlier study, read only
+SKIES = [("particle", s) for s in range(1, 9)] + [("particlefine", 3), ("particlefine", 4)]
+
+
+def survey():
+    with open(sky.CACHE / f"survey_{sky.N}_base.pkl", "rb") as f:
+        return pickle.load(f)
+
+
+def field(seed):
+    return np.random.default_rng(1000 + seed).standard_normal((sky.N,) * 3)
+
+
+def spectra(lmax=sky.LMAX_NOISE):
+    """`(sky, l, 4, 4)` spectra of particle maps minus fit model of the same field, on the whole sky; lens rows times `1 + B1`."""
+    kern = sky.Kernels()
+    chi, d = sky.rays(None, (0.0, sky.CHI_MAX))
+    growth = np.interp(chi, kern.chi, kern.d1)
+    weights = np.concatenate([(1 + sky.B1) * kern.at(kern.n_lens, chi), kern.at(kern.w_kappa, chi)]) * d
+    v = np.stack(hp.pix2vec(sky.NFINE, np.arange(12 * sky.NFINE**2)), -1)
+    k = jnp.asarray(np.geomspace(np.pi / sky.BOX, 4 * np.pi * sky.MESH / sky.BOX, 1024))
+    pk = sky.theory.linear_matter_power(kern.cosmo, k, 0.0)
+    f = {s: np.asarray(sky.mesh_fields(jnp.asarray(field(s)), k, pk)).reshape(2, -1) for s in range(1, 9)}
+    model = {s: 0.0 for s in f}
+    for part in np.array_split(np.arange(len(chi)), 12):
+        for p in (1, 2):
+            op = sky.read_matrix(v, chi[part], (weights * growth**p)[:, part])
+            for s in f:
+                model[s] = model[s] + (op @ f[s][p - 1]).reshape(4, -1)
+    window = hp.pixwin(sky.NFINE, lmax=lmax)
+    out = []
+    for kind, s in SKIES:
+        maps = np.load(MAPS / f"maps_{kind}_s{s}.npz")["maps"]
+        left = np.concatenate([(1 + sky.B1) * maps[0], maps[2]])
+        # The particle maps are pixel averages and the model is read at pixel centres.
+        alm = [hp.map2alm(x, lmax=lmax, iter=1) for x in left]
+        alm = [hp.almxfl(a, 1 / window) - hp.map2alm(m, lmax=lmax, iter=1) for a, m in zip(alm, model[s])]
+        out.append(np.array([[hp.alm2cl(a, b) for a in alm] for b in alm]).transpose(2, 0, 1))
+        print(kind, s, flush=True)
+    np.save(OUT / "left_over.npy", np.array(out))
+
+
+def covariance_of(cl, pixels):
+    """Data covariance of isotropic maps with spectra `(l, 4, 4)`; negative directions count with their sign."""
+    synth, _ = sky.harmonic_tables(sky.CACHE / "tables.npz")
+    n, l_of = len(pixels), sky.degree(sky.LMAX_NOISE)
+    s0, s2 = synth[0, pixels], synth[1:, pixels].reshape(2 * n, -1)
+    out = np.zeros((6 * n, 6 * n))
+    value, u = np.linalg.eigh(0.5 * (cl + cl.transpose(0, 2, 1)))
+    root = (u * np.sqrt(np.abs(value))[:, None, :])[l_of].astype(np.float32)
+    sign = np.sign(value)[l_of].astype(np.float32)
+    for q in range(4):
+        a = np.concatenate([s0 * root[:, 0, q], s0 * root[:, 1, q], s2 * root[:, 2, q], s2 * root[:, 3, q]])
+        out += (a * sign[:, q]) @ a.T
+    return out
+
+
+def posterior_mean(y, s, cov, n, half=(0.75, 0.55), points=11):
+    """Means and errors `(2, draws)` of the lens biases for data `(6 n, draws)`, linear theory with the field integrated out, on a grid."""
+    grid = [sky.B1 + np.linspace(-h, h, points) for h in half]
+    log = np.empty((points, points, y.shape[1]))
+    for i, a in enumerate(grid[0]):
+        for j, b in enumerate(grid[1]):
+            root = scipy.linalg.cholesky(device.data_covariance(s, n, (a, b)) + cov, lower=True, overwrite_a=True, check_finite=False)
+            x = scipy.linalg.solve_triangular(root, y, lower=True, check_finite=False)
+            log[i, j] = -0.5 * np.sum(x**2, 0) - np.log(np.diag(root)).sum() - 2 * ((a - 0.5) ** 2 + (b - 0.5) ** 2)
+    p = np.exp(log - log.max((0, 1)))
+    p /= p.sum((0, 1))
+    m = [np.einsum("i,ijd->d", grid[0], p), np.einsum("j,ijd->d", grid[1], p)]
+    v = [np.einsum("id,ijd->d", (grid[0][:, None] - m[0]) ** 2, p), np.einsum("jd,ijd->d", (grid[1][:, None] - m[1]) ** 2, p)]
+    return np.array(m), np.sqrt(v)
+
+
+def expected_shift(s, cov, change, n):
+    """First-order shift of the biases, in units of their error, when the scatter of the data differs from the model's by `change`."""
+    total = scipy.linalg.cho_factor(data_cov(s, n) + cov)
+    h = 1e-3
+    d = [(device.data_covariance(s, n, sky.B1 + e) - device.data_covariance(s, n, sky.B1 - e)) / (2 * h) for e in h * np.eye(2)]
+    w = [scipy.linalg.cho_solve(total, x) for x in d]
+    fisher = np.array([[0.5 * np.sum(a * b.T) for a in w] for b in w]) + 4 * np.eye(2)
+    c = scipy.linalg.cho_solve(total, change)
+    score = np.array([0.5 * np.sum(a * c.T) for a in w])
+    inverse = np.linalg.inv(fisher)
+    return inverse @ score / np.sqrt(np.diag(inverse)), np.sqrt(np.diag(inverse))
+
+
+def data_cov(s, n):
+    return device.data_covariance(s, n, (sky.B1, sky.B1))
+
+
+def assumed_spectra():
+    """Spectra the fit's noise holds, without the matter beyond the light cone (the mocks add that part exactly)."""
+    return sky.unresolved_spectra(sky.Kernels(), include_far=False)
+
+
+def expected():
+    """A1: shift of the biases from the missing scatter alone."""
+    v, s = survey(), np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
+    assumed, left = assumed_spectra(), np.load(OUT / "left_over.npy")
+    np.save(OUT / "assumed.npy", assumed)
+    report = {}
+    lens_only = np.zeros((4, 4))
+    lens_only[:2, :2] = 1
+    for name, use in (("modes to 0.1", slice(0, 8)), ("modes to 0.2", slice(8, 10)), ("no unresolved power at all", None)):
+        cl = left[use].mean(0) if use is not None else 0 * assumed
+        cl[:2] = assumed[:2]
+        for what, mask in (("everything", 1.0), ("lens maps only", lens_only)):
+            shift, sd = expected_shift(s, v.cov, covariance_of((cl - assumed) * mask, v.pixels), v.n)
+            report[f"{name}, {what}"] = dict(shift=shift.tolist(), sd=sd.tolist())
+            print(name, what, "shift", shift.round(3), "sd", sd.round(3), flush=True)
+    for l in (4, 8, 16, 32, 48, 80):
+        print("l", l, "left over / assumed, diagonal:", (np.diagonal(left[:8].mean(0)[l]) / np.diag(assumed[l])).round(2), "fine", (np.diagonal(left[8:].mean(0)[l]) / np.diag(assumed[l])).round(2))
+    (OUT / "scatter_expected.json").write_text(json.dumps(report, indent=1))
+
+
+def marginal(draws="20"):
+    """A2 to A4: pulls of the biases for twins, particle skies, and particle skies with the missing power added."""
+    draws, v, s = int(draws), survey(), np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
+    n, b1 = v.n, np.full(2, sky.B1)
+    model = device.Model(v, jnp.float64)
+    left, assumed = np.load(OUT / "left_over.npy"), np.load(OUT / "assumed.npy")
+    root = np.linalg.cholesky(v.cov)
+    light = SimpleNamespace(pixels=v.pixels, n=n, kern=v.kern, noise=v.noise)
+    synth, _ = sky.harmonic_tables(sky.CACHE / "tables.npz")
+    l_of = sky.degree(sky.LMAX_NOISE)
+    s0, s2 = synth[0, v.pixels], synth[1:, v.pixels].reshape(2 * n, -1)
+    data, tags = [], []
+    for kind, seed in SKIES:
+        z = jnp.asarray(field(seed))
+        first, both = (np.asarray(model.mix(model.maps(model.arrays, z, order), b1)) for order in (1, 2))
+        maps = np.load(MAPS / f"maps_{kind}_s{seed}.npz")["maps"]
+        missing = assumed - left[slice(0, 8) if kind == "particle" else slice(8, 10)].mean(0)
+        missing[:2] = 0
+        value, u = np.linalg.eigh(0.5 * (missing + missing.transpose(0, 2, 1)))
+        r = (u * np.sqrt(np.clip(value, 0, None))[:, None, :])[l_of]
+        rng = np.random.default_rng(seed)
+        for i in range(draws):
+            y = sky.observe(light, maps, b1, 50000 + 100 * seed + i, far_seed=60000 + 100 * seed + i) - (both - first)
+            w = rng.standard_normal((4, len(l_of)))
+            a = np.einsum("lmq,ql->ml", r, w)
+            data += [y, y + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]), first + root @ rng.standard_normal(6 * n)]
+            tags += [(kind, seed, t) for t in ("particle", "filled", "twin")]
+        print(kind, seed, flush=True)
+    mean, sd = posterior_mean(np.array(data).T, s, v.cov, n)
+    pull = ((mean - sky.B1) / sd).T
+    np.savez(OUT / "marginal.npz", pull=pull, mean=mean, sd=sd, tags=np.array(tags, dtype=str))
+    for kind in ("particle", "particlefine"):
+        by = {t: np.array([pull[[g == (kind, q, t) for g in tags]].mean(0) for k, q in SKIES if k == kind]) for t in ("particle", "filled", "twin")}
+        line = lambda x: f"{x.mean(0).round(3)} +- {(x.std(0, ddof=1) / np.sqrt(len(x))).round(3)}"
+        print(kind, "| particle", line(by["particle"]), "| filled", line(by["filled"]), "| twin", line(by["twin"]))
+        print("   particle - twin", line(by["particle"] - by["twin"]), "| filled - twin", line(by["filled"] - by["twin"]))
+
+
+if __name__ == "__main__":
+    OUT.mkdir(exist_ok=True)
+    {f.__name__: f for f in (spectra, expected, marginal)}[sys.argv[1]](*sys.argv[2:])

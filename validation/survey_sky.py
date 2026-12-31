@@ -11,6 +11,7 @@ Gaussian noise with its theoretical covariance, between pixels and between lense
 `particle_mock` makes the same observables from displaced particles that carry finer modes than the fit.
 """
 
+import os
 from pathlib import Path
 
 import study_initial_density_recovery as study  # enables x64
@@ -28,18 +29,21 @@ from narcissus.cosmology import theory
 from narcissus.fields import lensing, nbody, sht
 
 H = study.H
-N, MESH2, MESH = 32, 64, 96  # white noise, second-order products, mesh read by the rays
+# Every resolution below follows the grid, so that a finer grid is the same model with smaller cells and pixels.
+N = int(os.environ.get("SURVEY_GRID", 32))
+MESH2, MESH = 2 * N, 3 * N  # second-order products, mesh read by the rays
 BOX, CHI_MAX = study.BOX, 1500.0 / H  # Mpc
-NSIDE, NRAY, NFINE = 16, 32, 64  # data pixels, rays of the convergence, pixels that define the pixel average
-LMAX, LMAX_NOISE = 48, 96  # resolved convergence that makes shear; unresolved modes in the noise
+NSIDE = int(os.environ.get("SURVEY_NSIDE", N // 2))  # data pixels
+NRAY, NFINE = 2 * NSIDE, 4 * NSIDE  # rays of the convergence, pixels that define the pixel average
+LMAX, LMAX_NOISE = 3 * NSIDE, 6 * NSIDE  # resolved convergence that makes shear; unresolved modes in the noise
 NPIX = 12 * NSIDE**2
 B1 = 0.5
-CACHE = Path("/mnt/calum/work/narcissus_survey_sky")
+CACHE = Path(os.environ.get("SURVEY_FOLDER", "/mnt/calum/work/narcissus_survey_sky"))
 F_NL2 = -3.0 / 7.0  # D2 / D1^2
 ARCMIN2 = 148510660.5
 COUNTS = study.NGAL_LENS * ARCMIN2 / NPIX
 SHAPE = study.SIGMA_E / np.sqrt(study.NGAL_SOURCE * ARCMIN2 / NPIX)
-STEP = 12.5 / H  # Mpc, along the ray
+STEP = 400.0 / N / H  # Mpc, along the ray
 K_NYQ = np.pi * N / BOX
 SHELL_EDGES = np.linspace(0.0, 1500.0, 16) / H
 
@@ -97,14 +101,14 @@ def _pad(fk, m, compensate=False):
     if compensate:  # the rays read the mesh by trilinear interpolation
         s = np.sinc(np.fft.fftfreq(m)) ** 2
         r = np.sinc(np.fft.rfftfreq(m)) ** 2
-        out = out / (s[:, None, None] * s[None, :, None] * r[None, None, :])
+        out = out / (s[:, None, None] * s[None, :, None] * r[None, None, :]).astype(out.real.dtype)
     return out
 
 
 def mesh_fields(z, k, pk, order=2, velocity=False):
     """`(F, MESH^3)` fields at `D = 1`: linear density, second-order density and, if asked, the displacement."""
     dk = _pad(jnp.fft.rfftn(nbody.linear_field(z, BOX, k, pk)), MESH2)
-    kv = nbody._wavevectors(MESH2, BOX, jnp.float64)
+    kv = nbody._wavevectors(MESH2, BOX, z.dtype)
     k2 = sum(q**2 for q in kv)
     inv = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
     real = lambda x: jnp.fft.irfftn(x, s=(MESH2,) * 3)
@@ -123,7 +127,7 @@ def mesh_fields(z, k, pk, order=2, velocity=False):
     return jnp.stack(out)
 
 
-def second_order(z, k, pk, mesh=48):
+def second_order(z, k, pk, mesh=3 * N // 2):
     """Second-order density at `D = 1` on the white-noise lattice itself, `(N, N, N)`.
 
     Products are formed on a mesh 1.5 times finer, so no mode kept here is aliased.
@@ -177,7 +181,7 @@ def read_matrix(directions, chi, weights):
     return total
 
 
-def averaged_matrix(pixels, chi, weights, nside=128, along=None):
+def averaged_matrix(pixels, chi, weights, nside=8 * NSIDE, along=None):
     """`read_matrix` for the `NRAY` pixels `pixels`, each the mean of its rays at `nside`; `along` multiplies each ray by that component of its direction.
 
     One ray a pixel would miss the smoothing within the pixel: 4% of the amplitude of the farther lens bin.
@@ -249,7 +253,7 @@ def resolved_fraction(k, n_dir=200000):
     return np.searchsorted(top, K_NYQ * (1 - 1.0 / N) / np.maximum(k, 1e-9)) / n_dir
 
 
-def unresolved_spectra(kern, lmax=LMAX_NOISE, k_split=0.12 * H, lo=0.0, include_far=True, near_missing=0.0, table=None):
+def unresolved_spectra(kern, lmax=LMAX_NOISE, k_split=max(0.12 * H, 1.75 * K_NYQ), lo=0.0, include_far=True, near_missing=0.0, table=None):
     """`(lmax + 1, 4, 4)` spectra of lens 1, lens 2, convergence 1, convergence 2 from matter the lattice lacks.
 
     Lens rows are matter maps times `1 + B1`. Below `k_split` with spherical Bessel functions and linear
@@ -267,7 +271,7 @@ def unresolved_spectra(kern, lmax=LMAX_NOISE, k_split=0.12 * H, lo=0.0, include_
         table = np.concatenate([(1 + B1) * kern.n_lens, kern.w_kappa])
     ell = np.arange(lmax + 1)
     out = np.zeros((lmax + 1, len(table), len(table)))
-    kb = np.geomspace(2e-4, k_split, 500)
+    kb = np.geomspace(2e-4, k_split, int(500 * k_split / (0.12 * H)))
     pb = np.asarray(theory.linear_matter_power(kern.cosmo, jnp.asarray(kb), 0.0))
     for a, b, masked in kinds:
         chi = np.arange(a + 2.5, b, 5.0)
@@ -510,7 +514,7 @@ def fine_field(z, n_fine, seed):
     return np.fft.irfftn(a, s=(n_fine,) * 3)
 
 
-def particle_maps(z, kern, *, n_field=96, n_part=224, levels=((300.0, 4), (1200.0, 2), (np.inf, 1)), mesh=192, seed=0, nside=NFINE, velocity=False):
+def particle_maps(z, kern, *, n_field=3 * N, n_part=7 * N, levels=((300.0, 4), (1200.0, 2), (np.inf, 1)), mesh=6 * N, seed=0, nside=NFINE, velocity=False):
     """Matter in the lens bins, its redshift-space version, and convergence, `(3, 2, npix)`, from 2LPT particles.
 
     Displacements are read from a mesh at the sites of a lattice of `n_part^3` cells shifted by a random
