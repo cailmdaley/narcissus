@@ -241,5 +241,41 @@ def outline(tag="base", n_skies=300):
     (OUT / f"outline_{tag}.json").write_text(json.dumps(report, indent=1))
 
 
+def zones(draws=10, tag="base"):
+    """Pulls of the far-bin convergence by zone when particle maps replace the fit model, against twins of the same fields.
+
+    Biases are fixed at the truth and the second-order part of the true field is subtracted, which leaves a linear problem.
+    """
+    from types import SimpleNamespace
+
+    pixels, _, _ = sky.unions_pixels()
+    g, t = Gaussian(tag), np.load(OUT / "targets.npy", mmap_mode="r")[: sky.NPIX]
+    prior, cross = np.array([np.sum(x.astype(np.float64) ** 2) for x in t]), t @ g.j.T
+    gain, var = g.posterior(np.arange(6 * g.n), cross, prior)
+    d, _ = edge_distance(pixels)
+    f = np.load(OUT / f"cov_{tag}.npz")
+    survey = SimpleNamespace(pixels=pixels, n=g.n, kern=sky.Kernels(), noise=f["noise"])
+    second, root, b1 = np.load(OUT / f"second_{tag}.npy", mmap_mode="r"), np.linalg.cholesky(g.cov), np.full(2, sky.B1)
+    scale = np.where(np.arange(6 * g.n) < 2 * g.n, 1 + sky.B1, 1.0)
+    report = {}
+    for kind, seed in [("particle", s) for s in range(1, 9)] + [("particlefine", 3), ("particlefine", 4)]:
+        z = np.random.default_rng(1000 + seed).standard_normal((sky.N,) * 3)
+        w = np.asarray(sky.second_order(z, f["k"], f["pk"])).ravel().astype(np.float32)
+        maps, linear, truth = np.load(OUT / f"maps_{kind}_s{seed}.npz")["maps"], g.j @ z.ravel().astype(np.float32), t @ z.ravel().astype(np.float32)
+        curve, rng, squares = scale * (second @ w), np.random.default_rng(seed), []
+        for i in range(int(draws)):
+            y = sky.observe(survey, maps, b1, 50000 + 100 * seed + i, far_seed=60000 + 100 * seed + i) - curve
+            both = np.stack([y, linear + root @ rng.standard_normal(len(root))], 1)
+            pull = (truth[:, None] - gain @ both) / np.sqrt(var)[:, None]
+            squares.append([np.mean(pull[(d > lo) & (d <= hi)] ** 2, 0) for _, lo, hi in ZONES])
+        rms = np.sqrt(np.mean(squares, 0))
+        report[f"{kind} {seed}"] = dict(particle=rms[:, 0].tolist(), twin=rms[:, 1].tolist())
+        print(kind, seed, "particle", rms[:, 0].round(3), "twin", rms[:, 1].round(3), flush=True)
+    x = np.array([[r["particle"], r["twin"]] for k, r in report.items() if "fine" not in k])
+    for name, v in (("particle", x[:, 0]), ("twin", x[:, 1]), ("difference", x[:, 0] - x[:, 1])):
+        print("mean", name, v.mean(0).round(3), "+-", (v.std(0, ddof=1) / np.sqrt(len(v))).round(3))
+    (OUT / "zones.json").write_text(json.dumps(report, indent=1))
+
+
 if __name__ == "__main__":
-    {"near": near, "outline": outline, "bias": bias, "effects": effects}[sys.argv[1]](*sys.argv[2:])
+    {"near": near, "outline": outline, "bias": bias, "effects": effects, "zones": zones}[sys.argv[1]](*sys.argv[2:])
