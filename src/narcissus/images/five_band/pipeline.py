@@ -81,6 +81,10 @@ def draw_five_band_block(
     serial_cti: bool | None = None,
     untrimmed: bool = False,
     gaia_bprp_noise: bool = True,
+    asteroids: bool = False,
+    subaru_ghosts: bool = False,
+    cirrus_glow: bool = False,
+    dust_mismatch: bool = False,
     swarp: str = "",
     workers: int | None = None,
     work_dir: str | Path | None = None,
@@ -130,6 +134,7 @@ def draw_five_band_block(
             bulge_disk=bulge_disk,
             binaries=binaries,
             match_real_morphology=match_real_morphology,
+            dust_mismatch=dust_mismatch,
         )
 
     bright_path: Path | str = ""
@@ -146,6 +151,8 @@ def draw_five_band_block(
         "sky_slope": sky_slope,
         "serial_cti": serial_cti,
         "untrimmed": untrimmed,
+        "asteroids": asteroids,
+        "cirrus_glow": cirrus_glow,
     }
     if brighter_fatter_slope is not None:
         r_extra["brighter_fatter_slope"] = brighter_fatter_slope
@@ -190,6 +197,9 @@ def draw_five_band_block(
             zp_scatter=zp_scatter,
             position_errors=position_errors,
             color_law_shift=color_law_shift,
+            asteroids=asteroids,
+            subaru_ghosts=subaru_ghosts,
+            cirrus_glow=cirrus_glow,
             workers=workers,
             kit_dir=kit_dir,
             skills_glob=cfg.get("skills"),

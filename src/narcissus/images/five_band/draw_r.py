@@ -21,6 +21,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 
+from narcissus.images.artifacts import asteroid_trails, sample_cirrus_wcs
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import (
@@ -544,9 +545,29 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     else:
         trails = 0.0
         sky_grad = 0.0
+    extra_sky: np.ndarray | float = 0.0
+    if cfg.get("asteroids", False):
+        exptime_a = float(header.get("EXPTIME", 150.0) or 150.0)
+        ra_c, dec_c = wcs.all_pix2world([[NX / 2.0, NY / 2.0]], 1)[0]
+        ast = asteroid_trails(
+            (NY, NX),
+            zp,
+            exptime_a,
+            float(ra_c),
+            float(dec_c),
+            np.random.default_rng([cfg["seed"], int(exp), ccd, 5]),
+        )
+        if isinstance(ast, np.ndarray):
+            extra_sky = extra_sky + ast
+    if cfg.get("cirrus_glow", False):
+        ebv_med = float(np.median(TRUTH["gal_EBV"])) if "gal_EBV" in TRUTH else 0.0
+        if ebv_med > 0.0:
+            extra_sky = extra_sky + sample_cirrus_wcs(
+                (NY, NX), wcs, plane, ebv_med, "r", zp, [cfg["seed"], 9], high_pass_arcmin=0.0
+            )
     do_cti = bool(cfg.get("serial_cti", bool(cfg.get("untrimmed", False))))
     for arm, (parts, sign) in ARMS.items():
-        light = stars + sum(drawn[p] for p in parts)
+        light = stars + sum(drawn[p] for p in parts) + extra_sky
         if cfg["bright_stars"]:
             sky = level if cfg["rays"] else sky_level(rms)
             light = bleed(light + sky) - sky
@@ -704,6 +725,8 @@ def draw_r_band(
     satellite_trail_rate: float = SAT_TRAIL_CCD_RATE,
     serial_cti: bool | None = None,
     untrimmed: bool = False,
+    asteroids: bool = False,
+    cirrus_glow: bool = False,
     swarp: str = "",
     workers: int | None = None,
     kit_dir: str | Path | None = None,
@@ -735,6 +758,8 @@ def draw_r_band(
         "satellite_trail_rate": float(satellite_trail_rate),
         "serial_cti": bool(untrimmed) if serial_cti is None else bool(serial_cti),
         "untrimmed": bool(untrimmed),
+        "asteroids": bool(asteroids),
+        "cirrus_glow": bool(cirrus_glow),
         "swarp": str(swarp),
         "_kit_dir": str(kit_root),
     }

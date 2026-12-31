@@ -675,6 +675,7 @@ def build_truth(
     bulge_disk: bool = True,
     binaries: bool = True,
     match_real_morphology: bool = True,
+    dust_mismatch: bool = False,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 
@@ -777,8 +778,15 @@ def build_truth(
             gal |= bulge_disk_chromatic_moments(g["Z"], gal["BULGE_FRAC"], gal, color_table)
     from shapepipe.modules.tractor_package.tile import lookup_ebv
 
-    gal["EBV"] = lookup_ebv(*plane.all_pix2world(np.stack([x, y], 1) / 3600, 0).T, dust_map).astype(float)
-    assert np.isfinite(gal["EBV"]).all(), f"{dust_map} has no dust at some of the galaxies"
+    gal_ebv_map = lookup_ebv(*plane.all_pix2world(np.stack([x, y], 1) / 3600, 0).T, dust_map).astype(float)
+    assert np.isfinite(gal_ebv_map).all(), f"{dust_map} has no dust at some of the galaxies"
+    if dust_mismatch:
+        from narcissus.images.artifacts import perturb_ebv
+
+        gal["EBV_MAP"] = gal_ebv_map
+        gal["EBV"] = perturb_ebv(gal_ebv_map, x, y, [cfg["seed"], 8])
+    else:
+        gal["EBV"] = gal_ebv_map
     shift = dust_changes(gal["EBV"])
     gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
     for k, v in shift.items():
@@ -793,8 +801,15 @@ def build_truth(
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
     pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None, real=color_table)
-    star_ebv = lookup_ebv(*plane.all_pix2world(np.stack([sx[on], sy[on]], 1), 0).T, dust_map).astype(float)
-    assert np.isfinite(star_ebv).all(), f"{dust_map} has no dust at some of the stars"
+    star_ebv_map = lookup_ebv(*plane.all_pix2world(np.stack([sx[on], sy[on]], 1), 0).T, dust_map).astype(float)
+    assert np.isfinite(star_ebv_map).all(), f"{dust_map} has no dust at some of the stars"
+    if dust_mismatch:
+        from narcissus.images.artifacts import perturb_ebv
+
+        star_ebv = perturb_ebv(star_ebv_map, 3600 * sx[on], 3600 * sy[on], [cfg["seed"], 8])
+        star_cols["EBV_MAP"] = star_ebv_map.astype("f4")
+    else:
+        star_ebv = star_ebv_map
     star_cols = _apply_star_dust_and_bprp(star_cols, star_ebv)
     sx, sy = 3600 * sx[on], 3600 * sy[on]
     if binaries:

@@ -37,6 +37,7 @@ from scipy.ndimage import (
 )
 from scipy.spatial import cKDTree
 
+from narcissus.images.artifacts import asteroid_trails, sample_cirrus_wcs, subaru_bright_star_ghosts
 from narcissus.images.chip import MARGIN as REACH
 from narcissus.images.chip import STAMPS, pin_worker, stamp_index
 from narcissus.images.five_band.draw_r import arms_of, displaced_wcs, tile_header
@@ -1009,6 +1010,9 @@ def draw_coadd_bands(
     zp_scatter: bool = True,
     position_errors: dict[str, float] | None = None,
     color_law_shift: dict[str, tuple[float, float]] | None = None,
+    asteroids: bool = False,
+    subaru_ghosts: bool = False,
+    cirrus_glow: bool = False,
     workers: int | None = None,
     kit_dir: str | Path | None = None,
     skills_glob: str | None = None,
@@ -1114,6 +1118,53 @@ def draw_coadd_bands(
                 rng = np.random.default_rng([cfg["seed"], k, int.from_bytes(band.encode())])
                 sky = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers) * sky_scale
                 photons = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers)
+                extra_coadd: np.ndarray | float = 0.0
+                if asteroids and band in HSC:
+                    ra_t, dec_t = cfg["tile_centres"][k]
+                    ast = asteroid_trails(
+                        (N, N),
+                        _band_zp()[band] - dzp,
+                        200.0,
+                        float(ra_t),
+                        float(dec_t),
+                        np.random.default_rng([cfg["seed"], k, band_id, 6]),
+                        rate_scale=0.30,
+                        east_west=True,
+                    )
+                    if isinstance(ast, np.ndarray):
+                        extra_coadd = extra_coadd + ast
+                if subaru_ghosts and band in HSC and bright is not None and band in bright_mag:
+                    from astropy.wcs import WCS as _WCS
+
+                    wcs_t = _WCS(header)
+                    bx_g, by_g = wcs_t.all_world2pix(np.stack([bright["ra"], bright["dec"]], 1), 0).T
+                    bf_g = 10.0 ** (-0.4 * (bright_mag[band] + dzp - _band_zp()[band]))
+                    ghosts = subaru_bright_star_ghosts(
+                        (N, N),
+                        bx_g,
+                        by_g,
+                        bf_g,
+                        rng=np.random.default_rng([cfg["seed"], k, band_id, 7]),
+                    )
+                    extra_coadd = extra_coadd + ghosts
+                if cirrus_glow and "gal_EBV" in truth:
+                    ebv_med = float(np.median(truth["gal_EBV"]))
+                    if ebv_med > 0.0:
+                        from astropy.wcs import WCS as _WCS
+
+                        extra_coadd = extra_coadd + sample_cirrus_wcs(
+                            (N, N),
+                            _WCS(header),
+                            tangent_plane(*truth["centre"]),
+                            ebv_med,
+                            band,
+                            _band_zp()[band] - dzp,
+                            [cfg["seed"], 9],
+                            high_pass_arcmin=2.5,
+                        )
+                if isinstance(extra_coadd, np.ndarray):
+                    for arm in arm_map:
+                        light[arm] = light[arm] + extra_coadd
 
                 def _finalize_arm(
                     arm: str,

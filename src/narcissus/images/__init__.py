@@ -9,6 +9,7 @@
 - `coaddition`: injected exposures coadded with SWarp.
 - `swarp`: the one call to SWarp, which `coaddition` and `five_band` share.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
+- `artifacts`: opt-in sky and optical artifacts (asteroids, Subaru bright-star ghosts, Galactic cirrus glow, dust-map mismatch).
 - `morphology`: two-component bulge-plus-disk galaxy decomposition with band-dependent bulge fractions.
 - `substructure`: conditional pre-PSF lumpy galaxy substructure (GalSim reference and fast JAX FFT renderer).
 - `companions`: count-conserving physical close-companion placement calibrated to Euclid Q1 and Hubble COSMOS.
@@ -21,7 +22,7 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "swarp", "delivered", "morphology", "substructure", "companions", "five_band"],
+    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "swarp", "delivered", "artifacts", "morphology", "substructure", "companions", "five_band"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
