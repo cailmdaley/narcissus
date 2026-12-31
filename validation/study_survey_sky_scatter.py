@@ -4,6 +4,7 @@
     python validation/study_survey_sky_scatter.py clean       then `data KIND SEED` for each sky: the data vectors of the next line
     python validation/study_survey_sky_scatter.py marginal    lens biases with the field integrated out, on many noise draws
     python validation/study_survey_sky_scatter.py damped      then `parts`: where the bias that is left comes from
+    python validation/study_survey_sky_scatter.py turned      then `placed SEED` for each sky and `placements`: the same with the survey at 16 equivalent places
     python validation/study_survey_sky_scatter.py fill KIND SEED     a stored mock with the missing power added
 
 With the field integrated out, `1 + b1` is read partly from the variance of the lens maps. A mock with less unresolved power than the
@@ -157,7 +158,19 @@ def damped():
     c, r = np.fft.fftfreq(sky.N, 1 / sky.N) * 2 * np.pi / sky.BOX, np.fft.rfftfreq(sky.N, 1 / sky.N) * 2 * np.pi / sky.BOX
     k2 = c[:, None, None] ** 2 + c[None, :, None] ** 2 + r[None, None] ** 2
     maps_of = jax.jit(model.maps, static_argnums=2)
-    np.save(OUT / "damped.npy", [np.asarray(model.mix(maps_of(model.arrays, jnp.asarray(np.fft.irfftn(0.5 * k2 * np.fft.rfftn(field(q)), s=(sky.N,) * 3), jnp.float32), 1), b1), float) for q in range(1, 9)])
+    np.save(OUT / "damped.npy", [np.asarray(model.mix(maps_of(model.arrays, jnp.asarray(np.fft.irfftn(0.5 * k2 * np.fft.rfftn(field(q)), s=(sky.N,) * 3, axes=(0, 1, 2)), jnp.float32), 1), b1), float) for q in range(1, 9)])
+
+
+def scoring(light, cov):
+    """First-order shift of the biases from a pair of data vectors, `both(a, b)`, and that from the unresolved power the fit's noise assumes."""
+    n, s = light.n, np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
+    total, h = scipy.linalg.cho_factor(data_cov(s, n) + cov), 1e-3
+    w = [scipy.linalg.cho_solve(total, (device.data_covariance(s, n, sky.B1 + e) - device.data_covariance(s, n, sky.B1 - e)) / (2 * h)) for e in h * np.eye(2)]
+    inverse = np.linalg.inv(np.array([[0.5 * np.sum(a * b.T) for a in w] for b in w]) + 4 * np.eye(2))
+    q = [0.5 * scipy.linalg.cho_solve(total, x.T).T for x in w]  # score of a change C of the data's second moment: sum(q * C)
+    unit = lambda score: inverse @ score / np.sqrt(np.diag(inverse))
+    both = lambda a, b: unit(np.array([a @ x @ b + b @ x @ a for x in q]))
+    return both, unit(np.array([np.sum(x * covariance_of(np.load(OUT / "assumed.npy"), light.pixels)) for x in q]))
 
 
 def parts():
@@ -171,14 +184,7 @@ def parts():
     s2 = np.trapezoid(pk, k) / (6 * np.pi**2)
     growth = [np.interp(z, light.kern.z, light.kern.d1) for z in (0.22, 0.38)]
     print("linear theory: squared displacement along an axis", round(s2, 1), "Mpc^2; in the lens bins", [round(s2 * d**2, 1) for d in growth])
-    s = np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
-    total, h = scipy.linalg.cho_factor(data_cov(s, n) + cov), 1e-3
-    w = [scipy.linalg.cho_solve(total, (device.data_covariance(s, n, sky.B1 + e) - device.data_covariance(s, n, sky.B1 - e)) / (2 * h)) for e in h * np.eye(2)]
-    inverse = np.linalg.inv(np.array([[0.5 * np.sum(a * b.T) for a in w] for b in w]) + 4 * np.eye(2))
-    q = [0.5 * scipy.linalg.cho_solve(total, x.T).T for x in w]  # score of a change C of the data's second moment: sum(q * C)
-    unit = lambda score: inverse @ score / np.sqrt(np.diag(inverse))
-    both = lambda a, b: unit(np.array([a @ x @ b + b @ x @ a for x in q]))
-    assumed = unit(np.array([np.sum(x * covariance_of(np.load(OUT / "assumed.npy"), light.pixels)) for x in q]))
+    both, assumed = scoring(light, cov)
     exact = SimpleNamespace(pixels=light.pixels, n=n, kern=light.kern, noise=np.full(6 * n, 1e-20))
     blocks = dict(lens1=slice(0, n), lens2=slice(n, 2 * n), shear=slice(2 * n, 6 * n))
     rows = []
@@ -206,6 +212,63 @@ def parts():
         out[name] = dict(mean=x.mean(0).tolist(), error=(x.std(0, ddof=1) / np.sqrt(len(x))).tolist())
         print(f"{name:36s}", x.mean(0).round(3), "+-", (x.std(0, ddof=1) / np.sqrt(len(x))).round(3))
     (OUT / "parts.json").write_text(json.dumps(out, indent=1))
+
+
+def turns():
+    """The 16 symmetries that the cube and the pixels share: axis swap, flips."""
+    return [(swap, flip) for swap in (0, 1) for flip in np.ndindex(2, 2, 2)]
+
+
+def turned():
+    """The model's own maps on the survey for each sky seen from 16 equivalent directions: `(8, 16, 2 orders, 6 n)`."""
+    v, b1 = survey(), np.full(2, sky.B1)
+    model = device.Model(v)
+    del v
+    maps_of, out = jax.jit(model.maps, static_argnums=2), []
+    for q in range(1, 9):
+        for swap, flip in turns():
+            z = field(q)
+            for axis in np.flatnonzero(flip):
+                z = np.roll(np.flip(z, axis), 1, axis)  # site i to N - i: the observer sits on site N / 2
+            z = jnp.asarray(z.transpose(1, 0, 2) if swap else z, jnp.float32)
+            out.append([np.asarray(model.mix(maps_of(model.arrays, z, order), b1), float) for order in (1, 2)])
+    np.save(OUT / "turned.npy", np.array(out).reshape(8, 16, 2, -1))
+
+
+def placed(seed):
+    """Particle data without noise for the 16 directions of one sky."""
+    light, maps, v = pickle.loads((OUT / "clean.pkl").read_bytes())["light"], np.load(MAPS / f"maps_particle_s{seed}.npz")["maps"], np.stack(hp.pix2vec(sky.NFINE, np.arange(12 * sky.NFINE**2)))
+    exact, out = SimpleNamespace(pixels=light.pixels, n=light.n, kern=light.kern, noise=np.full(6 * light.n, 1e-20)), []
+    for swap, flip in turns():
+        # The turned map at n is the old one at the direction that the turn takes to n.
+        old = (v[[1, 0, 2]] if swap else v) * np.where(flip, -1, 1)[:, None]
+        out.append(sky.observe(exact, maps[..., hp.vec2pix(sky.NFINE, *old)], np.full(2, sky.B1), 1))
+    np.save(OUT / f"placed_{seed}.npy", np.array(out))
+
+
+def placements():
+    """A7: is the quiet left-over part a matter of chance, or of where the survey sits in the box?"""
+    keep = pickle.loads((OUT / "clean.pkl").read_bytes())
+    light, n = keep["light"], keep["light"].n
+    both, assumed = scoring(light, keep["cov"])
+    model, data = np.load(OUT / "turned.npy"), np.array([np.load(OUT / f"placed_{q}.npy") for q in range(1, 9)])
+    print("unturned maps equal those of `clean`:", max(np.abs(model[q - 1, 0, o] - keep["maps"][q][o]).max() for q in range(1, 9) for o in (0, 1)))
+    left = data - model[:, :, 1]
+    print("rms of the left-over part over the data, by turn:", (left.std((0, 2)) / data.std((0, 2))).round(3))
+    cl = np.load(OUT / "left_over.npy")[:8].mean(0)
+    cl[:2] = np.load(OUT / "assumed.npy")[:2]
+    seen, mean = np.diag(covariance_of(cl, light.pixels)), (left**2).mean((0, 1))
+    for name, b in (("lens 1", slice(0, n)), ("lens 2", slice(n, 2 * n)), ("shear 1", slice(2 * n, 4 * n)), ("shear 2", slice(4 * n, 6 * n))):
+        print(name, "variance here / that of the whole-sky spectra", round(mean[b].sum() / seen[b].sum(), 3))
+    out = {}
+    for name, f in (("cross", lambda q, t: both(model[q, t, 0], left[q, t])), ("square", lambda q, t: both(left[q, t], left[q, t]) / 2 - assumed)):
+        x = np.array([[f(q, t) for t in range(16)] for q in range(8)])
+        m = x.mean(1)
+        out[name] = m
+        print(f"{name:8s}", m.mean(0).round(3), "+-", (m.std(0, ddof=1) / np.sqrt(8)).round(3), "| unturned", x[:, 0].mean(0).round(3))
+    m = out["cross"] + out["square"]
+    print(f"{'sum':8s}", m.mean(0).round(3), "+-", (m.std(0, ddof=1) / np.sqrt(8)).round(3))
+    np.savez(OUT / "placements.npz", **out)
 
 
 def fill(kind, seed):
@@ -265,4 +328,4 @@ def marginal():
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    {f.__name__: f for f in (spectra, expected, clean, data, marginal, damped, parts, fill)}[sys.argv[1]](*sys.argv[2:])
+    {f.__name__: f for f in (spectra, expected, clean, data, marginal, damped, parts, turned, placed, placements, fill)}[sys.argv[1]](*sys.argv[2:])
