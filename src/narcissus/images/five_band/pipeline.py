@@ -83,7 +83,7 @@ def draw_five_band_block(
     gaia_bprp_noise: bool = True,
     asteroids: bool = False,
     subaru_ghosts: bool = False,
-    cirrus_glow: bool = False,
+    cirrus_glow: float = 0.0,
     dust_mismatch: bool = False,
     swarp: str = "",
     workers: int | None = None,

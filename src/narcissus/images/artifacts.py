@@ -1,10 +1,11 @@
 """Opt-in sky and optical artifacts for five-band UNIONS image simulations.
 
 Plain functions for four effects not drawn by default in the fiducial calibration pairs:
-- `asteroid_trails`: moving main-belt asteroids (per-exposure in MegaCam `r`, east-west single-visit trails in Subaru `g`/`z`).
+- `asteroids_in_exposure`: main-belt asteroids that move through the MegaCam `r` exposures of a night.
+- `asteroid_trails`: the east-west trails that asteroids leave in single-visit Subaru `g`/`z` coadds.
 - `subaru_bright_star_ghosts`: concentric HSC optical reflection rings around very bright stars (`mag < 10.5`).
 - `cirrus_field`: diffuse filamentary optical scattered light from Milky Way dust, scaled by local `E(B-V)`.
-- `perturb_ebv`: spatially correlated difference between true dust `E(B-V)` and the SFD98 map used for dereddening.
+- `perturb_ebv`: true dust `E(B-V)` that differs from the SFD98 map used for dereddening, by one draw per block.
 """
 
 from __future__ import annotations
@@ -12,19 +13,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import numpy as np
+from astropy.wcs import WCS
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.special import erf
 
 __all__ = [
+    "ASTEROID_DENSITY_DEG2",
+    "ASTEROID_DENSITY_LAT_DEG",
     "ASTEROID_ECLIPTIC_RATE_DEG2",
     "ASTEROID_LAT_SCALE_DEG",
     "CIRRUS_BAND_COLORS",
     "CIRRUS_SB_R_AT_EBV01",
     "DUST_MISMATCH_FLOOR_RMS",
     "DUST_MISMATCH_FRAC_RMS",
-    "DUST_MISMATCH_LENGTH_ARCMIN",
     "SUBARU_GHOST_RINGS",
     "asteroid_trails",
+    "asteroids_in_exposure",
     "cirrus_field",
     "ecliptic_latitude_deg",
     "perturb_ebv",
@@ -33,12 +37,20 @@ __all__ = [
 ]
 
 _OBLIQUITY_RAD = np.radians(23.4392911)
-# Main-belt asteroid sky density [deg^-2] at the ecliptic down to m = 24.5, and exponential latitude scale [deg].
-ASTEROID_ECLIPTIC_RATE_DEG2 = 25.0
+# Asteroids of 17 < r < 24.5 in one MegaCam exposure [deg^-2] at 10 degrees from the ecliptic, and the scale of their
+# decline with latitude [deg]. SkyBoT lists 12.5 known ones per square degree with V < 21 at 10.7 degrees, 5.1 at 17, 2.4 at
+# 24.5 and 0.6 at 33 (21 fields of the survey); the faint end extrapolates them with dN/dm ~ 10^(slope * m).
+ASTEROID_DENSITY_DEG2 = 230.0
+ASTEROID_DENSITY_LAT_DEG = 7.5
+ASTEROID_DENSITY_MAG = (17.0, 24.5)
+ASTEROID_DENSITY_SLOPE = 0.33
+ASTEROID_BOX_DEG = 2.0  # half-width of the patch that a night's asteroids are drawn on
+ASTEROID_SPEED_ARCSEC_HR = (20.0, 40.0)
+# Asteroid trails that survive in a Subaru coadd [deg^-2] at the ecliptic, and the scale of their decline with latitude [deg].
+ASTEROID_ECLIPTIC_RATE_DEG2 = 7.5
 ASTEROID_LAT_SCALE_DEG = 12.0
 ASTEROID_MAG_RANGE = (19.5, 24.5)
-ASTEROID_MAG_SLOPE = 0.45  # dN/dm ~ 10^(slope * m)
-ASTEROID_SPEED_ARCSEC_HR = (20.0, 40.0)
+ASTEROID_MAG_SLOPE = 0.45
 
 # Concentric HSC bright-star optical reflection rings calibrated on real WISHES z tile 288.290:
 # (radius [px], rim_sigma [px], rim_amp [flux^-1 px^-1]).
@@ -55,10 +67,10 @@ SUBARU_GHOST_MIN_FLUX = 3.0e6  # ~mag 10.8 at ZP = 27.0
 CIRRUS_SB_R_AT_EBV01 = 27.0
 CIRRUS_BAND_COLORS = {"u": 1.10, "g": 0.55, "r": 0.0, "i": -0.30, "z": -0.45, "z2": -0.45}
 
-# SFD98 dust map mismatch parameters (Schlafly & Finkbeiner 2011; Chiang 2023 CSFD).
+# Error of the SFD98 map: a relative one, and an offset [mag]. Together 6 mmag over the survey, where DESI's stars in g-r and
+# in r-z agree on 6.3 mmag between 1 and 3 degrees apart, falling to 1/e of that variance at 16 degrees.
 DUST_MISMATCH_FRAC_RMS = 0.15
-DUST_MISMATCH_FLOOR_RMS = 0.004  # [mag]
-DUST_MISMATCH_LENGTH_ARCMIN = 3.0
+DUST_MISMATCH_FLOOR_RMS = 0.004
 
 
 def ecliptic_latitude_deg(ra_deg: float | np.ndarray, dec_deg: float | np.ndarray) -> np.ndarray | float:
@@ -68,6 +80,51 @@ def ecliptic_latitude_deg(ra_deg: float | np.ndarray, dec_deg: float | np.ndarra
     sin_b = np.sin(dec) * np.cos(_OBLIQUITY_RAD) - np.cos(dec) * np.sin(_OBLIQUITY_RAD) * np.sin(ra)
     out = np.degrees(np.arcsin(np.clip(sin_b, -1.0, 1.0)))
     return float(out) if np.ndim(out) == 0 else out
+
+
+def asteroids_in_exposure(
+    wcs: WCS,
+    shape: tuple[int, int],
+    mjd: float,
+    exptime: float,
+    plane: WCS,
+    seed: Sequence[int],
+    *,
+    rate_scale: float = 1.0,
+    margin: float = 40.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Main-belt asteroids on one chip, as rows of point sources ``(x, y, mag)`` along their paths while the shutter is open.
+
+    A night (whole ``mjd``) has one population around the block's tangent ``plane`` (x toward West, y toward North, in
+    degrees), so an asteroid moves from one exposure of the night to the next. All drift West along the ecliptic, as they do
+    near opposition, with 15 degrees of scatter in direction. Pixel positions are 1-based; each row's flux adds up to the
+    asteroid's magnitude.
+    """
+    ra0, dec0 = (float(v) for v in plane.wcs.crval)
+    night = int(mjd)
+    rng = np.random.default_rng([*seed, night])
+    density = ASTEROID_DENSITY_DEG2 * np.exp((10.0 - abs(ecliptic_latitude_deg(ra0, dec0))) / ASTEROID_DENSITY_LAT_DEG)
+    n = int(rng.poisson(rate_scale * density * (2 * ASTEROID_BOX_DEG) ** 2))
+    u, v = rng.uniform(-ASTEROID_BOX_DEG, ASTEROID_BOX_DEG, (2, n))
+    lo, hi = ASTEROID_DENSITY_MAG
+    k = ASTEROID_DENSITY_SLOPE * np.log(10.0)
+    mag = lo + np.log1p(rng.uniform(0.0, 1.0, n) * np.expm1(k * (hi - lo))) / k
+    speed = rng.uniform(*ASTEROID_SPEED_ARCSEC_HR, n) / 3600.0  # degrees per hour
+    # Direction of the ecliptic on the plane, from the gradient of the ecliptic latitude, which points to the ecliptic's pole.
+    step = 0.01
+    north = ecliptic_latitude_deg(ra0, dec0 + step) - ecliptic_latitude_deg(ra0, dec0 - step)
+    west = ecliptic_latitude_deg(ra0 - step / np.cos(np.radians(dec0)), dec0) - ecliptic_latitude_deg(
+        ra0 + step / np.cos(np.radians(dec0)), dec0
+    )
+    angle = np.arctan2(-west, north) + np.radians(rng.normal(0.0, 15.0, n))
+    steps = max(1, int(np.ceil(ASTEROID_SPEED_ARCSEC_HR[1] * exptime / 3600.0 / 0.1857)))
+    hours = 24.0 * (mjd - night - 0.4) + (np.arange(steps) + 0.5) / steps * exptime / 3600.0
+    x = u[:, None] + (speed * np.cos(angle))[:, None] * hours
+    y = v[:, None] + (speed * np.sin(angle))[:, None] * hours
+    px, py = wcs.all_world2pix(plane.all_pix2world(np.stack([x.ravel(), y.ravel()], 1), 0), 1, quiet=True).T
+    ny, nx = shape
+    on = (px > -margin) & (px < nx + margin) & (py > -margin) & (py < ny + margin)
+    return px[on], py[on], np.repeat(mag + 2.5 * np.log10(steps), steps)[on]
 
 
 def _draw_trailed_source(
@@ -116,7 +173,7 @@ def asteroid_trails(
     east_west: bool = False,
     pixel_scale: float = 0.1857,
 ) -> np.ndarray | float:
-    """Moving main-belt asteroid trails [ADU] on one chip or coadd tile.
+    """Trails of main-belt asteroids [ADU] on one Subaru coadd tile.
 
     Returns ``0.0`` when no asteroid lands in ``shape``. Sky density declines exponentially with
     ecliptic latitude ``|beta|``. Magnitudes follow ``10^(0.45 m)`` on ``[19.5, 24.5]`` and apparent
@@ -285,40 +342,19 @@ def cirrus_field(
 
 def perturb_ebv(
     ebv_map: np.ndarray,
-    x_arcsec: np.ndarray,
-    y_arcsec: np.ndarray,
     seed: Sequence[int] | int,
     *,
     frac_rms: float = DUST_MISMATCH_FRAC_RMS,
     floor_rms: float = DUST_MISMATCH_FLOOR_RMS,
-    length_arcmin: float = DUST_MISMATCH_LENGTH_ARCMIN,
 ) -> np.ndarray:
-    """Spatially correlated true ``E(B-V)`` differing from the SFD98 ``ebv_map`` ShapePipe corrects with.
+    """True ``E(B-V)`` of a block where the map ``ebv_map`` that ShapePipe corrects with is wrong.
 
-    Draws two independent unit-variance Matérn-5/6 fields on the tangent plane (coherence length
-    ``length_arcmin``) so galaxies and stars at the same position see the same true dust:
-    ``ebv_true = clip(ebv_map * (1 + frac_rms * f_frac) + floor_rms * f_floor, 0, inf)``.
+    The map's error is smooth over degrees, so a block of two tiles shares one relative error and one offset:
+    ``ebv_true = max(0, ebv_map * (1 + frac_rms * a) + floor_rms * b)`` with normal ``a`` and ``b`` from ``seed``. Their mean
+    over blocks is zero: the error makes counts and redshifts differ from block to block and shifts neither on average.
     """
-    from narcissus.images.psf.residual_draw import _FFT_STEP, _matern_field
-
-    ebv = np.asarray(ebv_map, dtype=np.float64)
-    x_am = np.asarray(x_arcsec, dtype=np.float64) / 60.0
-    y_am = np.asarray(y_arcsec, dtype=np.float64) / 60.0
-    if len(ebv) == 0 or (frac_rms <= 0.0 and floor_rms <= 0.0):
-        return ebv.copy()
-    # Fixed 120 arcmin tangent-plane box centred at (0, 0) covers any two-tile block cleanly.
-    half_box = 60.0
-    pad = 6.0 * float(length_arcmin)
-    n_fft = int(np.ceil((2.0 * half_box + pad) / _FFT_STEP))
-    rng = np.random.default_rng(seed)
-    fields = _matern_field((n_fft, n_fft), float(length_arcmin), 2, rng)
-    coords = [
-        np.clip((y_am + half_box) / _FFT_STEP, 0.0, n_fft - 1.0),
-        np.clip((x_am + half_box) / _FFT_STEP, 0.0, n_fft - 1.0),
-    ]
-    f_frac = map_coordinates(fields[0], coords, order=1)
-    f_floor = map_coordinates(fields[1], coords, order=1)
-    return np.maximum(0.0, ebv * (1.0 + float(frac_rms) * f_frac) + float(floor_rms) * f_floor)
+    a, b = np.random.default_rng(seed).standard_normal(2)
+    return np.maximum(0.0, np.asarray(ebv_map, dtype=np.float64) * (1.0 + frac_rms * a) + floor_rms * b)
 
 
 def sample_cirrus_wcs(

@@ -13,6 +13,7 @@ from narcissus.images.artifacts import (
     DUST_MISMATCH_FRAC_RMS,
     SUBARU_GHOST_RINGS,
     asteroid_trails,
+    asteroids_in_exposure,
     cirrus_field,
     ecliptic_latitude_deg,
     perturb_ebv,
@@ -39,14 +40,14 @@ def test_asteroid_trails_ecliptic_rate_and_east_west_elongation():
     # Ecliptic (beta = 0) yields many more trails than high ecliptic latitude (beta ~ 67 deg).
     n_ecl = sum(
         isinstance(
-            asteroid_trails((2000, 2000), 27.0, 200.0, 0.0, 0.0, np.random.default_rng(s), rate_scale=4.0),
+            asteroid_trails((2000, 2000), 27.0, 200.0, 0.0, 0.0, np.random.default_rng(s), rate_scale=13.0),
             np.ndarray,
         )
         for s in range(40)
     )
     n_pole = sum(
         isinstance(
-            asteroid_trails((2000, 2000), 27.0, 200.0, 270.0, 66.5, np.random.default_rng(s), rate_scale=4.0),
+            asteroid_trails((2000, 2000), 27.0, 200.0, 270.0, 66.5, np.random.default_rng(s), rate_scale=13.0),
             np.ndarray,
         )
         for s in range(40)
@@ -54,7 +55,7 @@ def test_asteroid_trails_ecliptic_rate_and_east_west_elongation():
     assert n_ecl > n_pole
     # East-west Subaru trail is wider along x than along y.
     img = asteroid_trails(
-        (512, 512), 27.0, 240.0, 0.0, 0.0, np.random.default_rng(11), rate_scale=200.0, east_west=True
+        (512, 512), 27.0, 240.0, 0.0, 0.0, np.random.default_rng(11), rate_scale=660.0, east_west=True
     )
     assert isinstance(img, np.ndarray) and img.dtype == np.float32 and img.min() >= 0.0
     # Second moment around brightest peak has Ixx > Iyy.
@@ -66,6 +67,25 @@ def test_asteroid_trails_ecliptic_rate_and_east_west_elongation():
     ixx = (w * (xx - mx) ** 2).sum()
     iyy = (w * (yy - my) ** 2).sum()
     assert ixx > 1.3 * iyy
+
+
+def test_asteroids_move_along_the_ecliptic_from_exposure_to_exposure():
+    plane = tangent_plane(332.0, 7.0)
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype, wcs.wcs.crval, wcs.wcs.crpix = ["RA---TAN", "DEC--TAN"], [332.0, 7.0], [10000, 10000]
+    wcs.wcs.cdelt = [-0.1857 / 3600, 0.1857 / 3600]
+    shots = [
+        asteroids_in_exposure(wcs, (20000, 20000), mjd, 100.0, plane, [1, 5], margin=1e6) for mjd in (58717.44, 58717.48)
+    ]
+    (x0, y0, m0), (x1, y1, m1) = shots
+    np.testing.assert_allclose(m0, m1)
+    dx, dy = (x1 - x0) * 0.1857 / 0.96, (y1 - y0) * 0.1857 / 0.96  # arcsec per hour
+    speed = np.hypot(dx, dy)
+    assert speed.min() > 19.0 and speed.max() < 41.0
+    # West is +x here. SkyBoT has the asteroids of this field at (-30, -10) arcsec per hour in (RA, Dec) on average.
+    assert 15.0 < dx.mean() < 32.0 and -16.0 < dy.mean() < -5.0
+    # Other nights hold other asteroids.
+    assert len(asteroids_in_exposure(wcs, (20000, 20000), 58718.44, 100.0, plane, [1, 5], margin=1e6)[0]) != len(x0)
 
 
 def test_subaru_bright_star_ghosts_rings_and_flux_scaling():
@@ -122,26 +142,23 @@ def test_cirrus_field_scales_with_ebv_and_wcs_is_coherent():
     np.testing.assert_array_equal(a, b)
 
 
-def test_perturb_ebv_is_nonnegative_correlated_and_matches_rms():
-    rng = np.random.default_rng(9)
-    x = rng.uniform(-1800.0, 1800.0, 4000)
-    y = rng.uniform(-1800.0, 1800.0, 4000)
-    ebv0 = np.full(len(x), 0.10)
-    ebv1 = perturb_ebv(ebv0, x, y, [7, 8])
-    assert np.all(ebv1 >= 0.0)
-    # Identical coordinates get identical true dust across calls (stars and galaxies share the field).
-    np.testing.assert_allclose(perturb_ebv(ebv0[:10], x[:10], y[:10], [7, 8]), ebv1[:10], rtol=1e-12)
-    expected_rms = np.hypot(0.10 * DUST_MISMATCH_FRAC_RMS, DUST_MISMATCH_FLOOR_RMS)
-    measured_rms = float(np.std(ebv1 - ebv0))
-    assert 0.5 * expected_rms < measured_rms < 1.8 * expected_rms
+def test_perturb_ebv_shares_one_error_per_block_and_averages_out():
+    ebv0 = np.array([0.02, 0.10])
+    draws = np.array([perturb_ebv(ebv0, [k, 8]) for k in range(4000)])
+    assert np.all(draws >= 0.0)
+    # Galaxies and stars of a block see the same true dust, wherever they are.
+    np.testing.assert_array_equal(perturb_ebv(np.full(5, 0.10), [7, 8]), perturb_ebv(np.array([0.02, 0.10]), [7, 8])[1])
+    error = draws[:, 1] - 0.10
+    expected = np.hypot(0.10 * DUST_MISMATCH_FRAC_RMS, DUST_MISMATCH_FLOOR_RMS)
+    assert abs(error.std() / expected - 1) < 0.05 and abs(error.mean()) < 4 * expected / np.sqrt(4000)
 
 
 def test_new_effects_default_off_everywhere():
     assert inspect.signature(build_truth).parameters["dust_mismatch"].default is False
     assert inspect.signature(draw_r_band).parameters["asteroids"].default is False
-    assert inspect.signature(draw_r_band).parameters["cirrus_glow"].default is False
+    assert not inspect.signature(draw_r_band).parameters["cirrus_glow"].default
     assert inspect.signature(draw_coadd_bands).parameters["asteroids"].default is False
     assert inspect.signature(draw_coadd_bands).parameters["subaru_ghosts"].default is False
-    assert inspect.signature(draw_coadd_bands).parameters["cirrus_glow"].default is False
+    assert not inspect.signature(draw_coadd_bands).parameters["cirrus_glow"].default
     for name in ("asteroids", "subaru_ghosts", "cirrus_glow", "dust_mismatch"):
-        assert inspect.signature(draw_five_band_block).parameters[name].default is False
+        assert not inspect.signature(draw_five_band_block).parameters[name].default

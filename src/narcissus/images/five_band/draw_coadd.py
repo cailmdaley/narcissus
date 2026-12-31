@@ -1012,7 +1012,7 @@ def draw_coadd_bands(
     color_law_shift: dict[str, tuple[float, float]] | None = None,
     asteroids: bool = False,
     subaru_ghosts: bool = False,
-    cirrus_glow: bool = False,
+    cirrus_glow: float = 0.0,
     workers: int | None = None,
     kit_dir: str | Path | None = None,
     skills_glob: str | None = None,
@@ -1128,7 +1128,6 @@ def draw_coadd_bands(
                         float(ra_t),
                         float(dec_t),
                         np.random.default_rng([cfg["seed"], k, band_id, 6]),
-                        rate_scale=0.30,
                         east_west=True,
                     )
                     if isinstance(ast, np.ndarray):
@@ -1156,7 +1155,7 @@ def draw_coadd_bands(
                             (N, N),
                             _WCS(header),
                             tangent_plane(*truth["centre"]),
-                            ebv_med,
+                            float(cirrus_glow) * ebv_med,
                             band,
                             _band_zp()[band] - dzp,
                             [cfg["seed"], 9],

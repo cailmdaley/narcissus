@@ -784,7 +784,7 @@ def build_truth(
         from narcissus.images.artifacts import perturb_ebv
 
         gal["EBV_MAP"] = gal_ebv_map
-        gal["EBV"] = perturb_ebv(gal_ebv_map, x, y, [cfg["seed"], 8])
+        gal["EBV"] = perturb_ebv(gal_ebv_map, [cfg["seed"], 8])
     else:
         gal["EBV"] = gal_ebv_map
     shift = dust_changes(gal["EBV"])
@@ -806,7 +806,7 @@ def build_truth(
     if dust_mismatch:
         from narcissus.images.artifacts import perturb_ebv
 
-        star_ebv = perturb_ebv(star_ebv_map, 3600 * sx[on], 3600 * sy[on], [cfg["seed"], 8])
+        star_ebv = perturb_ebv(star_ebv_map, [cfg["seed"], 8])
         star_cols["EBV_MAP"] = star_ebv_map.astype("f4")
     else:
         star_ebv = star_ebv_map

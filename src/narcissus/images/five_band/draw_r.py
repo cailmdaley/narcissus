@@ -21,7 +21,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from narcissus.images.artifacts import asteroid_trails, sample_cirrus_wcs
+from narcissus.images.artifacts import asteroids_in_exposure, sample_cirrus_wcs
 from narcissus.images.bright_stars import add_stars, bleed
 from narcissus.images.chip import MARGIN, ChipDrawer, pin_worker, stamp_index
 from narcissus.images.delivered import (
@@ -425,6 +425,12 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     )
     stars = np.zeros((NY, NX), np.float32)
     drawer.add(stars, sx, sy, flux(mag), np.zeros(len(i), int), distortion=star_dist)
+    if cfg.get("asteroids", False):
+        ax, ay, amag = asteroids_in_exposure(
+            wcs, (NY, NX), header["MJD-OBS"], header["EXPTIME"], plane, [cfg["seed"], 5]
+        )
+        if len(ax):
+            drawer.add(stars, ax, ay, flux(amag), np.zeros(len(ax), int), distortion=error(ax, ay))
     if cfg["bright_stars"]:
         b = _load_bright(cfg["bright_stars"])
         bx, by = wcs.all_world2pix(np.stack([b["star_ra"], b["star_dec"]], 1), 1).T
@@ -546,24 +552,11 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
         trails = 0.0
         sky_grad = 0.0
     extra_sky: np.ndarray | float = 0.0
-    if cfg.get("asteroids", False):
-        exptime_a = float(header.get("EXPTIME", 150.0) or 150.0)
-        ra_c, dec_c = wcs.all_pix2world([[NX / 2.0, NY / 2.0]], 1)[0]
-        ast = asteroid_trails(
-            (NY, NX),
-            zp,
-            exptime_a,
-            float(ra_c),
-            float(dec_c),
-            np.random.default_rng([cfg["seed"], int(exp), ccd, 5]),
-        )
-        if isinstance(ast, np.ndarray):
-            extra_sky = extra_sky + ast
     if cfg.get("cirrus_glow", False):
         ebv_med = float(np.median(TRUTH["gal_EBV"])) if "gal_EBV" in TRUTH else 0.0
         if ebv_med > 0.0:
             extra_sky = extra_sky + sample_cirrus_wcs(
-                (NY, NX), wcs, plane, ebv_med, "r", zp, [cfg["seed"], 9], high_pass_arcmin=0.0
+                (NY, NX), wcs, plane, float(cfg["cirrus_glow"]) * ebv_med, "r", zp, [cfg["seed"], 9], high_pass_arcmin=0.0
             )
     do_cti = bool(cfg.get("serial_cti", bool(cfg.get("untrimmed", False))))
     for arm, (parts, sign) in ARMS.items():
@@ -726,7 +719,7 @@ def draw_r_band(
     serial_cti: bool | None = None,
     untrimmed: bool = False,
     asteroids: bool = False,
-    cirrus_glow: bool = False,
+    cirrus_glow: float = 0.0,
     swarp: str = "",
     workers: int | None = None,
     kit_dir: str | Path | None = None,
@@ -759,7 +752,7 @@ def draw_r_band(
         "serial_cti": bool(untrimmed) if serial_cti is None else bool(serial_cti),
         "untrimmed": bool(untrimmed),
         "asteroids": bool(asteroids),
-        "cirrus_glow": bool(cirrus_glow),
+        "cirrus_glow": float(cirrus_glow),
         "swarp": str(swarp),
         "_kit_dir": str(kit_root),
     }
