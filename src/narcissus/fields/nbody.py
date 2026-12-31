@@ -55,6 +55,7 @@ __all__ = [
     "supereasy_factor",
     "cb_to_total_matter_mesh",
     "linear_field",
+    "anisotropic_linear_field",
     "constrained_linear_field",
     "lpt",
     "pm_particles",
@@ -365,6 +366,39 @@ def linear_field(latents: jax.Array, box_size: float, k: jax.Array, pk: jax.Arra
     kk = jnp.sqrt(kx**2 + ky**2 + kz**2)
     log_pk = jnp.interp(jnp.log(jnp.where(kk > 0, kk, 1.0)), jnp.log(jnp.asarray(k)), jnp.log(jnp.asarray(pk)))
     amplitude = jnp.where(kk > 0, jnp.exp(0.5 * log_pk) / math.sqrt((box_size / n) ** 3), 0.0)
+    return jnp.fft.irfftn(jnp.fft.rfftn(latents) * amplitude.astype(dtype), s=latents.shape)
+
+
+def anisotropic_linear_field(
+    latents: jax.Array,
+    box_size: float,
+    k: jax.Array,
+    pk: jax.Array,
+    alpha: float | jax.Array = 0.0,
+    *,
+    axis: int = 2,
+) -> jax.Array:
+    """Linear overdensity with quadrupolar anisotropic power for spin-2 $f_{\\rm NL}$ responses.
+
+    Modulates the initial linear power spectrum on an isotropic FLRW background as
+    (Akitsu et al. 2021, arXiv:2007.03670):
+
+    $$P_{\\rm init}(\\mathbf{k}) = \\left[1 + \\alpha\\left(\\hat{k}_{\\rm axis}^2 - \\frac{1}{3}\\right)\\right] P(k),$$
+
+    corresponding to a long-wavelength quadrupolar primordial mode
+    $\\alpha_{ij} = 4 f_{\\rm NL}^{s=2} \\psi^L_{ij}$ along `axis` (`0=x, 1=y, 2=z`).
+    With `alpha = 0` it reduces identically to `linear_field`. Differentiable with
+    respect to `latents`, `pk`, and `alpha` (requires `-1.5 < alpha < 3.0`).
+    """
+    n = latents.shape[0]
+    dtype = latents.dtype
+    kvec = _wavevectors(n, box_size, dtype)
+    k2 = kvec[0] ** 2 + kvec[1] ** 2 + kvec[2] ** 2
+    kk = jnp.sqrt(k2)
+    mu2 = jnp.where(k2 > 0, (kvec[axis] ** 2) / jnp.where(k2 > 0, k2, 1.0), 1.0 / 3.0)
+    mod = jnp.maximum(1.0 + jnp.asarray(alpha, dtype=dtype) * (mu2 - 1.0 / 3.0), 0.0)
+    log_pk = jnp.interp(jnp.log(jnp.where(kk > 0, kk, 1.0)), jnp.log(jnp.asarray(k)), jnp.log(jnp.asarray(pk)))
+    amplitude = jnp.where(kk > 0, jnp.sqrt(mod) * jnp.exp(0.5 * log_pk) / math.sqrt((box_size / n) ** 3), 0.0)
     return jnp.fft.irfftn(jnp.fft.rfftn(latents) * amplitude.astype(dtype), s=latents.shape)
 
 
