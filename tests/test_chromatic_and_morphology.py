@@ -362,7 +362,7 @@ def test_like_deep_colors_uses_faint_bin():
     out = truth.like_deep_colors(
         np.array([25.1, 26.2]), np.array([0.9, 0.9]), np.array([1.0, 1.0]), table, np.random.default_rng(0)
     )
-    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)
+    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]) + truth.COLOR_DRIFT["g"][-1], [0.5, 1.5], atol=1e-5)
 
 
 def test_like_deep_colors_ties_size_to_color_and_leaves_the_rest():
@@ -378,6 +378,7 @@ def test_like_deep_colors_ties_size_to_color_and_leaves_the_rest():
     color = {}
     for name, size in {"without": None, "with": hlr}.items():
         color[name] = truth.like_deep_colors(mag, z, index, table, np.random.default_rng(0), size)["MAG_g"] - mag
+        color[name] += np.interp(24.0, truth.COLOR_DRIFT_R, truth.COLOR_DRIFT["g"])
         assert abs(np.corrcoef(color[name], score_n)[0, 1] - truth.COLOR_MORPH_RHO) < 0.02
         assert abs(color[name].mean() - gr.mean()) < 0.01 and abs(color[name].std() - gr.std()) < 0.01
     expected = truth.COLOR_SIZE_RHO[7] * np.sqrt(1 - truth.COLOR_MORPH_RHO**2)

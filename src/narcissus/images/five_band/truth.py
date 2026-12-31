@@ -54,6 +54,17 @@ COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 2
 STAR_COLOR_REF_EBV = 0.025
 # Bandpass extinction coefficients A_b / E(B-V) matching ShapePipe's Tractor dereddening.
 _STAR_EXT_COEFF = {"u": 4.239, "g": 3.303, "r": 2.285, "i": 1.698, "z": 1.263}
+# COSMOS2020 (Farmer) minus CLAUDS + HSC colors of the same galaxies [mag], by COSMOS2020 r: its r grows too bright and its i too
+# faint toward faint galaxies. The u row has CLAUDS u's own 0.05 mag error (by SDSS stars) taken out.
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+COLOR_DRIFT_R = (19.75, 21.0, 21.75, 22.25, 22.75, 23.25, 23.75, 24.25, 24.7)
+# @sc [decision:images_and_psf.five_band_galaxy_colors]
+COLOR_DRIFT = {
+    "u": (-0.0017, 0.0128, 0.0178, 0.0238, 0.0298, 0.0364, 0.044, 0.0567, 0.0692),
+    "g": (-0.0231, -0.0118, -0.006, -0.0014, 0.0037, 0.0094, 0.0165, 0.026, 0.0363),
+    "i": (0.0298, 0.0306, 0.0332, 0.0365, 0.0403, 0.045, 0.0508, 0.059, 0.0676),
+    "z": (0.0455, 0.043, 0.0432, 0.045, 0.0465, 0.049, 0.052, 0.0565, 0.0628),
+}
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
 # The same between size and g - i at fixed n, for each bin of COLOR_Z_EDGES: from two Euclid Q1 tiles, tested on three others
@@ -182,7 +193,8 @@ def like_deep_colors(
     supplied, size at fixed ``n`` (``COLOR_SIZE_RHO``). Each galaxy then takes the ``q``-th ``g - i``
     quantile among COSMOS2020 templates in its narrow redshift bin (`COLOR_Z_FINE_EDGES`, widening only
     in redshift when a bin holds fewer than 25 templates), so colors track redshift continuously while
-    preserving the joint 4D color distribution and morphology-color correlations.
+    preserving the joint 4D color distribution and morphology-color correlations. The colors it takes
+    are the template's without COSMOS2020's drift with brightness (`COLOR_DRIFT`).
     """
     n_gal = len(mag_r)
     cr, cz = np.asarray(table["col_r"], dtype=np.float64), np.asarray(table["col_z"], dtype=np.float64)
@@ -273,11 +285,12 @@ def like_deep_colors(
             pick[gi] = ti_sorted[idx]
 
     r = np.asarray(mag_r, dtype=np.float64)
+    drift = {b: np.interp(cr[pick], COLOR_DRIFT_R, d) for b, d in COLOR_DRIFT.items()}
     return {
-        "MAG_u": (r + table["col_ur"][pick]).astype("f4"),
-        "MAG_g": (r + table["col_gr"][pick]).astype("f4"),
-        "MAG_i": (r - table["col_ri"][pick]).astype("f4"),
-        "MAG_z": (r - table["col_rz"][pick]).astype("f4"),
+        "MAG_u": (r + table["col_ur"][pick] - drift["u"]).astype("f4"),
+        "MAG_g": (r + table["col_gr"][pick] - drift["g"]).astype("f4"),
+        "MAG_i": (r - table["col_ri"][pick] - drift["i"]).astype("f4"),
+        "MAG_z": (r - table["col_rz"][pick] - drift["z"]).astype("f4"),
         "B_LN": table["col_bln"][pick].astype("f4"),
         "V_DCR": table["col_vdcr"][pick].astype("f4"),
     } | {f"B_LN_HSC_{b}": table[f"col_bln_hsc_{b.lower()}"][pick].astype("f4") for b in "GZ" if f"col_bln_hsc_{b.lower()}" in table}
