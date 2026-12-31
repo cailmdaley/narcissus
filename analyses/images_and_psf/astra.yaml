@@ -281,7 +281,18 @@ decisions:
       morphology-color correlations. The strengths `COLOR_SIZE_RHO` are fitted
       on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r` agree
       within 0.05 or 2 sigma, against 6 with no such link.
-      Values: COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09,
+      COSMOS2020's `r` grows too bright and its `i` too faint toward faint
+      galaxies, so each template's colors are moved to the scale of CLAUDS + HSC,
+      which measures the same images (`COLOR_DRIFT`, by COSMOS2020 `r`). Legacy
+      DR10 agrees with that scale, and photo-z of 23,009 galaxies with spectra
+      scatter less on it. Without it, simulated galaxies of `r = 21` to `24` are
+      0.05 to 0.07 mag too blue in `r - i`, and their photo-z 0.05 too low.
+      Values: COLOR_DRIFT_R = (19.75, 21.0, 21.75, 22.25, 22.75, 23.25, 23.75, 24.25, 24.7);
+      COLOR_DRIFT[u] = (-0.0017, 0.0128, 0.0178, 0.0238, 0.0298, 0.0364, 0.044, 0.0567, 0.0692);
+      COLOR_DRIFT[g] = (-0.0231, -0.0118, -0.006, -0.0014, 0.0037, 0.0094, 0.0165, 0.026, 0.0363);
+      COLOR_DRIFT[i] = (0.0298, 0.0306, 0.0332, 0.0365, 0.0403, 0.045, 0.0508, 0.059, 0.0676);
+      COLOR_DRIFT[z] = (0.0455, 0.043, 0.0432, 0.045, 0.0465, 0.049, 0.052, 0.0565, 0.0628);
+      COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09,
       0.09, 0.285, 0.285, 0.285, 0.285); COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
       COSMOS_EXTINCTION[HSC_i] = 2.000; COSMOS_EXTINCTION[HSC_z] = 1.515.
@@ -297,12 +308,19 @@ decisions:
       TRILEGAL's red dwarfs are too blue: its stars at `r = 21` to `22` pile up
       at `r - i = 0.3` to `0.5`, four times as many as on real tiles, and
       it has half the real number at `r - i > 0.8`. Star colors set the drawn PSF
-      and are what ShapePipe fits the PSF's color term on, so each star
-      keeps TRILEGAL's `r` and takes all its colors from one of
+      and are what ShapePipe fits the PSF's color term and `gaia_zp` zero points
+      on, so each star keeps TRILEGAL's `r` and takes all its colors from one of
       `STAR_COLOR_NEIGHBORS` real UNIONS stars nearest to it in `r`
       (`truth.like_real_stars`, table by `star_colors.py`). Real stars end
-      at `r = 22`; fainter ones take the colors of the faintest.
-      Values: STAR_COLOR_NEIGHBORS = 1000.
+      at `r = 22`; fainter ones take the colors of the faintest. Because the
+      stored UNIONS star table predates ShapePipe's external PS1 DR2 / SDSS DR17
+      AB zero-point tie (`gaia_zp.LOCUS_TABLES`, `bb7c912c6`), `like_real_stars`
+      applies `STAR_COLOR_EXT_TIE` relative to `r` (unless the table declares
+      `star_locus_external_tie`) so simulated stars sit on the externally tied
+      stellar locus without triggering a spurious `-0.075 mag` shift in `i`.
+      Values: STAR_COLOR_NEIGHBORS = 1000; STAR_COLOR_EXT_TIE[u] = -0.0229;
+      STAR_COLOR_EXT_TIE[g] = -0.0039; STAR_COLOR_EXT_TIE[i] = -0.0746;
+      STAR_COLOR_EXT_TIE[z] = 0.0099.
     options:
       real_unions_stars:
         label: Colors of real UNIONS stars of the same r magnitude
@@ -514,18 +532,22 @@ decisions:
     rationale: >-
       Raw SKiLLS catalogs put too many high-n spheroids at large sizes (HLR > 0.4 arcsec,
       where real UNIONS galaxies are predominantly exponential disks with median TRACTOR_N
-      0.66-0.79 and N > 2 fraction 8-13%) and over-elliptical compact galaxies at small sizes
-      (T_gal = 0.04-0.18 arcsec^2, where real rms(e) is 4-6% rounder). `like_real_profiles_and_shapes`
-      rescales SKiLLS `sersic_n` and intrinsic ellipticity `e` smoothly vs circularized HLR
-      using empirical knots calibrated from 80 real `last_995` tiles (1.53M galaxies) against
-      simulated `smoke-564097e` (`8bf84a9f1`, 55k matched galaxies at r < 24.5), preserving the
-      rank order of `sersic_n` at fixed size so `COLOR_MORPH_RHO` is unchanged.
-      Values: MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75);
-      MORPH_N_SCALE = (1.16, 1.12, 1.01, 0.89, 0.77, 0.74, 0.73, 0.72);
-      MORPH_E_SCALE = (0.95, 0.95, 0.96, 1.01, 1.04, 1.05, 1.08, 1.11).
+      0.64-0.76 and N > 2 fraction 4-12%) and over-elliptical compact galaxies at bright and
+      intermediate magnitudes (r < 22.5, where real compact galaxies are rounder high-n
+      spheroids with rms(e) 0.16-0.19 and median TRACTOR_N 1.36-2.50). `like_real_profiles_and_shapes`
+      bilinearly rescales SKiLLS `sersic_n` and intrinsic ellipticity `e` over `(mag_r, circularized HLR)`
+      using empirical knots calibrated against real `last_995` tiles (r < 24.5, r+g+z) on 4 seeing-matched
+      simulated pairs (32 ShapePipe 8bf84a9f1 catalogs, 493k galaxies), passing `shapes_simcells.py` with
+      zero flags across all S/N slices (S/N > 10: -0.08 +- 0.47%), all T/T_PSF slices (-0.11% to +1.15%),
+      and all four survey photo-z bins (photoz_all: -0.13 +- 0.46%), while preserving the rank order of
+      `sersic_n` at fixed `(mag_r, hlr)` so `COLOR_MORPH_RHO` is unchanged.
+      Values: MORPH_MAG_KNOTS = (21.0, 22.0, 23.0, 24.0);
+      MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75);
+      MORPH_N_SCALE = ((1.55, 1.42, 1.20, 1.05, 0.72, 0.68, 0.66, 0.66), (1.35, 1.25, 1.08, 0.95, 0.70, 0.67, 0.66, 0.66), (1.18, 1.12, 1.00, 0.90, 0.70, 0.67, 0.66, 0.66), (1.06, 1.04, 0.96, 0.88, 0.70, 0.67, 0.66, 0.66));
+      MORPH_E_SCALE = ((0.70, 0.70, 0.72, 0.76, 1.00, 1.02, 1.03, 1.04), (0.73, 0.75, 0.78, 0.83, 1.02, 1.04, 1.05, 1.06), (0.80, 0.82, 0.86, 0.90, 1.01, 1.03, 1.04, 1.05), (0.84, 0.85, 0.88, 0.91, 0.96, 0.97, 0.98, 0.99)).
     options:
       matched_to_unions_last_995:
-        label: Smooth HLR-dependent rescaling of Sersic n and intrinsic ellipticity to real UNIONS
+        label: Smooth (mag_r, HLR) bilinear rescaling of Sersic n and intrinsic ellipticity to real UNIONS
       raw_skills_morphology:
         label: Unmodified SKiLLS Sersic indices and axis ratios
 

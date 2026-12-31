@@ -9,10 +9,12 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "validation/leakage_sims"))
 from deep_counts import COSMOS_BANDS, MAG, UNIONS_I, UNIONS_R, shifts, unions_r_and_i
 
 from narcissus.images.five_band.truth import (
+    STAR_COLOR_EXT_TIE,
     bulge_disk_chromatic_moments,
     like_deep_colors,
     like_deep_counts,
     like_real_profiles_and_shapes,
+    like_real_stars,
     resolve_counts_path,
 )
 
@@ -141,12 +143,37 @@ def test_like_real_profiles_and_shapes_trends_and_bounds():
     n_out, q_out = like_real_profiles_and_shapes(hlr, n_in, q_in)
     e_in = (1.0 - q_in) / (1.0 + q_in)
     e_out = (1.0 - q_out) / (1.0 + q_out)
-    # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e.
+    # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e (at default mag=23).
     assert n_out[0] > n_in[0] and n_out[-1] < n_in[-1]
     assert e_out[0] < e_in[0] and e_out[-1] > e_in[-1]
     assert np.all((n_out >= 0.3) & (n_out <= 6.2))
     assert np.all((q_out >= 0.05) & (q_out <= 1.0))
-    # Preserves rank order of Sersic n at fixed size.
+    # Bright compact galaxies (r=21) are more concentrated and rounder than faint compact galaxies (r=24).
+    n_b, q_b = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 21.0))
+    n_f, q_f = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 24.0))
+    assert n_b[0] > n_f[0] and q_b[0] > q_f[0]
+    # Preserves rank order of Sersic n at fixed (mag_r, hlr).
     n_sorted = np.linspace(0.5, 4.0, 20)
-    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7))
+    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7), np.full(20, 22.5))
     assert np.all(np.diff(n_mapped) > 0)
+
+
+def test_like_real_stars_applies_external_tie_once():
+    n = 1500
+    base = {
+        "star_r": np.linspace(17.5, 22.0, n),
+        "star_ur": np.full(n, 2.0),
+        "star_gr": np.full(n, 0.6),
+        "star_ri": np.full(n, 0.2),
+        "star_rz": np.full(n, 0.3),
+    }
+    mag_r = np.array([18.5, 20.0, 23.0])
+    got = like_real_stars(mag_r, base, np.random.default_rng(0))
+    np.testing.assert_allclose(got["u"] - mag_r, 2.0 + STAR_COLOR_EXT_TIE["u"])
+    np.testing.assert_allclose(got["g"] - mag_r, 0.6 + STAR_COLOR_EXT_TIE["g"])
+    np.testing.assert_allclose(got["i"] - mag_r, -0.2 + STAR_COLOR_EXT_TIE["i"])
+    np.testing.assert_allclose(got["z"] - mag_r, -0.3 + STAR_COLOR_EXT_TIE["z"])
+    # A table already tied skips the shift so it is never applied twice.
+    tied = dict(base, star_locus_external_tie=np.array(True))
+    got_tied = like_real_stars(mag_r, tied, np.random.default_rng(0))
+    np.testing.assert_allclose(got_tied["i"] - mag_r, -0.2)

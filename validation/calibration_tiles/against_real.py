@@ -1,18 +1,20 @@
 """Hold simulated five-band tiles against real UNIONS tiles of the same depth and seeing, measured by the same pipeline.
 
-    against_real.py OUT --sim 'SET/runs/r-g-z/out/*/products/tiles/*/*/final_cat-*.hdf5' --real 'REAL/*/products/tiles/*/*/final_cat-*.hdf5' [--fitted z]
+    against_real.py OUT --sim 'SET/runs/r-g-z/out/*/products/tiles/*/*/final_cat-*.hdf5' --real 'REAL/*/products/tiles/*/*/final_cat-*.hdf5' [--fitted z] [--own]
 
 Real tiles differ in depth, seeing and star density, so each simulated tile (the mean over its shears) is compared with the
 NEAR real tiles that are closest to it in what the drawing takes as given: the noise in r, g and z, the size of the
 PSF in r, g and z, and the stars per square degree. What is compared is what the drawing has to get right: counts, colors, sizes,
 ellipticities, the S/N that g and z add, photo-z, close neighbors, and the size of stars in the shape fit.
 
+With --own, each simulated tile is compared with the real tile of the same name, whose place, exposures and PSF it was drawn with.
+
 Writes OUT.png (distributions; the band holds 16 to 84% of the matched real tiles) and OUT.txt (one number per quantity, with the
-difference in units of the scatter of one matched real tile). Fluxes are in uJy, corrected for the Milky Way's dust; the noise is
+difference in units of the scatter of one matched real tile, or with --own of one difference). Fluxes are in uJy, corrected for the Milky Way's dust; the noise is
 the median Tractor FLUXERR of galaxies at r = 24 to 25. Counts leave out masked objects and take the area of the tile
 scaled down by the share of faint detections the masks remove. The masks of real tiles hold more faint detections than open sky does,
 which overstates their galaxies per square degree by up to 10%.
---fitted names the Subaru bands that both sets have in the shape fit (g and z by default; z alone for r + z catalogs): a catalog
+--fitted names the Subaru bands that both sets have in the shape fit (g and z by default; z or g alone where a tile has one): a catalog
 without one of them, or with it for less than 80% of galaxies of r = 22 to 24, is left out, and so are that band's PSF size and S/N."""
 import argparse
 import glob
@@ -142,23 +144,31 @@ def by_name(tiles):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out"), p.add_argument("--sim", required=True, nargs="+"), p.add_argument("--real", required=True, nargs="+"), p.add_argument("--cores", type=int, default=8)
-    p.add_argument("--fitted", default="gz", choices=("gz", "z"))
+    p.add_argument("--fitted", default="gz", choices=("gz", "z", "g"))
+    p.add_argument("--own", action="store_true", help="compare each simulated tile with the real tile of its name")
     a = p.parse_args()
     with ProcessPoolExecutor(a.cores) as pool:
         sim, real = by_name(read(a.sim, pool, a.fitted)), by_name(read(a.real, pool, a.fitted))
-    given_keys = [k for k in GIVEN if not k.startswith("FWHM") or k[-1] in "r" + a.fitted]
-    given = lambda tiles: np.log([[s[k] for k in given_keys] for s, _ in tiles])
-    scale = given(real).std(0)
-    near = cKDTree(given(real) / scale).query(given(sim) / scale, k=NEAR)[1]
+    if a.own:
+        place = {s["name"]: i for i, (s, _) in enumerate(real)}
+        sim = [t for t in sim if t[0]["name"] in place]
+        near = np.array([[place[s["name"]]] for s, _ in sim])
+        against = "its own real tile"
+    else:
+        given_keys = [k for k in GIVEN if not k.startswith("FWHM") or k[-1] in "r" + a.fitted]
+        given = lambda tiles: np.log([[s[k] for k in given_keys] for s, _ in tiles])
+        scale = given(real).std(0)
+        near = cKDTree(given(real) / scale).query(given(sim) / scale, k=NEAR)[1]
+        against = f"the {NEAR} nearest of {len(real)} real ones in {', '.join(given_keys)}"
 
-    lines = [f"{len(sim)} simulated tiles, each against the {NEAR} nearest of {len(real)} real ones in {', '.join(given_keys)}",
+    lines = [f"{len(sim)} simulated tiles, each against {against}",
              f"{'':34s} {'simulated':>10s} {'real':>10s} {'difference':>11s} {'+-':>8s} {'in scatter of one tile':>23s}"]
     for k in sim[0][0]:
         if k == "name":
             continue
         ours, theirs = np.array([s[k] for s, _ in sim]), np.array([s[k] for s, _ in real])[near]
         d = ours - theirs.mean(1)
-        scatter = np.sqrt(np.mean(theirs.var(1, ddof=1)))
+        scatter = d.std(ddof=1) if a.own else np.sqrt(np.mean(theirs.var(1, ddof=1)))
         lines.append(f"{k:34s} {ours.mean():10.4g} {theirs.mean():10.4g} {d.mean():+11.3g} {d.std(ddof=1) / len(d) ** 0.5:8.2g} {d.mean() / scatter:+23.2f}")
     print("\n".join(lines))
     open(a.out + ".txt", "w").write("\n".join(lines) + "\n")

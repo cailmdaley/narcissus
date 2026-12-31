@@ -236,6 +236,7 @@ def test_stars_take_whole_sets_of_colors_from_real_stars_of_their_magnitude():
     r = np.sort(rng.uniform(17.5, 22.0, 50_000))
     red = rng.uniform(size=len(r)) < (r - 17.5) / 9  # half of the faintest are red
     table = {"star_r": r, "star_ur": 2.0 + red, "star_gr": 0.4 + red, "star_ri": 0.1 + red, "star_rz": 0.2 + 2.0 * red}
+    table["star_locus_external_tie"] = np.array(True)
     mag = rng.uniform(17.5, 25.0, 100_000)
     out = truth.like_real_stars(mag, table, rng)
     is_red = mag - out["i"] > 0.6
@@ -243,6 +244,18 @@ def test_stars_take_whole_sets_of_colors_from_real_stars_of_their_magnitude():
     np.testing.assert_allclose(out["g"] - mag, 0.4 + is_red, atol=1e-9)
     for lo, hi, share in ((18, 19, 1 / 9), (20, 21, 3 / 9), (22.1, 25, 0.5)):
         np.testing.assert_allclose(is_red[(mag > lo) & (mag < hi)].mean(), share, atol=0.05)
+
+
+def test_no_real_star_lends_its_colors_to_more_than_its_share_of_the_faint_stars():
+    rng = np.random.default_rng(4)
+    n = 20_000
+    table = {"star_r": np.append(np.sort(rng.uniform(17.5, 22.0, n - 1)), 24.5)}  # one stray far beyond the others
+    table |= {k: rng.normal(size=n) for k in ("star_ur", "star_gr", "star_ri", "star_rz")}
+    mag = rng.uniform(17.0, 26.0, 200_000)
+    color = truth.like_real_stars(mag, table, rng)["g"] - mag
+    for lo in range(17, 26):
+        _, times = np.unique(color[(mag > lo) & (mag < lo + 1)].round(9), return_counts=True)
+        assert times.max() < 5 * times.sum() / truth.STAR_COLOR_NEIGHBORS
 
 
 def test_close_pairs_keep_the_light_and_its_center_and_follow_gaia_s_rate():
@@ -349,7 +362,7 @@ def test_like_deep_colors_uses_faint_bin():
     out = truth.like_deep_colors(
         np.array([25.1, 26.2]), np.array([0.9, 0.9]), np.array([1.0, 1.0]), table, np.random.default_rng(0)
     )
-    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]), [0.5, 1.5], atol=1e-5)
+    np.testing.assert_allclose(out["MAG_g"] - np.array([25.1, 26.2]) + truth.COLOR_DRIFT["g"][-1], [0.5, 1.5], atol=1e-5)
 
 
 def test_like_deep_colors_ties_size_to_color_and_leaves_the_rest():
@@ -365,6 +378,7 @@ def test_like_deep_colors_ties_size_to_color_and_leaves_the_rest():
     color = {}
     for name, size in {"without": None, "with": hlr}.items():
         color[name] = truth.like_deep_colors(mag, z, index, table, np.random.default_rng(0), size)["MAG_g"] - mag
+        color[name] += np.interp(24.0, truth.COLOR_DRIFT_R, truth.COLOR_DRIFT["g"])
         assert abs(np.corrcoef(color[name], score_n)[0, 1] - truth.COLOR_MORPH_RHO) < 0.02
         assert abs(color[name].mean() - gr.mean()) < 0.01 and abs(color[name].std() - gr.std()) < 0.01
     expected = truth.COLOR_SIZE_RHO[7] * np.sqrt(1 - truth.COLOR_MORPH_RHO**2)
@@ -413,7 +427,7 @@ def test_coadd_psf_follows_color_as_shapepipe_stretches_it():
 
 @pytest.mark.parametrize("flux, reach", [(1e5, 42), (500.0, 31)])
 def test_subaru_stars_have_the_light_beyond_the_psf_model(flux, reach):
-    """What a star has beyond the coadd's PSF model is the light asked for, whatever its color."""
+    """What a star has beyond the coadd's PSF model is the light asked for, normalized to unit total flux."""
     scale = 0.1858
     model = galsim.Moffat(beta=3.0, fwhm=0.75).drawImage(nx=51, ny=51, scale=scale, method="no_pixel", dtype=float).array
     header = fits.Header([
@@ -429,4 +443,7 @@ def test_subaru_stars_have_the_light_beyond_the_psf_model(flux, reach):
     m = draw_coadd.MARGIN
     drawn = [draw_coadd.patch((*task, x))[2]["a"][600 + m - 43 : 600 + m + 44, 500 + m - 43 : 500 + m + 44] / flux for x in (light, None)]
     inside = np.maximum(abs(at), abs(at[:, None])) <= reach
-    np.testing.assert_allclose((drawn[0] - drawn[1])[inside], light[inside], atol=2e-7)
+    scale_total = 1.0 + float(light.sum())
+    np.testing.assert_allclose((drawn[0] * scale_total - drawn[1])[inside], light[inside], atol=2e-7)
+    if reach == 42:
+        np.testing.assert_allclose(drawn[0].sum(), 1.0, atol=1e-4)
