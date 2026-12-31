@@ -379,14 +379,13 @@ def dust_changes(ebv: np.ndarray) -> dict[str, np.ndarray]:
 def like_real_stars(mag_r: np.ndarray, table: Any, rng: np.random.Generator) -> dict[str, np.ndarray]:
     """``u``, ``g``, ``i`` and ``z`` of stars, each with the colors of a real star of nearly its `r` magnitude.
 
-    ``table`` holds ``star_r``, sorted, and ``star_ur``, ``star_gr``, ``star_ri`` and ``star_rz``. Stars fainter than all
-    of it take the colors of its faintest. Applies ``STAR_COLOR_EXT_TIE`` unless ``table`` already declares
+    ``table`` holds ``star_r``, sorted, and ``star_ur``, ``star_gr``, ``star_ri`` and ``star_rz``. Each star draws from the
+    ``STAR_COLOR_NEIGHBORS`` rows around its magnitude, or from as many at the end of the table. Applies ``STAR_COLOR_EXT_TIE`` unless ``table`` already declares
     ``star_locus_external_tie``.
     """
-    n = len(table["star_r"])
-    k = np.searchsorted(table["star_r"], mag_r) + rng.integers(-STAR_COLOR_NEIGHBORS // 2, STAR_COLOR_NEIGHBORS // 2, len(mag_r))
-    faintest = rng.integers(n - STAR_COLOR_NEIGHBORS, n, len(mag_r))
-    k = np.where(mag_r > table["star_r"][-1], faintest, np.clip(k, 0, n - 1))
+    window = min(STAR_COLOR_NEIGHBORS, len(table["star_r"]))
+    first = np.clip(np.searchsorted(table["star_r"], mag_r) - window // 2, 0, len(table["star_r"]) - window)
+    k = first + rng.integers(0, window, len(mag_r))
     already_tied = "star_locus_external_tie" in table and bool(np.asarray(table["star_locus_external_tie"]).item())
     tie = {b: 0.0 for b in "ugiz"} if already_tied else STAR_COLOR_EXT_TIE
     return {

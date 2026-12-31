@@ -236,6 +236,7 @@ def test_stars_take_whole_sets_of_colors_from_real_stars_of_their_magnitude():
     r = np.sort(rng.uniform(17.5, 22.0, 50_000))
     red = rng.uniform(size=len(r)) < (r - 17.5) / 9  # half of the faintest are red
     table = {"star_r": r, "star_ur": 2.0 + red, "star_gr": 0.4 + red, "star_ri": 0.1 + red, "star_rz": 0.2 + 2.0 * red}
+    table["star_locus_external_tie"] = np.array(True)
     mag = rng.uniform(17.5, 25.0, 100_000)
     out = truth.like_real_stars(mag, table, rng)
     is_red = mag - out["i"] > 0.6
@@ -243,6 +244,18 @@ def test_stars_take_whole_sets_of_colors_from_real_stars_of_their_magnitude():
     np.testing.assert_allclose(out["g"] - mag, 0.4 + is_red, atol=1e-9)
     for lo, hi, share in ((18, 19, 1 / 9), (20, 21, 3 / 9), (22.1, 25, 0.5)):
         np.testing.assert_allclose(is_red[(mag > lo) & (mag < hi)].mean(), share, atol=0.05)
+
+
+def test_no_real_star_lends_its_colors_to_more_than_its_share_of_the_faint_stars():
+    rng = np.random.default_rng(4)
+    n = 20_000
+    table = {"star_r": np.append(np.sort(rng.uniform(17.5, 22.0, n - 1)), 24.5)}  # one stray far beyond the others
+    table |= {k: rng.normal(size=n) for k in ("star_ur", "star_gr", "star_ri", "star_rz")}
+    mag = rng.uniform(17.0, 26.0, 200_000)
+    color = truth.like_real_stars(mag, table, rng)["g"] - mag
+    for lo in range(17, 26):
+        _, times = np.unique(color[(mag > lo) & (mag < lo + 1)].round(9), return_counts=True)
+        assert times.max() < 5 * times.sum() / truth.STAR_COLOR_NEIGHBORS
 
 
 def test_close_pairs_keep_the_light_and_its_center_and_follow_gaia_s_rate():
