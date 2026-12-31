@@ -2,6 +2,7 @@
 
     python validation/study_survey_sky_scatter.py spectra     power the particle maps hold beyond the fit model, against the power the fit's noise assumes
     python validation/study_survey_sky_scatter.py marginal    lens biases with the field integrated out, on many noise draws
+    python validation/study_survey_sky_scatter.py fill KIND SEED     a stored mock with the missing power added
 
 With the field integrated out, `1 + b1` is read partly from the variance of the lens maps. A mock with less unresolved power than the
 noise model assumes then looks like a smaller bias. `study_survey_sky_device.py build` comes first. Files are read from and written to `survey_sky.CACHE`.
@@ -136,30 +137,43 @@ def expected():
     (OUT / "scatter_expected.json").write_text(json.dumps(report, indent=1))
 
 
+def missing_root(kind):
+    """Root of the spectra that the noise model assumes and the mocks of this kind lack, by harmonic: `(nlm, 4, 4)`."""
+    left, assumed = np.load(OUT / "left_over.npy"), np.load(OUT / "assumed.npy")
+    missing = assumed - left[slice(0, 8) if kind == "particle" else slice(8, 10)].mean(0)
+    missing[:2] = 0
+    value, u = np.linalg.eigh(0.5 * (missing + missing.transpose(0, 2, 1)))
+    return (u * np.sqrt(np.clip(value, 0, None))[:, None, :])[sky.degree(sky.LMAX_NOISE)]
+
+
+def fill(kind, seed):
+    """A5: the mock of the earlier study with a Gaussian sky of the missing power added; everything else in it is unchanged."""
+    pixels, (synth, _) = sky.unions_pixels()[0], sky.harmonic_tables(sky.CACHE / "tables.npz")
+    a = np.einsum("lmq,ql->ml", missing_root(kind), np.random.default_rng(70000 + int(seed)).standard_normal((4, synth.shape[-1])))
+    s0, s2 = synth[0, pixels], synth[1:, pixels].reshape(2 * len(pixels), -1)
+    old = np.load(MAPS / f"mock_{kind}_s{seed}.npz")
+    np.savez(OUT / f"mock_{kind}filled_s{seed}.npz", z=old["z"], b1=old["b1"], y=old["y"] + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]))
+
+
 def marginal(draws="20"):
     """A2 to A4: pulls of the biases for twins, particle skies, and particle skies with the missing power added."""
     draws, v, s = int(draws), survey(), np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
     n, b1 = v.n, np.full(2, sky.B1)
     model = device.Model(v, jnp.float64)
-    left, assumed = np.load(OUT / "left_over.npy"), np.load(OUT / "assumed.npy")
     root = np.linalg.cholesky(v.cov)
     light = SimpleNamespace(pixels=v.pixels, n=n, kern=v.kern, noise=v.noise)
     synth, _ = sky.harmonic_tables(sky.CACHE / "tables.npz")
-    l_of = sky.degree(sky.LMAX_NOISE)
     s0, s2 = synth[0, v.pixels], synth[1:, v.pixels].reshape(2 * n, -1)
     data, tags = [], []
     for kind, seed in SKIES:
         z = jnp.asarray(field(seed))
         first, both = (np.asarray(model.mix(model.maps(model.arrays, z, order), b1)) for order in (1, 2))
         maps = np.load(MAPS / f"maps_{kind}_s{seed}.npz")["maps"]
-        missing = assumed - left[slice(0, 8) if kind == "particle" else slice(8, 10)].mean(0)
-        missing[:2] = 0
-        value, u = np.linalg.eigh(0.5 * (missing + missing.transpose(0, 2, 1)))
-        r = (u * np.sqrt(np.clip(value, 0, None))[:, None, :])[l_of]
+        r = missing_root(kind)
         rng = np.random.default_rng(seed)
         for i in range(draws):
             y = sky.observe(light, maps, b1, 50000 + 100 * seed + i, far_seed=60000 + 100 * seed + i) - (both - first)
-            w = rng.standard_normal((4, len(l_of)))
+            w = rng.standard_normal((4, len(r)))
             a = np.einsum("lmq,ql->ml", r, w)
             data += [y, y + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]), first + root @ rng.standard_normal(6 * n)]
             tags += [(kind, seed, t) for t in ("particle", "filled", "twin")]
@@ -176,4 +190,4 @@ def marginal(draws="20"):
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    {f.__name__: f for f in (spectra, expected, marginal)}[sys.argv[1]](*sys.argv[2:])
+    {f.__name__: f for f in (spectra, expected, marginal, fill)}[sys.argv[1]](*sys.argv[2:])

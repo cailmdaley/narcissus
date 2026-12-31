@@ -4,7 +4,7 @@
     python validation/study_survey_sky_device.py mock   --tag base --kind twin --seed 1
     python validation/study_survey_sky_device.py sample --tag base --kind twin --seed 1
     python validation/study_survey_sky_device.py report --tag base --kind twin --seed 1
-    python validation/study_survey_sky_device.py time
+    python validation/study_survey_sky_device.py time   [after `survey`, the first half of `build`]
 
 The grid comes from `SURVEY_GRID` (cells a side) and `SURVEY_NSIDE`, the folder from `SURVEY_FOLDER`. `sample` is the Hamiltonian
 sampler of `study_survey_sky_recovery.py` with the mass matrix of `survey_sky_device.py`; it writes its state every `--save` draws and
@@ -46,13 +46,18 @@ def dump(path, thing):
         pickle.dump(thing, f, protocol=5)
 
 
-def build(a):
-    t = time.time()
-    name, signal, targets = files(a.tag)
+def make_survey(a):
+    t, name = time.time(), files(a.tag)[0]
     if not name.exists():
         pixels, cover, _ = sky.unions_pixels(a.footprint)
         dump(name, sky.Survey(pixels, sky.harmonic_tables(HOME / "tables.npz"), frac=cover, **a.model))
         print(f"survey {time.time() - t:.0f}s", flush=True)
+
+
+def build(a):
+    make_survey(a)
+    t = time.time()
+    name, signal, targets = files(a.tag)
     survey = load(name)
     if not targets.exists():
         dump(targets, run.target_matrix(survey))
@@ -265,7 +270,7 @@ def timing(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("what", choices=("build", "mock", "sample", "report", "time"))
+    p.add_argument("what", choices=("survey", "build", "mock", "sample", "report", "time"))
     p.add_argument("--tag", default="base")
     p.add_argument("--label", default="")
     p.add_argument("--model", type=json.loads, default={}, help="keyword arguments of `survey_sky.Survey`, as JSON")
@@ -282,4 +287,4 @@ if __name__ == "__main__":
     p.add_argument("--repeat", type=int, default=20)
     a = p.parse_args()
     (HOME / "out").mkdir(parents=True, exist_ok=True)
-    dict(build=build, mock=mock, sample=sample, report=report, time=timing)[a.what](a)
+    dict(survey=make_survey, build=build, mock=mock, sample=sample, report=report, time=timing)[a.what](a)
