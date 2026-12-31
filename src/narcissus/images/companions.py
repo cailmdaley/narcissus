@@ -131,7 +131,8 @@ def place_companions(
     faint_limit : float, optional
         Faintest magnitude of companions to place.
     area_arcsec2 : float, optional
-        Survey area [arcsec^2]; defaults to bounding box ``ptp(x) * ptp(y)``.
+        Survey area [arcsec^2]; defaults to bounding box ``ptp(x) * ptp(y)``. Pass explicitly
+        for non-rectangular footprints (a bounding box can overestimate occupied area by >10%).
 
     Returns
     -------

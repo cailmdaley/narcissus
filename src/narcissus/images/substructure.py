@@ -268,8 +268,11 @@ def render_lumpy_batch_psf_k(
 
     ``base_x, base_y, knot_x, knot_y`` are the **post-cosmic-shear** sky-frame offsets [arcsec]
     (from `shear_substructure(realization, g1_cosmic, g2_cosmic)`), ``e1_total, e2_total`` are
-    the post-cosmic-shear base ellipticities, and ``g1_cosmic, g2_cosmic`` shear each knot's
-    intrinsic Gaussian covariance coherently. Matches `galsim_lumpy_profile` with `no_pixel`.
+    the post-cosmic-shear base ellipticities with cosmic shear applied **after** intrinsic
+    ellipticity (``compose_ellipticity(e1_int, e2_int, g1_cosmic, g2_cosmic)``, i.e.
+    ``galsim.Shear(g_cosmic) + galsim.Shear(e_int)`` — non-collinear shears do not commute),
+    and ``g1_cosmic, g2_cosmic`` shear each knot's intrinsic Gaussian covariance coherently.
+    Matches `galsim_lumpy_profile` with `no_pixel`.
     """
     dtype = flux.dtype
     kx_1d, ky_1d = _kgrid_1d(fft_size, dtype)
