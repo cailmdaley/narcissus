@@ -51,8 +51,9 @@ class ChipDrawer:
         Zero point and scale of the polynomial in x, then in y, as in `psfex_terms`.
     """
 
-    def __init__(self, header: Mapping, basis: np.ndarray, frame: Sequence[float]):
+    def __init__(self, header: Mapping, basis: np.ndarray, frame: Sequence[float], *, lanczos: bool | int = True):
         self.nx, self.ny = header["NAXIS1"], header["NAXIS2"]
+        self.lanczos = lanczos
         basis = np.asarray(basis, np.float32)
         self.frame, self.basis_flux = frame, basis.sum((1, 2))
         wcs = galsim.GSFitsWCS(header=header)
@@ -118,7 +119,7 @@ class ChipDrawer:
                 drawn = np.asarray(
                     render_batch_psf_basis(
                         flux32[j], dx[j], dy[j], coef[j], bk_ri, s_batch, jac[j],
-                        nx=side, ny=side, fft_size=fft,
+                        nx=side, ny=side, fft_size=fft, lanczos=self.lanczos,
                     )
                 )
                 yield side, i, ix[i], iy[i], drawn

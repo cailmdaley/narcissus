@@ -397,6 +397,39 @@ def linear_windows(
     return windows
 
 
+def _membership_windows(shells: Sequence[RadialWindow]) -> list[RadialWindow]:
+    """Unit-sum shell membership windows for restricting or partitioning a galaxy `n(z)`.
+
+    Windows whose weights already lie in `[0, 1]` (such as `linear_windows` or
+    `tophat_windows`) are returned unchanged. Volume-weighted windows (such as
+    `nbody.shell_windows`, where `wa = chi^2 / E(z)` for matter spectra) are
+    converted to unit membership weights: `wa = 1` on disjoint shells, or
+    `W_s(z) / sum_k W_k(z)` on overlapping weighted shells.
+    """
+    if not shells:
+        return list(shells)
+    was = [np.asarray(sh.wa, dtype=np.float64) for sh in shells]
+    if all(float(np.max(w)) <= 1.0 + 1e-6 for w in was):
+        return list(shells)
+    zas = [np.asarray(sh.za, dtype=np.float64) for sh in shells]
+    disjoint = len(shells) > 1 and all(float(zas[i][-1]) <= float(zas[i + 1][0]) + 1e-12 for i in range(len(zas) - 1))
+    if disjoint:
+        return [
+            RadialWindow(za=sh.za, wa=np.ones_like(w), zeff=sh.zeff)
+            for sh, w in zip(shells, was, strict=True)
+        ]
+    zp = np.unique(np.concatenate(zas))
+    w_sum = np.sum([np.interp(zp, za, w, left=0.0, right=0.0) for za, w in zip(zas, was, strict=True)], axis=0)
+    out = []
+    for sh, za, w in zip(shells, zas, was, strict=True):
+        za_u = zp[(zp >= za[0]) & (zp <= za[-1])]
+        w_u = np.interp(za_u, za, w, left=0.0, right=0.0)
+        denom = np.interp(za_u, zp, w_sum, left=0.0, right=0.0)
+        w_norm = np.where(denom > 0.0, w_u / np.where(denom > 0.0, denom, 1.0), 0.0)
+        out.append(RadialWindow(za=jnp.asarray(za_u), wa=jnp.asarray(w_norm), zeff=sh.zeff))
+    return out
+
+
 def partition_nz(
     z: ArrayLike,
     nz: ArrayLike,
@@ -421,8 +454,9 @@ def partition_nz(
         `glass.partition(..., method="nnls")`), `"lstsq"` (unconstrained least squares),
         or `"restrict"` (trapezoidal integral of `W_s(z) * nz(z)`, differentiable in JAX).
         The least-squares weights rebuild `nz` from the windows, `sum_s x_s W_s(z)`; the
-        restricted ones say what fraction of the galaxies each shell holds, for windows that
-        sum to one, and are what `galaxies.clustering` draws and lensing averages use.
+        restricted ones say what fraction of the galaxies each shell holds, converting
+        volume-weighted shells (such as `nbody.shell_windows`) to unit membership weights
+        so galaxies are divided by redshift rather than by shell volume.
     sumtol
         Integral-preservation tolerance for `"nnls"` and `"lstsq"` (floored at `1e-4`).
     normalize
@@ -438,6 +472,7 @@ def partition_nz(
         raise ValueError(f"method must be 'nnls', 'lstsq', or 'restrict', got {method!r}")
 
     if method == "restrict":
+        shells = _membership_windows(shells)
         use_jax = isinstance(nz, jax.Array) or isinstance(z, jax.Array)
         z_np = np.asarray(z, dtype=np.float64)
         nz_arr = jnp.asarray(nz, dtype=jnp.float64) if use_jax else np.asarray(nz, dtype=np.float64)

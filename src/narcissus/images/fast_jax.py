@@ -335,35 +335,35 @@ def psf_basis_coefficients(basis_flux, poly, distortion) -> np.ndarray:
 LANCZOS_ORDER = 3
 
 
-def _lanczos_weights(t, xp=jnp):
+def _lanczos_weights(t, xp=jnp, order: int = LANCZOS_ORDER):
     """Weights of the samples at distances ``t`` [pixels] from a point, along the last axis; they add up to 1."""
-    w = xp.sinc(t) * xp.sinc(t / LANCZOS_ORDER) * (abs(t) < LANCZOS_ORDER)
+    w = xp.sinc(t) * xp.sinc(t / order) * (abs(t) < order)
     return w / w.sum(-1, keepdims=True)
 
 
-def _lanczos_shift(k: jax.Array, d: jax.Array) -> jax.Array:
+def _lanczos_shift(k: jax.Array, d: jax.Array, order: int = LANCZOS_ORDER) -> jax.Array:
     """Factors ``(N, len(k))`` that move a sampled image by ``d`` pixels and read it at the pixels again.
 
     For a whole number of pixels it is the phase ``exp(-i k d)``. In between, a phase would ring over the
-    whole image wherever the image has light at the pixels' highest frequency; this reaches three pixels."""
+    whole image wherever the image has light at the pixels' highest frequency; this reaches ``order`` pixels."""
     whole = jnp.rint(d)
-    j = jnp.arange(-LANCZOS_ORDER, LANCZOS_ORDER + 1, dtype=d.dtype)
-    return jnp.exp(-1j * k * whole[:, None]) * (_lanczos_weights(j - (d - whole)[:, None]) @ jnp.exp(-1j * j[:, None] * k))
+    j = jnp.arange(-order, order + 1, dtype=d.dtype)
+    return jnp.exp(-1j * k * whole[:, None]) * (_lanczos_weights(j - (d - whole)[:, None], order=order) @ jnp.exp(-1j * j[:, None] * k))
 
 
-def _lanczos_transform(k: np.ndarray) -> np.ndarray:
+def _lanczos_transform(k: np.ndarray, order: int = LANCZOS_ORDER) -> np.ndarray:
     """Transform of the kernel at ``k`` [radians per pixel]: that of the interpolated image over that of its samples."""
     fraction = (np.arange(256) + 0.5) / 256
-    t = fraction[:, None] + np.arange(-LANCZOS_ORDER, LANCZOS_ORDER)
-    return np.cos(np.multiply.outer(k, t)).reshape(len(k), -1) @ _lanczos_weights(t, np).ravel() / len(fraction)
+    t = fraction[:, None] + np.arange(-order, order)
+    return np.cos(np.multiply.outer(k, t)).reshape(len(k), -1) @ _lanczos_weights(t, np, order=order).ravel() / len(fraction)
 
 
-@lru_cache(maxsize=16)
-def _shift_factors_np(fft_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+@lru_cache(maxsize=32)
+def _shift_factors_np(fft_size: int, order: int = LANCZOS_ORDER) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Static 1D alternating signs ``(-1)^k`` (folding ``fftshift`` into k-space) and Lanczos kernels."""
     sign_x = np.where((np.arange(fft_size // 2 + 1) & 1) == 0, 1.0, -1.0)
     sign_y = np.where((np.arange(fft_size) & 1) == 0, 1.0, -1.0)
-    kernel = _lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size))
+    kernel = _lanczos_transform(2 * np.pi * np.fft.fftfreq(fft_size), order=order)
     return sign_x, sign_y, kernel[: fft_size // 2 + 1] * sign_x, kernel * sign_y
 
 
@@ -385,6 +385,14 @@ def _fourier_shift(k: jax.Array, d: jax.Array, nyquist: int) -> jax.Array:
     return phase.at[:, nyquist].set(phase[:, nyquist].real)
 
 
+def _resolve_lanczos_order(lanczos: bool | int) -> int:
+    if lanczos is False or lanczos == 0:
+        return 0
+    if lanczos is True:
+        return LANCZOS_ORDER
+    return int(lanczos)
+
+
 def _render(
     flux,
     dx,
@@ -396,17 +404,18 @@ def _render(
     ny: int,
     fft_size: int,
     *,
-    lanczos: bool = True,
+    lanczos: bool | int = True,
 ) -> jax.Array:
     """Stamps of point sources or Sersic galaxies (single or multi-component) with PSF transforms ``psf_k``."""
     dtype = flux.dtype
+    order = _resolve_lanczos_order(lanczos)
     kx_1d, ky_1d = _kgrid_1d(fft_size, dtype)
-    sign_x, sign_y, kx_kern, ky_kern = _shift_factors_np(fft_size)
+    sign_x, sign_y, kx_kern, ky_kern = _shift_factors_np(fft_size, order if order > 0 else LANCZOS_ORDER)
     center_x, center_y = _stamp_center(nx, ny, fft_size)
     x, y = center_x + dx, center_y + dy
     if sersic is None:
-        sx = _lanczos_shift(kx_1d, x) if lanczos else _fourier_shift(kx_1d, x, -1)
-        sy = _lanczos_shift(ky_1d, y) if lanczos else _fourier_shift(ky_1d, y, fft_size // 2)
+        sx = _lanczos_shift(kx_1d, x, order=order) if order > 0 else _fourier_shift(kx_1d, x, -1)
+        sy = _lanczos_shift(ky_1d, y, order=order) if order > 0 else _fourier_shift(ky_1d, y, fft_size // 2)
         px = (flux[:, None] * jnp.asarray(sign_x, dtype)) * sx
         py = jnp.asarray(sign_y, dtype) * sy
         total_k = (psf_k * py[:, :, None]) * px[:, None, :]
@@ -423,8 +432,8 @@ def _render(
                 gal_k = gal_k + w[:, None, None] * _sersic_kspace_from_inv(hlr, n, g1, g2, inv_j, kx2, ky2, kxky)
         else:
             gal_k = _sersic_kspace_from_inv(*sersic, inv_j, kx2, ky2, kxky)
-        fx = kx_kern if lanczos else sign_x
-        fy = ky_kern if lanczos else sign_y
+        fx = kx_kern if order > 0 else sign_x
+        fy = ky_kern if order > 0 else sign_y
         px = (flux[:, None] * jnp.asarray(fx, dtype)) * _fourier_shift(kx_1d, x, -1)
         py = jnp.asarray(fy, dtype) * _fourier_shift(ky_1d, y, fft_size // 2)
         total_k = ((gal_k * psf_k) * py[:, :, None]) * px[:, None, :]
@@ -446,7 +455,7 @@ def render_batch_psf_basis(
     nx: int,
     ny: int,
     fft_size: int,
-    lanczos: bool = True,
+    lanczos: bool | int = True,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with its own PSF from one linear model, shape ``(N, ny, nx)``.
 
@@ -481,9 +490,10 @@ def render_batch_psf_basis(
     nx, ny, fft_size : int
         Stamp shape and the FFT grid it is cropped from. The image is periodic on that
         grid: light beyond ``fft_size / 2`` of the center wraps back into the stamp.
-    lanczos : bool, optional
+    lanczos : bool | int, optional
         If ``True`` (default), interpolate the PSF samples with the Lanczos-3 kernel matching PSFEx.
-        If ``False``, shift and convolve directly in Fourier space without the Lanczos-3 kernel.
+        If a positive integer (e.g. ``7``), use that Lanczos order. If ``False``, shift and convolve
+        directly in Fourier space without a Lanczos kernel.
     """
     if basis_k.ndim == 4:
         pk_ri = jnp.tensordot(psf_coefficients.astype(basis_k.dtype), basis_k, axes=1)
@@ -507,7 +517,7 @@ def render_batch_psf_k(
     nx: int,
     ny: int,
     fft_size: int,
-    lanczos: bool = True,
+    lanczos: bool | int = True,
 ) -> jax.Array:
     """Draw ``N`` stamps from precomputed PSF transforms ``psf_k`` of shape ``(N, fft_size, fft_size // 2 + 1)``."""
     return _render(flux, dx, dy, psf_k, sersic, wcs_jacobian, nx, ny, fft_size, lanczos=lanczos)
@@ -527,7 +537,7 @@ def render_batch(
     nx: int,
     ny: int,
     fft_size: int,
-    lanczos: bool = True,
+    lanczos: bool | int = True,
 ) -> jax.Array:
     """Draw ``N`` stamps, each with a PSF image of its own, shape ``(N, ny, nx)``.
 

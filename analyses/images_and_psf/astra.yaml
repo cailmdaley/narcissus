@@ -159,6 +159,11 @@ decisions:
       ShapePipe reads directly without refitting PSFEx, and `u`/`i` coadds are
       stacked from simulated stars by Fourier shifting in ShapePipe's Tractor
       photometry, so omitting Lanczos-3 preserves the exact donor PSF size.
+      `images.five_band.draw_r` uses Lanczos-7 (`lanczos=7`) by default when
+      rendering MegaCam `r` exposures, suppressing the half-pixel sub-pixel
+      ellipticity oscillation (`4-10e-3` under Lanczos-3) down to `<= 1.2e-4`
+      at 0.50 arcsec seeing while keeping wing ringing 2.6x lower than a pure
+      Fourier shift.
       Values: LANCZOS_ORDER = 3; PsfExField.interpolant = "lanczos3".
     options:
       lanczos_3:
@@ -221,10 +226,12 @@ decisions:
       stars from 96% to 8%. The simulated pairs that Gaia cannot resolve are called
       binaries first. Two sources Gaia does resolve are binaries within 1.5 arcsec
       and never certainly single within 4 arcsec, as in ShapePipe's reading of DR4.
-      `write_gaia_catalogs` writes the two as separate lists in
-      `gaia_binaries.npz`. One list of all stars not certainly single gives the PSF the
-      same stars but takes six tenths of the stars at r = 21 to 21.5, and nine tenths
-      at r = 21.5 to 22, off `STAR_FLAG`.
+      `write_gaia_catalogs` and `write_gaia_dr4_h5` restrict binary and single
+      labels to stars brighter than `GAIA_LIMIT` (G < 21), so faint stars
+      outside Gaia's limit are never certified single. `write_gaia_dr4_h5`
+      writes the full HEALPix-indexed Gaia DR4 HDF5 schema (`gaia_dr4.h5`) so
+      ShapePipe runs its exact real-tile Gaia zero-point calibration, star
+      classification, color lookup, and WCS refinement paths on simulated tiles.
       Values: SINGLE_STAR_EDGES = (19.0, 20.0, 20.5, 21.0, 21.5, 22.0);
       BINARY_VETO_RATE = (0.030, 0.018, 0.008, 0.005, 0.003, 0.002, 0.000);
       SINGLE_STAR_KEEP = (0.960, 0.940, 0.880, 0.760, 0.380, 0.080, 0.010);
@@ -264,13 +271,16 @@ decisions:
       in `ln lambda` between HSC `r` and `i` leaves passive galaxies at
       `z = 0.6` to `0.8` 0.1 mag too blue in `r - i`, and evaluates
       noiseless MegaCam `r` spectral moments `(b_ln, V_DCR)` with `frostz`.
-      `truth.py:like_deep_colors` pairs SKiLLS galaxies to COSMOS2020 templates
-      in `(z, r)` cells with a Gaussian copula (`COLOR_MORPH_RHO = 0.5`)
-      between Sersic index `n` and `g - i`. At fixed `n` color also goes with
-      size, with strength `COLOR_SIZE_RHO` in each bin of `COLOR_Z_EDGES`: in
-      Euclid Q1, redder galaxies beyond `z = 1.25` are larger. The strengths are
-      fitted on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r`
-      agree within 0.05 or 2 sigma, against 6 with no such link.
+      `truth.py:like_deep_colors` computes a Gaussian-copula color quantile
+      (`COLOR_MORPH_RHO = 0.5` with Sersic index `n`, plus orthogonalized
+      `COLOR_SIZE_RHO` with size in each bin of `COLOR_Z_EDGES`) and matches
+      each galaxy to a COSMOS2020 template in its narrow redshift bin
+      (`COLOR_Z_FINE_EDGES`, 0.025 wide below z = 1.5), widening only in
+      redshift when a fine cell holds fewer than 25 templates. That keeps
+      simulated photo-z tracking redshift continuously while preserving the
+      morphology-color correlations. The strengths `COLOR_SIZE_RHO` are fitted
+      on two Euclid tiles; on three others, 12 of 15 cells of `z` and `r` agree
+      within 0.05 or 2 sigma, against 6 with no such link.
       Values: COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09,
       0.09, 0.285, 0.285, 0.285, 0.285); COLOR_MORPH_RHO = 0.5; COSMOS_EXTINCTION[CFHT_u] = 4.807;
       COSMOS_EXTINCTION[HSC_g] = 3.690; COSMOS_EXTINCTION[HSC_r] = 2.715;
@@ -359,14 +369,17 @@ decisions:
       their color: from BP - RP = 0.6 to 2.9 the area changes by 1.2% in g and
       0.19% in z. `images.psf.chromatic.subaru_growth` grows each object's PSF
       by ln(T / T_model) = offset + (p + k / T)(b_ln - ref), with
-      b_ln = -<ln(wavelength / reference)> over the band. In g the constants are
-      ShapePipe's (`colour_term.hsc_g_dlnT`), which corrects the model by them.
-      In z they come from 87,429 single stars in 624 coadds, and ShapePipe has no
-      such term; the slope is 2.5 times the atmosphere's. Galaxies take b_ln
-      from the frostz templates that fit their COSMOS2020 colors, one value for
-      bulge and disk. Refraction is left out: Subaru's corrector removes 97% of it.
-      Values: HSC_Z_P_SEE = 0.158; HSC_Z_DT_OPT_ARCSEC2 = 0.136;
-      HSC_Z_BLN_REF = -0.00158; HSC_Z_OFFSET = 0.00084.
+      b_ln = -<ln(wavelength / reference)> over the band, calling ShapePipe's
+      `colour_term.hsc_g_dlnT` and `colour_term.hsc_z_dlnT` (falling back to the
+      matching `HSC_Z_*` constants when run against older ShapePipe commits). In z
+      the constants come from 88,362 clean single Gaia DR4 stars (G = 18 to 19.5
+      for slopes; 127,372 G = 18 to 20 for offset) in 742 coadds with exact WCS
+      pixel scale and 51x51 ngmix stamps (ShapePipe `9a641618c`). Galaxies take
+      b_ln from the frostz templates that fit their COSMOS2020 colors, split into
+      redder bulge and bluer disk components when `bulge_disk_color_gradient` is
+      enabled. Refraction is left out: Subaru's corrector removes 97% of it.
+      Values: HSC_Z_P_SEE = 0.249; HSC_Z_DT_OPT_ARCSEC2 = 0.1119;
+      HSC_Z_BLN_REF = -0.00160; HSC_Z_OFFSET = 0.00085.
     options:
       fitted_on_stars:
         label: Growth with the object's color, as fitted on single stars
@@ -376,18 +389,16 @@ decisions:
   position_errors:
     label: Position errors of the simulated exposures and coadds
     rationale: >-
-      `images.five_band.draw_r.displaced_wcs` shifts the light of each r chip,
-      and of each g and z coadd, off the WCS that its header states, by
-      a normal draw per axis. The headers don't change, so the measurement cannot
-      know. In r the rms is what ShapePipe's fit to Gaia DR4 leaves on held-out
-      stars (5.8 mas per exposure), because that fit doesn't run on simulations.
-      In g and z it is the full offset from the r coadd, measured on
-      21,000 isolated galaxies of r = 19.5 to 21.5 on 35 real tiles from the
-      covariance of random halves; ShapePipe measures it on each tile and takes
-      it out of g and z. Within a tile the real offsets vary by a further 6 mas
-      in g and 9 mas in z, which is left out. In u and i the PSF is stacked on the
-      donor's stars at their r positions, so it carries that tile's own offset (14
-      and 27 mas rms on the sky) and nothing is added.
+      `images.five_band.draw_r._chip_astrometry_shift` displaces objects on
+      each `r` chip by a spatially correlated Matérn-5/6 astrometric field
+      (`ASTROMETRY_LENGTH_ARCMIN = 2.0`), so ShapePipe's Gaia DR4 WCS
+      refinement runs on simulated exposures and leaves a realistic ~5 mas
+      residual. `displaced_wcs` shifts each `g` and `z` coadd off the WCS that
+      its header states by a normal draw per axis (`POSITION_ERRORS_GRZ`);
+      ShapePipe measures and removes that tile-level offset in `g` and `z`. In
+      `u` and `i` the PSF is stacked on the donor's stars at their `r`
+      positions, so it carries that tile's own offset (14 and 27 mas rms on the
+      sky) and nothing is added.
       Values: POSITION_ERRORS_GRZ = (9.0, 6.0, 28.0).
     options:
       as_measured_on_the_sky:
@@ -403,15 +414,45 @@ decisions:
       bright as the model at 2.6 arcsec. `five_band.draw_coadd.light_beyond_psf`
       measures star minus model on the donor's own stars, with ShapePipe's
       `missing_light`, and every star and galaxy in g and z is drawn with it. The
-      coadd still carries the model alone, so ShapePipe meets the same mismatch
-      as on the sky. The light comes on top of a model of unit sum, because
-      fluxes are calibrated on fits of that model. It doesn't follow color, which
+      coadd still carries the model alone, and the combined PSF plus outer wing
+      is normalized to unit total flux so Tractor (which adds `with_missing_light`
+      and normalizes to unit sum) recovers unbiased total fluxes while meeting
+      the same wing mismatch as on the sky. It doesn't follow color, which
       it doesn't on real stars beyond 2 arcsec.
     options:
       measured_on_donor_stars:
         label: The donor's stars minus its PSF model, in rings from 8 to 42 pixels
       model_alone:
         label: Nothing beyond the model, so the PSF that ShapePipe reads is exact
+
+  subaru_visits:
+    label: Visits that a simulated Subaru coadd lacks where its PSF model counts them
+    rationale: >-
+      Subaru coadds hold nothing of a visit on dead amplifiers and at the edges of
+      its chips, although the PSF model inside the coadd counts it there, and
+      ShapePipe takes such visits out of the PSF. `five_band.draw_coadd.HscPsf`
+      draws with the visits that ShapePipe finds in the donor. The drawn coadd
+      carries the donor's mask planes (all but those that mark its own objects)
+      and, through `visit_depth`, its steps in depth, so that ShapePipe finds them
+      again as on the sky. A coadd without the plane REJECTED would skip that step.
+    options:
+      as_in_the_donor:
+        label: The donor's visits at each place, with its mask planes and steps in depth
+      every_visit_of_the_model:
+        label: Every visit that the PSF model counts, with a smooth depth
+
+  panstarrs_z:
+    label: Magnitudes in Pan-STARRS z
+    rationale: >-
+      A quarter of the survey's tiles have z from Pan-STARRS alone. Its z - z(Subaru)
+      is a multiple of i - z, fitted to the galaxy templates below z = 3 and to 28
+      Pickles stars; the first number is for galaxies and leaves 0.05 mag rms, the second for stars and leaves 0.006.
+      Values: Z2_COLOR = (0.15, 0.11).
+    options:
+      linear_in_i_minus_z:
+        label: Subaru z plus a multiple of i - z
+      same_as_subaru:
+        label: Subaru z unchanged
 
   dead_pixels:
     label: What a simulated exposure holds on the dead pixels of its chip
@@ -467,6 +508,26 @@ decisions:
         label: Links within 4 arcsec that include a galaxy of r < 26
       anchors_brighter_than_24_5:
         label: Links within 4 arcsec that include a galaxy of r < 24.5
+
+  real_galaxy_morphology:
+    label: Rescaling of SKiLLS galaxy Sérsic indices and ellipticities to real UNIONS distributions
+    rationale: >-
+      Raw SKiLLS catalogs put too many high-n spheroids at large sizes (HLR > 0.4 arcsec,
+      where real UNIONS galaxies are predominantly exponential disks with median TRACTOR_N
+      0.66-0.79 and N > 2 fraction 8-13%) and over-elliptical compact galaxies at small sizes
+      (T_gal = 0.04-0.18 arcsec^2, where real rms(e) is 4-6% rounder). `like_real_profiles_and_shapes`
+      rescales SKiLLS `sersic_n` and intrinsic ellipticity `e` smoothly vs circularized HLR
+      using empirical knots calibrated from 80 real `last_995` tiles (1.53M galaxies) against
+      simulated `smoke-564097e` (`8bf84a9f1`, 55k matched galaxies at r < 24.5), preserving the
+      rank order of `sersic_n` at fixed size so `COLOR_MORPH_RHO` is unchanged.
+      Values: MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75);
+      MORPH_N_SCALE = (1.16, 1.12, 1.01, 0.89, 0.77, 0.74, 0.73, 0.72);
+      MORPH_E_SCALE = (0.95, 0.95, 0.96, 1.01, 1.04, 1.05, 1.08, 1.11).
+    options:
+      matched_to_unions_last_995:
+        label: Smooth HLR-dependent rescaling of Sersic n and intrinsic ellipticity to real UNIONS
+      raw_skills_morphology:
+        label: Unmodified SKiLLS Sersic indices and axis ratios
 
   measurement_matching_and_response:
     label: Hungarian truth matching and shear response from metacalibrated images

@@ -44,7 +44,7 @@ from ..contracts.truth import (
     _gnomonic_deproject_west_north,
     _gnomonic_project_west_north,
 )
-from ..cosmology.theory import RadialWindow
+from ..cosmology.theory import RadialWindow, _membership_windows
 from ..fields import lensing, sht
 from . import catalog, clustering, population, shapes
 
@@ -352,8 +352,9 @@ def sample_sources(
         half-light radii are passed to `select`.
     select
         Optional callable `select(obs) -> mask_or_weight` receiving a dict with
-        keys `"flux"`, `"flux_err"`, `"mag"`, `"snr"`, `"hlr"`, `"radius"`,
-        `"z"`, `"population"`, `"ra"`, `"dec"`, `"kappa"`, `"magnification"`.
+        keys `"flux"`, `"flux_err"`, `"mag"`, `"snr"`, `"hlr"`, `"sersic_n"`,
+        `"radius"`, `"z"`, `"population"`, `"ra"`, `"dec"`, `"kappa"`,
+        `"magnification"`.
         Returns either a boolean mask `(N,)` or nonnegative weights `(N,)`.
         Defaults to `(flux[:, det] > 0) & (mag[:, det] < mag_limit)`.
     source_clustering
@@ -389,6 +390,9 @@ def sample_sources(
         studies.
     visibility
         Optional HEALPix RING visibility mask in `[0, 1]`, shape `(npix,)`.
+        Applied when drawing source-plane positions `(ra_true, dec_true)` before
+        deflection; pad small patch masks by a few arcminutes if exact deflected
+        boundary completeness is needed.
     delta_alm
         Optional shell overdensity `alm` `(S, nalm)` for exact off-grid
         sub-pixel positions in `clustering.sample_galaxies`.
@@ -439,9 +443,10 @@ def sample_sources(
     sh_parts: list[np.ndarray] = []
     pop_parts: list[np.ndarray] = []
 
+    mem_shells = _membership_windows(shells)
     for p_idx, (k_p, b_p) in enumerate(((k_blue, biases[0]), (k_red, biases[1]))):
         ngal_p = 0.0
-        for sh in shells:
+        for sh in mem_shells:
             z_s, nz_s = clustering.restrict_nz(z_tab, nz_pop[p_idx], sh)
             ngal_p += float(np.trapezoid(nz_s, z_s))
         ngal_p *= float(density_scale)
@@ -449,7 +454,7 @@ def sample_sources(
             continue
         cat_p = clustering.sample_galaxies(
             deltas,
-            shells,
+            mem_shells,
             z_tab,
             nz_pop[p_idx],
             ngal_p,
@@ -501,6 +506,7 @@ def sample_sources(
     )
     flux_true = np.asarray(props.flux, dtype=np.float64)
     hlr_true = np.asarray(props.hlr, dtype=np.float64)
+    sersic_n_all = np.asarray(props.sersic_n, dtype=np.float64)
     e1_int_all = np.asarray(props.e1, dtype=np.float64) if shape_noise else np.zeros(n_parent, dtype=np.float64)
     e2_int_all = np.asarray(props.e2, dtype=np.float64) if shape_noise else np.zeros(n_parent, dtype=np.float64)
 
@@ -560,6 +566,7 @@ def sample_sources(
             "mag": mag_obs,
             "snr": snr,
             "hlr": hlr_mag,
+            "sersic_n": sersic_n_all,
             "radius": radius_obs,
             "z": z_all,
             "population": pop_all,
@@ -652,7 +659,7 @@ def sample_sources(
         flux_true=flux_true[keep],
         hlr=hlr_mag[keep],
         hlr_true=hlr_true[keep],
-        sersic_n=np.asarray(props.sersic_n, dtype=np.float64)[keep],
+        sersic_n=sersic_n_all[keep],
         radius=radius_obs[keep],
         weight=weight_sel,
         n_parent=n_parent,

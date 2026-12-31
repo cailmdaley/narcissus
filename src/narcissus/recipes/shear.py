@@ -148,6 +148,10 @@ def _paint_and_observe(
         intrinsic_shear=gamma_ia, reduced_shear=not has_src_effects, composition="seitz_schneider",
         spin2="IAU", lmax=int(cond["lmax"]),
     ).as_dict()
+    if has_src_effects:
+        # `eff_shear_alm` holds reduced shear `g`, so `paint_sources(..., reduced_shear=False).as_dict()`
+        # places `g` in `c["gamma"]`; restore shear `gamma = g * (1 - kappa)` so observers never divide twice.
+        c["gamma"] = c["gamma"] * (1.0 - c["kappa"])[:, None]
     c_hat = cond["observe"](c, {**cond, "m": theta["m"]}, obs_latents)
     n_bins = int(np.asarray(cond["nz"]).shape[0])
     f_hat, norms = catalog.weighted_shear_maps(

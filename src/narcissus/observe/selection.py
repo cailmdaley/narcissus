@@ -48,7 +48,7 @@ import numpy as np
 
 from ..fields import lognormal, sht
 from ..galaxies import clustering, population
-from ..cosmology.theory import RadialWindow
+from ..cosmology.theory import RadialWindow, _membership_windows
 
 __all__ = [
     "standardize_templates",
@@ -989,8 +989,9 @@ def _shell_bin_matrix(z_edges: np.ndarray, shells: Sequence[RadialWindow], n_sub
     z_edges = np.asarray(z_edges, dtype=np.float64)
     t = (np.arange(n_sub) + 0.5) / n_sub
     zs = z_edges[:-1, None] + np.diff(z_edges)[:, None] * t[None, :]
+    mem_shells = _membership_windows(shells)
     return np.stack(
-        [np.interp(zs, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0).mean(axis=1) for sh in shells]
+        [np.interp(zs, np.asarray(sh.za), np.asarray(sh.wa), left=0.0, right=0.0).mean(axis=1) for sh in mem_shells]
     )
 
 

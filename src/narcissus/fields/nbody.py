@@ -504,6 +504,7 @@ def lpt(delta: jax.Array, box_size: float) -> tuple[jax.Array, jax.Array]:
     """
     n = delta.shape[0]
     kvec = _wavevectors(n, box_size, delta.dtype)
+    kd = _deriv_wavevectors(n, box_size, delta.dtype)
     k2 = sum(k**2 for k in kvec)
     inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
     phi_k = -jnp.fft.rfftn(delta) * inv_k2
@@ -511,13 +512,13 @@ def lpt(delta: jax.Array, box_size: float) -> tuple[jax.Array, jax.Array]:
     def real(field_k):
         return jnp.fft.irfftn(field_k, s=delta.shape)
 
-    psi1 = jnp.stack([real(-1j * k * phi_k) for k in kvec], axis=-1)
+    psi1 = jnp.stack([real(-1j * k * phi_k) for k in kd], axis=-1)
     phi_ii = [real(-kvec[i] ** 2 * phi_k) for i in range(3)]
     source = phi_ii[0] * phi_ii[1] + phi_ii[0] * phi_ii[2] + phi_ii[1] * phi_ii[2]
     for i, j in ((0, 1), (0, 2), (1, 2)):
-        source = source - real(-kvec[i] * kvec[j] * phi_k) ** 2
+        source = source - real(-kd[i] * kd[j] * phi_k) ** 2
     phi2_k = -jnp.fft.rfftn(source) * inv_k2
-    psi2 = jnp.stack([real(1j * k * phi2_k) for k in kvec], axis=-1)
+    psi2 = jnp.stack([real(1j * k * phi2_k) for k in kd], axis=-1)
     return psi1, psi2
 
 
@@ -723,13 +724,19 @@ def lagrangian_fields(delta: jax.Array, box_size: float, operators: Sequence[str
     cols = _columns(operators)
     n = delta.shape[0]
     kvec = _wavevectors(n, box_size, delta.dtype)
+    kd = _deriv_wavevectors(n, box_size, delta.dtype)
     k2 = sum(k**2 for k in kvec)
     inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
 
     def tidal(field_k, factor=1.0):
         """`factor * D_ab field` as the five independent components."""
-        return [jnp.fft.irfftn(factor * jnp.where(k2 > 0, kvec[a] * kvec[b] * inv_k2 - (a == b) / 3.0, 0.0) * field_k, s=delta.shape)
-                for a, b in _PAIRS]
+        return [
+            jnp.fft.irfftn(
+                factor * jnp.where(k2 > 0, (kvec[a] * kvec[b] if a == b else kd[a] * kd[b]) * inv_k2 - (a == b) / 3.0, 0.0) * field_k,
+                s=delta.shape,
+            )
+            for a, b in _PAIRS
+        ]
 
     def square(t):
         zz = -t[0] - t[1]
@@ -1518,6 +1525,16 @@ def _wavevectors(n: int, box_size: float, dtype) -> tuple[jax.Array, jax.Array, 
     k = jnp.asarray(np.fft.fftfreq(n, 1.0 / n) * kf, dtype=dtype)
     kz = jnp.asarray(np.fft.rfftfreq(n, 1.0 / n) * kf, dtype=dtype)
     return k[:, None, None], k[None, :, None], kz[None, None, :]
+
+
+def _deriv_wavevectors(n: int, box_size: float, dtype) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Wavenumbers for odd spectral derivatives, zeroed on each axis's Nyquist plane when `n` is even."""
+    kx, ky, kz = _wavevectors(n, box_size, dtype)
+    if n % 2 == 0:
+        kx = kx.at[n // 2, 0, 0].set(0.0)
+        ky = ky.at[0, n // 2, 0].set(0.0)
+        kz = kz.at[0, 0, n // 2].set(0.0)
+    return kx, ky, kz
 
 
 def _lattice(n: int, box_size: float, dtype) -> jax.Array:

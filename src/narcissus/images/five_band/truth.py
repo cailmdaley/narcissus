@@ -4,7 +4,7 @@ SKiLLS galaxies (`r < 27`) keep their own clustering: their patch is moved onto 
 By default their magnitudes are shifted to the deep-field counts in each redshift slice
 (`deep_counts_and_colors.npz`, which also supplies five-band COSMOS2020 colors and spectral
 moments, and the colors of real stars). Positions are arcsec toward West and North on the tangent plane at `centre`, good to
-1 mas. A block with `ebv` (SFD E(B-V), mag) dims and reddens its galaxies by the Milky Way's dust
+1 mas. The Milky Way's dust dims and reddens each galaxy by the E(B-V) [mag] that ShapePipe reads at its place
 (`milky_way_dust`); every `gal_` magnitude and spectral moment is then as observed. Stars are
 uniform at the block's density, with TRILEGAL magnitudes and the colors of real stars, and a few in a hundred
 are close pairs.
@@ -26,7 +26,7 @@ from scipy.special import ndtr, ndtri
 from scipy.stats import rankdata
 
 from narcissus.galaxies.shapes import compose_ellipticity
-from narcissus.images.morphology import bulge_disk_parameters
+from narcissus.images.morphology import BULGE_DISK_COLOR_OFFSETS, band_bulge_fraction, bulge_disk_parameters
 from narcissus.images.pairing import friends_of_friends, quarter_turn, shear_in_groups
 from narcissus.images.psf.chromatic import (
     SUBARU_LAM_REF_NM,
@@ -46,7 +46,14 @@ N_SLICES = len(SLICES) + 1
 SHEAR = 0.025  # per component
 ARMS = {"r0p": ("0", 1), "r0m": ("0", -1), "r9p": ("90", 1), "r9m": ("90", -1)}  # turn angle, noise sign
 COLOR_Z_EDGES = np.array([0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.00, 1.25, 1.60, 2.20, 3.00, 10.0])
+COLOR_Z_FINE_EDGES = np.concatenate(
+    [np.arange(0.0, 1.5, 0.025), np.arange(1.5, 2.5, 0.05), np.arange(2.5, 3.5, 0.1), [3.5, 4.0, 10.0]]
+)
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
+# Median SFD E(B-V) [mag] of the real UNIONS stars stored in `deep_counts_and_colors.npz`.
+STAR_COLOR_REF_EBV = 0.025
+# Bandpass extinction coefficients A_b / E(B-V) matching ShapePipe's Tractor dereddening.
+_STAR_EXT_COEFF = {"u": 4.239, "g": 3.303, "r": 2.285, "i": 1.698, "z": 1.263}
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
 COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and g - i color
 # The same between size and g - i at fixed n, for each bin of COLOR_Z_EDGES: from two Euclid Q1 tiles, tested on three others
@@ -165,53 +172,34 @@ def like_deep_colors(
 
     The moments are ``(b_ln, V_DCR)`` of `r`, and ``b_ln`` of Subaru `g` and `z` where the table has them.
 
-    Within each ``(z, r)`` cell, pairs galaxies to COSMOS2020 templates via a Gaussian copula
-    between Sérsic index ``n`` and ``g - i`` color (correlation ``COLOR_MORPH_RHO``), preserving
-    the full joint 4D COSMOS2020 color distribution while keeping redder galaxies more concentrated.
-    With ``hlr``, color also goes with size at the same ``n``, with correlation ``COLOR_SIZE_RHO`` in each
-    redshift bin; the correlation with ``n`` stays as it is.
+    Within each coarse ``(z, r)`` cell (`COLOR_Z_EDGES`, `COLOR_R_EDGES`), computes a Gaussian-copula
+    color quantile ``q`` from Sérsic index ``n`` (correlation ``COLOR_MORPH_RHO``) and, when ``hlr`` is
+    supplied, size at fixed ``n`` (``COLOR_SIZE_RHO``). Each galaxy then takes the ``q``-th ``g - i``
+    quantile among COSMOS2020 templates in its narrow redshift bin (`COLOR_Z_FINE_EDGES`, widening only
+    in redshift when a bin holds fewer than 25 templates), so colors track redshift continuously while
+    preserving the joint 4D color distribution and morphology-color correlations.
     """
     n_gal = len(mag_r)
-    cr, cz = table["col_r"], table["col_z"]
-    cgi = table["col_gr"] + table["col_ri"]
+    cr, cz = np.asarray(table["col_r"], dtype=np.float64), np.asarray(table["col_z"], dtype=np.float64)
+    cgi = np.asarray(table["col_gr"], dtype=np.float64) + np.asarray(table["col_ri"], dtype=np.float64)
     n_z = len(COLOR_Z_EDGES) - 1
     n_r = len(COLOR_R_EDGES) - 1
     gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, n_z - 1)
     gr = np.clip(np.digitize(mag_r, COLOR_R_EDGES) - 1, 0, n_r - 1)
-    tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, n_z - 1)
-    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, n_r - 1)
 
-    # Bucket galaxies and templates by (iz, ir) in one stable pass (preserves exact row order per cell).
+    # Step 1: copula color quantile q in each coarse (iz, ir) cell where sample size is large.
     g_cell = gz * n_r + gr
     g_idx = np.argsort(g_cell, kind="stable")
     g_bounds = np.searchsorted(g_cell[g_idx], np.arange(n_z * n_r + 1))
-
-    t_cell = tz * n_r + tr
-    t_idx = np.argsort(t_cell, kind="stable")
-    t_bounds = np.searchsorted(t_cell[t_idx], np.arange(n_z * n_r + 1))
-    tz_idx = np.argsort(tz, kind="stable")
-    tz_bounds = np.searchsorted(tz[tz_idx], np.arange(n_z + 1))
-    all_t = np.arange(len(cr))
     sqrt_one_minus_rho2 = np.sqrt(1.0 - COLOR_MORPH_RHO**2)
 
-    pick = np.empty(n_gal, dtype=np.int64)
+    q_all = np.empty(n_gal, dtype=np.float64)
     for iz in range(n_z):
-        in_z_t = tz_idx[tz_bounds[iz] : tz_bounds[iz + 1]]
-        if len(in_z_t) == 0:
-            in_z_t = all_t
-        in_z_sorted = None
         for ir in range(n_r):
             c = iz * n_r + ir
             gi = g_idx[g_bounds[c] : g_bounds[c + 1]]
             if len(gi) == 0:
                 continue
-            ti = t_idx[t_bounds[c] : t_bounds[c + 1]]
-            if len(ti) < 20:
-                if in_z_sorted is None:
-                    in_z_sorted = in_z_t[np.argsort(cgi[in_z_t], kind="stable")]
-                ti_sorted = in_z_sorted
-            else:
-                ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
             perm = np.argsort(sersic_n[gi], kind="stable")
             order = np.empty(len(gi), dtype=np.intp)
             order[perm] = np.arange(len(gi))
@@ -220,12 +208,63 @@ def like_deep_colors(
             if hlr is not None and len(gi) > 20:
                 score_size = ndtri((rankdata(hlr[gi], method="ordinal") - 0.5) / len(gi))
                 score_size -= score_n * (score_size @ score_n) / (score_n @ score_n)
-                score_size /= score_size.std()
-                rho = COLOR_SIZE_RHO[iz]
-                rest = rho * score_size + np.sqrt(1.0 - rho**2) * rest
+                std = score_size.std()
+                if std > 0:
+                    score_size /= std
+                    rho = COLOR_SIZE_RHO[iz]
+                    rest = rho * score_size + np.sqrt(1.0 - rho**2) * rest
             score = COLOR_MORPH_RHO * score_n + sqrt_one_minus_rho2 * rest
-            q = ndtr(score)
-            idx = np.clip((q * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
+            q_all[gi] = ndtr(score)
+
+    # Step 2: match each galaxy to a COSMOS2020 template in its fine (iz_fine, ir) cell.
+    n_zf = len(COLOR_Z_FINE_EDGES) - 1
+    gzf = np.clip(np.digitize(z, COLOR_Z_FINE_EDGES) - 1, 0, n_zf - 1)
+    tzf = np.clip(np.digitize(cz, COLOR_Z_FINE_EDGES) - 1, 0, n_zf - 1)
+    tr = np.clip(np.digitize(cr, COLOR_R_EDGES) - 1, 0, n_r - 1)
+
+    gf_cell = gzf * n_r + gr
+    gf_idx = np.argsort(gf_cell, kind="stable")
+    gf_bounds = np.searchsorted(gf_cell[gf_idx], np.arange(n_zf * n_r + 1))
+
+    tf_cell = tzf * n_r + tr
+    tf_idx = np.argsort(tf_cell, kind="stable")
+    tf_bounds = np.searchsorted(tf_cell[tf_idx], np.arange(n_zf * n_r + 1))
+
+    # Templates sorted by redshift within each r bin and globally for sparse-cell fallback.
+    r_z_order = []
+    for ir in range(n_r):
+        in_r = np.flatnonzero(tr == ir)
+        ord_r = in_r[np.argsort(cz[in_r], kind="stable")] if len(in_r) else in_r
+        r_z_order.append((ord_r, cz[ord_r] if len(ord_r) else np.empty(0, dtype=np.float64)))
+    all_z_ord = np.argsort(cz, kind="stable")
+    all_cz = cz[all_z_ord]
+
+    def _nearest_in_z(ord_idx: np.ndarray, z_sorted: np.ndarray, z_target: float, k: int = 40) -> np.ndarray:
+        m = len(ord_idx)
+        if m <= k:
+            return ord_idx
+        pos = int(np.searchsorted(z_sorted, z_target))
+        lo = max(0, min(pos - k // 2, m - k))
+        return ord_idx[lo : lo + k]
+
+    pick = np.empty(n_gal, dtype=np.int64)
+    for izf in range(n_zf):
+        for ir in range(n_r):
+            c = izf * n_r + ir
+            gi = gf_idx[gf_bounds[c] : gf_bounds[c + 1]]
+            if len(gi) == 0:
+                continue
+            ti = tf_idx[tf_bounds[c] : tf_bounds[c + 1]]
+            if len(ti) < 25:
+                z_mid = float(np.median(z[gi]))
+                ord_r, z_r = r_z_order[ir]
+                cand = _nearest_in_z(ord_r, z_r, z_mid, k=40) if len(ord_r) >= 25 else np.empty(0, dtype=np.int64)
+                if len(cand) >= 25 and float(np.max(np.abs(cz[cand] - z_mid))) <= 0.25:
+                    ti = cand
+                else:
+                    ti = _nearest_in_z(all_z_ord, all_cz, z_mid, k=40)
+            ti_sorted = ti[np.argsort(cgi[ti], kind="stable")]
+            idx = np.clip((q_all[gi] * len(ti_sorted)).astype(np.int64), 0, len(ti_sorted) - 1)
             pick[gi] = ti_sorted[idx]
 
     r = np.asarray(mag_r, dtype=np.float64)
@@ -237,6 +276,57 @@ def like_deep_colors(
         "B_LN": table["col_bln"][pick].astype("f4"),
         "V_DCR": table["col_vdcr"][pick].astype("f4"),
     } | {f"B_LN_HSC_{b}": table[f"col_bln_hsc_{b.lower()}"][pick].astype("f4") for b in "GZ" if f"col_bln_hsc_{b.lower()}" in table}
+
+
+def bulge_disk_chromatic_moments(
+    z: np.ndarray,
+    bulge_frac_r: np.ndarray,
+    gal_moments: dict[str, np.ndarray],
+    table: Any,
+) -> dict[str, np.ndarray]:
+    """Split each galaxy's spectral moments into redder bulge and bluer disk components.
+
+    Uses the COSMOS2020 redshift-binned regression slope ``Cov(m, g - r) / Var(g - r)`` times
+    ``BULGE_DISK_COLOR_OFFSETS["g"]`` (``+0.55 mag`` bulge-minus-disk ``g - r`` contrast, including
+    the 4000 A break across bands) and conserves ``f_b * m_bulge + (1 - f_b) * m_disk = m_gal``
+    identically in each band (``r``, Subaru ``g``, Subaru ``z``).
+    """
+    cz = np.asarray(table["col_z"], dtype=np.float64)
+    cgr = np.asarray(table["col_gr"], dtype=np.float64)
+    delta_gr = float(BULGE_DISK_COLOR_OFFSETS["g"])
+    n_z = len(COLOR_Z_EDGES) - 1
+    gz = np.clip(np.digitize(z, COLOR_Z_EDGES) - 1, 0, n_z - 1)
+    tz = np.clip(np.digitize(cz, COLOR_Z_EDGES) - 1, 0, n_z - 1)
+
+    spec_map = [
+        ("B_LN", "col_bln", "r"),
+        ("V_DCR", "col_vdcr", "r"),
+        ("B_LN_HSC_G", "col_bln_hsc_g", "g"),
+        ("B_LN_HSC_Z", "col_bln_hsc_z", "z"),
+    ]
+    out: dict[str, np.ndarray] = {}
+    f_r = np.clip(np.asarray(bulge_frac_r, dtype=np.float64), 0.0, 1.0)
+    for gal_key, tab_key, band in spec_map:
+        if gal_key not in gal_moments or tab_key not in table:
+            continue
+        cm = np.asarray(table[tab_key], dtype=np.float64)
+        slopes = np.zeros(n_z, dtype=np.float64)
+        ok_all = np.isfinite(cgr) & np.isfinite(cm)
+        var_all = float(np.var(cgr[ok_all])) if ok_all.sum() > 10 else 0.0
+        fallback = float(np.cov(cgr[ok_all], cm[ok_all])[0, 1] / var_all) if var_all > 1e-6 else 0.0
+        for iz in range(n_z):
+            m = ok_all & (tz == iz)
+            if m.sum() >= 30:
+                vx = float(np.var(cgr[m]))
+                slopes[iz] = float(np.cov(cgr[m], cm[m])[0, 1] / vx) if vx > 1e-6 else fallback
+            else:
+                slopes[iz] = fallback
+        dm = slopes[gz] * delta_gr
+        f_b = f_r if band == "r" else band_bulge_fraction(f_r, band)
+        base = np.asarray(gal_moments[gal_key], dtype=np.float64)
+        out[f"{gal_key}_BULGE"] = (base + (1.0 - f_b) * dm).astype("f4")
+        out[f"{gal_key}_DISK"] = (base - f_b * dm).astype("f4")
+    return out
 
 
 # @sc [decision:galaxies_and_survey.galactic_extinction_law]
@@ -269,6 +359,15 @@ def milky_way_dust(ebv: float) -> tuple[dict[str, float], dict[str, float]]:
             ]
             shifts["V_DCR"] = float(v_dcr[1] - v_dcr[0])
     return extinction, shifts
+
+
+def dust_changes(ebv: np.ndarray) -> dict[str, np.ndarray]:
+    """What `milky_way_dust` adds to the magnitudes and spectral moments of galaxies behind the reddening ``ebv`` of each."""
+    if not ebv.any():
+        return {}
+    nodes = np.linspace(0, ebv.max(), 9)[1:]
+    found = [{"MAG": a["r"]} | shifts | {f"MAG_{b}": a[b] for b in "ugiz"} for a, shifts in map(milky_way_dust, nodes)]
+    return {k: np.interp(ebv, [0, *nodes], [0, *(f[k] for f in found)]) for k in found[0]}
 
 
 # @sc [decision:images_and_psf.star_colors]
@@ -440,16 +539,86 @@ def resolve_counts_path(
     raise FileNotFoundError(f"No table of deep counts and colors at {table}; pass counts=TABLE or no_counts=True.")
 
 
+def _apply_star_dust_and_bprp(star_cols: dict[str, np.ndarray], star_ebv: np.ndarray) -> dict[str, np.ndarray]:
+    """Adjust five-band star colors from `STAR_COLOR_REF_EBV` to ``star_ebv`` and align ``BP_RP`` to ShapePipe's Gaia locus."""
+    out = dict(star_cols)
+    out["EBV"] = star_ebv.astype("f4")
+    if "MAG_g" not in out or "MAG_i" not in out:
+        return out
+    delta = star_ebv - STAR_COLOR_REF_EBV
+    r = out["MAG"].astype(np.float64)
+    for b in "ugiz":
+        key = f"MAG_{b}"
+        if key in out:
+            out[key] = (out[key].astype(np.float64) + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * delta).astype("f4")
+    g, i = out["MAG_g"].astype(np.float64), out["MAG_i"].astype(np.float64)
+    b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
+    try:
+        from shapepipe.modules.tractor_package import gaia_zp
+
+        g0 = g - _STAR_EXT_COEFF["g"] * star_ebv
+        i0 = i - _STAR_EXT_COEFF["i"] * star_ebv
+        loc_gi = gaia_zp.LOCUS_TABLES["g"][2] - gaia_zp.LOCUS_TABLES["i"][2]
+        ord_gi = np.argsort(loc_gi)
+        bp0 = np.interp(g0 - i0, loc_gi[ord_gi], gaia_zp.BPRP_KNOTS[ord_gi])
+        bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * star_ebv
+    except ImportError:
+        bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)
+    out["BP_RP"] = bp_rp.astype("f4")
+    out["B_LN"] = b_ln.astype("f4")
+    out["V_DCR"] = v_dcr.astype("f4")
+    for b in SUBARU_LAM_REF_NM:
+        out[f"B_LN_HSC_{b.upper()}"] = subaru_star_moments(b, bp_rp).astype("f4")
+    return out
+
+
+# Empirical SKiLLS -> real UNIONS morphology and ellipticity rescaling knots vs circularized HLR [arcsec],
+# calibrated from 80 real last_995 tiles (1.53M galaxies) vs smoke-564097e (55k matched galaxies at r < 24.5).
+# Compact real galaxies are rounder and more concentrated; resolved real galaxies are flatter, diskier (lower n),
+# and more elliptical than SKiLLS.
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75)
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_N_SCALE = (1.16, 1.12, 1.01, 0.89, 0.77, 0.74, 0.73, 0.72)
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_E_SCALE = (0.95, 0.95, 0.96, 1.01, 1.04, 1.05, 1.08, 1.11)
+
+
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+def like_real_profiles_and_shapes(
+    hlr: np.ndarray,
+    sersic_n: np.ndarray,
+    q: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Adjust SKiLLS Sérsic indices and axis ratios vs ``hlr`` to match real UNIONS profiles and ``rms(e)``.
+
+    Preserves the rank order of ``sersic_n`` at fixed size (keeping ``COLOR_MORPH_RHO`` intact)
+    and clips ``sersic_n`` to ``[0.3, 6.2]`` and ``q`` to ``[0.05, 1.0]``.
+    """
+    hlr_a = np.asarray(hlr, dtype=np.float64)
+    n_a = np.asarray(sersic_n, dtype=np.float64)
+    q_a = np.clip(np.asarray(q, dtype=np.float64), 0.05, 1.0)
+    n_scale = np.interp(hlr_a, MORPH_HLR_KNOTS, MORPH_N_SCALE)
+    e_scale = np.interp(hlr_a, MORPH_HLR_KNOTS, MORPH_E_SCALE)
+    n_out = np.clip(n_a * n_scale, 0.3, 6.2)
+    e_in = (1.0 - q_a) / (1.0 + q_a)
+    e_out = np.clip(e_in * e_scale, 0.0, 0.90)
+    q_out = np.clip((1.0 - e_out) / (1.0 + e_out), 0.05, 1.0)
+    return n_out, q_out
+
+
 def build_truth(
     cfg: dict[str, Any],
     out: str | Path,
     *,
+    dust_map: str | Path,
     mode: str = "shears",
     make_arms: Callable | None = None,
     counts: str | Path | None = None,
     colors: str | Path | None = None,
     bulge_disk: bool = True,
     binaries: bool = True,
+    match_real_morphology: bool = True,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 
@@ -457,10 +626,12 @@ def build_truth(
     ----------
     cfg
         Block description dict (tiles, tile_centres, exposure_corners, star_density, seed,
-        patch_centre, skills, star_magnitudes, optional ebv). ``quarter_turns`` turns the galaxy catalog
+        patch_centre, skills, star_magnitudes). ``quarter_turns`` turns the galaxy catalog
         that many times by 90 degrees about the patch's center.
     out
         Output ``.npz`` path.
+    dust_map
+        HEALPix map of E(B-V), the one that ShapePipe corrects the fluxes with.
     mode
         Arm layout name: ``"shears"`` (default), ``"slices"``, or ``"quarter_turns"``. Ignored
         when ``make_arms`` is supplied explicitly.
@@ -498,6 +669,8 @@ def build_truth(
     q = np.clip(g["Q"], 0.05, 1.0)
     hlr = g["RE"] * np.sqrt(q)
     sersic_n = np.clip(g["N"], 0.3, 6.2)
+    if match_real_morphology:
+        sersic_n, q = like_real_profiles_and_shapes(hlr, sersic_n, q)
     e = (1 - q) / (1 + q)
     e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
     if bulge_disk:
@@ -544,12 +717,19 @@ def build_truth(
     )
     if color_table is not None:
         gal |= like_deep_colors(g["MAG"], g["Z"], sersic_n, color_table, np.random.default_rng([cfg["seed"], 4]), hlr)
-    ebv = cfg.get("ebv", 0.0)
-    if ebv:
-        extinction, moments = milky_way_dust(ebv)
-        shift = {"MAG": extinction["r"]} | moments | {f"MAG_{b}": extinction[b] for b in "ugiz"}
-        gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
-        print(f"Milky Way dust E(B-V) = {ebv}: " + ", ".join(f"{k} {v:+.3g}" for k, v in shift.items()))
+        if bulge_disk:
+            gal |= bulge_disk_chromatic_moments(g["Z"], gal["BULGE_FRAC"], gal, color_table)
+    from shapepipe.modules.tractor_package.tile import lookup_ebv
+
+    gal["EBV"] = lookup_ebv(*plane.all_pix2world(np.stack([x, y], 1) / 3600, 0).T, dust_map).astype(float)
+    assert np.isfinite(gal["EBV"]).all(), f"{dust_map} has no dust at some of the galaxies"
+    shift = dust_changes(gal["EBV"])
+    gal |= {k: gal[k] + v for k, v in shift.items() if k in gal}
+    for k, v in shift.items():
+        for suffix in ("_BULGE", "_DISK"):
+            if f"{k}{suffix}" in gal:
+                gal[f"{k}{suffix}"] = gal[f"{k}{suffix}"] + v
+    print(f"Milky Way dust, median E(B-V) = {np.median(gal['EBV']):.4f}: " + ", ".join(f"{k} {np.median(v):+.3g}" for k, v in shift.items()))
     gal = {k: v.astype("i4" if v.dtype.kind == "i" else "f4") for k, v in gal.items()}
 
     rng = np.random.default_rng([cfg["seed"], 1])
@@ -557,6 +737,9 @@ def build_truth(
     sx, sy = rng.uniform(-half, half, (2, n))
     on = near_exposures(plane, sx, sy, chips)
     pop, star_cols = sample_stars(cfg, int(on.sum()), rng, with_colors=color_table is not None, real=color_table)
+    star_ebv = lookup_ebv(*plane.all_pix2world(np.stack([sx[on], sy[on]], 1), 0).T, dust_map).astype(float)
+    assert np.isfinite(star_ebv).all(), f"{dust_map} has no dust at some of the stars"
+    star_cols = _apply_star_dust_and_bprp(star_cols, star_ebv)
     sx, sy = 3600 * sx[on], 3600 * sy[on]
     if binaries:
         sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))
@@ -568,7 +751,6 @@ def build_truth(
         **{f"gal_{k}": v for k, v in gal.items()},
         arms=json.dumps({"layers": layers, "arms": arms}),
         centre=centre,
-        ebv=ebv,
         star_X=sx.astype("f4"),
         star_Y=sy.astype("f4"),
         **{f"star_{k}": v for k, v in star_cols.items()},

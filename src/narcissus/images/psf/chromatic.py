@@ -17,12 +17,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 import inspect
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from narcissus.survey.surveys.unions_conditions import PIXEL_SCALE
+
+_BANDPASS_LIBRARY = Path(__file__).resolve().parents[2] / "galaxies" / "data" / "population_seds.npz"
+
+
+@lru_cache(maxsize=1)
+def _bandpass_table() -> dict[str, np.ndarray]:
+    with np.load(_BANDPASS_LIBRARY) as f:
+        return {k: np.asarray(f[k], dtype=np.float64) for k in f.files if k.startswith("bandpass:")}
 
 __all__ = [
     "load_bandpass",
@@ -54,10 +64,12 @@ def load_bandpass(
         Drop the wings where the throughput stays below this fraction of its peak.
     """
     if isinstance(band, str):
-        from narcissus.galaxies.population import _bandpass
-
-        wave_a, trans = _bandpass(band)
-        lam = np.asarray(wave_a, dtype=np.float64) / 10.0
+        table = _bandpass_table()
+        key = f"bandpass:{band}:"
+        if key + "wavelength" not in table:
+            raise ValueError(f"unknown bandpass {band!r}; see population.bandpass_names()")
+        lam = table[key + "wavelength"] / 10.0
+        trans = table[key + "response"]
     else:
         lam, trans = band
     lam = np.asarray(lam, dtype=np.float64)
@@ -444,16 +456,17 @@ _STAR_BLN_SUBARU = {
         dtype=np.float64,
     ),
 }
-# The color term of Subaru z: 87,429 single stars of G = 18 to 19.5 in 624 coadds against ShapePipe's `HscCoaddPsf`.
-# Its slope near 1 is 2.5 times the atmosphere's and falls with seeing, so it belongs to the optics or the detector.
+# The color term of Subaru z: 88,362 clean single Gaia DR4 stars (G = 18 to 19.5 for slopes;
+# 127,372 stars G = 18 to 20 for offset) in 742 coadds against ShapePipe's `HscCoaddPsf`
+# (exact WCS pixel scale and 51x51 ngmix stamps; matches ShapePipe `colour_term.hsc_z_dlnT`).
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_P_SEE = 0.158
+HSC_Z_P_SEE = 0.249
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_DT_OPT_ARCSEC2 = 0.136
+HSC_Z_DT_OPT_ARCSEC2 = 0.1119
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_BLN_REF = -0.00158
+HSC_Z_BLN_REF = -0.00160
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_OFFSET = 0.00084
+HSC_Z_OFFSET = 0.00085
 
 
 def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
@@ -462,20 +475,41 @@ def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
 
 
 # @sc [decision:images_and_psf.subaru_chromatic_psf]
-def subaru_growth(band: str, b_ln: np.ndarray, t_psf_arcsec2: np.ndarray | float) -> np.ndarray:
+def subaru_growth(
+    band: str,
+    b_ln: np.ndarray,
+    t_psf_arcsec2: np.ndarray | float,
+    *,
+    shift: tuple[float, float] | None = None,
+) -> np.ndarray:
     """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
 
-    In `g` it is what ShapePipe stretches the model by (``colour_term.hsc_g_dlnT``). In `z` it is the same form,
-    fitted on single stars; ShapePipe has no such term. An object without a color takes that of the reference stars.
+    Calls ShapePipe's ``colour_term.hsc_g_dlnT`` / ``colour_term.hsc_z_dlnT`` (falling back to the matching
+    ``HSC_Z_*`` constants when running against an older ShapePipe commit without ``hsc_z_dlnT``). An object
+    without a color takes that of the reference stars. Optional ``shift = (dp_see, ddT_opt_arcsec2)`` perturbs
+    the slope about the reference color to test sensitivity to color-law fit errors.
     """
     from shapepipe.modules.jax_psf_package import colour_term
 
     b = np.asarray(b_ln, dtype=np.float64)
     t = np.asarray(t_psf_arcsec2, dtype=np.float64)
     if band == "g":
-        return np.expm1(colour_term.hsc_g_dlnT(np.where(np.isfinite(b), b, colour_term.HSC_G_BLN_REF), t))
-    slope = HSC_Z_P_SEE + HSC_Z_DT_OPT_ARCSEC2 / t
-    return np.expm1(HSC_Z_OFFSET + slope * np.where(np.isfinite(b), b - HSC_Z_BLN_REF, 0.0))
+        b_ref = colour_term.HSC_G_BLN_REF
+        b_eff = np.where(np.isfinite(b), b, b_ref)
+        dln_t = colour_term.hsc_g_dlnT(b_eff, t)
+    elif hasattr(colour_term, "hsc_z_dlnT"):
+        b_ref = colour_term.HSC_Z_BLN_REF
+        b_eff = np.where(np.isfinite(b), b, b_ref)
+        dln_t = colour_term.hsc_z_dlnT(b_eff, t)
+    else:
+        b_ref = HSC_Z_BLN_REF
+        b_eff = np.where(np.isfinite(b), b, b_ref)
+        slope = HSC_Z_P_SEE + HSC_Z_DT_OPT_ARCSEC2 / t
+        dln_t = HSC_Z_OFFSET + slope * (b_eff - b_ref)
+    if shift is not None:
+        dp_see, ddt_opt = shift
+        dln_t = dln_t + (float(dp_see) + float(ddt_opt) / t) * (b_eff - b_ref)
+    return np.expm1(dln_t)
 
 
 def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = PIXEL_SCALE) -> tuple[float, float, float]:
@@ -501,14 +535,18 @@ def megacam_chromatic_distortion(
     b_ln_ref: float | None = None,
     v_dcr_ref: float | None = None,
     g_psf: Sequence[float] | np.ndarray | None = None,
+    shift: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
 
     Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates,
     physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts, and, when ``g_psf`` is
     supplied, the dilution of that ellipticity by the round chromatic broadening), converting ``dlnT`` to
-    ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs.
+    ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs. Optional ``shift = (dp_see, ddT_opt_arcsec2)``
+    perturbs ``p_see`` and ``dT_opt_arcsec2`` on ``params`` to test sensitivity to color-law fit errors.
     """
+    from dataclasses import replace
+
     from shapepipe.modules.jax_psf_package import colour_term
 
     b = np.asarray(b_ln, dtype=np.float64)
@@ -517,11 +555,19 @@ def megacam_chromatic_distortion(
         return np.zeros((0, 3), dtype=np.float64)
     b_ref = colour_term.MEAN_STAR_BLN_644 if b_ln_ref is None else float(b_ln_ref)
     v_ref = colour_term.MEAN_STAR_VDCR if v_dcr_ref is None else float(v_dcr_ref)
+    use_params = colour_term.MEGACAM_CALIBRATED if params is None else params
+    if shift is not None:
+        dp_see, ddt_opt = shift
+        use_params = replace(
+            use_params,
+            p_see=float(use_params.p_see) + float(dp_see),
+            dT_opt_arcsec2=float(use_params.dT_opt_arcsec2) + float(ddt_opt),
+        )
     xa, ya = colour_term.focal_plane_arcmin(int(ccd), np.column_stack([x1, y1]))
     kwargs: dict[str, Any] = dict(
         xa_arcmin=xa,
         ya_arcmin=ya,
-        params=colour_term.MEGACAM_CALIBRATED if params is None else params,
+        params=use_params,
         b_ln_ref=b_ref,
         v_dcr_ref=v_ref,
     )

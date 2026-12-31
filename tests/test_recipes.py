@@ -930,3 +930,56 @@ def test_shear_log_density_emulated_observer_without_observe_latents():
     np.testing.assert_allclose(lp, log_density(theta["sigma_8"], latents), rtol=1e-12)  # the observer's latents don't enter
     fd = [float(log_density(theta["sigma_8"] + d, {"matter": latents["matter"]})) for d in (-1e-5, 1e-5)]
     np.testing.assert_allclose(g_s8, (fd[1] - fd[0]) / 2e-5, rtol=1e-5)
+
+
+def test_shear_emulated_observer_alignments_m_and_single_reduced_shear():
+    """With `emulated.observe`, `shear` passes alignments and `theta['m']`, and avoids double `(1 - kappa)` with source effects."""
+    cond_base = _shear_cond(nside=8, lmax=10, n_shells=4, n_bins=2)
+    n_gal = cond_base["ra"].size
+    model = _fit_synthetic_transfer_model(seed=17)
+    cond = {
+        **cond_base,
+        "observe": emulated.observe,
+        "draw_observe_latents": emulated.draw_latents,
+        "transfer": model,
+        "mag": np.full(n_gal, 22.5),
+        "hlr": np.full(n_gal, 0.5),
+        "depth": np.full(n_gal, 24.5),
+        "e_psf": np.array([0.01, -0.01]),
+    }
+    theta = {
+        "omega_m": jnp.asarray(0.315),
+        "sigma_8": jnp.asarray(0.811),
+        "a_ia": jnp.asarray(0.8),
+        "m": jnp.asarray([0.05, -0.05]),
+        "dz": jnp.zeros(2),
+    }
+    latents = shear.draw_latents(jax.random.key(23), cond)
+
+    # 1. Intrinsic alignments and multiplicative bias `m` both enter `c_hat['e']` and differentiate cleanly.
+    g_ia, g_m = jax.grad(
+        lambda a_ia, m: jnp.sum(shear.simulate({**theta, "a_ia": a_ia, "m": m}, latents, cond)["d"]),
+        argnums=(0, 1),
+    )(theta["a_ia"], theta["m"])
+    assert bool(jnp.isfinite(g_ia)) and abs(float(g_ia)) > 1e-10
+    assert bool(jnp.all(jnp.isfinite(g_m))) and float(jnp.max(jnp.abs(g_m))) > 1e-10
+
+    # 2. With source effects enabled in the null limit (source_bias=0, source_mag_alpha=1),
+    #    `c['gamma']` is shear `gamma = g * (1 - kappa)` (not already-reduced `g`), so `emulated.observe`
+    #    recovers the same shear signal without dividing by `(1 - kappa)` a second time.
+    tr_base = shear.simulate({**theta, "a_ia": jnp.asarray(0.0), "m": jnp.zeros(2)}, latents, cond)
+    tr_src = shear.simulate(
+        {
+            **theta,
+            "a_ia": jnp.asarray(0.0),
+            "m": jnp.zeros(2),
+            "source_bias": jnp.asarray(0.0),
+            "source_mag_alpha": jnp.asarray(1.0),
+        },
+        latents,
+        cond,
+    )
+    g_from_c = transfer.reduced_shear(tr_src["c"]["gamma"], tr_src["c"]["kappa"])
+    e_from_c = transfer.lensed_ellipticity(tr_src["c"]["e_int"], g_from_c)
+    np.testing.assert_allclose(np.asarray(e_from_c), np.asarray(tr_src["c"]["e"]), atol=1e-12)
+    np.testing.assert_allclose(np.asarray(tr_src["d"]), np.asarray(tr_base["d"]), rtol=0.05)

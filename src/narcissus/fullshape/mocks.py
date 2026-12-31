@@ -187,6 +187,7 @@ def tidal_tensor_s2(delta: jax.Array, box_size: float) -> jax.Array:
     """
     n = delta.shape[0]
     kvec = nbody._wavevectors(n, box_size, delta.dtype)
+    kd = nbody._deriv_wavevectors(n, box_size, delta.dtype)
     k2 = kvec[0] ** 2 + kvec[1] ** 2 + kvec[2] ** 2
     inv_k2 = jnp.where(k2 > 0, 1.0 / jnp.where(k2 > 0, k2, 1.0), 0.0)
     dk = jnp.fft.rfftn(delta)
@@ -195,7 +196,7 @@ def tidal_tensor_s2(delta: jax.Array, box_size: float) -> jax.Array:
         s_ii = jnp.fft.irfftn((kvec[i] * kvec[i] * inv_k2 - 1.0 / 3.0) * dk, s=delta.shape)
         s2 = s2 + s_ii * s_ii
     for i, j in ((0, 1), (0, 2), (1, 2)):
-        s_ij = jnp.fft.irfftn((kvec[i] * kvec[j] * inv_k2) * dk, s=delta.shape)
+        s_ij = jnp.fft.irfftn((kd[i] * kd[j] * inv_k2) * dk, s=delta.shape)
         s2 = s2 + 2.0 * s_ij * s_ij
     return s2
 
