@@ -30,9 +30,11 @@ K_EDGES = np.array([0.0015, 0.005, 0.010, 0.016, 0.022, 0.028, 0.0335])  # h/Mpc
 N_CELL = sky.N**3
 
 
-def make_survey(out, **model):
-    """The survey for the UNIONS outline, from disk when these options were built before."""
-    pix, cover, part = sky.unions_pixels()
+def make_survey(out, keep=True, cap=False, **model):
+    """The survey for the UNIONS outline (or for a round cap with as many pixels), from disk when these options were built before."""
+    pix, cover, part = sky.cap_pixels() if cap else sky.unions_pixels()
+    if not keep:
+        return sky.Survey(pix, sky.harmonic_tables(FOLDER / "tables.npz"), frac=cover, **model), part
     name = FOLDER / ("survey_" + "_".join(f"{k}{float(v):g}" for k, v in sorted(model.items())) + ".pkl")
     if name.exists():
         with name.open("rb") as f:
@@ -62,14 +64,18 @@ def target_matrix(survey):
     return sky.scipy.sparse.vstack([kappa, mean @ fine]).tocsr(), coarse
 
 
-def rows(out, tag, model, powers):
+def rows(out, tag, model, powers, mocks=()):
+    """Rows and noise of one model; also the `mocks`, as `(kind, seed)`, so that the survey need not be stored."""
     t = time.time()
-    survey, _ = make_survey(out, **model)
+    survey, _ = make_survey(out, keep=False, **model)
+    for kind, seed in mocks:
+        mock(out, seed, kind, survey)
+        print("mock", kind, seed, f"{time.time() - t:.0f}s", flush=True)
     for power in powers:
         name = {1: "rows", 2: "second"}[power]
         j = survey.linear_rows(np.eye(6 * survey.n), (0.0, 0.0), power)
         np.save(out / f"{name}_{tag}.npy", j.astype(np.float32))
-    np.savez(out / f"cov_{tag}.npz", cov=survey.cov, noise=survey.noise)
+    np.savez(out / f"cov_{tag}.npz", cov=survey.cov, noise=survey.noise, k=np.asarray(survey.k), pk=np.asarray(survey.pk))
     print(tag, j.shape, f"{time.time() - t:.0f}s", flush=True)
 
 
@@ -85,9 +91,8 @@ def mock_name(out, seed, kind):
     return out / f"mock_{kind}_s{seed}.npz"
 
 
-def mock(out, seed, kind, model, b1=(sky.B1, sky.B1)):
+def mock(out, seed, kind, survey, b1=(sky.B1, sky.B1)):
     """`twin` data come from the fit model and its own noise; `particle` data from displaced particles."""
-    survey, _ = make_survey(out, **model)
     rng = np.random.default_rng(1000 + seed)
     z = rng.standard_normal((sky.N,) * 3)
     if kind == "twin":
@@ -107,10 +112,10 @@ class Fast:
     than `cut` of the noise variance.
     """
 
-    def __init__(self, out, tag, case, y, model, cut=1e-3):
+    def __init__(self, out, tag, case, y, cut=1e-3):
         name = out / f"fast_{tag}_{case}.pkl"
         if not name.exists():
-            made = self._compress(make_survey(out, **model)[0], out, tag, case, cut)
+            made = self._compress(out, tag, case, cut)
             with name.open("wb") as f:
                 pickle.dump(made, f, protocol=5)
             del made
@@ -123,13 +128,17 @@ class Fast:
         self._pull = jax.jit(jax.vmap(lambda z, g: jax.vjp(lambda x: sky.second_order(x, k, pk), z)[1](g)[0]))
 
     @staticmethod
-    def _compress(survey, out, tag, case, cut):
-        n, r, white = survey.n, survey.case_rows[case], survey.whitener(case)
+    def _compress(out, tag, case, cut):
+        stored = np.load(out / f"cov_{tag}.npz")
+        cov = stored["cov"]
+        n = len(cov) // 6
+        r = {"galaxies": np.arange(2 * n), "shear": np.arange(2 * n, 6 * n), "both": np.arange(6 * n)}[case]
+        white = scipy.linalg.solve_triangular(np.linalg.cholesky(cov[np.ix_(r, r)]), np.eye(len(r)), lower=True)
         first, second = (np.load(out / f"{name}_{tag}.npy", mmap_mode="r") for name in ("rows", "second"))
         spans = ([] if case == "shear" else [(0, n), (n, 2 * n)]) + ([] if case == "galaxies" else [(2 * n, 6 * n)])
         a1, a2, left, scaled = [], [], [], []
         for lo, hi in spans:
-            root = np.linalg.cholesky(survey.cov[lo:hi, lo:hi])
+            root = np.linalg.cholesky(cov[lo:hi, lo:hi])
             inverse = scipy.linalg.solve_triangular(root, np.eye(hi - lo), lower=True)
             x = np.array(first[lo:hi])
             scale = 1.0 + sky.B1 if hi <= 2 * n else 1.0
@@ -143,7 +152,7 @@ class Fast:
             left.append(white @ place[r])
             scaled.append(hi <= 2 * n)
         whole = np.concatenate(a1)
-        return dict(white=white, a1=a1, a2=a2, left=left, scaled=scaled, overlap=(whole @ whole.T).astype(np.float64), rows=r, k=np.asarray(survey.k), pk=np.asarray(survey.pk))
+        return dict(white=white, a1=a1, a2=a2, left=left, scaled=scaled, overlap=(whole @ whole.T).astype(np.float64), rows=r, k=stored["k"], pk=stored["pk"])
 
     def signal(self, z):
         """Block amplitudes `(rows, chains)` at `1 + b1 = 1` for fields `(chains, N^3)`."""
@@ -235,14 +244,14 @@ def _bands(cache=[]):
     return cache
 
 
-def sample(out, seed, kind, case, n_chains, tag, model, n_warm, n_draws, minutes, label=""):
+def sample(out, seed, kind, case, n_chains, tag, n_warm, n_draws, minutes, label=""):
     """Chains side by side, which share only the step size and the number of steps of each trajectory.
 
     `q = (z, u)` with `b1 = 0.5 + 0.5 u`, so the prior of all of `q` is a unit normal. Between kicks from
     what the Gaussian posterior misses, position and momentum rotate exactly.
     """
     t0 = time.time()
-    like = Fast(out, tag, case, np.load(mock_name(out, seed, kind))["y"], model)
+    like = Fast(out, tag, case, np.load(mock_name(out, seed, kind))["y"])
     has_b = case != "shear"
     q0, value, v = like.gaussian()
     shrink = (1 / np.sqrt(1 + value) - 1).astype(np.float32)[:, None]
@@ -318,6 +327,7 @@ if __name__ == "__main__":
     p.add_argument("--label", default="")
     p.add_argument("--model", type=json.loads, default={}, help="keyword arguments of `survey_sky.Survey`, as JSON")
     p.add_argument("--powers", type=int, nargs="+", default=[1, 2])
+    p.add_argument("--mocks", nargs="*", default=[], help="KIND:SEED ..., made along with the rows")
     p.add_argument("--kind", default="twin")
     p.add_argument("--case", default="both")
     p.add_argument("--seed", type=int, default=1)
@@ -328,10 +338,10 @@ if __name__ == "__main__":
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     if a.what == "rows":
-        rows(a.out, a.tag, a.model, a.powers)
+        rows(a.out, a.tag, a.model, a.powers, [(m.split(":")[0], int(m.split(":")[1])) for m in a.mocks])
     elif a.what == "targets":
         targets(a.out)
     elif a.what == "mock":
-        mock(a.out, a.seed, a.kind, a.model)
+        mock(a.out, a.seed, a.kind, make_survey(a.out, **a.model)[0])
     else:
-        sample(a.out, a.seed, a.kind, a.case, a.chains, a.tag, a.model, a.warm, a.draws, a.minutes, a.label)
+        sample(a.out, a.seed, a.kind, a.case, a.chains, a.tag, a.warm, a.draws, a.minutes, a.label)

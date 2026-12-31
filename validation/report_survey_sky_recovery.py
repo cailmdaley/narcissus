@@ -100,7 +100,7 @@ def report(name, out=run.OUT if hasattr(run, "OUT") else run.FOLDER / "out"):
         result["b1_off"] = ((b.mean(0) - mock["b1"]) / b.std(0, ddof=1)).tolist()
     band = np.concatenate([c["bands"][:n] for c in chains])
     result["band_off"] = ((band.mean(0) - run.band_powers(mock["z"])) / band.std(0, ddof=1)).tolist()
-    result["ll"] = dict(mean=float(traces["ll"].mean()), sd=float(traces["ll"].std()))
+    result["ll_value"] = dict(mean=float(traces["ll"].mean()), sd=float(traces["ll"].std()))
     (out / f"report_{name}.json").write_text(json.dumps(result, indent=1))
     print(name, "PASSES" if passed else "FAILS", json.dumps(result), "\n", flush=True)
 

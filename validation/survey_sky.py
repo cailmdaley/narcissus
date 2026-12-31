@@ -177,6 +177,21 @@ def read_matrix(directions, chi, weights):
     return total
 
 
+def averaged_matrix(pixels, chi, weights, nside=128, along=None):
+    """`read_matrix` for the `NRAY` pixels `pixels`, each the mean of its rays at `nside`; `along` multiplies each ray by that component of its direction.
+
+    One ray a pixel would miss the smoothing within the pixel: 4% of the amplitude of the farther lens bin.
+    """
+    m = (nside // NRAY) ** 2
+    fine = hp.nest2ring(nside, (hp.ring2nest(NRAY, pixels)[:, None] * m + np.arange(m)).ravel())
+    v = np.stack(hp.pix2vec(nside, fine), -1)
+    use = np.flatnonzero(np.abs(weights).max(0) > 1e-6 * np.abs(weights).max())
+    mean = scipy.sparse.kron(scipy.sparse.eye(len(weights) * len(pixels)), np.full((1, m), 1.0 / m)).tocsr()
+    if along is not None:
+        mean = mean @ scipy.sparse.diags(np.tile(v[:, along], len(weights)))
+    return sum(mean @ read_matrix(v, chi[part], weights[:, part]) for part in np.array_split(use, 12))
+
+
 def pixel_average(m, nside_from, nside_to):
     """Mean of the children of each pixel, along the first axis (RING)."""
     f = (nside_from // nside_to) ** 2
@@ -299,18 +314,16 @@ class Survey:
         chi, d = rays(None, (lo, CHI_MAX))
         growth = np.interp(chi, kern.chi, kern.d1)
         child = hp.nest2ring(NRAY, (hp.ring2nest(NSIDE, self.pixels)[:, None] * 4 + np.arange(4)).ravel())
-        here = np.stack(hp.pix2vec(NRAY, child), -1)
         sky = np.stack(hp.pix2vec(NRAY, np.arange(12 * NRAY**2)), -1)
         lens, kappa = kern.at(kern.n_lens, chi) * d, kern.at(kern.w_kappa, chi) * d
-        self.lens_ops = [read_matrix(here, chi, lens * growth**p) for p in (1, 2)]
+        self.lens_ops = [averaged_matrix(child, chi, lens * growth**p) for p in (1, 2)]
         self.kappa_ops = [read_matrix(sky, chi, kappa * growth**p) for p in (1, 2)]
         if velocity:
             # Galaxies are selected by observed redshift: a displacement u along the ray adds n'(chi) u.
             slope = np.gradient(kern.at(kern.n_lens, chi), chi, axis=1) * d * growth * np.interp(chi, kern.chi, kern.f)
             self.vel_ops = []
             for axis in range(3):
-                m = read_matrix(here, chi, slope)
-                self.vel_ops.append(scipy.sparse.diags(np.tile(here[:, axis], 2)) @ m)
+                self.vel_ops.append(averaged_matrix(child, chi, slope, along=axis))
         self.lens_ops_t, self.kappa_ops_t = [m.T.tocsr() for m in self.lens_ops], [m.T.tocsr() for m in self.kappa_ops]
         if velocity:
             self.vel_ops_t = [m.T.tocsr() for m in self.vel_ops]
@@ -627,3 +640,11 @@ def unions_pixels(path="/mnt/calum/work/unions_3x2pt_paper/data/footprints_nside
     keep = size[label] > 5  # single pixels are dropped
     part = np.where(label == size.argmax(), 0, 1)
     return pix[keep], cover[pix[keep]], part[keep]
+
+
+def cap_pixels(n=None, centre=(180.0, 50.0)):
+    """The `n` pixels nearest to a point, by default as many as the UNIONS outline has: the same area with the shortest edge."""
+    n = len(unions_pixels()[0]) if n is None else n
+    d = np.stack(hp.pix2vec(NSIDE, np.arange(NPIX)), -1) @ hp.ang2vec(*centre, lonlat=True)
+    pix = np.sort(np.argsort(-d, kind="stable")[:n])
+    return pix, np.full(n, unions_pixels()[1].mean()), np.zeros(n, int)

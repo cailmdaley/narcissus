@@ -150,12 +150,59 @@ def edge_distance(pixels):
     return d, inside
 
 
+def bias(seeds="1,2,3,4,5,6,7,8", tag="base"):
+    """Shift of the lens biases that particles minus fit model cause, to first order and without shot, shape or far noise.
+
+    The field is integrated out, so a mismatch that a change of the field absorbs does not count. Particle maps are made when missing.
+    """
+    from types import SimpleNamespace
+
+    pixels, cover, _ = sky.unions_pixels()
+    n, kern = len(pixels), sky.Kernels()
+    quiet = SimpleNamespace(pixels=pixels, n=n, kern=kern, noise=np.full(6 * n, 1e-20))
+    b1, report = np.full(2, sky.B1), {}
+    like = run.Fast(OUT, tag, "both", np.zeros(6 * n))
+    scale = [1 + sky.B1, 1 + sky.B1, 1.0]
+    m = np.concatenate([q * l for q, l in zip(scale, like.left)], 1)
+    c = m @ like.overlap @ m.T
+    c[np.diag_indices(len(c))] += 1.0
+    c = scipy.linalg.cho_factor(c)
+    blocks = {"all": slice(0, 6 * n), "lens 1": slice(0, n), "lens 2": slice(n, 2 * n), "shear": slice(2 * n, 6 * n)}
+    for seed in map(int, seeds.split(",")):
+        z = np.random.default_rng(1000 + seed).standard_normal((sky.N,) * 3)
+        name = OUT / f"maps_particle_s{seed}.npz"
+        if not name.exists():
+            np.savez(name, maps=sky.particle_maps(z, kern, seed=seed))
+        signal = [x[:, 0] for x in like.signal(z.reshape(1, -1))]
+        d = like.white @ sky.observe(quiet, np.load(name)["maps"], b1, 0) - sum(q * (l @ x) for q, l, x in zip(scale, like.left, signal))
+        slope = np.stack([l @ x for l, x in zip(like.left[:2], signal[:2])], 1)
+        solved = scipy.linalg.cho_solve(c, slope)
+        info = slope.T @ solved + 4 * np.eye(2)
+        raw = np.linalg.solve(like.white, d)
+        sd = np.sqrt(np.diag(np.linalg.inv(info)))
+        row = {}
+        for block, s in blocks.items():
+            part = np.zeros(6 * n)
+            part[s] = raw[s]
+            row[block] = (np.linalg.solve(info, solved.T @ (like.white @ part)) / sd).tolist()
+        row["sd"] = sd.tolist()
+        # Regression of the noiseless data on the model, block by block.
+        full = np.linalg.solve(like.white, sum(q * (l @ x) for q, l, x in zip(scale, like.left, signal)))
+        row["slope"] = [float((raw[s] + full[s]) @ full[s] / (full[s] @ full[s])) for s in list(blocks.values())[1:]]
+        report[seed] = row
+        print(seed, {k: np.round(v, 3).tolist() for k, v in row.items()}, flush=True)
+    for k in (*blocks, "slope"):
+        x = np.array([r[k] for r in report.values()])
+        print("mean", k, x.mean(0).round(3), "+-", (x.std(0, ddof=1) / np.sqrt(len(x))).round(3))
+    (OUT / "bias.json").write_text(json.dumps(report, indent=1))
+
+
 ZONES = (("inside, more than 5 deg from the edge", -99, -5.5), ("inside, pixels at the edge", -5.5, 0), ("outside, within 5 deg", 0, 5.5),
          ("outside, 5 to 10 deg", 5.5, 10.5), ("outside, 10 to 20 deg", 10.5, 20.5), ("outside, beyond 20 deg", 20.5, 999))
 
 
 def outline(tag="base", n_skies=300):
-    pixels, _, part = sky.unions_pixels()
+    pixels, _, part = sky.cap_pixels() if tag == "cap" else sky.unions_pixels()
     g, t = Gaussian(tag), np.load(OUT / "targets.npy", mmap_mode="r")
     prior, cross = np.array([np.sum(x.astype(np.float64) ** 2) for x in t]), t @ g.j.T
     d, inside = edge_distance(pixels)
@@ -168,7 +215,7 @@ def outline(tag="base", n_skies=300):
     z = rng.standard_normal((n_skies, sky.N**3)).astype(np.float32)
     data = z @ g.j.T + rng.standard_normal((n_skies, len(root))) @ root.T
     truth = z @ t.T
-    for name, chosen, dist in (("both parts", None, d), ("large part alone", np.flatnonzero(part == 0), d_main)):
+    for name, chosen, dist in (("both parts", None, d), ("large part alone", np.flatnonzero(part == 0), d_main))[: 1 + part.any()]:
         for case in ("galaxies", "shear", "both"):
             gain, var = g.posterior(rows_of(g.n, case, chosen), cross, prior)
             r = np.sqrt(1 - var / prior)  # correlation of posterior mean and truth, over skies
@@ -183,16 +230,16 @@ def outline(tag="base", n_skies=300):
                                    pull_rms_error=float(np.std(rms, ddof=1) / np.sqrt(n_skies)), pull_mean=float(per_sky[1].mean()), pull_mean_error=float(per_sky[1].std(ddof=1) / np.sqrt(n_skies)))
             shell = var[shells].reshape(15, -1).sum(1) / prior[shells].reshape(15, -1).sum(1)
             report[f"{name}, {case}"] = dict(zones=zones, shell_r=np.sqrt(1 - shell).tolist())
-            np.save(OUT / f"r_kappa_{'all' if chosen is None else 'main'}_{case}.npy", r[kappa])
+            np.save(OUT / f"r_kappa_{'' if tag == 'base' else tag + '_'}{'all' if chosen is None else 'main'}_{case}.npy", r[kappa])
             print(name, case, {k[:28]: (round(v["r"], 3), round(v["pull_rms"], 3)) for k, v in zones.items()}, "shells", np.sqrt(1 - shell).round(2), flush=True)
-            if chosen is None:
+            if chosen is None and part.any():
                 small = part == 1
                 report[f"{name}, {case}"]["r_small_part"] = float(np.sqrt(1 - var[pixels[small]].sum() / prior[pixels[small]].sum()))
                 report[f"{name}, {case}"]["r_large_part"] = float(np.sqrt(1 - var[pixels[~small]].sum() / prior[pixels[~small]].sum()))
-            else:
+            elif chosen is not None:
                 report[f"{name}, {case}"]["r_large_part"] = float(np.sqrt(1 - var[pixels[part == 0]].sum() / prior[pixels[part == 0]].sum()))
     (OUT / f"outline_{tag}.json").write_text(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":
-    {"near": near, "outline": outline, "effects": effects}[sys.argv[1]](*sys.argv[2:])
+    {"near": near, "outline": outline, "bias": bias, "effects": effects}[sys.argv[1]](*sys.argv[2:])
