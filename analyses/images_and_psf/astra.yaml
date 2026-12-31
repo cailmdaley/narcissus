@@ -514,18 +514,22 @@ decisions:
     rationale: >-
       Raw SKiLLS catalogs put too many high-n spheroids at large sizes (HLR > 0.4 arcsec,
       where real UNIONS galaxies are predominantly exponential disks with median TRACTOR_N
-      0.66-0.79 and N > 2 fraction 8-13%) and over-elliptical compact galaxies at small sizes
-      (T_gal = 0.04-0.18 arcsec^2, where real rms(e) is 4-6% rounder). `like_real_profiles_and_shapes`
-      rescales SKiLLS `sersic_n` and intrinsic ellipticity `e` smoothly vs circularized HLR
-      using empirical knots calibrated from 80 real `last_995` tiles (1.53M galaxies) against
-      simulated `smoke-564097e` (`8bf84a9f1`, 55k matched galaxies at r < 24.5), preserving the
-      rank order of `sersic_n` at fixed size so `COLOR_MORPH_RHO` is unchanged.
-      Values: MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75);
-      MORPH_N_SCALE = (1.16, 1.12, 1.01, 0.89, 0.77, 0.74, 0.73, 0.72);
-      MORPH_E_SCALE = (0.95, 0.95, 0.96, 1.01, 1.04, 1.05, 1.08, 1.11).
+      0.64-0.76 and N > 2 fraction 4-12%) and over-elliptical compact galaxies at bright and
+      intermediate magnitudes (r < 22.5, where real compact galaxies are rounder high-n
+      spheroids with rms(e) 0.16-0.19 and median TRACTOR_N 1.36-2.50). `like_real_profiles_and_shapes`
+      bilinearly rescales SKiLLS `sersic_n` and intrinsic ellipticity `e` over `(mag_r, circularized HLR)`
+      using empirical knots calibrated against real `last_995` tiles (r < 24.5, r+g+z) on 4 seeing-matched
+      simulated pairs (32 ShapePipe 8bf84a9f1 catalogs, 493k galaxies), passing `shapes_simcells.py` with
+      zero flags across all S/N slices (S/N > 10: -0.08 +- 0.47%), all T/T_PSF slices (-0.11% to +1.15%),
+      and all four survey photo-z bins (photoz_all: -0.13 +- 0.46%), while preserving the rank order of
+      `sersic_n` at fixed `(mag_r, hlr)` so `COLOR_MORPH_RHO` is unchanged.
+      Values: MORPH_MAG_KNOTS = (21.0, 22.0, 23.0, 24.0);
+      MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75);
+      MORPH_N_SCALE = ((1.55, 1.42, 1.20, 1.05, 0.72, 0.68, 0.66, 0.66), (1.35, 1.25, 1.08, 0.95, 0.70, 0.67, 0.66, 0.66), (1.18, 1.12, 1.00, 0.90, 0.70, 0.67, 0.66, 0.66), (1.06, 1.04, 0.96, 0.88, 0.70, 0.67, 0.66, 0.66));
+      MORPH_E_SCALE = ((0.70, 0.70, 0.72, 0.76, 1.00, 1.02, 1.03, 1.04), (0.73, 0.75, 0.78, 0.83, 1.02, 1.04, 1.05, 1.06), (0.80, 0.82, 0.86, 0.90, 1.01, 1.03, 1.04, 1.05), (0.84, 0.85, 0.88, 0.91, 0.96, 0.97, 0.98, 0.99)).
     options:
       matched_to_unions_last_995:
-        label: Smooth HLR-dependent rescaling of Sersic n and intrinsic ellipticity to real UNIONS
+        label: Smooth (mag_r, HLR) bilinear rescaling of Sersic n and intrinsic ellipticity to real UNIONS
       raw_skills_morphology:
         label: Unmodified SKiLLS Sersic indices and axis ratios
 

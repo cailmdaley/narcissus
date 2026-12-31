@@ -141,12 +141,16 @@ def test_like_real_profiles_and_shapes_trends_and_bounds():
     n_out, q_out = like_real_profiles_and_shapes(hlr, n_in, q_in)
     e_in = (1.0 - q_in) / (1.0 + q_in)
     e_out = (1.0 - q_out) / (1.0 + q_out)
-    # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e.
+    # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e (at default mag=23).
     assert n_out[0] > n_in[0] and n_out[-1] < n_in[-1]
     assert e_out[0] < e_in[0] and e_out[-1] > e_in[-1]
     assert np.all((n_out >= 0.3) & (n_out <= 6.2))
     assert np.all((q_out >= 0.05) & (q_out <= 1.0))
-    # Preserves rank order of Sersic n at fixed size.
+    # Bright compact galaxies (r=21) are more concentrated and rounder than faint compact galaxies (r=24).
+    n_b, q_b = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 21.0))
+    n_f, q_f = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 24.0))
+    assert n_b[0] > n_f[0] and q_b[0] > q_f[0]
+    # Preserves rank order of Sersic n at fixed (mag_r, hlr).
     n_sorted = np.linspace(0.5, 4.0, 20)
-    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7))
+    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7), np.full(20, 22.5))
     assert np.all(np.diff(n_mapped) > 0)
