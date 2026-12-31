@@ -1,127 +1,126 @@
-"""Describe the 100 pairs of neighboring tiles that calibrate the shear bias of the survey.
+"""Choose the pairs of neighboring tiles that calibrate the shear bias of the survey, as a sample of the survey.
 
-    pairs.py SET --donors DONORS.csv --shapepipe COMMIT [--draw D]
+    pairs.py OUT --tiles all_tiles.txt --exposures tile_exposures.txt.gz --seeing cfis.r.sum --dust sfd_ebv.fits \
+        --gaia gaia_dr3_unions.h5 [--draws 2000]
 
-The tiles are those of the 20 blocks of `leakage_sims/plan_blocks.py` ($K/blocks), whose exposures $K/kit/exp holds:
-20 areas of the survey, each with its own star density. Each block gives five pairs of neighbors in one row of
-tiles; pair 000 is 182.277 and 183.277. Half 1 (pairs 000 to 049) takes three pairs of the odd blocks and two of the
-even ones, half 2 the rest, so both halves span every area and star density.
+A pair is two tiles side by side (x.yyy and x+1.yyy) that the survey has in the same bands, z from either telescope
+counting once where Subaru's is there. It is drawn from its own place on the sky: its *r* exposures with their PSF
+models, its coadds' depth and PSF, its dust and its stars. So the pairs hold the survey's conditions in the right shares
+if they are a fair sample of it.
 
-Each pair has its own seed and its own patch of SKiLLS, on a 10 x 10 grid over SKiLLS's 108 square degrees; the
-halves alternate on the grid like the squares of a chessboard. A pair reads 2.7 to 3.6 degrees of SKiLLS on a side,
-the reach of its exposures, but its two tiles cover 1 by 0.5 degrees, so a galaxy is measured in about one pair.
+Each set of bands gets its share of the pairs (`SHARES`). Within it the pairs are laid along the sky (HEALPix, nested),
+cut into as many equal stretches as pairs are wanted, and one is taken from each stretch. Of ``--draws`` such samples the
+one is kept whose tiles follow the survey's most closely (sum over `FACTS` of the Kolmogorov-Smirnov distances, in
+all tiles and within the two large sets of bands).
 
-Draw D (1 by default) of the same tiles turns the galaxy catalog D - 1 times by 90 degrees and takes new seeds. Even
-draws swap the halves' squares. So the draws share most of their galaxies, turned, under other PSFs and new noise.
-
-Each pair takes after a real tile of the survey: its bands, with z from Subaru (z) or Pan-STARRS (z2), its dust, and the
-noise, PSF and masks of its coadds. DONORS.csv names one for each pair (columns tile and bands, as survey/all_tiles.txt
-gives them), drawn from the survey so that the set has its mix of bands and dust; they are dealt to the pairs at random.
-COMMIT is the ShapePipe that will measure the pairs, whose PSF model and color terms the images take.
-Writes SET/blocks/NNN.json, which says all this, and SET/pairs.csv."""
+Writes OUT/pairs.yaml (``pairs:`` of `sp_validation.image_sims.stage`), OUT/tiles.txt (the tile list of the ShapePipe
+run that fits the exposures' PSFs), and OUT/pairs.csv, and prints how the sample compares with the survey.
+"""
 import argparse
 import csv
-import json
+import gzip
 from pathlib import Path
 
+import h5py
+import healpy as hp
 import numpy as np
+from astropy.coordinates import SkyCoord
 
-from block import K, part
-from narcissus.images.five_band.truth import tangent_plane
-
-SKILLS_RA, SKILLS_DEC = (211.5, 223.5), (-4.5, 4.5)
-SEED = 3000  # pair n of draw D has seed SEED + 1000 (D - 1) + n
+SHARES = {"g and Subaru z": 64, "g and Pan-STARRS z": 25, "u and r alone": 8, "other sets without g": 2, "g without z": 1}
+FACTS = ("dec", "ebv", "seeing", "stars", "exposures")
 
 
-def neighbors(tiles):
-    """Pairs of tiles side by side in a row (x.yyy and x+1.yyy), every other one along each row, rows in turn."""
-    rows = {}
-    for t in tiles:
-        x, y = t.split(".")
-        rows.setdefault(y, []).append(int(x))
-    per_row = [[(f"{x}.{y}", f"{x + 1}.{y}") for x in sorted(rows[y]) if x + 1 in rows[y]][::2] for y in sorted(rows)]
-    # the first pair of even rows and the second of odd rows, then the others
-    return [p[(r + s) % 2] for s in (0, 1) for r, p in enumerate(per_row) if len(p) > (r + s) % 2]
+def kind(bands):
+    """Which of `SHARES` a set of bands belongs to."""
+    if "g" in bands:
+        return "g and Subaru z" if "z" in bands else "g and Pan-STARRS z" if "z2" in bands else "g without z"
+    return "u and r alone" if bands == {"u", "r"} else "other sets without g"
 
 
-def half_width(cfg):
-    """Half the side of the patch of sky truth.py reads, in degrees (as truth.main computes it)."""
-    plane = tangent_plane(*np.mean(cfg["tile_centres"], 0))
-    return max(np.abs(plane.all_world2pix(np.array(c), 0)).max() for c in cfg["exposure_corners"].values()) + 0.05
+def survey_tiles(a):
+    """Every tile of the survey with its bands, exposures, place, and conditions."""
+    rows = [line.split() for line in open(a.tiles) if line.strip() and line[0] != "#"]
+    tile = np.array([r[0] for r in rows])
+    x, y = np.array([t.split(".") for t in tile]).astype(int).T
+    dec = y / 2 - 90
+    ra = x / 2 / np.cos(np.radians(dec))
+    galactic = SkyCoord(ra, dec, unit="deg").galactic
+    dust = hp.read_map(a.dust, nest=True)
+    with h5py.File(a.gaia) as f:
+        bright = f["phot_g_mean_mag"][:] < 20
+        g_ra, g_dec = f["ra"][:][bright].astype(float), f["dec"][:][bright].astype(float)
+    g_y = np.rint((g_dec + 90) * 2).astype(int)
+    g_x = np.rint(g_ra * 2 * np.cos(np.radians(g_y / 2 - 90))).astype(int)
+    count = dict(zip(*np.unique(1000 * g_y + g_x, return_counts=True)))
+    of = {k: e for k, *e in (line.split() for line in gzip.open(a.exposures, "rt"))}
+    iq = {p[0]: float(p[5]) for p in (line.split() for line in open(a.seeing).read().splitlines()[1:])}
+    bands = [set(r[1].split(",")) for r in rows]
+    return {
+        "tile": tile,
+        "bands": np.array([r[1] for r in rows]),
+        "kind": np.array([kind(b) for b in bands]),
+        "place": hp.ang2pix(2**10, ra, dec, nest=True, lonlat=True),
+        "dec": dec,
+        "ebv": dust[hp.ang2pix(hp.npix2nside(len(dust)), galactic.l.deg, galactic.b.deg, nest=True, lonlat=True)],
+        "seeing": np.array([np.median([iq[e] for e in of[t] if e in iq]) for t in tile]),
+        "stars": np.array([4.0 * count.get(1000 * j + i, 0) for i, j in zip(x, y)]),  # G < 20, per square degree
+        "exposures": np.array([len(of[t]) for t in tile]),
+    }
+
+
+def distance(sample, whole):
+    """Kolmogorov-Smirnov distance of a sample from the sorted values of the whole."""
+    s = np.sort(sample)
+    at = np.arange(len(s) + 1) / len(s)
+    return max(np.abs(np.searchsorted(whole, s, "right") / len(whole) - at[1:]).max(), np.abs(np.searchsorted(whole, s, "left") / len(whole) - at[:-1]).max())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out", type=Path)
+    for name in ("tiles", "exposures", "seeing", "dust", "gaia"):
+        ap.add_argument(f"--{name}", required=True)
+    ap.add_argument("--draws", type=int, default=2000)
+    a = ap.parse_args()
+    t = survey_tiles(a)
+    row = {name: i for i, name in enumerate(t["tile"])}
+    right = np.array([row.get(f"{int(n[:3]) + 1:03d}{n[3:]}", -1) for n in t["tile"]])
+    seen = np.array([b.replace("z,z2", "z") for b in t["bands"]])
+    left = np.flatnonzero((right >= 0) & (seen == seen[right]))
+    pools = {k: (p := left[t["kind"][left] == k])[np.argsort(t["place"][p], kind="stable")] for k in SHARES}
+
+    groups = [np.ones(len(t["tile"]), bool)] + [t["kind"] == k for k in list(SHARES)[:2]]
+    whole = [{f: np.sort(t[f][g]) for f in FACTS} for g in groups]
+
+    def draw(seed):
+        rng = np.random.default_rng(seed)
+        return np.concatenate([p[((np.arange(SHARES[k]) + rng.random(SHARES[k])) * len(p) / SHARES[k]).astype(int)] for k, p in pools.items()])
+
+    def score(first):
+        both = np.concatenate([first, right[first]])
+        return sum(distance(t[f][both[g[both]]], w[f]) for g, w in zip(groups, whole) for f in FACTS)
+
+    ok = [s for s in range(a.draws) if len(np.unique(np.concatenate([draw(s), right[draw(s)]]))) == 2 * sum(SHARES.values())]
+    first = draw(min(ok, key=lambda s: score(draw(s))))
+    first = first[np.random.default_rng(1).permutation(len(first))]  # any part of the list is a sample too
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    pairs = {f"{n:03d}": (i, right[i]) for n, i in enumerate(first)}
+    names = {p: [str(t["tile"][i]) for i in both] for p, both in pairs.items()}
+    (a.out / "pairs.yaml").write_text("pairs:\n" + "".join(f'  "{p}": ["{l}", "{r}"]\n' for p, (l, r) in names.items()))
+    (a.out / "tiles.txt").write_text("".join(f"{t['tile'][i]} {t['bands'][i]}\n" for both in pairs.values() for i in both))
+    with open(a.out / "pairs.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["pair", "tiles", "bands", *FACTS])
+        for p, both in pairs.items():
+            w.writerow([p, " ".join(names[p]), t["bands"][both[0]], *(round(float(np.mean(t[k][list(both)])), 4) for k in FACTS)])
+
+    chosen = np.array(list(pairs.values())).ravel()
+    for name, g in zip(("all", *list(SHARES)[:2]), groups):
+        for k in FACTS:
+            show = lambda v: " ".join(f"{q:9.3f}" for q in np.percentile(v, [5, 25, 50, 75, 95]))
+            print(f"{name:20s} {k:10s} survey {show(t[k][g])}   pairs {show(t[k][chosen[g[chosen]]])}")
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("set", type=Path)
-    ap.add_argument("--donors", type=Path, required=True)
-    ap.add_argument("--shapepipe", required=True)
-    ap.add_argument("--draw", type=int, default=1)
-    a = ap.parse_args()
-    out, turns = a.set, a.draw - 1
-    seed = SEED + 1000 * turns
-    (out / "blocks").mkdir(parents=True, exist_ok=True)
-    halves = [[], []]
-    for b in range(20):
-        cfg = json.load(open(f"{K}/blocks/{b:02d}.json"))
-        chosen = neighbors(cfg["tiles"])[:5]
-        first = chosen[0::2] if b % 2 else chosen[1::2]
-        halves[0] += [(b, p) for p in first]
-        halves[1] += [(b, p) for p in chosen if p not in first]
-    halves[0].sort(key=lambda bp: bp[1] != ("182.277", "183.277"))
-    assert len(halves[0]) == len(halves[1]) == 50 and halves[0][0][1] == ("182.277", "183.277")
-
-    rng = np.random.default_rng(seed)
-    donors = list(csv.DictReader(a.donors.open()))
-    assert len(donors) == 100, f"{a.donors} has {len(donors)} tiles for 100 pairs"
-    donors = [donors[i] for i in rng.permutation(100)]
-    grid = [(i, j) for j in range(10) for i in range(10)]
-    cells = [[c for c in grid if (sum(c) + turns) % 2 == h] for h in (0, 1)]
-    rows = []
-    for h, pairs in enumerate(halves):
-        for k, (b, tiles) in enumerate(pairs):
-            n = 50 * h + k
-            cfg = part(json.load(open(f"{K}/blocks/{b:02d}.json")), tiles)
-            d = donors[n]
-            if d.get("star_density"):
-                cfg["star_density"] = float(d["star_density"])
-            if d.get("n_exp"):
-                want_n = int(d["n_exp"])
-                if 1 <= want_n < 4 and want_n < len(cfg["rms"]):
-                    # Keep the exposures whose focal plane best covers the pair's tiles.
-                    from narcissus.images.five_band.draw_r import tile_header
-
-                    tile_exps = [set(tile_header(t, kit_dir=K)[1]) for t in tiles]
-                    ranked = sorted(cfg["rms"], key=lambda e: (-sum(e in s for s in tile_exps), e))
-                    keep_e = set(ranked[:want_n])
-                    cfg["rms"] = {e: v for e, v in cfg["rms"].items() if e in keep_e}
-                    cfg["exposure_corners"] = {e: v for e, v in cfg["exposure_corners"].items() if e in keep_e}
-            if d.get("r_seeing"):
-                from narcissus.images.five_band.draw_r import tile_header
-
-                block_iqs = [float(tile_header(t, kit_dir=K)[0].get("IQFINAL", 0.0) or 0.0) for t in tiles]
-                block_iqs = [v for v in block_iqs if 0.3 < v < 1.3]
-                want_iq = float(d["r_seeing"])
-                if block_iqs and 0.3 < want_iq < 1.4:
-                    zoom_s = float(np.clip(want_iq / float(np.median(block_iqs)), 0.78, 1.38))
-                    if abs(zoom_s - 1.0) > 0.02:
-                        cfg["psf_zoom"] = {e: round(zoom_s, 4) for e in cfg["rms"]}
-            w = half_width(cfg)
-            dec_lo, dec_hi = SKILLS_DEC[0] + w, SKILLS_DEC[1] - w
-            i, j = cells[h][k]
-            dec = dec_lo + (dec_hi - dec_lo) * j / 9
-            ra_w = w / np.cos(np.radians(abs(dec) + w))
-            ra = SKILLS_RA[0] + ra_w + (SKILLS_RA[1] - SKILLS_RA[0] - 2 * ra_w) * i / 9
-            bands = [q for q in d["bands"].split(",") if q != "r"]
-            cfg |= dict(donor=d["tile"], bands=bands, shapepipe=a.shapepipe, seed=seed + n, patch_centre=[round(ra, 3), round(dec, 3)], quarter_turns=turns,
-                        skills=f"{K}/kit/skills/skills_v07Ds_input_part*.feather", star_magnitudes=f"{K}/kit/trial/stars_r.npz")
-            json.dump(cfg, open(out / "blocks" / f"{n:03d}.json", "w"))
-            rows.append(dict(pair=f"{n:03d}", half=h + 1, tiles=" ".join(tiles), block=f"{b:02d}", donor=d["tile"], bands=" ".join(bands),
-                             seed=seed + n, patch_ra=round(ra, 3), patch_dec=round(dec, 3), half_width=round(w, 3),
-                             exposures=len(cfg["rms"]), star_density=round(cfg["star_density"], 1)))
-    with open(out / "pairs.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader(), writer.writerows(rows)
-    for h in (1, 2):
-        mine = [r for r in rows if r["half"] == h]
-        print(f"half {h}: {len(mine)} pairs, {sum('z' in r['bands'].split() for r in mine)} with Subaru z, "
-              f"{sum(r['exposures'] for r in mine)} exposures, half-widths {min(r['half_width'] for r in mine)}-{max(r['half_width'] for r in mine)} deg")
+    main()
