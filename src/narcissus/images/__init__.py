@@ -10,6 +10,8 @@
 - `swarp`: the one call to SWarp, which `coaddition` and `five_band` share.
 - `delivered`: a noise-free chip turned into one as CFHT delivers it: sky, noise, cosmic rays, saturation.
 - `morphology`: two-component bulge-plus-disk galaxy decomposition with band-dependent bulge fractions.
+- `substructure`: conditional pre-PSF lumpy galaxy substructure (GalSim reference and fast JAX FFT renderer).
+- `companions`: count-conserving physical close-companion placement calibrated to Euclid Q1 and Hubble COSMOS.
 - `five_band`: five-band UNIONS forward model (truth, bright stars, `r` exposures, `u, g, i, z` coadds, rotated HSC PSFs).
 
 The functions of `chip`, `injection` and `coaddition` are also available from the package itself.
@@ -19,12 +21,27 @@ from .._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "swarp", "delivered", "morphology", "five_band"],
+    ["psf", "pairing", "fast_jax", "chip", "bright_stars", "injection", "coaddition", "swarp", "delivered", "morphology", "substructure", "companions", "five_band"],
     {
         "pairing": ["friends_of_friends", "noise_sign", "quarter_turn", "shear_in_groups"],
         "chip": ["ChipDrawer", "stamp_index"],
         "bright_stars": ["add_stars", "bleed", "star_light"],
         "morphology": ["BULGE_DISK_COLOR_OFFSETS", "band_bulge_fraction", "bulge_disk_parameters"],
+        "substructure": [
+            "DEFAULT_LUMPY_MODEL",
+            "LumpyModel",
+            "LumpyRealization",
+            "galsim_lumpy_profile",
+            "render_lumpy_batch_psf_k",
+            "sample_substructure",
+            "shear_substructure",
+        ],
+        "companions": [
+            "DEFAULT_COMPANION_MODEL",
+            "CompanionModel",
+            "companion_excess",
+            "place_companions",
+        ],
         "injection": [
             "ImageSet",
             "InjectedExposure",
