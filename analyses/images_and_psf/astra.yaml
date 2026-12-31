@@ -297,12 +297,19 @@ decisions:
       TRILEGAL's red dwarfs are too blue: its stars at `r = 21` to `22` pile up
       at `r - i = 0.3` to `0.5`, four times as many as on real tiles, and
       it has half the real number at `r - i > 0.8`. Star colors set the drawn PSF
-      and are what ShapePipe fits the PSF's color term on, so each star
-      keeps TRILEGAL's `r` and takes all its colors from one of
+      and are what ShapePipe fits the PSF's color term and `gaia_zp` zero points
+      on, so each star keeps TRILEGAL's `r` and takes all its colors from one of
       `STAR_COLOR_NEIGHBORS` real UNIONS stars nearest to it in `r`
       (`truth.like_real_stars`, table by `star_colors.py`). Real stars end
-      at `r = 22`; fainter ones take the colors of the faintest.
-      Values: STAR_COLOR_NEIGHBORS = 1000.
+      at `r = 22`; fainter ones take the colors of the faintest. Because the
+      stored UNIONS star table predates ShapePipe's external PS1 DR2 / SDSS DR17
+      AB zero-point tie (`gaia_zp.LOCUS_TABLES`, `bb7c912c6`), `like_real_stars`
+      applies `STAR_COLOR_EXT_TIE` relative to `r` (unless the table declares
+      `star_locus_external_tie`) so simulated stars sit on the externally tied
+      stellar locus without triggering a spurious `-0.075 mag` shift in `i`.
+      Values: STAR_COLOR_NEIGHBORS = 1000; STAR_COLOR_EXT_TIE[u] = -0.0229;
+      STAR_COLOR_EXT_TIE[g] = -0.0039; STAR_COLOR_EXT_TIE[i] = -0.0746;
+      STAR_COLOR_EXT_TIE[z] = 0.0099.
     options:
       real_unions_stars:
         label: Colors of real UNIONS stars of the same r magnitude

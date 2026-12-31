@@ -61,6 +61,11 @@ COLOR_MORPH_RHO = 0.5  # Gaussian-copula rank correlation between Sérsic n and 
 COLOR_SIZE_RHO = (-0.095, -0.095, -0.095, -0.065, -0.065, 0.09, 0.09, 0.285, 0.285, 0.285, 0.285)
 # @sc [decision:images_and_psf.star_colors]
 STAR_COLOR_NEIGHBORS = 1000  # a star takes the colors of one of so many real stars nearest to it in r
+# External PS1 DR2 / SDSS DR17 AB zero-point tie [mag] relative to r (ShapePipe `gaia_zp.LOCUS_TABLES`
+# commit bb7c912c6), applied to pre-tie UNIONS star tables so simulated stars match `gaia_zp` without
+# triggering a spurious zero-point shift (notably -0.0746 mag in Pan-STARRS i).
+# @sc [decision:images_and_psf.star_colors]
+STAR_COLOR_EXT_TIE = {"u": -0.0229, "g": -0.0039, "i": -0.0746, "z": 0.0099}
 # Pairs per star, per magnitude of difference and unit of ln(separation), at 1 arcsec and its power of the separation.
 # @sc [decision:images_and_psf.unresolved_binaries]
 PAIR_RATE = 0.0035
@@ -375,15 +380,20 @@ def like_real_stars(mag_r: np.ndarray, table: Any, rng: np.random.Generator) -> 
     """``u``, ``g``, ``i`` and ``z`` of stars, each with the colors of a real star of nearly its `r` magnitude.
 
     ``table`` holds ``star_r``, sorted, and ``star_ur``, ``star_gr``, ``star_ri`` and ``star_rz``. Stars fainter than all
-    of it take the colors of its faintest.
+    of it take the colors of its faintest. Applies ``STAR_COLOR_EXT_TIE`` unless ``table`` already declares
+    ``star_locus_external_tie``.
     """
     n = len(table["star_r"])
     k = np.searchsorted(table["star_r"], mag_r) + rng.integers(-STAR_COLOR_NEIGHBORS // 2, STAR_COLOR_NEIGHBORS // 2, len(mag_r))
     faintest = rng.integers(n - STAR_COLOR_NEIGHBORS, n, len(mag_r))
     k = np.where(mag_r > table["star_r"][-1], faintest, np.clip(k, 0, n - 1))
+    already_tied = "star_locus_external_tie" in table and bool(np.asarray(table["star_locus_external_tie"]).item())
+    tie = {b: 0.0 for b in "ugiz"} if already_tied else STAR_COLOR_EXT_TIE
     return {
-        "u": mag_r + table["star_ur"][k], "g": mag_r + table["star_gr"][k],
-        "i": mag_r - table["star_ri"][k], "z": mag_r - table["star_rz"][k],
+        "u": mag_r + table["star_ur"][k] + tie["u"],
+        "g": mag_r + table["star_gr"][k] + tie["g"],
+        "i": mag_r - table["star_ri"][k] + tie["i"],
+        "z": mag_r - table["star_rz"][k] + tie["z"],
     }
 
 
