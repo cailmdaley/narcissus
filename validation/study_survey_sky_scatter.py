@@ -3,6 +3,7 @@
     python validation/study_survey_sky_scatter.py spectra     power the particle maps hold beyond the fit model, against the power the fit's noise assumes
     python validation/study_survey_sky_scatter.py clean       then `data KIND SEED` for each sky: the data vectors of the next line
     python validation/study_survey_sky_scatter.py marginal    lens biases with the field integrated out, on many noise draws
+    python validation/study_survey_sky_scatter.py damped      then `parts`: where the bias that is left comes from
     python validation/study_survey_sky_scatter.py fill KIND SEED     a stored mock with the missing power added
 
 With the field integrated out, `1 + b1` is read partly from the variance of the lens maps. A mock with less unresolved power than the
@@ -148,6 +149,65 @@ def missing_root(kind):
     return (u * np.sqrt(np.clip(value, 0, None))[:, None, :])[sky.degree(sky.LMAX_NOISE)]
 
 
+def damped():
+    """Maps of the linear field times `k^2 / 2`: what matter that has moved loses of the linear field, per unit of squared displacement (Mpc^2)."""
+    v, b1 = survey(), np.full(2, sky.B1)
+    model = device.Model(v)
+    del v
+    c, r = np.fft.fftfreq(sky.N, 1 / sky.N) * 2 * np.pi / sky.BOX, np.fft.rfftfreq(sky.N, 1 / sky.N) * 2 * np.pi / sky.BOX
+    k2 = c[:, None, None] ** 2 + c[None, :, None] ** 2 + r[None, None] ** 2
+    maps_of = jax.jit(model.maps, static_argnums=2)
+    np.save(OUT / "damped.npy", [np.asarray(model.mix(maps_of(model.arrays, jnp.asarray(np.fft.irfftn(0.5 * k2 * np.fft.rfftn(field(q)), s=(sky.N,) * 3), jnp.float32), 1), b1), float) for q in range(1, 9)])
+
+
+def parts():
+    """A6: first-order shift of the biases from what the particles do beyond second order, without noise, and how much of it damping explains."""
+    keep = pickle.loads((OUT / "clean.pkl").read_bytes())
+    light, n, cov, g = keep["light"], keep["light"].n, keep["cov"], np.load(OUT / "damped.npy")
+    k = np.geomspace(1e-4, 0.1 * sky.H, 2000)
+    v = survey()
+    pk = np.exp(np.interp(np.log(k), np.log(v.k), np.log(v.pk)))
+    del v
+    s2 = np.trapezoid(pk, k) / (6 * np.pi**2)
+    growth = [np.interp(z, light.kern.z, light.kern.d1) for z in (0.22, 0.38)]
+    print("linear theory: squared displacement along an axis", round(s2, 1), "Mpc^2; in the lens bins", [round(s2 * d**2, 1) for d in growth])
+    s = np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
+    total, h = scipy.linalg.cho_factor(data_cov(s, n) + cov), 1e-3
+    w = [scipy.linalg.cho_solve(total, (device.data_covariance(s, n, sky.B1 + e) - device.data_covariance(s, n, sky.B1 - e)) / (2 * h)) for e in h * np.eye(2)]
+    inverse = np.linalg.inv(np.array([[0.5 * np.sum(a * b.T) for a in w] for b in w]) + 4 * np.eye(2))
+    q = [0.5 * scipy.linalg.cho_solve(total, x.T).T for x in w]  # score of a change C of the data's second moment: sum(q * C)
+    unit = lambda score: inverse @ score / np.sqrt(np.diag(inverse))
+    both = lambda a, b: unit(np.array([a @ x @ b + b @ x @ a for x in q]))
+    assumed = unit(np.array([np.sum(x * covariance_of(np.load(OUT / "assumed.npy"), light.pixels)) for x in q]))
+    exact = SimpleNamespace(pixels=light.pixels, n=n, kern=light.kern, noise=np.full(6 * n, 1e-20))
+    blocks = dict(lens1=slice(0, n), lens2=slice(n, 2 * n), shear=slice(2 * n, 6 * n))
+    rows = []
+    for seed in range(1, 9):
+        first, second = keep["maps"][seed]
+        d = sky.observe(exact, np.load(MAPS / f"maps_particle_s{seed}.npz")["maps"], np.full(2, sky.B1), 1) - second
+        row = dict(cross=both(first, d), square=both(d, d) / 2 - assumed)
+        for name, b in blocks.items():
+            part = np.zeros(6 * n)
+            part[b] = d[b]
+            row[f"cross from {name}"] = both(first, part)
+            c = scipy.linalg.cho_factor(cov[b, b])
+            x = scipy.linalg.cho_solve(c, g[seed - 1][b])
+            row[f"s2 from {name}"] = -(x @ d[b]) / (x @ g[seed - 1][b])
+        rows.append(row)
+        print(seed, {a: np.round(b, 2).tolist() for a, b in row.items()}, flush=True)
+    fit = {b: np.mean([r[f"s2 from {b}"] for r in rows]) for b in blocks}  # one number per block for all skies
+    for seed, row in enumerate(rows, 1):
+        first, gone = keep["maps"][seed][0], np.concatenate([-fit[name] * g[seed - 1][b] for name, b in blocks.items()])
+        row["cross from damping, fitted"] = both(first, gone)
+        row["cross from damping, linear theory"] = both(first, np.concatenate([-s2 * a**2 * g[seed - 1][b] for a, b in zip((*growth, growth[0]), blocks.values())]))
+    out = {}
+    for name in rows[0]:
+        x = np.array([r[name] for r in rows])
+        out[name] = dict(mean=x.mean(0).tolist(), error=(x.std(0, ddof=1) / np.sqrt(len(x))).tolist())
+        print(f"{name:36s}", x.mean(0).round(3), "+-", (x.std(0, ddof=1) / np.sqrt(len(x))).round(3))
+    (OUT / "parts.json").write_text(json.dumps(out, indent=1))
+
+
 def fill(kind, seed):
     """A5: the mock of the earlier study with a Gaussian sky of the missing power added; everything else in it is unchanged."""
     pixels, (synth, _) = sky.unions_pixels()[0], sky.harmonic_tables(sky.CACHE / "tables.npz")
@@ -205,4 +265,4 @@ def marginal():
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    {f.__name__: f for f in (spectra, expected, clean, data, marginal, fill)}[sys.argv[1]](*sys.argv[2:])
+    {f.__name__: f for f in (spectra, expected, clean, data, marginal, damped, parts, fill)}[sys.argv[1]](*sys.argv[2:])
