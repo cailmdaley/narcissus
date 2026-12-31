@@ -1,6 +1,7 @@
 """Does the scatter of the lens maps, rather than their mean, move the lens bias?
 
     python validation/study_survey_sky_scatter.py spectra     power the particle maps hold beyond the fit model, against the power the fit's noise assumes
+    python validation/study_survey_sky_scatter.py clean       then `data KIND SEED` for each sky: the data vectors of the next line
     python validation/study_survey_sky_scatter.py marginal    lens biases with the field integrated out, on many noise draws
     python validation/study_survey_sky_scatter.py fill KIND SEED     a stored mock with the missing power added
 
@@ -17,6 +18,7 @@ import survey_sky as sky
 import survey_sky_device as device
 
 import healpy as hp
+import jax
 import jax.numpy as jnp
 import numpy as np
 import scipy.linalg
@@ -155,30 +157,43 @@ def fill(kind, seed):
     np.savez(OUT / f"mock_{kind}filled_s{seed}.npz", z=old["z"], b1=old["b1"], y=old["y"] + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]))
 
 
-def marginal(draws="20"):
-    """A2 to A4: pulls of the biases for twins, particle skies, and particle skies with the missing power added."""
-    draws, v, s = int(draws), survey(), np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float)
-    n, b1 = v.n, np.full(2, sky.B1)
-    model = device.Model(v, jnp.float64)
-    root = np.linalg.cholesky(v.cov)
-    light = SimpleNamespace(pixels=v.pixels, n=n, kern=v.kern, noise=v.noise)
+def clean():
+    """What the data vectors of `marginal` need: the model's own maps of the eight fields, to first and second order."""
+    v, b1 = survey(), np.full(2, sky.B1)
+    keep = dict(light=SimpleNamespace(pixels=v.pixels, n=v.n, kern=v.kern, noise=v.noise), cov=v.cov)
+    model = device.Model(v)
+    del v
+    maps_of = jax.jit(model.maps, static_argnums=2)
+    keep["maps"] = {q: [np.asarray(model.mix(maps_of(model.arrays, jnp.asarray(field(q), jnp.float32), order), b1), float) for order in (1, 2)] for q in range(1, 9)}
+    (OUT / "clean.pkl").write_bytes(pickle.dumps(keep))
+
+
+def data(kind, seed, draws="20"):
+    """Data vectors of one sky for `marginal`, `(draws, 3, 6 n)`: particles, particles with the missing power, twins. One process per sky keeps the memory flat."""
+    seed, b1 = int(seed), np.full(2, sky.B1)
+    keep = pickle.loads((OUT / "clean.pkl").read_bytes())
+    light, n, (first, both) = keep["light"], keep["light"].n, keep["maps"][seed]
+    root = np.linalg.cholesky(keep["cov"])
     synth, _ = sky.harmonic_tables(sky.CACHE / "tables.npz")
-    s0, s2 = synth[0, v.pixels], synth[1:, v.pixels].reshape(2 * n, -1)
-    data, tags = [], []
+    s0, s2 = synth[0, light.pixels], synth[1:, light.pixels].reshape(2 * n, -1)
+    del synth, _
+    maps, r, rng, out = np.load(MAPS / f"maps_{kind}_s{seed}.npz")["maps"], missing_root(kind), np.random.default_rng(seed), []
+    for i in range(int(draws)):
+        y = sky.observe(light, maps, b1, 50000 + 100 * seed + i, far_seed=60000 + 100 * seed + i) - (both - first)
+        a = np.einsum("lmq,ql->ml", r, rng.standard_normal((4, len(r))))
+        out.append([y, y + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]), first + root @ rng.standard_normal(6 * n)])
+    np.save(OUT / f"data_{kind}_s{seed}.npy", np.array(out))
+
+
+def marginal():
+    """A2 to A4: pulls of the biases for twins, particle skies, and particle skies with the missing power added."""
+    keep = pickle.loads((OUT / "clean.pkl").read_bytes())
+    n, cov, data, tags = keep["light"].n, keep["cov"], [], []
     for kind, seed in SKIES:
-        z = jnp.asarray(field(seed))
-        first, both = (np.asarray(model.mix(model.maps(model.arrays, z, order), b1)) for order in (1, 2))
-        maps = np.load(MAPS / f"maps_{kind}_s{seed}.npz")["maps"]
-        r = missing_root(kind)
-        rng = np.random.default_rng(seed)
-        for i in range(draws):
-            y = sky.observe(light, maps, b1, 50000 + 100 * seed + i, far_seed=60000 + 100 * seed + i) - (both - first)
-            w = rng.standard_normal((4, len(r)))
-            a = np.einsum("lmq,ql->ml", r, w)
-            data += [y, y + np.concatenate([s0 @ a[0], s0 @ a[1], s2 @ a[2], s2 @ a[3]]), first + root @ rng.standard_normal(6 * n)]
-            tags += [(kind, seed, t) for t in ("particle", "filled", "twin")]
-        print(kind, seed, flush=True)
-    mean, sd = posterior_mean(np.array(data).T, s, v.cov, n)
+        y = np.load(OUT / f"data_{kind}_s{seed}.npy")
+        data += list(y.reshape(-1, 6 * n))
+        tags += [(kind, seed, t) for t in ("particle", "filled", "twin")] * len(y)
+    mean, sd = posterior_mean(np.array(data).T, np.load(sky.CACHE / f"signal_{sky.N}_base.npy").astype(float), cov, n)
     pull = ((mean - sky.B1) / sd).T
     np.savez(OUT / "marginal.npz", pull=pull, mean=mean, sd=sd, tags=np.array(tags, dtype=str))
     for kind in ("particle", "particlefine"):
@@ -190,4 +205,4 @@ def marginal(draws="20"):
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    {f.__name__: f for f in (spectra, expected, marginal, fill)}[sys.argv[1]](*sys.argv[2:])
+    {f.__name__: f for f in (spectra, expected, clean, data, marginal, fill)}[sys.argv[1]](*sys.argv[2:])
