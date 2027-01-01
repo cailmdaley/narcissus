@@ -3,7 +3,7 @@
 Plain functions for four effects not drawn by default in the fiducial calibration pairs:
 - `asteroids_in_exposure`: main-belt asteroids that move through the MegaCam `r` exposures of a night.
 - `asteroid_trails`: the east-west trails that asteroids leave in single-visit Subaru `g`/`z` coadds.
-- `subaru_bright_star_ghosts`: concentric HSC optical reflection rings around very bright stars (`mag < 10.5`).
+- `subaru_bright_star_ghosts`: out-of-focus images of Subaru's pupil around very bright stars (`mag < 9`), visit by visit.
 - `cirrus_field`: diffuse filamentary optical scattered light from Milky Way dust, scaled by local `E(B-V)`.
 - `perturb_ebv`: true dust `E(B-V)` that differs from the SFD98 map used for dereddening, by one draw per block.
 """
@@ -14,7 +14,7 @@ from collections.abc import Sequence
 
 import numpy as np
 from astropy.wcs import WCS
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import gaussian_filter, map_coordinates, zoom
 from scipy.special import erf
 
 __all__ = [
@@ -26,7 +26,7 @@ __all__ = [
     "CIRRUS_SB_R_AT_EBV01",
     "DUST_MISMATCH_FLOOR_RMS",
     "DUST_MISMATCH_FRAC_RMS",
-    "SUBARU_GHOST_RINGS",
+    "SUBARU_GHOST_DISCS",
     "asteroid_trails",
     "asteroids_in_exposure",
     "cirrus_field",
@@ -52,16 +52,23 @@ ASTEROID_LAT_SCALE_DEG = 12.0
 ASTEROID_MAG_RANGE = (19.5, 24.5)
 ASTEROID_MAG_SLOPE = 0.45
 
-# Concentric HSC bright-star optical reflection rings calibrated on real WISHES z tile 288.290:
-# (radius [px], rim_sigma [px], rim_amp [flux^-1 px^-1]).
-SUBARU_GHOST_RINGS = (
-    (750.0, 90.0, 1.2e-9),
-    (1380.0, 80.0, 8.0e-10),
-    (1750.0, 50.0, 2.0e-9),
-)
-SUBARU_GHOST_PLATEAU_RADIUS = 1750.0
-SUBARU_GHOST_PLATEAU_AMP = 2.2e-10  # [flux^-1 px^-1] inside outer ring
-SUBARU_GHOST_MIN_FLUX = 3.0e6  # ~mag 10.8 at ZP = 27.0
+# Ghosts of bright stars in Subaru's coadds. In every visit the star's light also falls on the chips as out-of-focus images of the
+# telescope's pupil, centered on the star: radius [px], and brightness [star flux^-1 px^-1] of the image and, on top, of the bright
+# rim where the camera's lens cuts it. From 15 visits of four stars in z and 9 of two in g.
+SUBARU_GHOST_DISCS = {
+    "g": ((866.0, 2.5e-10, 2.5e-10),),
+    "z": ((577.0, 2.9e-10, 6.0e-10), (866.0, 8.0e-10, 7.5e-10), (1450.0, 5.5e-10, 7.0e-10), (1747.0, 4.9e-10, 8.5e-10)),
+}
+SUBARU_GHOST_RIM = 8.0  # decay length of that rim [px]
+SUBARU_GHOST_MIN_FLUX = 1.6e7  # mag 9 at ZP = 27, whose ghost is 0.02 ADU where the sky of a pixel has 0.3
+SUBARU_VISITS = {"g": 5, "z": 5}
+SUBARU_FIELD_RADIUS = 14500.0  # of the camera's field of view: 0.75 degrees [px]
+SUBARU_CHIP = (3778.0, 1853.0)  # long and short side [px]; the long one runs east-west in z and north-south in g
+SUBARU_CHIP_GAPS = (285.0, 65.0)  # between short and between long sides [px]
+# The pipeline takes the sky off every visit and then off the coadd, by smooth surfaces through the means of such cells [px]. What
+# it detects, above this brightness [ADU at ZP = 27], doesn't count as sky, so the ghosts of the brightest stars stay whole.
+SUBARU_SKY_CELLS = (256, 128)
+SUBARU_SKY_LIMIT = {"g": 0.04, "z": 0.15}
 
 # Optical Galactic cirrus surface brightness [mag/arcsec^2] in r at E(B-V) = 0.10 (Ienaka+2013, Roman+2020, UNIONS IFN).
 CIRRUS_SB_R_AT_EBV01 = 27.0
@@ -209,6 +216,37 @@ def asteroid_trails(
     return out
 
 
+def _pupil_image(x: np.ndarray, y: np.ndarray, radius: float, center: np.ndarray, zenith: float) -> tuple[np.ndarray, np.ndarray]:
+    """Light of an out-of-focus image of Subaru's pupil at ``(x, y)`` [px] from its star, and of the bright rim along its cut edge.
+
+    ``center`` is the vector from the star to the center of the field of view [deg], ``zenith`` the direction of the zenith [rad
+    from +x]. In units of ``radius``, the image is the primary mirror's circle cut by that of the camera's first lens, which moves
+    toward the center of the field with the star's distance from it. So do, more slowly, the shadows of the camera and of the four
+    vanes that hold it; the vanes stand still against the horizon.
+    """
+    off_axis = np.hypot(*center)
+    u, v = x / radius, y / radius
+    lens = (0.95 - np.hypot(*((q - (0.57 + 0.45 * off_axis) * c) for q, c in zip((u, v), center)))) * radius
+    edge = np.minimum((1.0 - np.hypot(u, v)) * radius, lens)
+    u, v = (q - (0.54 + 0.17 * off_axis) * c for q, c in zip((u, v), center))
+    light = np.clip(edge / 8.0 + 0.5, 0.0, 1.0) * (np.hypot(u, v) > 0.231)
+    cos, sin = np.cos(zenith), np.sin(zenith)
+    u, v = 4.1 * (cos * u + sin * v), 4.1 * (cos * v - sin * u)  # meters on the primary
+    for foot, angle in ((0.43, 96.75), (0.43, -6.75), (-0.43, 173.25), (-0.43, 276.75)):
+        cos, sin = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+        along, across = cos * (u - foot) + sin * (v - foot), cos * (v - foot) - sin * (u - foot)
+        light[(along > 0.0) & (np.abs(across) < 0.11)] = 0.0
+    return light, light * np.exp(-np.maximum(lens, 0.0) / SUBARU_GHOST_RIM)
+
+
+def _less_sky(image: np.ndarray, cell: int, is_sky: np.ndarray) -> np.ndarray:
+    """``image`` minus a smooth surface through the means of its sky pixels in cells of ``cell`` pixels."""
+    total, count = (np.add.reduceat(np.add.reduceat(a, np.arange(0, a.shape[0], cell), 0), np.arange(0, a.shape[1], cell), 1)
+                    for a in (image * is_sky, is_sky.astype(float)))
+    at = np.meshgrid(*((np.arange(n) + 0.5) / cell - 0.5 for n in image.shape), indexing="ij")
+    return image - map_coordinates(total / np.maximum(count, 1.0), at, order=3, mode="nearest")
+
+
 def subaru_bright_star_ghosts(
     shape: tuple[int, int],
     x: np.ndarray,
@@ -216,71 +254,47 @@ def subaru_bright_star_ghosts(
     flux: np.ndarray,
     rng: np.random.Generator | None = None,
     *,
+    band: str = "z",
     min_flux: float = SUBARU_GHOST_MIN_FLUX,
 ) -> np.ndarray:
-    """Concentric HSC optical reflection ghosts [ADU] around very bright stars (``mag < ~10.8``).
+    """Ghosts [ADU at ZP = 27] of bright stars at ``x, y`` [px] in a Subaru ``g`` or ``z`` coadd, stars off its edge included.
 
-    Matches the three-ring profile (radii 2.3', 4.3', 5.4') measured on real WISHES ``z`` tiles.
-    Includes stars off the tile edge whose rings overlap ``shape``.
+    The coadd averages visits that point elsewhere, each with its own gaps between chips and turn of the vanes, so that rings,
+    shadows and straight edges of several visits overlap. The sky subtraction then leaves the edges with a dark fringe and takes
+    the smooth light between them.
     """
-    ny, nx = shape
-    out = np.zeros((ny, nx), dtype=np.float32)
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    flux = np.asarray(flux, dtype=np.float64)
-    max_r = SUBARU_GHOST_PLATEAU_RADIUS + 200.0
-    keep = (
-        (flux >= float(min_flux))
-        & (x > -max_r)
-        & (x < nx + max_r)
-        & (y > -max_r)
-        & (y < ny + max_r)
-    )
-    if not np.any(keep):
-        return out
-    gen = rng if rng is not None else np.random.default_rng(0)
-    for sx, sy, fl in zip(x[keep], y[keep], flux[keep]):
-        # Slight multi-visit dither offset of the reflection center relative to the star.
-        gx = sx + float(gen.normal(0.0, 25.0))
-        gy = sy + float(gen.normal(0.0, 25.0))
-        phi0 = float(gen.uniform(0.0, 2.0 * np.pi))
-        ix0, ix1 = max(0, int(np.floor(gx - max_r))), min(nx, int(np.ceil(gx + max_r)))
-        iy0, iy1 = max(0, int(np.floor(gy - max_r))), min(ny, int(np.ceil(gy + max_r)))
-        if ix0 >= ix1 or iy0 >= iy1:
-            continue
-        # Evaluate smooth ghost rings on a 4-pixel grid (~0.74") and upsample linearly.
-        step = 4
-        xs = np.arange(ix0, ix1 + step, step, dtype=np.float32)
-        ys = np.arange(iy0, iy1 + step, step, dtype=np.float32)
-        dx = (xs - np.float32(gx))[None, :]
-        dy = (ys - np.float32(gy))[:, None]
-        r = np.hypot(dx, dy)
-        prof = np.zeros_like(r, dtype=np.float32)
-        for radius, width, amp in SUBARU_GHOST_RINGS:
-            dr = (r - np.float32(radius)) / np.float32(width)
-            prof += np.float32(amp) * np.exp(-np.float32(0.5) * dr * dr)
-        edge = np.float32(1.0) / (
-            np.float32(1.0) + np.exp(np.clip((r - np.float32(SUBARU_GHOST_PLATEAU_RADIUS)) / np.float32(35.0), -20.0, 20.0))
-        )
-        prof += np.float32(SUBARU_GHOST_PLATEAU_AMP) * edge
-        core_cut = np.clip((r - np.float32(100.0)) / np.float32(40.0), np.float32(0.0), np.float32(1.0))
-        ang = np.arctan2(dy, dx)
-        az = (
-            np.float32(1.0)
-            + np.float32(0.25) * np.cos(ang + np.float32(phi0))
-            - np.float32(0.30) * np.exp(-np.float32(30.0) * np.sin(np.float32(2.0) * ang) ** 2)
-        )
-        coarse = np.where(r <= np.float32(max_r), np.float32(fl) * prof * core_cut * np.maximum(az, np.float32(0.1)), np.float32(0.0))
-        yy = np.arange(iy1 - iy0, dtype=np.float32) / np.float32(step)
-        xx = np.arange(ix1 - ix0, dtype=np.float32) / np.float32(step)
-        y0 = np.clip(np.floor(yy).astype(np.intp), 0, len(ys) - 2)
-        x0 = np.clip(np.floor(xx).astype(np.intp), 0, len(xs) - 2)
-        wy = (yy - y0)[:, None]
-        wx = (xx - x0)[None, :]
-        top = (np.float32(1.0) - wx) * coarse[y0][:, x0] + wx * coarse[y0][:, x0 + 1]
-        bot = (np.float32(1.0) - wx) * coarse[y0 + 1][:, x0] + wx * coarse[y0 + 1][:, x0 + 1]
-        out[iy0:iy1, ix0:ix1] += (np.float32(1.0) - wy) * top + wy * bot
-    return out
+    rng = np.random.default_rng(0) if rng is None else rng
+    step, (ny, nx) = 4, shape
+    out_y, out_x = np.arange(0, ny, step) + 0.5 * (step - 1), np.arange(0, nx, step) + 0.5 * (step - 1)
+    reach = max(radius for radius, _, _ in SUBARU_GHOST_DISCS[band]) + step
+    stars = [
+        (sx, sy, sf)
+        for sx, sy, sf in zip(x, y, flux)
+        if sf >= min_flux and -reach < sx < nx + reach and -reach < sy < ny + reach
+    ]
+    total, weight = np.zeros((2, len(out_y), len(out_x)))
+    along, across = (out_x[None, :], out_y[:, None]) if band == "z" else (out_y[:, None], out_x[None, :])
+    zenith = rng.uniform(0.0, 2.0 * np.pi)
+    for _ in range(SUBARU_VISITS[band] if stars else 0):
+        # The field's center lies anywhere from which the visit still reaches the middle of the coadd.
+        far, where = SUBARU_FIELD_RADIUS * np.sqrt(rng.uniform()), rng.uniform(0.0, 2.0 * np.pi)
+        cx, cy = 0.5 * nx + far * np.cos(where), 0.5 * ny + far * np.sin(where)
+        on = np.hypot(out_x[None, :] - cx, out_y[:, None] - cy) < SUBARU_FIELD_RADIUS
+        for at, side, gap in zip((along, across), SUBARU_CHIP, SUBARU_CHIP_GAPS):
+            on = on & ((at - rng.uniform(0.0, side + gap)) % (side + gap) < side)
+        turn, ghost = zenith + rng.normal(0.0, 0.05), np.zeros_like(total)
+        for sx, sy, sf in stars:
+            i, j = (slice(*np.searchsorted(at, (s - reach, s + reach))) for at, s in ((out_y, sy), (out_x, sx)))
+            dx, dy = np.meshgrid(out_x[j] - sx, out_y[i] - sy)
+            center = np.array([cx - sx, cy - sy]) * 0.75 / SUBARU_FIELD_RADIUS
+            for radius, image, rim in SUBARU_GHOST_DISCS[band]:
+                light, edge = _pupil_image(dx, dy, radius, center, turn)
+                ghost[i, j] += sf * (image * light + rim * edge)
+        total += np.where(on, _less_sky(ghost, SUBARU_SKY_CELLS[0] // step, on), 0.0)
+        weight += on
+    coadd = total / np.maximum(weight, 1.0)
+    coadd = _less_sky(coadd, SUBARU_SKY_CELLS[1] // step, (weight > 0) & (coadd < SUBARU_SKY_LIMIT[band]))
+    return zoom(coadd.astype(np.float32), step, order=1, mode="nearest", grid_mode=True)[:ny, :nx]
 
 
 def cirrus_field(

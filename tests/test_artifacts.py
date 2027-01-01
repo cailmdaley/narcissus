@@ -5,13 +5,15 @@ from __future__ import annotations
 import inspect
 
 import numpy as np
+import pytest
 from astropy.io import fits
 from astropy.wcs import WCS
 
 from narcissus.images.artifacts import (
     DUST_MISMATCH_FLOOR_RMS,
     DUST_MISMATCH_FRAC_RMS,
-    SUBARU_GHOST_RINGS,
+    SUBARU_GHOST_DISCS,
+    _pupil_image,
     asteroid_trails,
     asteroids_in_exposure,
     cirrus_field,
@@ -88,25 +90,37 @@ def test_asteroids_move_along_the_ecliptic_from_exposure_to_exposure():
     assert len(asteroids_in_exposure(wcs, (20000, 20000), 58718.44, 100.0, plane, [1, 5], margin=1e6)[0]) != len(x0)
 
 
-def test_subaru_bright_star_ghosts_rings_and_flux_scaling():
-    shape = (4000, 4000)
-    cx, cy = np.array([2000.0]), np.array([2000.0])
-    f1 = np.array([5.0e7])
-    g1 = subaru_bright_star_ghosts(shape, cx, cy, f1, rng=np.random.default_rng(0))
-    g2 = subaru_bright_star_ghosts(shape, cx, cy, 2.0 * f1, rng=np.random.default_rng(0))
-    assert g1.dtype == np.float32 and g1.min() >= 0.0
-    np.testing.assert_allclose(g2, 2.0 * g1, rtol=1e-5)
-    # Outer ring at ~1750 px is brighter than background outside 2000 px and brighter than the gap at 1100 px.
-    yy, xx = np.mgrid[:4000, :4000]
-    r = np.hypot(xx - 2000.0, yy - 2000.0)
-    r_outer = SUBARU_GHOST_RINGS[2][0]
-    ring_val = float(np.median(g1[(r > r_outer - 50) & (r < r_outer + 50)]))
-    gap_val = float(np.median(g1[(r > 1050) & (r < 1150)]))
-    outside_val = float(np.median(g1[r > 2100]))
-    assert ring_val > gap_val > outside_val == 0.0
-    # Faint star below threshold produces zero ghost.
-    g_faint = subaru_bright_star_ghosts(shape, cx, cy, np.array([1.0e5]), rng=np.random.default_rng(0))
-    assert np.all(g_faint == 0.0)
+def test_pupil_image_has_the_lens_cut_and_the_vanes_on_the_right_sides():
+    y, x = np.mgrid[-1200:1200:4, -1200:1200:4].astype(float)
+    light, rim = _pupil_image(x, y, 1000.0, np.array([0.5, 0.0]), 0.0)
+    row = light[abs(y[:, 0] - 120.0).argmin()]
+    # The center of the field is toward +x: there the image ends at its radius, on the other side at 0.95 - 0.285 - 0.1125 of it.
+    assert x[0][row > 0.5].max() == pytest.approx(993.0, abs=6) and x[0][row > 0.5].min() == pytest.approx(-545.0, abs=8)
+    # The rim follows the cut alone. The shadows of the camera and its vanes are moved toward the center of the field.
+    assert rim[:, x[0] < 0].max() > 0.55 and rim[light > 0.99][x[light > 0.99] > 950].max() < 1e-3
+    at = lambda px, py, size: light[np.hypot(x - px, y - py) < size]
+    assert at(312.0, 0.0, 225.0).max() == 0.0 and at(-150.0, -60.0, 15.0).max() == 0.0 and at(12.0, -300.0, 60.0).min() == 1.0
+    # A turn of the zenith turns the vanes and nothing else.
+    turned = _pupil_image(x, y, 1000.0, np.array([0.0, 0.0]), np.radians(30.0))[0]
+    straight = _pupil_image(x, y, 1000.0, np.array([0.0, 0.0]), 0.0)[0]
+    assert abs(turned.sum() / straight.sum() - 1.0) < 0.01 and np.abs(turned - straight).mean() > 0.05
+
+
+def test_subaru_bright_star_ghosts_lose_their_smooth_light_unless_detected():
+    shape, at = (4096, 4096), (np.array([2048.0]), np.array([2048.0]))
+    draw = lambda flux, band="z": subaru_bright_star_ghosts(shape, *at, np.array([flux]), np.random.default_rng(4), band=band)
+    faint, bright = draw(2.0e7), draw(2.0e9)
+    assert faint.dtype == np.float32 and faint.shape == shape
+    np.testing.assert_allclose(draw(4.0e7), 2.0 * faint, atol=1e-7)
+    r = np.hypot(*(np.mgrid[:4096, :4096] - 2048.0))
+    inside = (r > 300.0) & (r < 1700.0)
+    # Faint ghosts keep edges around zero; the brightest are detected, so that their light doesn't count as sky.
+    assert abs(faint[inside].mean()) < 0.1 * faint[inside].std()
+    assert bright[inside].mean() > 0.3 * bright[inside].std()
+    for band in ("g", "z"):
+        outer, ghost = max(radius for radius, _, _ in SUBARU_GHOST_DISCS[band]), draw(2.0e7, band)
+        assert ghost[(r > outer - 100.0) & (r < outer)].std() > 10.0 * ghost[r > outer + 300.0].std()
+    assert not draw(1.0e7).any()
 
 
 def test_cirrus_field_scales_with_ebv_and_wcs_is_coherent():
