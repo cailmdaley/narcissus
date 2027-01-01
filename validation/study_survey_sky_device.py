@@ -18,6 +18,7 @@ import os
 import pickle
 import resource
 import time
+import zlib
 
 import study_survey_sky_recovery as run
 import survey_sky as sky
@@ -143,12 +144,12 @@ def sample(a):
     single = jnp.float32
 
     def normal(key):
-        k1, k2 = jax.random.split(key)
+        k1, k2 = key
         return jax.random.normal(k1, (a.chains, N, N, N), single), jax.random.normal(k2, (a.chains, 2), single)
 
-    key = jax.random.key(1000 * a.seed + 7)
+    key = jax.random.fold_in(jax.random.key(1000 * a.seed + 7), zlib.crc32(f"{a.kind}{a.label}".encode()))  # fits with different labels must not share random numbers
     first, log_eps, avg, n_grad, spent, trace, sums, kept = 0, np.log(0.4), np.log(0.4), 0, 0.0, {}, None, 0
-    x = jax.tree.map(lambda v: 1.5 * v, normal(jax.random.fold_in(key, 10**6)))  # wider than the posterior
+    x = jax.tree.map(lambda v: 1.5 * v, normal(jax.random.split(jax.random.fold_in(key, 10**6))))  # wider than the posterior
     if name.exists():
         old = np.load(name)
         first, log_eps, avg, n_grad, spent, kept = int(old["done"]), float(old["log_eps"]), float(old["avg"]), int(old["gradients"]), float(old["seconds"]), int(old["kept"])
@@ -171,13 +172,13 @@ def sample(a):
 
     for i in range(first, a.warm + a.draws):
         eps = float(np.exp(log_eps))
-        here = jax.random.fold_in(key, i)
-        n_leap = max(1, int(round(1.5 * float(jax.random.uniform(jax.random.fold_in(here, 1), minval=0.6, maxval=1.4)) / eps)))
-        x1, val1, g1, place1, ll1, dk = trajectory(p, x, g, normal(here), jnp.asarray(eps, single), n_leap)
+        *momenta, length, decide = jax.random.split(jax.random.fold_in(key, i), 4)
+        n_leap = max(1, int(round(1.5 * float(jax.random.uniform(length, minval=0.6, maxval=1.4)) / eps)))
+        x1, val1, g1, place1, ll1, dk = trajectory(p, x, g, normal(momenta), jnp.asarray(eps, single), n_leap)
         n_grad += n_leap
         dh = np.asarray(val1 - val - dk)
         prob = np.where(np.isfinite(dh), np.exp(np.minimum(dh, 0.0)), 0.0)
-        yes = jnp.asarray(np.asarray(jax.random.uniform(jax.random.fold_in(here, 2), (a.chains,))) < prob)
+        yes = jnp.asarray(np.asarray(jax.random.uniform(decide, (a.chains,))) < prob)
         x, val, g, place, ll = choose(yes, (x1, val1, g1, place1, ll1), (x, val, g, place, ll))
         if i < a.warm:
             log_eps = min(log_eps + (prob.mean() - 0.8) / (1 + i) ** 0.6, np.log(1.2))
@@ -219,6 +220,9 @@ def report(a):
 
     c, m = np.load(HOME / "out" / f"run_{a.kind}{a.label}_{N}_s{a.seed}.npz"), np.load(mock_file(a.kind, a.seed))
     kept = int(c["kept"])
+    if kept < 2:
+        print("FAILS: no draws after the warm-up yet; start the sampler again", flush=True)
+        return
     out = dict(draws=kept, step=float(c["eps"]), accept=float(c["trace_prob"].mean()), gradients=int(c["gradients"]), seconds=float(c["seconds"]))
     passed = True
     for k in ("ll", "b1", "cells", "bands", "modes", "target"):
@@ -229,7 +233,7 @@ def report(a):
     out["passes"] = passed
     mean = c["t"].mean(0)
     sd = np.sqrt(np.maximum(c["t2"].mean(0) - mean**2, 1e-30))
-    survey, (op, _) = load(files("base")[0]), load(files("base")[2])
+    survey, (op, _) = load(files(a.tag)[0]), load(files(a.tag)[2])
     truth = op @ np.asarray(sky.mesh_fields(jnp.asarray(m["z"]), survey.k, survey.pk, order=1))[0].ravel()
     prior, (d, _) = prior_variance(), gaussian.edge_distance(survey.pixels)
     pull = (truth - mean) / sd
