@@ -15,7 +15,7 @@ from narcissus.images.five_band.bright_stars import build_bright_stars
 from narcissus.images.five_band.draw_coadd import draw_coadd_bands
 from narcissus.images.five_band.draw_r import draw_r_band
 from narcissus.images.five_band.hsc_psf import attach_hsc_psf_in_place, axes
-from narcissus.images.five_band.truth import build_truth, resolve_counts_path
+from narcissus.images.five_band.truth import build_truth, sky_centre, resolve_counts_path
 from narcissus.survey.surveys.stars import write_gaia_dr4_from_truth, write_gaia_from_truth
 
 # mas, rms per axis, in g, r, z: a chip of an r exposure, a whole coadd in g and z. The PSF of u and i is
@@ -119,7 +119,7 @@ def draw_five_band_block(
 
     dust_path = set_root / "dust" / f"{pair}.fits"
     if overwrite or not dust_path.is_file():
-        dust_of_donor(dust_map, donor, np.mean(cfg["tile_centres"], 0), dust_path)
+        dust_of_donor(dust_map, donor, sky_centre(cfg["tile_centres"]), dust_path)
 
     truth_path = set_root / "truth" / f"{pair}.npz"
     if overwrite or not truth_path.is_file():

@@ -23,7 +23,7 @@ from narcissus.images.artifacts import (
 from narcissus.images.five_band.draw_coadd import draw_coadd_bands
 from narcissus.images.five_band.draw_r import draw_r_band
 from narcissus.images.five_band.pipeline import draw_five_band_block
-from narcissus.images.five_band.truth import build_truth, tangent_plane
+from narcissus.images.five_band.truth import build_truth, sky_centre, tangent_plane
 
 
 def test_ecliptic_latitude_matches_poles_and_equinoxes():
@@ -162,3 +162,18 @@ def test_new_effects_default_off_everywhere():
     assert not inspect.signature(draw_coadd_bands).parameters["cirrus_glow"].default
     for name in ("asteroids", "subaru_ghosts", "cirrus_glow", "dust_mismatch"):
         assert not inspect.signature(draw_five_band_block).parameters[name].default
+
+
+def test_sky_centre_handles_ra_wraparound():
+    # Away from RA = 0, sky_centre equals the ordinary mean.
+    pts = np.array([[120.2, 45.0], [120.8, 45.4]])
+    np.testing.assert_allclose(sky_centre(pts), pts.mean(0), atol=1e-12)
+    # Straddling RA = 0/360, sky_centre stays near 0 rather than jumping to 180.
+    wrapped = np.array([[359.7, 25.4], [0.1, 25.6]])
+    ra, dec = sky_centre(wrapped)
+    assert abs(((ra + 180.0) % 360.0) - 180.0 - (-0.1)) < 1e-12
+    assert 0.0 <= ra < 360.0 and abs(dec - 25.5) < 1e-12
+    # Tangent plane at sky_centre projects straddling chips finitely within 1 deg.
+    plane = tangent_plane(ra, dec)
+    xy = plane.all_world2pix(wrapped, 0)
+    assert np.isfinite(xy).all() and np.abs(xy).max() < 1.0

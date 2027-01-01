@@ -92,6 +92,14 @@ MAUNAKEA_AIR = {"pressure_kpa": 61.5, "temp_k": 275.0, "h2o_pressure_kpa": 0.25}
 DEFAULT_COUNTS_NAME = "deep_counts_and_colors.npz"
 
 
+def sky_centre(coords: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
+    """Mean ``(ra, dec)`` [deg] of points in one small field, handling RA wraparound across 0/360."""
+    from narcissus.survey.surveys.unions_conditions import unwrap_ra
+
+    pts = np.asarray(coords, dtype=np.float64)
+    return np.array([float(unwrap_ra(pts[:, 0]).mean() % 360.0), float(pts[:, 1].mean())])
+
+
 def tangent_plane(ra: float, dec: float) -> WCS:
     """Plane centred on ``(ra, dec)`` with x toward West and y toward North, in degrees; use origin 0."""
     w = WCS(naxis=2)
@@ -708,7 +716,7 @@ def build_truth(
             raise ValueError(f"mode must be one of {tuple(_ARM_MODES)}, got {mode!r}")
         make_arms = _ARM_MODES[mode]
 
-    centre = np.mean(cfg["tile_centres"], 0)
+    centre = sky_centre(cfg["tile_centres"])
     plane, patch = tangent_plane(*centre), tangent_plane(*cfg["patch_centre"])
     chips = [np.array(c) for c in cfg["exposure_corners"].values()]
     half = max(np.abs(plane.all_world2pix(c, 0)).max() for c in chips) + 0.05

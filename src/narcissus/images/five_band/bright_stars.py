@@ -17,6 +17,7 @@ from astropy.io import fits
 from narcissus.images.bright_stars import HALOS, wing_of
 from narcissus.images.five_band.draw_r import _resample_basis_to_native
 from narcissus.images.five_band.hsc_psf import axes
+from narcissus.images.five_band.truth import sky_centre
 from narcissus.images.psf.wings import smooth_wings
 from narcissus.survey.surveys.stars import (
     fetch_gaia_dr3,
@@ -121,7 +122,7 @@ def load_block_stars(
         paths = [Path(gaia)] if gaia else default_gaia_paths(kit_dir=kit_dir)
         g, source = None, ""
         donor = cfg.get("donor")
-        dst_centre = tuple(float(v) for v in np.mean(cfg["tile_centres"], 0)) if "tile_centres" in cfg else None
+        dst_centre = tuple(float(v) for v in sky_centre(cfg["tile_centres"])) if "tile_centres" in cfg else None
         half_dec = 0.5 * (dec1 - dec0)
         half_ra_sky = 0.5 * (ra1 - ra0) * np.cos(np.radians(0.5 * (dec0 + dec1)))
         for path in paths:

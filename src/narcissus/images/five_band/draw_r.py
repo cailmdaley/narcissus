@@ -39,7 +39,7 @@ from narcissus.images.delivered import (
     sky_level,
     sky_photon_noise,
 )
-from narcissus.images.five_band.truth import tangent_plane
+from narcissus.images.five_band.truth import sky_centre, tangent_plane
 from narcissus.images.pairing import noise_sign
 from narcissus.images.psf.chromatic import (
     chip_psf_moments,
@@ -204,7 +204,7 @@ def exposure_psf(
     common = max({native_bases[c].shape for c in good}, key=[native_bases[c].shape for c in good].count)
     good = [c for c in good if native_bases[c].shape == common]
     centre = np.array([w.all_pix2world([[NX / 2, NY / 2]], 1)[0] for w in wcs])
-    plane = tangent_plane(*centre.mean(0))
+    plane = tangent_plane(*sky_centre(centre))
     at = plane.all_world2pix(centre, 0)
     source = np.array([good[int(np.argmin(np.hypot(*(at[good] - at[c]).T)))] for c in range(40)])
 
