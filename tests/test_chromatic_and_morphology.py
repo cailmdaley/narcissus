@@ -179,8 +179,22 @@ def test_bulge_disk_conserves_flux_size_and_shear():
     # Exact r-band area preservation: f_r * hlr_b^2 + (1 - f_r) * hlr_d^2 = hlr^2
     np.testing.assert_allclose(fr * bd["bulge_hlr"] ** 2 + (1.0 - fr) * bd["disk_hlr"] ** 2, hlr**2, rtol=1e-12)
     assert np.all(bd["bulge_hlr"] < bd["disk_hlr"])
-    # Bulge is at least as round as the disk
-    assert np.all(np.hypot(bd["bulge_e1"], bd["bulge_e2"]) <= np.hypot(bd["disk_e1"], bd["disk_e2"]) + 1e-12)
+    # Bulge is at least as round as the disk, and r-band second-moment ellipticity matches catalog e.
+    eb = np.hypot(bd["bulge_e1"], bd["bulge_e2"])
+    ed = np.hypot(bd["disk_e1"], bd["disk_e2"])
+    ec = (1.0 - q) / (1.0 + q)
+    assert np.all(eb <= ed + 1e-12)
+    w_b = fr * 0.25 / (fr * 0.25 + (1.0 - fr))
+    unclipped = ed < 0.93 - 1e-12
+    assert np.any(unclipped)
+    np.testing.assert_allclose((w_b * eb + (1.0 - w_b) * ed)[unclipped], ec[unclipped], atol=1e-12)
+    assert np.all(w_b * eb + (1.0 - w_b) * ed <= ec + 1e-12)
+    # High-n ellipticals (n >= 4) are pure spheroids preserving HLR, n, and catalog ellipticity.
+    sph = bulge_disk_parameters(np.array([0.4, 0.8]), np.array([4.0, 5.8]), np.array([0.7, 0.5]), np.array([20.0, 65.0]))
+    np.testing.assert_allclose(sph["bulge_frac_r"], 1.0)
+    np.testing.assert_allclose(sph["bulge_hlr"], [0.4, 0.8])
+    np.testing.assert_allclose(sph["bulge_n"], [4.0, 5.8])
+    np.testing.assert_allclose(np.hypot(sph["bulge_e1"], sph["bulge_e2"]), (1.0 - np.array([0.7, 0.5])) / (1.0 + np.array([0.7, 0.5])))
 
     # Band bulge fraction increases monotonically from u -> g -> r -> i -> z
     fracs = [band_bulge_fraction(fr, b, BULGE_DISK_COLOR_OFFSETS) for b in ("u", "g", "r", "i", "z")]
@@ -310,7 +324,7 @@ def test_bulge_disk_preserves_catalog_ellipticity_for_single_component():
     e1_cat, e2_cat = e * np.cos(np.radians(2.0 * pa)), e * np.sin(np.radians(2.0 * pa))
     bd = bulge_disk_parameters(hlr, sersic_n, q, pa)
     # Confirm disk ellipticity genuinely differs from catalog ellipticity at q=0.7, n=2.5
-    assert np.all(np.hypot(bd["disk_e1"], bd["disk_e2"]) > np.hypot(e1_cat, e2_cat) + 0.05)
+    assert np.all(np.hypot(bd["disk_e1"], bd["disk_e2"]) > np.hypot(e1_cat, e2_cat) + 0.015)
 
     flux = 10.0 ** (-0.4 * (mag - 30.0))
     for make_arms in (truth.quarter_turns, truth.slices, truth.shears):

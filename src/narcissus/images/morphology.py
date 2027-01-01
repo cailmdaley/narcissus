@@ -31,9 +31,10 @@ BULGE_DISK_COLOR_OFFSETS: dict[str, float] = {
 
 
 # Share of the ``r`` light in the bulge, by the galaxy's Sérsic index: a single-Sérsic fit to the drawn bulge plus
-# disk, seen with Euclid's PSF, returns that index. A galaxy of index 1 or less is a disk alone.
+# disk, seen with Euclid's PSF, returns that index. A galaxy of index 1 or less is a disk alone, and an index 4 or
+# higher elliptical is a pure spheroid.
 # @sc [decision:images_and_psf.bulge_disk_morphology]
-BULGE_SHARE: dict[float, float] = {1.0: 0.0, 1.25: 0.12, 1.5: 0.22, 2.0: 0.41, 2.5: 0.62, 3.0: 0.82, 4.0: 0.85}
+BULGE_SHARE: dict[float, float] = {1.0: 0.0, 1.25: 0.12, 1.5: 0.22, 2.0: 0.41, 2.5: 0.62, 3.0: 0.82, 4.0: 1.00}
 
 
 # @sc [decision:images_and_psf.bulge_disk_morphology]
@@ -47,7 +48,7 @@ def bulge_disk_parameters(
     bulge_thickness: float = 0.65,
     disk_thickness: float = 0.20,
     min_bulge_n: float = 2.5,
-    max_bulge_n: float = 4.5,
+    max_bulge_n: float = 6.2,
 ) -> dict[str, np.ndarray]:
     """Decompose single-Sérsic galaxies into a redder, rounder bulge and a bluer, flatter disk.
 
@@ -76,7 +77,7 @@ def bulge_disk_parameters(
     """
     hlr_a = np.asarray(hlr, dtype=np.float64)
     n_a = np.asarray(sersic_n, dtype=np.float64)
-    q_a = np.clip(np.asarray(q, dtype=np.float64), 0.05, 1.0)
+    q_a = np.clip(np.asarray(q, dtype=np.float64), 0.04, 1.0)
     ang = np.radians(2.0 * np.asarray(pa_deg, dtype=np.float64))
     c2, s2 = np.cos(ang), np.sin(ang)
 
@@ -97,10 +98,13 @@ def bulge_disk_parameters(
 
     e_cat = (1.0 - q_a) / (1.0 + q_a)
     e_bulge = (1.0 - q_bulge) / (1.0 + q_bulge)
-    # Match r-band flux-weighted ellipticity: f_r * e_bulge + (1 - f_r) * e_disk = e_cat.
+    # Match r-band second-moment-weighted ellipticity: w_b * e_bulge + (1 - w_b) * e_disk = e_cat,
+    # where the bulge carries size_ratio^2 of the disk's second-moment area per unit flux.
+    r2 = size_ratio * size_ratio
+    w_b = bulge_frac_r * r2 / (bulge_frac_r * r2 + (1.0 - bulge_frac_r))
     e_disk = np.where(
-        bulge_frac_r < 0.99,
-        np.clip((e_cat - bulge_frac_r * e_bulge) / np.maximum(1.0 - bulge_frac_r, 1e-3), 0.0, 0.88),
+        bulge_frac_r < 1.0 - 1e-6,
+        np.clip((e_cat - w_b * e_bulge) / np.maximum(1.0 - w_b, 1e-6), 0.0, 0.93),
         e_cat,
     )
 

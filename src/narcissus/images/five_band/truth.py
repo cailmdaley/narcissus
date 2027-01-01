@@ -721,28 +721,48 @@ def _apply_star_dust_and_bprp(
     return out
 
 
-# Empirical SKiLLS -> real UNIONS morphology and ellipticity rescaling knots vs (mag_r, circularized HLR [arcsec]),
-# calibrated from real last_995 tiles vs simulated calibration tiles at r < 24.5.
-# Bright compact-to-medium galaxies (r < 22.5) are rounder, higher-n spheroids; faint and resolved galaxies are
-# flatter, diskier (lower n), and more elliptical than SKiLLS.
+# Empirical SKiLLS -> real UNIONS morphology, size, and radial ellipticity transform over
+# (mag_r, circularized HLR [arcsec]), calibrated against real UNIONS tiles at r < 24.5.
+# Bright compact-to-medium galaxies are smaller, rounder, higher-n spheroids than SKiLLS;
+# faint and resolved galaxies are diskier (lower n) with a broader high-ellipticity tail mapped
+# via a smooth monotone softened hyperbolic-rapidity warp
+# eta_out = a * eta_in * ((eta_in + eta_c) / (eta_0 + eta_c))**(gamma - 1).
 # @sc [decision:images_and_psf.real_galaxy_morphology]
-MORPH_MAG_KNOTS = (21.0, 22.0, 23.0, 24.0)
+MORPH_MAG_KNOTS = (20.0, 21.5, 22.5, 23.5, 24.25)
 # @sc [decision:images_and_psf.real_galaxy_morphology]
-MORPH_HLR_KNOTS = (0.16, 0.21, 0.26, 0.33, 0.41, 0.50, 0.61, 0.75)
+MORPH_HLR_KNOTS = (0.16, 0.23, 0.32, 0.44, 0.62, 0.90)
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_HLR_SCALE = (
+    (0.78, 0.75, 0.66, 0.64, 0.68, 0.76),
+    (0.96, 0.95, 0.93, 0.92, 0.90, 0.92),
+    (0.96, 0.96, 0.94, 0.92, 0.90, 0.90),
+    (0.95, 0.96, 0.96, 0.94, 0.91, 0.89),
+    (0.94, 0.98, 0.98, 0.97, 0.95, 0.92),
+)
 # @sc [decision:images_and_psf.real_galaxy_morphology]
 MORPH_N_SCALE = (
-    (1.55, 1.42, 1.20, 1.05, 0.72, 0.68, 0.66, 0.66),
-    (1.35, 1.25, 1.08, 0.95, 0.70, 0.67, 0.66, 0.66),
-    (1.18, 1.12, 1.00, 0.90, 0.70, 0.67, 0.66, 0.66),
-    (1.06, 1.04, 0.96, 0.88, 0.70, 0.67, 0.66, 0.66),
+    (1.45, 1.85, 2.30, 1.90, 1.05, 0.40),
+    (1.55, 1.90, 1.75, 1.05, 0.60, 0.42),
+    (1.75, 1.62, 1.02, 0.60, 0.48, 0.52),
+    (1.40, 1.12, 0.68, 0.49, 0.44, 0.42),
+    (1.20, 0.88, 0.68, 0.45, 0.35, 0.34),
 )
 # @sc [decision:images_and_psf.real_galaxy_morphology]
 MORPH_E_SCALE = (
-    (0.70, 0.70, 0.72, 0.76, 1.00, 1.02, 1.03, 1.04),
-    (0.73, 0.75, 0.78, 0.83, 1.02, 1.04, 1.05, 1.06),
-    (0.80, 0.82, 0.86, 0.90, 1.01, 1.03, 1.04, 1.05),
-    (0.84, 0.85, 0.88, 0.91, 0.96, 0.97, 0.98, 0.99),
+    (0.67, 0.65, 0.70, 0.94, 1.16, 1.25),
+    (0.72, 0.70, 0.76, 0.97, 1.16, 1.25),
+    (0.76, 0.83, 0.90, 1.14, 1.20, 1.19),
+    (0.84, 0.85, 0.96, 1.08, 1.09, 1.06),
+    (0.93, 0.93, 1.05, 1.06, 1.03, 1.00),
 )
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_E_GAMMA = (1.06, 1.10, 1.12, 1.10, 1.04, 1.02)
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_E_PIVOT = 0.35
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_E_SOFT = 0.16
+# @sc [decision:images_and_psf.real_galaxy_morphology]
+MORPH_E_MAX = 0.84
 
 
 def _interp_2d_morph(
@@ -771,23 +791,35 @@ def like_real_profiles_and_shapes(
     sersic_n: np.ndarray,
     q: np.ndarray,
     mag_r: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Adjust SKiLLS Sérsic indices and axis ratios vs ``(mag_r, hlr)`` to match real UNIONS profiles and ``rms(e)``.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Adjust SKiLLS sizes, Sérsic indices, and axis ratios vs ``(mag_r, hlr)`` to match real UNIONS galaxies.
 
-    Preserves the rank order of ``sersic_n`` at fixed ``(mag_r, hlr)`` (keeping ``COLOR_MORPH_RHO`` intact)
-    and clips ``sersic_n`` to ``[0.3, 6.2]`` and ``q`` to ``[0.05, 1.0]``.
+    Applies smooth bilinear rescaling to circularized ``hlr`` and ``sersic_n``, and a strictly monotone
+    softened hyperbolic-rapidity warp
+    ``eta_out = a * eta_in * ((eta_in + eta_c) / (eta_0 + eta_c))**(gamma - 1)`` (with
+    ``eta_0 = atanh(MORPH_E_PIVOT)``, ``eta_c = MORPH_E_SOFT``) so the full radial ``p(|g|)``
+    distribution matches real tiles with finite positive slope at ``e = 0``. Preserves the rank order
+    of ``sersic_n`` at fixed ``(mag_r, hlr)`` (keeping ``COLOR_MORPH_RHO`` intact) and clips ``hlr``
+    to ``[0.04, 10.0]`` arcsec, ``sersic_n`` to ``[0.3, 6.2]``, and ``q`` to ``[0.04, 1.0]``.
     """
     hlr_a = np.asarray(hlr, dtype=np.float64)
     n_a = np.asarray(sersic_n, dtype=np.float64)
-    q_a = np.clip(np.asarray(q, dtype=np.float64), 0.05, 1.0)
+    q_a = np.clip(np.asarray(q, dtype=np.float64), 0.04, 1.0)
     mag_a = np.full_like(hlr_a, 23.0) if mag_r is None else np.asarray(mag_r, dtype=np.float64)
+    hlr_scale = _interp_2d_morph(mag_a, hlr_a, MORPH_HLR_SCALE)
     n_scale = _interp_2d_morph(mag_a, hlr_a, MORPH_N_SCALE)
     e_scale = _interp_2d_morph(mag_a, hlr_a, MORPH_E_SCALE)
+    e_gamma = np.interp(hlr_a, MORPH_HLR_KNOTS, MORPH_E_GAMMA)
+
+    hlr_out = np.clip(hlr_a * hlr_scale, 0.04, 10.0)
     n_out = np.clip(n_a * n_scale, 0.3, 6.2)
     e_in = (1.0 - q_a) / (1.0 + q_a)
-    e_out = np.clip(e_in * e_scale, 0.0, 0.90)
-    q_out = np.clip((1.0 - e_out) / (1.0 + e_out), 0.05, 1.0)
-    return n_out, q_out
+    eta_0 = np.arctanh(MORPH_E_PIVOT)
+    eta_in = np.arctanh(np.clip(e_in, 0.0, 0.95))
+    eta_out = e_scale * eta_in * np.power((eta_in + MORPH_E_SOFT) / (eta_0 + MORPH_E_SOFT), e_gamma - 1.0)
+    e_out = np.clip(np.tanh(eta_out), 0.0, MORPH_E_MAX)
+    q_out = np.clip((1.0 - e_out) / (1.0 + e_out), 0.04, 1.0)
+    return hlr_out, n_out, q_out
 
 
 def build_truth(
@@ -850,11 +882,11 @@ def build_truth(
     keep = near_exposures(plane, x, y, chips)
     g = {k: v[keep] for k, v in g.items()}
     x, y = x[keep] * 3600, y[keep] * 3600
-    q = np.clip(g["Q"], 0.05, 1.0)
+    q = np.clip(g["Q"], 0.04, 1.0)
     hlr = g["RE"] * np.sqrt(q)
     sersic_n = np.clip(g["N"], 0.3, 6.2)
     if match_real_morphology:
-        sersic_n, q = like_real_profiles_and_shapes(hlr, sersic_n, q, g["MAG"])
+        hlr, sersic_n, q = like_real_profiles_and_shapes(hlr, sersic_n, q, g["MAG"])
     e = (1 - q) / (1 + q)
     e1, e2 = e * np.cos(np.radians(2 * g["PA"])), e * np.sin(np.radians(2 * g["PA"]))
     if bulge_disk:

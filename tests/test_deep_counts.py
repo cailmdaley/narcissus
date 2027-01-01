@@ -146,22 +146,39 @@ def test_like_real_profiles_and_shapes_trends_and_bounds():
     hlr = np.array([0.15, 0.25, 0.45, 0.75])
     n_in = np.full(4, 1.3)
     q_in = np.full(4, 0.6)
-    n_out, q_out = like_real_profiles_and_shapes(hlr, n_in, q_in)
+    hlr_out, n_out, q_out = like_real_profiles_and_shapes(hlr, n_in, q_in)
     e_in = (1.0 - q_in) / (1.0 + q_in)
     e_out = (1.0 - q_out) / (1.0 + q_out)
     # Compact galaxies get higher n and rounder e; resolved galaxies get lower n and higher e (at default mag=23).
     assert n_out[0] > n_in[0] and n_out[-1] < n_in[-1]
     assert e_out[0] < e_in[0] and e_out[-1] > e_in[-1]
+    assert np.all((hlr_out >= 0.04) & (hlr_out <= 10.0))
     assert np.all((n_out >= 0.3) & (n_out <= 6.2))
-    assert np.all((q_out >= 0.05) & (q_out <= 1.0))
-    # Bright compact galaxies (r=21) are more concentrated and rounder than faint compact galaxies (r=24).
-    n_b, q_b = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 21.0))
-    n_f, q_f = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 24.0))
-    assert n_b[0] > n_f[0] and q_b[0] > q_f[0]
-    # Preserves rank order of Sersic n at fixed (mag_r, hlr).
+    assert np.all((q_out >= 0.04) & (q_out <= 1.0))
+    # Bright compact galaxies (r=20.5) are smaller, more concentrated, and rounder than faint compact galaxies (r=24).
+    h_b, n_b, q_b = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 20.5))
+    h_f, n_f, q_f = like_real_profiles_and_shapes(hlr, n_in, q_in, np.full(4, 24.0))
+    assert h_b[2] < h_f[2] and n_b[0] > n_f[0] and q_b[0] > q_f[0]
+    # Preserves strict monotonicity in HLR, Sersic n, and ellipticity at every magnitude, with e=0 -> e=0.
+    hlr_grid = np.linspace(0.06, 2.0, 100)
+    for mag_val in (19.5, 21.0, 22.5, 23.5, 24.5):
+        h_m, _, _ = like_real_profiles_and_shapes(
+            hlr_grid, np.full_like(hlr_grid, 1.5), np.full_like(hlr_grid, 0.6), np.full_like(hlr_grid, mag_val)
+        )
+        assert np.all(np.diff(h_m) > 0)
     n_sorted = np.linspace(0.5, 4.0, 20)
-    n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7), np.full(20, 22.5))
+    _, n_mapped, _ = like_real_profiles_and_shapes(np.full(20, 0.4), n_sorted, np.full(20, 0.7), np.full(20, 22.5))
     assert np.all(np.diff(n_mapped) > 0)
+    e_grid = np.linspace(0.0, 0.80, 100)
+    q_grid = (1.0 - e_grid) / (1.0 + e_grid)
+    for mag_val in (20.0, 22.5, 24.25):
+        for h_val in (0.16, 0.32, 0.62, 0.90):
+            _, _, q_mapped = like_real_profiles_and_shapes(
+                np.full_like(q_grid, h_val), np.full_like(q_grid, 1.2), q_grid, np.full_like(q_grid, mag_val)
+            )
+            e_mapped = (1.0 - q_mapped) / (1.0 + q_mapped)
+            assert e_mapped[0] == 0.0
+            assert np.all(np.diff(e_mapped) >= 0) and e_mapped[-1] <= 0.84 + 1e-12
 
 
 def test_like_real_stars_applies_external_tie_once():
