@@ -118,6 +118,7 @@ def cosmic_rays(
     shape: tuple[int, int] = (CCD_NY, CCD_NX),
     *,
     scale: float = 1.0,
+    rms: float | None = None,
 ) -> np.ndarray:
     """One chip's cosmic rays at random pixels, in units of the sky noise.
 
@@ -125,22 +126,30 @@ def cosmic_rays(
     ``core`` (the ray's own pixels), and ``shape``. ``n_per_ccd`` is the number of rays on real chips
     with ``good`` usable pixels, and ``size_all`` the pixel counts of all real rays. The number of
     rays and their sizes follow these last three, multiplied by ``scale`` (for example
-    ``exptime / COSMIC_RAY_REF_EXPTIME``).
+    ``exptime / COSMIC_RAY_REF_EXPTIME``). Rays land on the chip and around it, so long tracks
+    cross its edges.
+
+    The charge of a ray doesn't depend on the sky. A library with the key ``rms`` holds light in
+    units of that noise [ADU]; give the chip's own noise as ``rms`` to get the same charge on every chip.
     """
     ny, nx = shape
     side = library["shape"]
     light_all = library["light"]
     start, size_sorted, order, size_min, size_max = _cosmic_ray_index(library)
+    reach = int(side.max())
     chip = rng.integers(len(library["n_per_ccd"]))
-    n = round(library["n_per_ccd"][chip] * ny * nx / library["good"][chip] * float(scale))
+    n = round(library["n_per_ccd"][chip] * (ny + reach) * (nx + reach) / library["good"][chip] * float(scale))
     want = np.clip(rng.choice(library["size_all"], n), size_min, size_max)
     low, high = (np.searchsorted(size_sorted, want, s) for s in ("left", "right"))
     # A size that no patch has takes the next larger one.
     patch = order[np.minimum(low + (rng.random(n) * np.maximum(high - low, 1)).astype(int), len(order) - 1)]
-    out = np.zeros((ny, nx), np.float32)
-    for i, y, x in zip(patch, rng.integers(0, ny, n), rng.integers(0, nx, n)):
-        light = light_all[start[i] : start[i + 1]].reshape(side[i])[: ny - y, : nx - x]
-        out[y : y + light.shape[0], x : x + light.shape[1]] += light
+    out = np.zeros((ny + 2 * reach, nx + 2 * reach), np.float32)
+    for i, y, x in zip(patch, rng.integers(0, ny + reach, n), rng.integers(0, nx + reach, n)):
+        h, w = side[i]
+        out[y : y + h, x : x + w] += light_all[start[i] : start[i + 1]].reshape(h, w)
+    out = out[reach : reach + ny, reach : reach + nx]
+    if rms is not None and "rms" in library:
+        out = out * np.float32(float(library["rms"]) / rms)
     return out
 
 

@@ -97,6 +97,26 @@ def test_cosmic_rays_follow_the_real_counts_and_sizes():
     assert abs(scaled.sum() / 50 / (4000 * 1.75) - 1) < 0.03
 
 
+def test_long_tracks_cross_the_edges_and_keep_their_charge():
+    # Tracks of 200 pixels along x: as many per pixel at the edges of the chip as in its middle.
+    library = {
+        "light": np.ones(200, np.float32),
+        "core": np.ones(200, bool),
+        "shape": np.array([[1, 200]]),
+        "size_all": np.array([200]),
+        "n_per_ccd": np.array([20000]),
+        "good": np.array([1000 * 2048]),
+        "rms": 15.0,
+    }
+    out = cosmic_rays(library, np.random.default_rng(3), (1000, 2048))
+    columns = out.sum(0) / (20000 * 200 / 2048)
+    for edge in (columns[:100], columns[-100:]):
+        assert abs(edge.mean() - 1) < 0.05
+    # The same rays on a chip with twice the library's noise: half as many sigma, the same charge.
+    noisy = cosmic_rays(library, np.random.default_rng(3), (1000, 2048), rms=30.0)
+    np.testing.assert_allclose(30.0 * noisy, 15.0 * out)
+
+
 def test_brighter_fatter_dt_is_flux_linear_and_vanishes_faint():
     mags = np.array([18.0, 20.0, 22.0, 26.0])
     dt = brighter_fatter_dt(mags, BRIGHTER_FATTER_SLOPE)
