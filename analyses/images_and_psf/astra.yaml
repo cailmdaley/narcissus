@@ -312,13 +312,20 @@ decisions:
       on, so each star keeps TRILEGAL's `r` and takes all its colors from one of
       `STAR_COLOR_NEIGHBORS` real UNIONS stars nearest to it in `r`
       (`truth.like_real_stars`, table by `star_colors.py`). Real stars end
-      at `r = 22`; fainter ones take the colors of the faintest. Because the
-      stored UNIONS star table predates ShapePipe's external PS1 DR2 / SDSS DR17
-      AB zero-point tie (`gaia_zp.LOCUS_TABLES`, `bb7c912c6`), `like_real_stars`
-      applies `STAR_COLOR_EXT_TIE` relative to `r` (unless the table declares
-      `star_locus_external_tie`) so simulated stars sit on the externally tied
-      stellar locus without triggering a spurious `-0.075 mag` shift in `i`.
-      Values: STAR_COLOR_NEIGHBORS = 1000; STAR_COLOR_EXT_TIE[u] = -0.0229;
+      at `r = 22`; fainter ones take the colors of the faintest. For untied
+      total-flux tables (without `star_locus_external_tie`), `like_real_stars`
+      applies `STAR_COLOR_EXT_TIE` relative to `r` and `_apply_star_dust_and_bprp`
+      removes the smooth per-`G_0`-bin median residual against ShapePipe's 2D
+      `gaia_zp.LOCUS_TABLES` (canceling both bright-star brighter-fatter bias
+      and uncalibrated zero-point offsets while preserving individual star
+      scatter), adds ShapePipe's Galactic-latitude halo-metallicity trend
+      (`gaia_zp.U_GALB_POLY`) to `u - r`, applies Milky Way dust relative to
+      `STAR_COLOR_REF_EBV` through a 3D exponential dust disk of scale height
+      `STAR_DUST_SCALE_HEIGHT_PC` using photometric parallax distances for
+      M-dwarfs (`r - i > 0.5`), and computes MegaCam `r` spectral moments from
+      `BP_RP` via ShapePipe's DESI stellar locus (`gaia_star_spectral_moments`).
+      Values: STAR_COLOR_NEIGHBORS = 1000; STAR_COLOR_REF_EBV = 0.025;
+      STAR_DUST_SCALE_HEIGHT_PC = 125.0; STAR_COLOR_EXT_TIE[u] = -0.0229;
       STAR_COLOR_EXT_TIE[g] = -0.0039; STAR_COLOR_EXT_TIE[i] = -0.0746;
       STAR_COLOR_EXT_TIE[z] = 0.0099.
     options:

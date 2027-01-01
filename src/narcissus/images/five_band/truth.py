@@ -37,6 +37,7 @@ from narcissus.images.psf.chromatic import (
     subaru_star_moments,
 )
 from narcissus.survey.skymaps.foregrounds import extinction_coefficient, fitzpatrick99
+from narcissus.survey.surveys.stars import gaia_g_from_r
 
 # @sc [decision:images_and_psf.sheared_groups]
 R_ANCHOR = 26.0  # neighbors move together under a shear if one is brighter than this
@@ -51,9 +52,16 @@ COLOR_Z_FINE_EDGES = np.concatenate(
 )
 COLOR_R_EDGES = np.array([15.0, 20.5, 21.5, 22.25, 22.75, 23.25, 23.75, 24.25, 24.75, 25.5, 30.0])
 # Median SFD E(B-V) [mag] of the real UNIONS stars stored in `deep_counts_and_colors.npz`.
+# @sc [decision:images_and_psf.star_colors]
 STAR_COLOR_REF_EBV = 0.025
+# Exponential scale height [pc] of the Milky Way dust disk for nearby M-dwarf foreground extinction.
+# @sc [decision:images_and_psf.star_colors]
+STAR_DUST_SCALE_HEIGHT_PC = 125.0
 # Bandpass extinction coefficients A_b / E(B-V) matching ShapePipe's Tractor dereddening.
 _STAR_EXT_COEFF = {"u": 4.239, "g": 3.303, "r": 2.285, "i": 1.698, "z": 1.263}
+# IAU J2000 North Galactic Pole [rad] for Galactic latitude |b|.
+_NGP_RA_RAD = float(np.deg2rad(192.85948))
+_NGP_DEC_RAD = float(np.deg2rad(27.12825))
 # COSMOS2020 (Farmer) minus CLAUDS + HSC colors of the same galaxies [mag], by COSMOS2020 r: its r grows too bright and its i too
 # faint toward faint galaxies. The u row has CLAUDS u's own 0.05 mag error (by SDSS stars) taken out.
 # @sc [decision:images_and_psf.five_band_galaxy_colors]
@@ -569,30 +577,146 @@ def resolve_counts_path(
     raise FileNotFoundError(f"No table of deep counts and colors at {table}; pass counts=TABLE or no_counts=True.")
 
 
-def _apply_star_dust_and_bprp(star_cols: dict[str, np.ndarray], star_ebv: np.ndarray) -> dict[str, np.ndarray]:
-    """Adjust five-band star colors from `STAR_COLOR_REF_EBV` to ``star_ebv`` and align ``BP_RP`` to ShapePipe's Gaia locus."""
+def _abs_galactic_lat_deg(ra_deg: float, dec_deg: float) -> float:
+    """Absolute IAU J2000 Galactic latitude ``|b|`` [deg] at ``(ra_deg, dec_deg)``."""
+    ra_rad = np.deg2rad(float(ra_deg))
+    dec_rad = np.deg2rad(float(dec_deg))
+    sin_b = (
+        np.sin(dec_rad) * np.sin(_NGP_DEC_RAD)
+        + np.cos(dec_rad) * np.cos(_NGP_DEC_RAD) * np.cos(ra_rad - _NGP_RA_RAD)
+    )
+    return float(np.abs(np.rad2deg(np.arcsin(np.clip(sin_b, -1.0, 1.0)))))
+
+
+def _invert_gaia_bp0(gi: np.ndarray, g_bin: np.ndarray, gaia_zp: Any) -> np.ndarray:
+    """Invert dereddened ``g_0 - i_0`` onto ``gaia_zp.BPRP_KNOTS`` per ``G_0`` bin, extrapolating redward of the table."""
+    bp_out = np.empty_like(gi, dtype=np.float64)
+    knots = gaia_zp.BPRP_KNOTS
+    for q in range(gaia_zp.LOCUS_TABLES["g"].shape[0]):
+        iq = g_bin == q
+        if not np.any(iq):
+            continue
+        lgi = gaia_zp.LOCUS_TABLES["g"][q] - gaia_zp.LOCUS_TABLES["i"][q]
+        ord_idx = np.argsort(lgi, kind="stable")
+        lgi_s, kn_s = lgi[ord_idx], knots[ord_idx]
+        val = np.interp(gi[iq], lgi_s, kn_s)
+        hi = gi[iq] > lgi_s[-1]
+        if np.any(hi):
+            slope_hi = (lgi_s[-1] - lgi_s[-5]) / (kn_s[-1] - kn_s[-5])
+            val[hi] = kn_s[-1] + (gi[iq][hi] - lgi_s[-1]) / max(slope_hi, 0.5)
+        bp_out[iq] = val
+    return bp_out
+
+
+def _pre_tie_locus_shifts(star_table: Any, gaia_zp: Any) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Measure the per-``G_0``-bin median locus offset of an untied star table against ``gaia_zp.LOCUS_TABLES``."""
+    r = np.asarray(star_table["star_r"], dtype=np.float64)
+    r0 = r - _STAR_EXT_COEFF["r"] * STAR_COLOR_REF_EBV
+    colors0 = {
+        "u": np.asarray(star_table["star_ur"], dtype=np.float64) + STAR_COLOR_EXT_TIE["u"] - (_STAR_EXT_COEFF["u"] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV,
+        "g": np.asarray(star_table["star_gr"], dtype=np.float64) + STAR_COLOR_EXT_TIE["g"] - (_STAR_EXT_COEFF["g"] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV,
+        "i": -np.asarray(star_table["star_ri"], dtype=np.float64) + STAR_COLOR_EXT_TIE["i"] - (_STAR_EXT_COEFF["i"] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV,
+        "z": -np.asarray(star_table["star_rz"], dtype=np.float64) + STAR_COLOR_EXT_TIE["z"] - (_STAR_EXT_COEFF["z"] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV,
+    }
+    gi0 = colors0["g"] - colors0["i"]
+    bp0 = _invert_gaia_bp0(gi0, np.full(len(r), 2, dtype=np.int64), gaia_zp)
+    g0 = gaia_g_from_r(r0, bp0)
+    g_bin = np.clip(np.digitize(g0, gaia_zp.G_EDGES) - 1, 0, len(gaia_zp.G_EDGES) - 2)
+    bp0 = _invert_gaia_bp0(gi0, g_bin, gaia_zp)
+
+    g_edges = np.asarray(gaia_zp.G_EDGES, dtype=np.float64)
+    n_bins = len(g_edges) - 1
+    bin_centers = 0.5 * (g_edges[:-1] + g_edges[1:])
+    knots = np.append(bin_centers, g_edges[-1] + 0.7)
+    in_loc = (r0 > gaia_zp.R_MAG_MIN) & (r0 < gaia_zp.R_MAG_MAX) & (bp0 > gaia_zp.BPRP_MIN) & (bp0 < gaia_zp.BPRP_MAX)
+    shifts: dict[str, np.ndarray] = {}
+    for b in "ugiz":
+        vals = np.full(n_bins, np.nan, dtype=np.float64)
+        for q in range(n_bins):
+            iq = in_loc & (g0 >= g_edges[q]) & (g0 < g_edges[q + 1])
+            if iq.sum() >= 30:
+                pred = np.interp(bp0[iq], gaia_zp.BPRP_KNOTS, gaia_zp.LOCUS_TABLES[b][q])
+                vals[q] = float(np.median(colors0[b][iq] - pred))
+        valid = np.isfinite(vals)
+        vals = np.interp(bin_centers, bin_centers[valid], vals[valid]) if valid.any() else np.zeros(n_bins)
+        shifts[b] = np.append(vals, 0.0)
+    return knots, shifts
+
+
+def _star_dust_fraction(r0: np.ndarray, ri0: np.ndarray, abs_b_deg: float) -> np.ndarray:
+    """Fraction of the full SFD dust column in front of each star for an exponential dust disk of scale height ``STAR_DUST_SCALE_HEIGHT_PC``."""
+    ri_c = np.clip(ri0, 0.2, 2.0)
+    m_r_abs = 4.0 + 11.86 * ri_c - 10.74 * ri_c**2 + 5.99 * ri_c**3 - 1.20 * ri_c**4
+    d_pc = 10.0 ** (0.2 * (r0 - m_r_abs) + 1.0)
+    z_pc = d_pc * float(np.sin(np.deg2rad(max(float(abs_b_deg), 5.0))))
+    return np.where(ri0 > 0.5, 1.0 - np.exp(-z_pc / STAR_DUST_SCALE_HEIGHT_PC), 1.0)
+
+
+# @sc [decision:images_and_psf.star_colors]
+def _apply_star_dust_and_bprp(
+    star_cols: dict[str, np.ndarray],
+    star_ebv: np.ndarray,
+    *,
+    abs_b_deg: float | None = None,
+    star_table: Any = None,
+) -> dict[str, np.ndarray]:
+    """Align star colors to ShapePipe's 2D Gaia stellar locus, apply Galactic-latitude ``u`` metallicity and 3D dust, and derive ``BP_RP`` and spectral moments."""
     out = dict(star_cols)
     out["EBV"] = star_ebv.astype("f4")
     if "MAG_g" not in out or "MAG_i" not in out:
         return out
-    delta = star_ebv - STAR_COLOR_REF_EBV
     r = out["MAG"].astype(np.float64)
-    for b in "ugiz":
-        key = f"MAG_{b}"
-        if key in out:
-            out[key] = (out[key].astype(np.float64) + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * delta).astype("f4")
-    g, i = out["MAG_g"].astype(np.float64), out["MAG_i"].astype(np.float64)
-    b_ln, v_dcr = star_spectral_moments(r_i=r - i, g_r=g - r)
+    r0 = r - _STAR_EXT_COEFF["r"] * star_ebv
+    m0 = {
+        b: out[f"MAG_{b}"].astype(np.float64) - (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV
+        for b in "ugiz"
+        if f"MAG_{b}" in out
+    }
     try:
         from shapepipe.modules.tractor_package import gaia_zp
 
-        g0 = g - _STAR_EXT_COEFF["g"] * star_ebv
-        i0 = i - _STAR_EXT_COEFF["i"] * star_ebv
-        loc_gi = gaia_zp.LOCUS_TABLES["g"][2] - gaia_zp.LOCUS_TABLES["i"][2]
-        ord_gi = np.argsort(loc_gi)
-        bp0 = np.interp(g0 - i0, loc_gi[ord_gi], gaia_zp.BPRP_KNOTS[ord_gi])
-        bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * star_ebv
+        gi0 = m0["g"] - m0["i"]
+        bp0 = _invert_gaia_bp0(gi0, np.full(len(r), 2, dtype=np.int64), gaia_zp)
+        g0_est = gaia_g_from_r(r0, bp0)
+        g_bin = np.clip(np.digitize(g0_est, gaia_zp.G_EDGES) - 1, 0, len(gaia_zp.G_EDGES) - 2)
+        bp0 = _invert_gaia_bp0(gi0, g_bin, gaia_zp)
+
+        already_tied = (
+            star_table is not None
+            and "star_locus_external_tie" in star_table
+            and bool(np.asarray(star_table["star_locus_external_tie"]).item())
+        )
+        if star_table is not None and not already_tied and "star_r" in star_table:
+            g_knots, shifts = _pre_tie_locus_shifts(star_table, gaia_zp)
+            for b in m0:
+                if b in shifts:
+                    m0[b] = m0[b] - np.interp(g0_est, g_knots, shifts[b])
+            bp0 = _invert_gaia_bp0(m0["g"] - m0["i"], g_bin, gaia_zp)
+
+        if abs_b_deg is not None and "u" in m0:
+            m0["u"] = m0["u"] + float(np.polyval(gaia_zp.U_GALB_POLY, abs_b_deg))
+
+        f_dust = _star_dust_fraction(r0, r - m0["i"], abs_b_deg) if abs_b_deg is not None else np.ones_like(star_ebv)
+        eff_ebv = star_ebv * f_dust
+        for b, val0 in m0.items():
+            out[f"MAG_{b}"] = (val0 + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * eff_ebv).astype("f4")
+        bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * eff_ebv
+        try:
+            from shapepipe.modules.jax_psf_package import colour_term
+
+            b_ln, v_dcr, _ = colour_term.gaia_star_spectral_moments(bp_rp, mag_r=None)
+        except ImportError:
+            b_ln, v_dcr = star_spectral_moments(
+                r_i=r - out["MAG_i"].astype(np.float64), g_r=out["MAG_g"].astype(np.float64) - r
+            )
     except ImportError:
+        f_dust = _star_dust_fraction(r0, r - m0["i"], abs_b_deg) if abs_b_deg is not None else np.ones_like(star_ebv)
+        eff_ebv = star_ebv * f_dust
+        for b, val0 in m0.items():
+            out[f"MAG_{b}"] = (val0 + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * eff_ebv).astype("f4")
+        b_ln, v_dcr = star_spectral_moments(
+            r_i=r - out["MAG_i"].astype(np.float64), g_r=out["MAG_g"].astype(np.float64) - r
+        )
         bp_rp = star_bp_rp_from_bln(b_ln, mag_r=r)
     out["BP_RP"] = bp_rp.astype("f4")
     out["B_LN"] = b_ln.astype("f4")
@@ -818,7 +942,8 @@ def build_truth(
         star_cols["EBV_MAP"] = star_ebv_map.astype("f4")
     else:
         star_ebv = star_ebv_map
-    star_cols = _apply_star_dust_and_bprp(star_cols, star_ebv)
+    abs_b = _abs_galactic_lat_deg(float(centre[0]), float(centre[1]))
+    star_cols = _apply_star_dust_and_bprp(star_cols, star_ebv, abs_b_deg=abs_b, star_table=color_table)
     sx, sy = 3600 * sx[on], 3600 * sy[on]
     if binaries:
         sx, sy, star_cols = split_into_pairs(sx, sy, star_cols, np.random.default_rng([cfg["seed"], 5]))

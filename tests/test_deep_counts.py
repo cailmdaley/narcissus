@@ -10,6 +10,12 @@ from deep_counts import COSMOS_BANDS, MAG, UNIONS_I, UNIONS_R, shifts, unions_r_
 
 from narcissus.images.five_band.truth import (
     STAR_COLOR_EXT_TIE,
+    STAR_COLOR_REF_EBV,
+    STAR_DUST_SCALE_HEIGHT_PC,
+    _STAR_EXT_COEFF,
+    _abs_galactic_lat_deg,
+    _apply_star_dust_and_bprp,
+    _star_dust_fraction,
     bulge_disk_chromatic_moments,
     like_deep_colors,
     like_deep_counts,
@@ -177,3 +183,149 @@ def test_like_real_stars_applies_external_tie_once():
     tied = dict(base, star_locus_external_tie=np.array(True))
     got_tied = like_real_stars(mag_r, tied, np.random.default_rng(0))
     np.testing.assert_allclose(got_tied["i"] - mag_r, -0.2)
+
+
+def test_abs_galactic_lat_deg_cardinal_directions():
+    np.testing.assert_allclose(_abs_galactic_lat_deg(192.85948, 27.12825), 90.0, atol=1e-5)
+    np.testing.assert_allclose(_abs_galactic_lat_deg(12.85948, -27.12825), 90.0, atol=1e-5)
+    assert _abs_galactic_lat_deg(266.405, -28.936) < 0.1
+    for ra, dec in ((40.0, 35.0), (150.0, 42.0), (310.0, 12.0)):
+        np.testing.assert_allclose(_abs_galactic_lat_deg(ra, dec), _abs_galactic_lat_deg((ra + 180.0) % 360.0, -dec), atol=1e-12)
+
+
+def test_star_dust_fraction_blue_and_mdwarf_monotonicity():
+    assert STAR_DUST_SCALE_HEIGHT_PC > 0.0
+    # Blue and FGK stars (r - i <= 0.5) are far behind the dust disk and receive full SFD reddening.
+    np.testing.assert_array_equal(_star_dust_fraction(np.array([17.0, 19.0, 21.0]), np.array([0.0, 0.3, 0.5]), 25.0), 1.0)
+    # Nearby M-dwarfs see a partial dust column that rises monotonically with magnitude r0 and |b|,
+    # and falls with redder (r - i)0 (lower luminosity -> nearer at fixed apparent r0).
+    f_r = _star_dust_fraction(np.array([17.0, 18.5, 20.0, 22.5]), np.full(4, 1.4), 25.0)
+    assert np.all((f_r > 0.0) & (f_r <= 1.0))
+    assert np.all(np.diff(f_r) > 0.0)
+    assert f_r[0] < 0.95 and f_r[-1] > 0.99
+    f_hi_b = _star_dust_fraction(np.array([17.5]), np.array([1.4]), 70.0)[0]
+    f_lo_b = _star_dust_fraction(np.array([17.5]), np.array([1.4]), 25.0)[0]
+    assert f_hi_b > f_lo_b
+    f_red = _star_dust_fraction(np.full(3, 18.0), np.array([0.8, 1.3, 1.8]), 25.0)
+    assert np.all(np.diff(f_red) < 0.0)
+
+
+def test_apply_star_dust_and_bprp_aligns_locus_galb_and_3d_dust(monkeypatch):
+    import types
+
+    knots = np.linspace(0.5, 2.8, 24)
+    g_edges = np.array([17.0, 17.8, 18.4, 19.0, 19.8])
+    # Smooth synthetic stellar locus curves per G_0 bin: (b - r)_0 vs (BP - RP)_0.
+    base_locus = {
+        "u": 0.4 + 1.3 * knots,
+        "g": 0.1 + 0.55 * knots,
+        "i": -0.05 - 0.50 * knots,
+        "z": -0.10 - 0.70 * knots,
+    }
+    locus_tables = {b: np.vstack([base_locus[b] + 0.002 * q for q in range(4)]) for b in "ugiz"}
+    u_galb_poly = np.array([-0.0014, 0.071])  # +0.036 at |b|=25 deg, -0.020 at |b|=65 deg
+
+    gaia_zp_mod = types.ModuleType("shapepipe.modules.tractor_package.gaia_zp")
+    gaia_zp_mod.BPRP_KNOTS = knots
+    gaia_zp_mod.G_EDGES = g_edges
+    gaia_zp_mod.LOCUS_TABLES = locus_tables
+    gaia_zp_mod.U_GALB_POLY = u_galb_poly
+    gaia_zp_mod.GAIA_E_BPRP = 1.339
+    gaia_zp_mod.R_MAG_MIN = 17.5
+    gaia_zp_mod.R_MAG_MAX = 21.0
+    gaia_zp_mod.BPRP_MIN = 0.5
+    gaia_zp_mod.BPRP_MAX = 2.8
+
+    colour_term_mod = types.ModuleType("shapepipe.modules.jax_psf_package.colour_term")
+
+    def _fake_gaia_moments(bp_rp, mag_r=None):
+        bp = np.asarray(bp_rp, dtype=np.float64)
+        b_ln = 0.015 - 0.009 * bp
+        v_dcr = 5e-4 - 4e-5 * bp
+        return b_ln, v_dcr, np.isfinite(bp)
+
+    colour_term_mod.gaia_star_spectral_moments = _fake_gaia_moments
+
+    for name, mod in (
+        ("shapepipe", types.ModuleType("shapepipe")),
+        ("shapepipe.modules", types.ModuleType("shapepipe.modules")),
+        ("shapepipe.modules.tractor_package", types.ModuleType("shapepipe.modules.tractor_package")),
+        ("shapepipe.modules.tractor_package.gaia_zp", gaia_zp_mod),
+        ("shapepipe.modules.jax_psf_package", types.ModuleType("shapepipe.modules.jax_psf_package")),
+        ("shapepipe.modules.jax_psf_package.colour_term", colour_term_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    # Synthetic untied star table with a bright-star brighter-fatter color ramp (+0.035 at bright end -> 0 faint)
+    # plus a constant i-band residual (+0.012) beyond STAR_COLOR_EXT_TIE.
+    from narcissus.survey.surveys.stars import gaia_g_from_r
+
+    rng = np.random.default_rng(7)
+    n_tab = 8000
+    r_tab = np.sort(rng.uniform(17.2, 21.5, n_tab))
+    bp_tab = rng.uniform(0.7, 2.5, n_tab)
+    g0_tab = gaia_g_from_r(r_tab - _STAR_EXT_COEFF["r"] * STAR_COLOR_REF_EBV, bp_tab)
+    bf_ramp = np.clip(0.035 * (20.5 - g0_tab) / 3.1, 0.0, 0.035)
+    scatter = rng.normal(0.0, 0.01, (4, n_tab))
+    ext_ref = {b: (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * STAR_COLOR_REF_EBV for b in "ugiz"}
+    g_bin_tab = np.clip(np.digitize(g0_tab, g_edges) - 1, 0, 3)
+    c_true = {b: np.array([np.interp(bp_tab[k], knots, locus_tables[b][g_bin_tab[k]]) for k in range(n_tab)]) for b in "ugiz"}
+    star_table = {
+        "star_r": r_tab,
+        "star_ur": c_true["u"] - STAR_COLOR_EXT_TIE["u"] + ext_ref["u"] + bf_ramp + scatter[0],
+        "star_gr": c_true["g"] - STAR_COLOR_EXT_TIE["g"] + ext_ref["g"] + bf_ramp + scatter[1],
+        "star_ri": -(c_true["i"] - STAR_COLOR_EXT_TIE["i"] + ext_ref["i"] + bf_ramp + 0.012 + scatter[2]),
+        "star_rz": -(c_true["z"] - STAR_COLOR_EXT_TIE["z"] + ext_ref["z"] + bf_ramp + scatter[3]),
+    }
+
+    # Calibration stars across the bright and faint edges of gaia_zp.G_EDGES land on the locus
+    # to within a few mmag, while individual-star scatter is preserved.
+    r_test = np.concatenate([np.full(400, 17.7), np.full(400, 19.6)])
+    drawn = like_real_stars(r_test, star_table, np.random.default_rng(11))
+    cols_in = {"MAG": r_test.astype("f4"), **{f"MAG_{b}": drawn[b].astype("f4") for b in "ugiz"}}
+    aligned = _apply_star_dust_and_bprp(cols_in, np.zeros_like(r_test), abs_b_deg=None, star_table=star_table)
+
+    g_bin_out = np.clip(np.digitize(gaia_g_from_r(r_test, aligned["BP_RP"]), g_edges) - 1, 0, 3)
+    for sl in (slice(0, 400), slice(400, 800)):
+        bp_out = aligned["BP_RP"][sl]
+        gb_sl = g_bin_out[sl]
+        for b in "ugiz":
+            pred = np.array([np.interp(bp_out[k], knots, locus_tables[b][gb_sl[k]]) for k in range(len(bp_out))])
+            resid = (aligned[f"MAG_{b}"][sl] - aligned["MAG"][sl]) - pred
+            assert abs(float(np.median(resid))) < 0.006
+    assert float(np.std((aligned["MAG_g"][:400] - aligned["MAG"][:400]) - np.interp(aligned["BP_RP"][:400], knots, locus_tables["g"][0]))) > 0.004
+
+    # Tied tables skip pre-tie alignment.
+    tied_table = dict(star_table, star_locus_external_tie=np.array(True))
+    aligned_tied = _apply_star_dust_and_bprp(cols_in, np.zeros_like(r_test), abs_b_deg=None, star_table=tied_table)
+    bright_shift_g = float(np.median(aligned_tied["MAG_g"][:400] - aligned["MAG_g"][:400]))
+    assert bright_shift_g > 0.02
+
+    # Galactic latitude shifts MAG_u by exact U_GALB_POLY while leaving g, i, z unchanged at ebv = 0.
+    lo_b = _apply_star_dust_and_bprp(cols_in, np.zeros_like(r_test), abs_b_deg=25.0, star_table=star_table)
+    hi_b = _apply_star_dust_and_bprp(cols_in, np.zeros_like(r_test), abs_b_deg=65.0, star_table=star_table)
+    expected_du = float(np.polyval(u_galb_poly, 25.0) - np.polyval(u_galb_poly, 65.0))
+    np.testing.assert_allclose(lo_b["MAG_u"] - hi_b["MAG_u"], expected_du, atol=1e-5)
+    for b in "giz":
+        np.testing.assert_allclose(lo_b[f"MAG_{b}"], hi_b[f"MAG_{b}"], atol=1e-6)
+
+    # 3D dust disk at ebv = 0.08, |b| = 25 deg: nearby bright M-dwarf receives strictly less reddening
+    # than a distant faint M-dwarf or a bright blue star, and B_LN matches colour_term(BP_RP, mag_r=None).
+    r_3d = np.array([17.5, 21.0, 17.5], dtype="f4")
+    c_3d = {
+        "MAG": r_3d,
+        "MAG_u": r_3d + np.array([3.6, 3.6, 1.5], dtype="f4"),
+        "MAG_g": r_3d + np.array([1.45, 1.45, 0.55], dtype="f4"),
+        "MAG_i": r_3d - np.array([1.4, 1.4, 0.2], dtype="f4"),
+        "MAG_z": r_3d - np.array([2.0, 2.0, 0.3], dtype="f4"),
+    }
+    ebv_3d = np.full(3, 0.08)
+    out0 = _apply_star_dust_and_bprp(c_3d, np.zeros(3), abs_b_deg=25.0, star_table=tied_table)
+    outd = _apply_star_dust_and_bprp(c_3d, ebv_3d, abs_b_deg=25.0, star_table=tied_table)
+    dgr = (outd["MAG_g"] - outd["MAG"]) - (out0["MAG_g"] - out0["MAG"])
+    dbp = outd["BP_RP"] - out0["BP_RP"]
+    assert dgr[0] < dgr[1] and dgr[0] < dgr[2]
+    assert dbp[0] < dbp[1] and dbp[0] < dbp[2]
+    expected_bln, expected_vdcr, _ = _fake_gaia_moments(outd["BP_RP"], mag_r=None)
+    np.testing.assert_allclose(outd["B_LN"], expected_bln, atol=1e-6)
+    np.testing.assert_allclose(outd["V_DCR"], expected_vdcr, atol=1e-6)
