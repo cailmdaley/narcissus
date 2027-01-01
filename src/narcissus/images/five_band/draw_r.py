@@ -532,7 +532,10 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
         exptime = float(header.get("EXPTIME", 0.0) or 0.0)
         cr_scale = exptime / COSMIC_RAY_REF_EXPTIME if exptime > 0.0 else 1.0
         rays = rms * cosmic_rays(
-            _load_rays(cfg["rays"]), np.random.default_rng([cfg["seed"], int(exp), ccd, 1]), scale=cr_scale
+            _load_rays(cfg["rays"]),
+            np.random.default_rng([cfg["seed"], int(exp), ccd, 1]),
+            scale=cr_scale,
+            rms=rms,
         )
         trail_rate = float(cfg.get("satellite_trail_rate", SAT_TRAIL_CCD_RATE))
         trails = satellite_trails(rms, np.random.default_rng([cfg["seed"], int(exp), ccd, 4]), rate=trail_rate)
@@ -792,12 +795,26 @@ def draw_r_band(
     with ProcessPoolExecutor(max(1, min(n_workers, len(assemble_tasks))), mp_context=mp_ctx) as pool:
         list(pool.map(_assemble, assemble_tasks))
     if not exposures:
-        coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in drawn_arms]
+        coadd_pairs = [(t, arm) for t in run_cfg["tiles"] for arm in clean]
         if coadd_pairs:
             swarp_threads = max(1, min(8, max(1, n_workers // len(coadd_pairs))))
             coadd_workers = max(1, min(len(coadd_pairs), max(1, n_workers // swarp_threads)))
             with ProcessPoolExecutor(coadd_workers, mp_context=mp_ctx) as pool:
                 list(pool.map(_coadd, [(t, arm, out_dir, swarp_threads, run_cfg) for t, arm in coadd_pairs]))
+            if delivered:
+                for t, arm in coadd_pairs:
+                    name = t.replace(".", "-")
+                    src_dir = out_dir / arm / "images/SP_tiles"
+                    dst_dir = out_dir / f"{arm}-rays/images/SP_tiles"
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    for kind in ("image", "weight"):
+                        src = src_dir / f"CFIS_simu_{kind}-{name}.fits"
+                        dst = dst_dir / src.name
+                        dst.unlink(missing_ok=True)
+                        try:
+                            os.link(src, dst)
+                        except OSError:
+                            shutil.copy2(src, dst)
     shutil.rmtree(out_dir / "tmp")
     print("done", flush=True)
     return drawn_arms

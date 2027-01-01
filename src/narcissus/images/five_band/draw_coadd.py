@@ -1144,6 +1144,7 @@ def draw_coadd_bands(
                         by_g,
                         bf_g,
                         rng=np.random.default_rng([cfg["seed"], k, band_id, 7]),
+                        band=band,
                     )
                     extra_coadd = extra_coadd + ghosts
                 if cirrus_glow and "gal_EBV" in truth:
