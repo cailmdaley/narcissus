@@ -54,21 +54,25 @@ ASTEROID_MAG_SLOPE = 0.45
 
 # Ghosts of bright stars in Subaru's coadds. In every visit the star's light also falls on the chips as out-of-focus images of the
 # telescope's pupil, centered on the star: radius [px], and brightness [star flux^-1 px^-1] of the image and, on top, of the bright
-# rim where the camera's lens cuts it. From 15 visits of four stars in z and 9 of two in g.
+# rim where the camera's lens cuts it. From 15 single visits of four stars in z, whose numbers 71 coadds return within 10%, and from
+# the coadds of 35 stars in g.
 SUBARU_GHOST_DISCS = {
-    "g": ((866.0, 2.5e-10, 2.5e-10),),
+    "g": ((866.0, 3.0e-10, 2.8e-10), (1450.0, 0.4e-10, 0.5e-10), (1747.0, 0.5e-10, 0.8e-10)),
     "z": ((577.0, 2.9e-10, 6.0e-10), (866.0, 8.0e-10, 7.5e-10), (1450.0, 5.5e-10, 7.0e-10), (1747.0, 4.9e-10, 8.5e-10)),
 }
 SUBARU_GHOST_RIM = 8.0  # decay length of that rim [px]
 SUBARU_GHOST_MIN_FLUX = 1.6e7  # mag 9 at ZP = 27, whose ghost is 0.02 ADU where the sky of a pixel has 0.3
-SUBARU_VISITS = {"g": 5, "z": 5}
+# Visits that reach a place, and the spread of the zenith's direction among them [rad]: a coadd's z visits are mostly of one night,
+# its g visits years apart. Medians of 50 g and 114 z coadds.
+SUBARU_VISITS = {"g": 3, "z": 5}
+SUBARU_ZENITH_SPREAD = {"g": 0.35, "z": 0.05}
 SUBARU_FIELD_RADIUS = 14500.0  # of the camera's field of view: 0.75 degrees [px]
-SUBARU_CHIP = (3778.0, 1853.0)  # long and short side [px]; the long one runs east-west in z and north-south in g
-SUBARU_CHIP_GAPS = (285.0, 65.0)  # between short and between long sides [px]
+SUBARU_CHIP = (3744.0, 1821.0)  # long and short side [px]; the long one runs east-west in z and north-south in g
+SUBARU_CHIP_GAPS = (297.0, 95.0)  # between short and between long sides [px]
 # The pipeline takes the sky off every visit and then off the coadd, by smooth surfaces through the means of such cells [px]. What
 # it detects, above this brightness [ADU at ZP = 27], doesn't count as sky, so the ghosts of the brightest stars stay whole.
 SUBARU_SKY_CELLS = (256, 128)
-SUBARU_SKY_LIMIT = {"g": 0.04, "z": 0.15}
+SUBARU_SKY_LIMIT = {"g": 0.02, "z": 0.08}  # 0.2 of the noise of a pixel
 
 # Optical Galactic cirrus surface brightness [mag/arcsec^2] in r at E(B-V) = 0.10 (Ienaka+2013, Roman+2020, UNIONS IFN).
 CIRRUS_SB_R_AT_EBV01 = 27.0
@@ -282,7 +286,7 @@ def subaru_bright_star_ghosts(
         on = np.hypot(out_x[None, :] - cx, out_y[:, None] - cy) < SUBARU_FIELD_RADIUS
         for at, side, gap in zip((along, across), SUBARU_CHIP, SUBARU_CHIP_GAPS):
             on = on & ((at - rng.uniform(0.0, side + gap)) % (side + gap) < side)
-        turn, ghost = zenith + rng.normal(0.0, 0.05), np.zeros_like(total)
+        turn, ghost = zenith + rng.normal(0.0, SUBARU_ZENITH_SPREAD[band]), np.zeros_like(total)
         for sx, sy, sf in stars:
             i, j = (slice(*np.searchsorted(at, (s - reach, s + reach))) for at, s in ((out_y, sy), (out_x, sx)))
             dx, dy = np.meshgrid(out_x[j] - sx, out_y[i] - sy)
