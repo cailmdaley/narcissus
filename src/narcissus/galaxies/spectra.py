@@ -229,7 +229,7 @@ class PhysicalSedParams(NamedTuple):
     sf_chol: jax.Array       # (3, 3) Cholesky factor of residual scatter for star-forming galaxies
     q_beta: jax.Array        # (6, 3) polynomial regression coefficients for quiescent galaxies
     q_chol: jax.Array        # (3, 3) Cholesky factor of residual scatter for quiescent galaxies
-    line_log_scatter: jax.Array  # log-normal scatter on nebular line EW (default 0.35)
+    line_log_scatter: jax.Array  # log-normal scatter on nebular line EW (default 0.20)
     pah_log_scatter: jax.Array   # log-normal scatter on 3.3 um PAH amplitude (default 0.25)
 
 
