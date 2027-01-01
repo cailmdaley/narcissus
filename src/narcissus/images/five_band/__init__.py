@@ -19,6 +19,6 @@ from ..._lazy import lazy_exports
 
 __getattr__, __dir__, __all__ = lazy_exports(
     __name__,
-    ["truth", "bright_stars", "draw_r", "draw_coadd", "hsc_psf", "pipeline"],
+    ["truth", "companions", "bright_stars", "draw_r", "draw_coadd", "hsc_psf", "pipeline"],
     {"pipeline": ["POSITION_ERRORS", "draw_five_band_block", "dust_of_donor"]},
 )

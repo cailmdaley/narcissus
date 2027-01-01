@@ -835,6 +835,7 @@ def build_truth(
     binaries: bool = True,
     match_real_morphology: bool = True,
     dust_mismatch: bool = False,
+    companions: bool | Any = False,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 
@@ -879,6 +880,13 @@ def build_truth(
     counts_table = np.load(counts) if counts else None
     if counts_table is not None:
         g, x, y = like_deep_counts(g, x, y, counts_table, np.random.default_rng([cfg["seed"], 2]))
+    from narcissus.images.five_band.companions import apply_five_band_companions, resolve_companion_model
+
+    companion_model = resolve_companion_model(companions)
+    if companion_model is not None:
+        g, x, y, _, _ = apply_five_band_companions(
+            g, x, y, np.random.default_rng([cfg["seed"], 9]), model=companion_model
+        )
     keep = near_exposures(plane, x, y, chips)
     g = {k: v[keep] for k, v in g.items()}
     x, y = x[keep] * 3600, y[keep] * 3600

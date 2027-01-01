@@ -61,6 +61,7 @@ def draw_five_band_block(
     bulge_disk: bool = True,
     binaries: bool = True,
     match_real_morphology: bool = True,
+    companions: bool | Any = False,
     mode: str = "shears",
     arms: Sequence[str] | None = None,
     delivered: str | Path = "",
@@ -136,6 +137,7 @@ def draw_five_band_block(
             binaries=binaries,
             match_real_morphology=match_real_morphology,
             dust_mismatch=dust_mismatch,
+            companions=companions,
         )
 
     bright_path: Path | str = ""
