@@ -370,12 +370,16 @@ def oracle_band_fluxes(
 
 
 def _maunakea_dcr_arcsec(lam_nm: np.ndarray, lam_ref_nm: float, zenith_deg: float = 45.0) -> np.ndarray:
-    """Maunakea DCR shift [arcsec] at zenith angle (default 45 deg, matching ShapePipe V_DCR)."""
+    """Maunakea DCR shift [arcsec] at zenith angle (default 45 deg, matching ShapePipe V_DCR).
+
+    Uses CFHT / Maunakea site constants (61.5 kPa, 275.0 K, 0.2 kPa H2O) matching
+    ``shapepipe.modules.jax_psf_package.chromatic``.
+    """
     import galsim
 
     lam = np.asarray(lam_nm, dtype=np.float64)
     ref_fn = lambda l: galsim.dcr.get_refraction(
-        l, zenith_deg * galsim.degrees, pressure=69.328, temperature=293.15, H2O_pressure=1.067,
+        l, zenith_deg * galsim.degrees, pressure=61.5, temperature=275.0, H2O_pressure=0.2,
     ) * (galsim.radians / galsim.arcsec)
     return ref_fn(lam) - ref_fn(lam_ref_nm)
 
