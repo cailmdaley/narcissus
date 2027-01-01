@@ -7,6 +7,7 @@
 | A truth catalog drawn into UNIONS exposures, real or synthetic, then coadded | `inject` or `inject_arms`, then `coadd` |
 | Objects added to one chip, quickly | [`ChipDrawer`](#draw-many-objects-on-one-chip) |
 | Chips for a pipeline that finds cosmic rays and builds weight maps itself | [`as_delivered`](#turn-a-chip-into-one-as-cfht-delivers-it) |
+| Real Milky Way filaments behind an image | [`cirrus`](#add-real-milky-way-cirrus) |
 | Whole UNIONS tiles in five bands | [`five_band`](bands.md) |
 | Differentiable stamps | [`fast_jax`](fast_jax.md) |
 
@@ -66,6 +67,21 @@ chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_nois
 - **Paired images.** Reuse `sky_noise`, `normal`, and `rays` under another shear to keep the noise. `paired_sky_noise` gives a partner whose noise cancels.
 - **`library`** is a file of cosmic rays cut from UNIONS exposures, which isn't in this repository; `validation/cosmic_rays/` makes it. It holds real tracks of any length, each as often as on the sky. In ShapePipe's run config, set `exposure_masking: weightmask`.
 - **Cosmic rays** have the same charge under any sky, so `cosmic_rays` needs the chip's `rms`. For an exposure of `exptime` seconds, pass `scale=exptime / COSMIC_RAY_REF_EXPTIME`. CADC rejects them when it stacks exposures, so stack the exposures without them.
+
+## Add real Milky Way cirrus
+
+`cirrus` draws the filaments that UNIONS's sky-preserving `r` images show. All exposures and bands of a block read the same map, so the filaments stay fixed on the sky:
+
+```python
+from narcissus.images.cirrus import filament_ebv, inject_cirrus, read_cirrus
+
+image = inject_cirrus(image, read_cirrus("028.fits", "r"), wcs, zp=30.0)          # an exposure or a coadd [ADU]
+ebv = filament_ebv(read_cirrus("028.fits"), ra, dec, ebv_map, light_per_ebv=2000) # the dust map, with the filaments it blurs
+```
+
+- **Map.** `validation/cirrus/library.py` makes one from the sky-preserving tiles around a place. It isn't in this repository.
+- **Other places.** `centre=(ra, dec)` moves a map to another block, and `amplitude` scales it.
+- **Coadds.** The `u`, `g`, `i`, `z`, and `z2` images of a map hold what each survey's own sky subtraction leaves, so add them to coadds. Add `r` to single exposures, whose sky your pipeline subtracts.
 
 ## Validation
 
