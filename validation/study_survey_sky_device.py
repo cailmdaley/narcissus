@@ -104,6 +104,7 @@ def sample(a):
     t0 = time.time()
     survey, s = load(files(a.tag)[0]), np.load(files(a.tag)[1]).astype(float)
     data, name = np.load(mock_file(a.kind, a.seed)), HOME / "out" / f"run_{a.kind}{a.label}_{N}_s{a.seed}.npz"
+    survey.lens_ops_t = survey.kappa_ops_t = survey.vel_ops_t = None  # the model makes its own
     model, cov, pixels = device.Model(survey), survey.cov, survey.pixels
     del survey  # the model holds its own copy of the operators
     post = device.Posterior(model, s, cov, data["y"])
