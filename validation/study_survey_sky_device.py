@@ -104,13 +104,14 @@ def sample(a):
     t0 = time.time()
     survey, s = load(files(a.tag)[0]), np.load(files(a.tag)[1]).astype(float)
     data, name = np.load(mock_file(a.kind, a.seed)), HOME / "out" / f"run_{a.kind}{a.label}_{N}_s{a.seed}.npz"
-    model = device.Model(survey)
-    post = device.Posterior(model, s, survey.cov, data["y"])
+    model, cov, pixels = device.Model(survey), survey.cov, survey.pixels
+    del survey  # the model holds its own copy of the operators
+    post = device.Posterior(model, s, cov, data["y"])
     op, _ = load(files(a.tag)[2])
-    few = np.concatenate([survey.pixels[:: max(1, len(survey.pixels) // 100)], np.arange(sky.NPIX, op.shape[0], 3)])
+    few = np.concatenate([pixels[:: max(1, len(pixels) // 100)], np.arange(sky.NPIX, op.shape[0], 3)])
     p = post.arrays | dict(target=tuple(jnp.asarray(x, d) for x, d in zip(device._coo(op), (jnp.int32, jnp.int32, jnp.float32))), bands=jnp.asarray(band_weights()))
     n_target = op.shape[0]
-    del survey, s, op
+    del s, cov, op
     print(f"[{time.time() - t0:5.0f}s] {jax.devices()[0].device_kind}, largest curvature {post.curvature[-1]:.0f}, {np.sum(post.curvature > 1)} above 1, linear b1 {post.b1.round(3)}", flush=True)
 
     half = lambda x: 0.5 * sum(jnp.sum(jnp.square(q.astype(jnp.float64))) for q in x)
