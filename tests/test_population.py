@@ -373,3 +373,8 @@ def test_deep_count_refit_has_the_density_of_the_deep_fields():
     bright = np.asarray(drawn.flux)[:, 0] > 10 ** (0.4 * (22.5 - 24.5))
     density = np.sum(bright & (np.asarray(drawn.object_type) == 0)) / (area * 3600)
     assert 21.0 < density < 25.0  # 21.9 to 24.3 in COSMOS, DEEP2-3, ELAIS-N1 and XMM-LSS
+    r = 22.5 - 2.5 * np.log10(np.asarray(drawn.flux)[:, 0])
+    for lo, hi, median, small in ((22.0, 23.0, 0.424, 0.158), (23.5, 24.0, 0.300, 0.351), (24.0, 24.5, 0.249, 0.474)):
+        hlr = np.asarray(drawn.hlr)[(np.asarray(drawn.object_type) == 0) & (r > lo) & (r < hi)]
+        assert abs(np.median(hlr) / median - 1) < 0.12  # Euclid DR1 in COSMOS: median radius, and share below 0.24 arcsec
+        assert abs(np.mean(hlr < 0.24) - small) < 0.06
