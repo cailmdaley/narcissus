@@ -27,7 +27,7 @@ from narcissus.images.psf.star_residuals import interp_grid
 from narcissus.survey.surveys.unions_conditions import psfex_terms
 from shapepipe.modules.ngmix_package.ngmix import get_prior, make_ngmix_observation
 from shapepipe.modules.ngmix_package.numba_metacal import metacal_fit
-from shapepipe.modules.psfex_interp_package.psfex_interp import evaluate_galaxy_psf
+from tael.evaluate import evaluate_galaxy_psf
 
 SIDE, FFT, SHEAR, FLUX, PIXEL = 51, 256, 0.025, 100.0, 0.187
 

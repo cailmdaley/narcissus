@@ -50,6 +50,8 @@ measure = [
 ]
 unions = [
     "shapepipe @ git+https://github.com/CosmoStat/shapepipe.git@edge",
+    # The PSF model that ShapePipe fits; the same commit as in ShapePipe's pyproject.toml.
+    "tael @ git+https://github.com/calumhrmurray/tael@2a3b70184ca83ba5d982f4b203a85a733bf9cb1a",
 ]
 emulators = [
     "equinox>=0.13.8",

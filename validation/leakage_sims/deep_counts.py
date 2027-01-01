@@ -105,7 +105,7 @@ def r_moments(r, ur, gr, ri, rz, frostz_bundle=None, n_workers=4):
         used = np.column_stack([np.ones((len(r), 5), bool), none.astype(bool)])
         res = load_bundle(frostz_bundle).fit(np.hstack([flux, none]), np.hstack([flux * 0.02, none]), used, r, n_workers=n_workers, backend="numba")
         return np.asarray(res["B_LN"], np.float32), np.asarray(res["V_DCR"], np.float32)
-    from shapepipe.modules.jax_psf_package.chromatic import spectral_moments_from_powerlaw_gi
+    from tael.chromatic import spectral_moments_from_powerlaw_gi
 
     sm = spectral_moments_from_powerlaw_gi(gr + ri)
     return np.asarray(sm["b_ln"], np.float32), np.asarray(sm["v_dcr_45"], np.float32)

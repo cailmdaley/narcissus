@@ -96,7 +96,7 @@ class ResidualPrior:
 
 def _chip_polynomials(x1, y1, nx: int | None = None, ny: int | None = None) -> np.ndarray:
     """The six polynomials of total degree <= 2, orthonormal over a chip, at 1-based pixels: ``(N, 6)``."""
-    from shapepipe.modules.psfex_reg_package import psfex_reg
+    from tael import psfex_reg
 
     if (nx is None or nx == int(psfex_reg.CCD_NX)) and (ny is None or ny == int(psfex_reg.CCD_NY)):
         u, v = psfex_reg.ccd_coordinates(np.column_stack([x1, y1]))
@@ -109,7 +109,7 @@ def _chip_polynomials(x1, y1, nx: int | None = None, ny: int | None = None) -> n
 
 
 def _projection_nodes() -> tuple[np.ndarray, np.ndarray]:
-    from shapepipe.modules.psfex_reg_package import psfex_reg
+    from tael import psfex_reg
 
     x = psfex_reg.XC + psfex_reg.LX * (2.0 * (np.arange(_PROJ_X) + 0.5) / _PROJ_X - 1.0)
     y = psfex_reg.YC + psfex_reg.LY * (2.0 * (np.arange(_PROJ_Y) + 0.5) / _PROJ_Y - 1.0)
@@ -312,7 +312,7 @@ def draw_residual_grids(
     dict
         ``{ccd: (3, ny, nx)}`` on the grids of `star_residuals.interp_grid`.
     """
-    from shapepipe.modules.psfex_reg_package import psfex_reg
+    from tael import psfex_reg
 
     from .star_residuals import interp_grid
 

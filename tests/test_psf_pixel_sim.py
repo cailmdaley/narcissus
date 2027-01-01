@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from shapepipe.modules.psfex_reg_package.psfex_reg import is_top_ccd
+from tael.psfex_reg import is_top_ccd
 
 from narcissus.images.psf.pixel_sim import (
     PixelPsfSimConfig,

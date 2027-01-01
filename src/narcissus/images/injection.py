@@ -831,7 +831,7 @@ def inject_arms(
                 if np.isclose(model.psf_samp, 1.0):
                     basis = model.basis
                 else:
-                    from shapepipe.modules.psfex_interp_package.psfex_interp import native_psf_stamps
+                    from tael.evaluate import native_psf_stamps
 
                     basis = native_psf_stamps(model.basis, model.psf_samp)
             else:

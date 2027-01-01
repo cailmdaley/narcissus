@@ -70,7 +70,7 @@ def true_stamps(psf, ccd, header, x, y):
 
 def moments(stamps, wcs, x, y):
     """Adaptive moments (g1, g2, T [arcsec^2]) in the sky frame; NaN where they fail."""
-    from shapepipe.modules.psfex_interp_package.psfex_interp import compute_psf_shapes_batch, local_wcs_list
+    from tael.evaluate import compute_psf_shapes_batch, local_wcs_list
 
     if len(stamps) == 0:
         return np.empty((0, 3))
@@ -81,7 +81,7 @@ def moments(stamps, wcs, x, y):
 
 def chip(task):
     """Every arm's objects and held-out stars on one chip."""
-    from shapepipe.modules.psfex_interp_package.psfex_interp import evaluate_psfex, galaxy_slot
+    from tael.evaluate import evaluate_psfex, galaxy_slot
 
     exp, ccd, rms, out = task
     psf = dict(np.load(out.parent / f"truepsf/{exp}.npz"))

@@ -19,7 +19,7 @@ any fitted PSF model against that truth. The PSF and the stars contain:
    columns, and a residual sky level and gradient under each star.
 
 All chips are drawn aligned with the focal plane: pixel x and y increase with u and v. The camera
-reads out chips 0 to 17, 36, and 37 turned by 180 degrees (``shapepipe.modules.psfex_reg_package.psfex_reg.is_top_ccd``).
+reads out chips 0 to 17, 36, and 37 turned by 180 degrees (``tael.psfex_reg.is_top_ccd``).
 
 Ellipticity is reduced shear ``g = (g1, g2)`` everywhere, as in ``HSM_G1/G2``, and
 ``M_k / T = g / (1 + |g|^2)``.
@@ -79,10 +79,10 @@ def megacam_40_layout(
 ) -> tuple[FocalPlaneLayout, dict[int, tuple[float, float]]]:
     """Build the full 40-CCD CFHT MegaCam layout (36 main 9x4 + 4 ear CCDs 36–39).
 
-    Chip centers come from ShapePipe's ``psfex_reg.ccd_center_fp``, recentered in arcminutes about
+    Chip centers come from ``tael.psfex_reg.ccd_center_fp``, recentered in arcminutes about
     the focal plane. On every chip, x and y increase with u and v.
     """
-    from shapepipe.modules.psfex_reg_package import psfex_reg
+    from tael import psfex_reg
 
     nx, ny = int(psfex_reg.CCD_NX), int(psfex_reg.CCD_NY)
     xc, yc = 0.5 * nx, 0.5 * ny
@@ -108,13 +108,13 @@ def megacam_40_layout(
 def measure_higher_moments_batch(
     stamps: np.ndarray, pixel_scale: float = PIXEL_SCALE, *, badpix: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
-    """HSM adaptive and fourth moments via ShapePipe's ``psfex_interp.compute_psf_shapes_batch``.
+    """HSM adaptive and fourth moments via ``tael.evaluate.compute_psf_shapes_batch``.
 
     ``g1, g2`` are reduced shear, ``T`` is ``2 sigma^2`` [arcsec^2], ``cx, cy`` the centroid [pixels from
     the stamp's center], ``status`` HSM's code (0 if it converged; otherwise the rest is NaN).
     ``M4_0`` is ``rho4 - 2`` and ``M4_21, M4_22`` are the spin-2 fourth moments; all three vanish for a Gaussian.
     """
-    from shapepipe.modules.psfex_interp_package.psfex_interp import compute_psf_shapes_batch
+    from tael.evaluate import compute_psf_shapes_batch
 
     raw, cx, cy, status = compute_psf_shapes_batch(stamps, badpix=badpix, return_details=True)
     ok = status == 0
@@ -612,7 +612,7 @@ def _eval_optical_otf_per_ccd_fast(
     nodes_1d = -np.cos(np.pi * np.arange(gn, dtype=np.float64) / max(gn - 1, 1))
     gu_g, gv_g = np.meshgrid(nodes_1d, nodes_1d, indexing="xy")
     gu, gv = gu_g.ravel(), gv_g.ravel()
-    from shapepipe.modules.psfex_reg_package.psfex_reg import ortho_design
+    from tael.psfex_reg import ortho_design
 
     # Degree-2 2D basis on [-1, 1]^2 (6 modes for 3x3 grid -> well-conditioned lstsq).
     a_grid = ortho_design(gu, gv)
@@ -740,7 +740,7 @@ def _render_psf_stamps_from_state(
         dg2 += float(cfg.fresh_spatial.e_rms) * fs[:, 2]
 
     if cfg.include_ccd_jumps:
-        from shapepipe.modules.psfex_reg_package.psfex_reg import ortho_design
+        from tael.psfex_reg import ortho_design
 
         psi_ccd = ortho_design(u_loc, v_loc)  # (N, 6)
         ccd_jumps_t = state["ccd_jumps_t"]  # (n_ccd, 6)

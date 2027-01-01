@@ -3,7 +3,7 @@
 The error of a fitted model is star minus model in ellipticity and size, ``(de1, de2, dT/T)`` with
 ``T = 2 sigma^2`` from adaptive moments, in the chip's pixel frame.
 `residual_draw` draws such grids, so that a simulation's stars differ from the model the way real ones do.
-ShapePipe measures the residuals of real stars (``psfex_interp`` in validation mode).
+ShapePipe measures the residuals of real stars (`PSFExInterpolator` in validation mode).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import numpy as np
 
 def ccd_grid(nx: int | None = None, ny: int | None = None):
     """1-based pixel coordinates of the residual grid nodes of one CCD: ``(xg, yg)`` 1-D arrays."""
-    from shapepipe.modules.psfex_reg_package import psfex_reg, star_field
+    from tael import psfex_reg, star_field
 
     if nx is None and ny is None:
         return (
@@ -33,7 +33,7 @@ def interp_grid(
     ny: int | None = None,
 ) -> np.ndarray:
     """Bilinear interpolation of a residual grid ``(3, ny_g, nx_g)`` at 1-based pixels: ``(N, 3)``."""
-    from shapepipe.modules.psfex_reg_package import psfex_reg, star_field
+    from tael import psfex_reg, star_field
 
     if (nx is None or nx == int(psfex_reg.CCD_NX)) and (ny is None or ny == int(psfex_reg.CCD_NY)):
         pos = np.column_stack([np.atleast_1d(x1), np.atleast_1d(y1)])
@@ -54,7 +54,7 @@ def static_residual_grids(
     Gaussian-kernel (``sigma_px``) weighted mean of the stars' residuals ``(N, 3)`` at the grid
     nodes, from the stars of many exposures at 1-based pixels ``(x1, y1)``. Subtract each exposure's
     mean from ``resid`` first. Returns ``{ccd_id: (3, star_field.GRID_NY, star_field.GRID_NX)}``."""
-    from shapepipe.modules.psfex_reg_package import star_field
+    from tael import star_field
 
     xg, yg = ccd_grid()
     X, Y = np.meshgrid(xg, yg)

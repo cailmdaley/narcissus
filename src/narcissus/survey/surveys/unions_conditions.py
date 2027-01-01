@@ -329,7 +329,7 @@ class PsfExModel:
             stamps = np.tensordot(coeffs, self.basis, axes=([1], [0]))
 
         if resample_to_native and not np.isclose(self.psf_samp, 1.0):
-            from shapepipe.modules.psfex_interp_package.psfex_interp import native_psf_stamps
+            from tael.evaluate import native_psf_stamps
 
             stamps = native_psf_stamps(stamps, self.psf_samp)
 

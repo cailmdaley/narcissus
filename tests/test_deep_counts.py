@@ -236,7 +236,7 @@ def test_apply_star_dust_and_bprp_aligns_locus_galb_and_3d_dust(monkeypatch):
     gaia_zp_mod.BPRP_MIN = 0.5
     gaia_zp_mod.BPRP_MAX = 2.8
 
-    colour_term_mod = types.ModuleType("shapepipe.modules.jax_psf_package.colour_term")
+    colour_term_mod = types.ModuleType("tael.colour_term")
 
     def _fake_gaia_moments(bp_rp, mag_r=None):
         bp = np.asarray(bp_rp, dtype=np.float64)
@@ -251,8 +251,8 @@ def test_apply_star_dust_and_bprp_aligns_locus_galb_and_3d_dust(monkeypatch):
         ("shapepipe.modules", types.ModuleType("shapepipe.modules")),
         ("shapepipe.modules.tractor_package", types.ModuleType("shapepipe.modules.tractor_package")),
         ("shapepipe.modules.tractor_package.gaia_zp", gaia_zp_mod),
-        ("shapepipe.modules.jax_psf_package", types.ModuleType("shapepipe.modules.jax_psf_package")),
-        ("shapepipe.modules.jax_psf_package.colour_term", colour_term_mod),
+        ("tael", types.ModuleType("tael")),
+        ("tael.colour_term", colour_term_mod),
     ):
         monkeypatch.setitem(sys.modules, name, mod)
 

@@ -363,7 +363,7 @@ def star_spectral_moments(
 
     The refraction ``v_dcr_45`` follows from ``b_ln`` by ShapePipe's table of DESI star spectra.
     """
-    from shapepipe.modules.jax_psf_package import colour_term
+    from tael import colour_term
 
     ref = r_i if r_i is not None else (g_i if g_i is not None else g_r)
     if ref is None:
@@ -400,7 +400,7 @@ def star_bp_rp_from_bln(b_ln: np.ndarray, mag_r: np.ndarray | None = None) -> np
     provided, interpolates ShapePipe's 2D table at each star's ``r`` magnitude and inverts its
     monotonic physical branch so ShapePipe's forward lookup recovers ``b_ln``.
     """
-    from shapepipe.modules.jax_psf_package import colour_term
+    from tael import colour_term
 
     b = np.asarray(b_ln, dtype=np.float64)
     knots = colour_term.GAIA_BPRP_KNOTS
@@ -456,17 +456,6 @@ _STAR_BLN_SUBARU = {
         dtype=np.float64,
     ),
 }
-# The color term of Subaru z: 88,362 clean single Gaia DR4 stars (G = 18 to 19.5 for slopes;
-# 127,372 stars G = 18 to 20 for offset) in 742 coadds against ShapePipe's `HscCoaddPsf`
-# (exact WCS pixel scale and 51x51 ngmix stamps; matches ShapePipe `colour_term.hsc_z_dlnT`).
-# @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_P_SEE = 0.249
-# @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_DT_OPT_ARCSEC2 = 0.1119
-# @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_BLN_REF = -0.00160
-# @sc [decision:images_and_psf.subaru_chromatic_psf]
-HSC_Z_OFFSET = 0.00085
 
 
 def subaru_star_moments(band: str, bp_rp: np.ndarray) -> np.ndarray:
@@ -484,12 +473,11 @@ def subaru_growth(
 ) -> np.ndarray:
     """Growth ``dT/T`` of an object's PSF in Subaru `g` or `z` over the PSF model that comes with the coadd.
 
-    Calls ShapePipe's ``colour_term.hsc_g_dlnT`` / ``colour_term.hsc_z_dlnT`` (falling back to the matching
-    ``HSC_Z_*`` constants when running against an older ShapePipe commit without ``hsc_z_dlnT``). An object
+    The color law is ``tael.colour_term.hsc_g_dlnT`` or ``hsc_z_dlnT``. An object
     without a color takes that of the reference stars. Optional ``shift = (dp_see, ddT_opt_arcsec2)`` perturbs
     the slope about the reference color to test sensitivity to color-law fit errors.
     """
-    from shapepipe.modules.jax_psf_package import colour_term
+    from tael import colour_term
 
     b = np.asarray(b_ln, dtype=np.float64)
     t = np.asarray(t_psf_arcsec2, dtype=np.float64)
@@ -497,15 +485,10 @@ def subaru_growth(
         b_ref = colour_term.HSC_G_BLN_REF
         b_eff = np.where(np.isfinite(b), b, b_ref)
         dln_t = colour_term.hsc_g_dlnT(b_eff, t)
-    elif hasattr(colour_term, "hsc_z_dlnT"):
+    else:
         b_ref = colour_term.HSC_Z_BLN_REF
         b_eff = np.where(np.isfinite(b), b, b_ref)
         dln_t = colour_term.hsc_z_dlnT(b_eff, t)
-    else:
-        b_ref = HSC_Z_BLN_REF
-        b_eff = np.where(np.isfinite(b), b, b_ref)
-        slope = HSC_Z_P_SEE + HSC_Z_DT_OPT_ARCSEC2 / t
-        dln_t = HSC_Z_OFFSET + slope * (b_eff - b_ref)
     if shift is not None:
         dp_see, ddt_opt = shift
         dln_t = dln_t + (float(dp_see) + float(ddt_opt) / t) * (b_eff - b_ref)
@@ -513,8 +496,8 @@ def subaru_growth(
 
 
 def chip_psf_moments(stamp: np.ndarray, *, pixel_scale: float = PIXEL_SCALE) -> tuple[float, float, float]:
-    """Adaptive moments ``(g1, g2, T_arcsec2)`` of a chip PSF stamp via ShapePipe's ``star_field.moments``."""
-    from shapepipe.modules.psfex_reg_package import star_field
+    """Adaptive moments ``(g1, g2, T_arcsec2)`` of a chip PSF stamp via ``tael.star_field.moments``."""
+    from tael import star_field
 
     g1, g2, t_pix = star_field.moments(np.asarray(stamp, dtype=np.float64)[None])[0]
     t = max(float(t_pix) * pixel_scale * pixel_scale, 0.03) if np.isfinite(t_pix) else 0.18
@@ -539,7 +522,7 @@ def megacam_chromatic_distortion(
 ) -> np.ndarray:
     """Chromatic PSF distortion ``(N, 3) = (dg1_sky, dg2_sky, dT/T)`` for `ChipDrawer.add`.
 
-    Delegates directly to ShapePipe's ``jax_psf_package.colour_term`` (focal-plane coordinates,
+    Delegates directly to ``tael.colour_term`` (focal-plane coordinates,
     physical atmospheric + MegaCam WFC optical + Maunakea DCR moment shifts, and, when ``g_psf`` is
     supplied, the dilution of that ellipticity by the round chromatic broadening), converting ``dlnT`` to
     ``dT/T = exp(dlnT) - 1`` and zeroing non-finite inputs. Optional ``shift = (dp_see, ddT_opt_arcsec2)``
@@ -547,7 +530,7 @@ def megacam_chromatic_distortion(
     """
     from dataclasses import replace
 
-    from shapepipe.modules.jax_psf_package import colour_term
+    from tael import colour_term
 
     b = np.asarray(b_ln, dtype=np.float64)
     v = np.asarray(v_dcr_45, dtype=np.float64)

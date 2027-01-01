@@ -11,7 +11,7 @@ You can take it from physics or from a real survey:
   The [leakage simulations](https://github.com/cailmdaley/narcissus/tree/main/validation/leakage_sims) draw their tiles this way.
 
 `PhysicalPsfField` and `PsfExField` implement the [`PsfField`](contracts.md) protocol and return stamps with unit sum.
-To fit a PSF model to stars, or to measure its residuals on real ones, use ShapePipe (`jax_psf_package`, and `psfex_interp` in validation mode).
+To fit a PSF model to stars, or to measure its residuals on real ones, use [`tael`](https://github.com/calumhrmurray/tael), the PSF model that ShapePipe runs.
 
 ## Usage
 
@@ -42,7 +42,7 @@ The star stamps are tuned so that a PSF fit leaves the same residuals on them as
 
 - You can't differentiate these functions: `PhysicalPsfField` shoots photons in GalSim, and the rest uses NumPy and SciPy.
 - `simulate_star_moments` uses unweighted second moments, not adaptive ones, so that the causes add up.
-- `pixel_sim` draws every chip aligned with the focal plane, but the camera reads its top half out turned by 180° (`shapepipe.modules.psfex_reg_package.psfex_reg.is_top_ccd`). Turn those stamps and positions before you hand them to code that expects camera pixels.
+- `pixel_sim` draws every chip aligned with the focal plane, but the camera reads its top half out turned by 180° (`tael.psfex_reg.is_top_ccd`). Turn those stamps and positions before you hand them to code that expects camera pixels.
 - `pixel_sim` sets the size of the whole PSF to go as $\lambda^{-0.95}$, the slope of ShapePipe's color model. A test of that model on these images therefore can't tell whether the slope is right on the sky.
 - `PhysicalPsfField` with nothing but an exposure's airmass and the site's DIMM and MASS seeing is too small and too round: in five UNIONS exposures of one night its size $T$ is 0.40 to 0.53 of the stars' (`validation/validate_psf_site_metadata.py`). Add the dome with `j_dome` and guiding with `exposure_ellipticity` or `jitter`.
 

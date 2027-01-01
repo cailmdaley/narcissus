@@ -7,7 +7,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy.stats import ks_2samp
 
-from shapepipe.modules.jax_psf_package import colour_term
+from tael import colour_term
 
 from narcissus.galaxies.shapes import compose_ellipticity
 from narcissus.images.chip import ChipDrawer

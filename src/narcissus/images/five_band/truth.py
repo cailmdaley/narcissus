@@ -702,7 +702,7 @@ def _apply_star_dust_and_bprp(
             out[f"MAG_{b}"] = (val0 + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * eff_ebv).astype("f4")
         bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * eff_ebv
         try:
-            from shapepipe.modules.jax_psf_package import colour_term
+            from tael import colour_term
 
             b_ln, v_dcr, _ = colour_term.gaia_star_spectral_moments(bp_rp, mag_r=None)
         except ImportError:

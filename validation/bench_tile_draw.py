@@ -173,7 +173,7 @@ def run_micro(args) -> dict:
         chip_psf_moments,
         megacam_chromatic_distortion,
     )
-    from shapepipe.modules.jax_psf_package.colour_term import exposure_geometry_from_header
+    from tael.colour_term import exposure_geometry_from_header
     from narcissus.images.psf.residual_draw import ResidualPrior, draw_residual_grids
     from narcissus.images.psf.star_residuals import interp_grid
     from narcissus.images.psf.wings import smooth_wings

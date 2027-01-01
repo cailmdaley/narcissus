@@ -157,7 +157,7 @@ def _resample_basis_to_native(basis: np.ndarray, psf_samp: float) -> np.ndarray:
     """Resample a subsampled PSF basis ``(B, P, P)`` to native pixels when ``psf_samp != 1``."""
     if np.isclose(psf_samp, 1.0):
         return basis
-    from shapepipe.modules.psfex_interp_package.psfex_interp import native_psf_stamps
+    from tael.evaluate import native_psf_stamps
 
     return np.asarray(native_psf_stamps(basis, float(psf_samp)), dtype=np.float64)
 
@@ -235,7 +235,7 @@ def exposure_psf(
         seed=[cfg["seed"], int(exp), 7],
     )
     if star_fields:
-        from shapepipe.modules.psfex_reg_package import psfex_reg
+        from tael import psfex_reg
 
         ny_g, nx_g = grids[0].shape[1:]
         xg = psfex_reg.XC + psfex_reg.LX * np.linspace(-1.0, 1.0, nx_g)
@@ -377,7 +377,7 @@ def _load_bright(path: str | Path):
 
 def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, int, int]:
     """Render one CCD of one exposure across all arms and write temporary ``.npy`` files."""
-    from shapepipe.modules.jax_psf_package.colour_term import (
+    from tael.colour_term import (
         exposure_geometry_from_header,
     )
 

@@ -21,9 +21,9 @@ import h5py
 import jax
 import numpy as np
 from scipy.spatial import cKDTree
-from shapepipe.modules.jax_psf_package import gp_kernel
-from shapepipe.modules.psfex_reg_package import star_field
-from shapepipe.modules.psfex_reg_package.psfex_reg import ccd_coordinates
+from tael import gp_kernel
+from tael import star_field
+from tael.psfex_reg import ccd_coordinates
 
 from block import NX, NY
 from direct_leakage import predictors

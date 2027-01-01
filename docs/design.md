@@ -121,7 +121,7 @@ Inside JAX, tools exchange fields and catalogs as plain dicts of arrays.
 
 ## What stays outside: measurement
 
-Narcissus simulates what a survey records, and the survey's own pipelines measure it: for UNIONS, ShapePipe (detection, PSF models, photometry, shapes, photometric redshifts) and `sp_validation` (shear response, blending, redshift distributions).
+Narcissus simulates what a survey records, and the survey's own pipelines measure it: for UNIONS, ShapePipe (detection, PSF models with `tael`, photometry, shapes, photometric redshifts) and `sp_validation` (shear response, blending, redshift distributions).
 Narcissus calls them on its simulated images and doesn't repeat them, so that a simulation tests the code that runs on the sky.
 Real data enters Narcissus as a condition of a simulation or as a target to tune it against.
 Two measurements live here because no pipeline offers them: `measure.sep` for tests that must finish in seconds, and `redshift.frostz` for gradients through a photometric redshift.
