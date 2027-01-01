@@ -185,14 +185,29 @@ def _continuum_weights(log_ssfr, log_Z, knots, *, use_jax: bool = False):
     return w / xp.sum(w, axis=-1, keepdims=True)
 
 
-def _line_rest_fluxes(log_ssfr, log_Z, av, line_scale, k_lines, *, av_neb_ratio: float = 1.5, use_jax: bool = False):
-    """Rest-frame integrated line fluxes (in units where stellar continuum f_lam(5500 A) = 1)."""
+def _line_rest_fluxes(
+    log_ssfr,
+    log_Z,
+    av,
+    line_scale,
+    k_lines,
+    *,
+    f6563_cont=0.72,
+    av_neb_ratio: float = 1.5,
+    use_jax: bool = False,
+):
+    """Rest-frame integrated line fluxes (in units where stellar continuum f_lam(5500 A) = 1).
+
+    Halpha rest-frame EW is calibrated to DESI DR1 faint blue galaxies (z = 0.2-0.5,
+    r = 20.5-24.0), HiZELS z = 0.40 narrow-band emitters, and 3D-HST scaling relations,
+    normalized to the galaxy's local stellar continuum at 6563 A.
+    """
     xp = jnp if use_jax else np
-    ew_ha = xp.clip(65.0 * 10.0 ** (0.85 * (log_ssfr + 9.0)), 0.0, 1200.0) * line_scale
+    ew_ha = xp.clip(48.0 * 10.0 ** (0.70 * (log_ssfr + 9.4)), 0.0, 800.0) * line_scale
     ratios = emission_line_ratios(log_Z, use_jax=use_jax)
     av_neb = av_neb_ratio * xp.clip(av, 0.0, 2.8)
     atten = 10.0 ** (-0.4 * av_neb[..., None] * k_lines)
-    return (0.80 * ew_ha)[..., None] * ratios * atten
+    return (f6563_cont * ew_ha)[..., None] * ratios * atten
 
 
 def _pah_amplitude(log_ssfr, av, pah_scale, *, use_jax: bool = False):
@@ -229,14 +244,14 @@ class GalaxySpectrumParams(NamedTuple):
 
 
 def default_physical_sed_params() -> PhysicalSedParams:
-    """Default physical SED population parameters calibrated to COSMOS2020 (with CLAUDS brightness-drift fix)."""
+    """Default physical SED population parameters calibrated to COSMOS2020 + DESI DR1 emission lines."""
     b = _basis()
     return PhysicalSedParams(
         sf_beta=jnp.asarray(b["sf_beta"], dtype=jnp.float64),
         sf_chol=jnp.asarray(b["sf_chol"], dtype=jnp.float64),
         q_beta=jnp.asarray(b["q_beta"], dtype=jnp.float64),
         q_chol=jnp.asarray(b["q_chol"], dtype=jnp.float64),
-        line_log_scatter=jnp.asarray(0.35, dtype=jnp.float64),
+        line_log_scatter=jnp.asarray(0.20, dtype=jnp.float64),
         pah_log_scatter=jnp.asarray(0.25, dtype=jnp.float64),
     )
 
@@ -255,7 +270,7 @@ def sample_spectrum_params(
     is_q = jnp.asarray(is_quiescent, dtype=bool)
     k_main, k_line, k_pah = jax.random.split(key, 3)
 
-    dm = lm - 10.0
+    dm = jnp.clip(lm - 10.0, -2.2, 1.5)
     phi = jnp.stack([jnp.ones_like(z), z, z**2, dm, dm**2, z * dm], axis=-1)  # (N, 6)
     eps = jax.random.normal(k_main, (z.shape[0], 3), dtype=jnp.float64)
 
@@ -325,9 +340,13 @@ def rest_frame_spectrum(
     flam = (wc @ cont_on) * (10.0 ** (-0.4 * float(av) * k_wave))
 
     if lines_on:
+        f6563_base = b["f6563_base"].astype(np.float64) if "f6563_base" in b else np.array(
+            [np.interp(6563.0, base_wave, cont_base[i]) for i in range(cont_base.shape[0])]
+        )
+        f6563_cont = float(wc @ f6563_base)
         lf = _line_rest_fluxes(
             np.asarray(log_ssfr), np.asarray(log_Z), np.asarray(av),
-            np.asarray(line_scale), k_lines, use_jax=False,
+            np.asarray(line_scale), k_lines, f6563_cont=f6563_cont, use_jax=False,
         )
         for flux_l, lw, fw in zip(lf, line_waves, line_fwhm):
             sig = fw / 2.35482
@@ -442,6 +461,7 @@ class PhysicalSedTables:
     z_grid: jax.Array            # (Z,)
     av_grid: jax.Array           # (A,)
     ssfr_knots: jax.Array        # (C,)
+    f6563_base: jax.Array        # (C,) unattenuated stellar continuum f_lam(6563 A) / f_lam(5500 A)
     k_lines: jax.Array           # (L,)
     cont_flux: jax.Array         # (C, A, Z, B)
     line_flux: jax.Array         # (L, Z, B)
@@ -624,10 +644,14 @@ def physical_sed_tables(
         cl_list.append(ml)
         cp_list.append(mp[0])
 
+    f6563_base = b["f6563_base"].astype(np.float64) if "f6563_base" in b else np.array(
+        [np.interp(6563.0, wave_a, cont_flam[i]) for i in range(cont_flam.shape[0])]
+    )
     return PhysicalSedTables(
         z_grid=jnp.asarray(z_grid),
         av_grid=jnp.asarray(av_grid),
         ssfr_knots=jnp.asarray(b["ssfr_knots"], dtype=jnp.float64),
+        f6563_base=jnp.asarray(f6563_base, dtype=jnp.float64),
         k_lines=jnp.asarray(k_lines, dtype=jnp.float64),
         cont_flux=jnp.asarray(np.stack(cont_list, axis=-1)),
         line_flux=jnp.asarray(np.stack(line_list, axis=-1)),
@@ -675,7 +699,11 @@ def band_fluxes(
     flux = jnp.einsum("nc,ncb->nb", w_c, c_interp)
 
     if lines_on:
-        lf = _line_rest_fluxes(spec.log_ssfr, spec.log_Z, spec.av, spec.line_scale, tables.k_lines, use_jax=True)
+        f6563_cont = w_c @ tables.f6563_base
+        lf = _line_rest_fluxes(
+            spec.log_ssfr, spec.log_Z, spec.av, spec.line_scale, tables.k_lines,
+            f6563_cont=f6563_cont, use_jax=True,
+        )
         tl = tables.line_flux  # (L, Z, B)
         l_interp = jnp.transpose(tl[:, iz, :], (1, 0, 2)) * (1.0 - fz)[:, None, None] + jnp.transpose(tl[:, iz + 1, :], (1, 0, 2)) * fz[:, None, None]
         flux = flux + jnp.einsum("nl,nlb->nb", lf, l_interp)
@@ -716,7 +744,11 @@ def chromatic_moments(
     mom = jnp.einsum("nc,ncbk->nbk", w_c, c_m)  # (N, Bc, 4)
 
     if lines_on:
-        lf = _line_rest_fluxes(spec.log_ssfr, spec.log_Z, spec.av, spec.line_scale, tables.k_lines, use_jax=True)
+        f6563_cont = w_c @ tables.f6563_base
+        lf = _line_rest_fluxes(
+            spec.log_ssfr, spec.log_Z, spec.av, spec.line_scale, tables.k_lines,
+            f6563_cont=f6563_cont, use_jax=True,
+        )
         cl = tables.chrom_line  # (L, Z, Bc, 4)
         l_m = (
             jnp.transpose(cl[:, iz, :, :], (1, 0, 2, 3)) * (1.0 - fz)[:, None, None, None]

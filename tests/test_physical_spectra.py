@@ -165,3 +165,27 @@ def test_million_galaxy_speed_and_sampling(tables):
     assert bln.shape == (n, 3)
     assert np.all(np.isfinite(flux)) and np.all(np.isfinite(bln))
     assert est_1m < 120.0, f"Projected 1M galaxy time {est_1m:.1f}s exceeds 120s"
+
+
+def test_faint_blue_dwarf_halpha_and_line_ratios():
+    """Faint z~0.33 blue dwarfs have DESI-consistent EW(Halpha), [OIII]/Halpha, and [NII]/Halpha."""
+    params = sp.default_physical_sed_params()
+    n = 5000
+    z = jnp.full(n, 0.33)
+    lm = jnp.full(n, 8.4)
+    is_q = jnp.zeros(n, dtype=bool)
+    spec = sp.sample_spectrum_params(params, z, lm, is_q, jax.random.key(42))
+
+    b = sp._basis()
+    k_ha = float(sp.calzetti_kriek_conroy_k(np.array([6563.0]), delta_uv=float(b["delta_uv"]), eb_bump=float(b["eb_bump"]))[0])
+    lssfr = np.asarray(spec.log_ssfr)
+    lz = np.asarray(spec.log_Z)
+    av = np.asarray(spec.av)
+    lsc = np.asarray(spec.line_scale)
+
+    ew_ha = np.clip(48.0 * 10.0 ** (0.70 * (lssfr + 9.4)), 0.0, 800.0) * lsc * (10.0 ** (-0.4 * 0.5 * av * k_ha))
+    ratios = sp.emission_line_ratios(lz, use_jax=False)
+    assert 35.0 < float(np.median(ew_ha)) < 85.0, f"Median EW(Ha)={np.median(ew_ha):.1f} A out of DESI/COSMOS range"
+    assert float(np.percentile(ew_ha, 90)) < 180.0, f"p90 EW(Ha)={np.percentile(ew_ha, 90):.1f} A too extreme"
+    assert 0.60 < float(np.median(ratios[:, 5])) < 1.10, f"Median [OIII]5007/Ha={np.median(ratios[:,5]):.2f} out of DESI range"
+    assert float(np.median(ratios[:, 7])) < 0.12, f"Median [NII]/Ha={np.median(ratios[:,7]):.3f} too high for logM=8.4"
