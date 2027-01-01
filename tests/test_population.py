@@ -359,3 +359,17 @@ def test_red_refit_uses_mixes_of_the_ultraviolet_corrected_spectra():
     params = pop.default_params()._replace(galaxies=galaxies)
     drawn = pop.sample_population(params, tables, 0.02, jax.random.key(0), mag_limit=23.0, band=band)
     assert drawn.z.size > 0 and np.all(np.isfinite(drawn.flux))
+
+
+def test_deep_count_refit_has_the_density_of_the_deep_fields():
+    results = Path(__file__).parents[1] / "validation" / "results"
+    t = np.load(results / "population_red_templates.npz")
+    refit = json.loads((results / "population_red_refit_deep_counts.json").read_text())
+    galaxies = pop.GalaxyParams(**{k: jnp.asarray(v) for k, v in refit.items()})
+    band, area = "hsc2017-r", 0.04
+    tables = pop.sed_tables((band,), z_max=6.0, dz=0.02, galaxy_templates=(t["wavelength"], t["f_lambda"]))
+    params = pop.default_params()._replace(galaxies=galaxies)
+    drawn = pop.sample_population(params, tables, area, jax.random.key(3), mag_limit=24.5, band=band)
+    bright = np.asarray(drawn.flux)[:, 0] > 10 ** (0.4 * (22.5 - 24.5))
+    density = np.sum(bright & (np.asarray(drawn.object_type) == 0)) / (area * 3600)
+    assert 21.0 < density < 25.0  # 21.9 to 24.3 in COSMOS, DEEP2-3, ELAIS-N1 and XMM-LSS
