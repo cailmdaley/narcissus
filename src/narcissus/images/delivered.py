@@ -20,6 +20,7 @@ from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, GAIN, OVE
 __all__ = [
     "BRIGHTER_FATTER_SLOPE",
     "CEILING",
+    "COSMIC_RAY_DEAD_TIME",
     "COSMIC_RAY_REF_EXPTIME",
     "MEGACAM_UNTRIMMED_SHAPE",
     "SAT_TRAIL_CCD_RATE",
@@ -38,7 +39,12 @@ __all__ = [
 ]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
-COSMIC_RAY_REF_EXPTIME = 198.0  # reference exposure time [s] of `cosmic_rays.npz` (`n_per_ccd`, calibrated to ~390 CR/CCD in weightmask)
+# @sc [decision:images_and_psf.cosmic_ray_charge_and_number]
+COSMIC_RAY_REF_EXPTIME = 198.0  # exposure time [s] of the numbers of rays in a library
+# @sc [decision:images_and_psf.cosmic_ray_charge_and_number]
+# Rays also land while the chip waits and reads out (40 s): real exposures of 100 to 300 s hold as many
+# as if each lasted 46 s longer (34 to 59 s).
+COSMIC_RAY_DEAD_TIME = 45.0
 # Median fractional sky slope across a MegaCam CCD (4.6% peak-to-peak; 8% at 95th percentile).
 SKY_SLOPE_MEDIAN = 0.046
 SKY_SLOPE_LOG_SIGMA = 0.34
@@ -112,6 +118,7 @@ def _cosmic_ray_index(library: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np
     return start, size_sorted, order, smin, smax
 
 
+# @sc [decision:images_and_psf.cosmic_ray_charge_and_number]
 def cosmic_rays(
     library: Mapping[str, np.ndarray],
     rng: np.random.Generator,
@@ -125,32 +132,36 @@ def cosmic_rays(
     ``library`` holds patches cut around real cosmic rays, one after the other: their ``light``,
     ``core`` (the ray's own pixels), and ``shape``. ``n_per_ccd`` is the number of rays on real chips
     with ``good`` usable pixels, and ``size_all`` the pixel counts of all real rays. The number of
-    rays and their sizes follow these last three, multiplied by ``scale`` (for example
-    ``exptime / COSMIC_RAY_REF_EXPTIME``). Rays land on the chip and around it, so long tracks
-    cross its edges.
+    rays and their sizes follow these last three, multiplied by ``scale``, the exposure time over
+    ``COSMIC_RAY_REF_EXPTIME``.
 
     The charge of a ray doesn't depend on the sky. A library with the key ``rms`` holds light in
-    units of that noise [ADU]; give the chip's own noise as ``rms`` to get the same charge on every chip.
+    units of that noise [ADU]: give the chip's own noise as ``rms``, and a ray has the same charge on every
+    chip. Such a library also counts the rays of `COSMIC_RAY_DEAD_TIME`, and its rays land on the chip and around
+    it, so long tracks cross the edges. A library without the key holds short rays in units of any
+    chip's noise, and draws the same rays as in the UNIONS calibration pairs.
     """
     ny, nx = shape
     side = library["shape"]
     light_all = library["light"]
     start, size_sorted, order, size_min, size_max = _cosmic_ray_index(library)
-    reach = int(side.max())
+    pad = int(side.max())
+    physical = "rms" in library
+    reach = pad if physical else 0
+    if physical:
+        scale = (scale * COSMIC_RAY_REF_EXPTIME + COSMIC_RAY_DEAD_TIME) / (COSMIC_RAY_REF_EXPTIME + COSMIC_RAY_DEAD_TIME)
     chip = rng.integers(len(library["n_per_ccd"]))
     n = round(library["n_per_ccd"][chip] * (ny + reach) * (nx + reach) / library["good"][chip] * float(scale))
     want = np.clip(rng.choice(library["size_all"], n), size_min, size_max)
     low, high = (np.searchsorted(size_sorted, want, s) for s in ("left", "right"))
     # A size that no patch has takes the next larger one.
     patch = order[np.minimum(low + (rng.random(n) * np.maximum(high - low, 1)).astype(int), len(order) - 1)]
-    out = np.zeros((ny + 2 * reach, nx + 2 * reach), np.float32)
+    out = np.zeros((ny + reach + pad, nx + reach + pad), np.float32)
     for i, y, x in zip(patch, rng.integers(0, ny + reach, n), rng.integers(0, nx + reach, n)):
         h, w = side[i]
         out[y : y + h, x : x + w] += light_all[start[i] : start[i + 1]].reshape(h, w)
     out = out[reach : reach + ny, reach : reach + nx]
-    if rms is not None and "rms" in library:
-        out = out * np.float32(float(library["rms"]) / rms)
-    return out
+    return out * np.float32(library["rms"] / rms) if physical else out
 
 
 def as_delivered(

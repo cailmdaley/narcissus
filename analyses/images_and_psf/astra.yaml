@@ -488,6 +488,24 @@ decisions:
       sky_under_the_flag:
         label: Undisturbed sky and sources, with zero weight
 
+  cosmic_ray_charge_and_number:
+    label: Charge and number of the cosmic rays on a simulated exposure
+    rationale: >-
+      `images.delivered.cosmic_rays` gives a real ray the charge it had on its own exposure,
+      whatever the sky of the simulated one. On 120 real r exposures with 10 to 34 ADU of
+      noise the median ray holds 1,440 ADU on each: its slope with the noise is 0.00 in ADU
+      and -1.00 in units of the noise. Rays drawn in units of the noise are 40% too faint
+      on exposures of 12 ADU. The number grows with the exposure time plus a constant,
+      because rays also land while the chip waits and reads out (40 s): exposures of 100 to
+      300 s hold as many as if each lasted 46 s longer (34 to 59 s by bootstrap), with 10%
+      scatter between exposures.
+      Values: COSMIC_RAY_DEAD_TIME = 45.0; COSMIC_RAY_REF_EXPTIME = 198.0.
+    options:
+      charge_in_adu_and_dead_time:
+        label: The charge of the real ray, and exposure time plus 45 s
+      scaled_with_sky_noise:
+        label: Light in units of the sky noise, and exposure time alone
+
   unresolved_binaries:
     label: Close pairs among the simulated stars
     rationale: >-

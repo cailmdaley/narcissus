@@ -280,6 +280,7 @@ universes:
       images_and_psf.position_errors: as_measured_on_the_sky
       images_and_psf.subaru_light_beyond_psf: measured_on_donor_stars
       images_and_psf.dead_pixels: zero_as_delivered
+      images_and_psf.cosmic_ray_charge_and_number: charge_in_adu_and_dead_time
       images_and_psf.unresolved_binaries: as_common_as_in_gaia_dr4
       images_and_psf.sheared_groups: anchors_brighter_than_26
       images_and_psf.real_galaxy_morphology: matched_to_unions_last_995

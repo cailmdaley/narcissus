@@ -54,7 +54,7 @@ Stamps of 65, 129, or 255 pixels cut off 0.3% of the light at $r$ = 21 to 23.
 ```python
 from narcissus.images import as_delivered, cosmic_rays, sky_level, sky_photon_noise
 
-rays = rms * cosmic_rays(library, rng)                         # one chip's worth of real cosmic rays
+rays = rms * cosmic_rays(library, rng, rms=rms)                # one chip's worth of real cosmic rays
 sky_noise = sky_photon_noise(rms, rng, light.shape)            # photons of the sky and read noise
 normal = rng.standard_normal(light.shape)                      # for the photon noise of the sources
 chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_noise)
@@ -64,7 +64,8 @@ chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_nois
 - **Gain.** Delivered images have 1.53 electrons per ADU; the header's gains belong to the raw images.
 - **Sky noise.** `sky_photon_noise` has the skewness of real photon noise, which shifts sky estimates such as 2.5 median − 1.5 mean. Without `sky_noise`, the noise is Gaussian.
 - **Paired images.** Reuse `sky_noise`, `normal`, and `rays` under another shear to keep the noise. `paired_sky_noise` gives a partner whose noise cancels.
-- **`library`** is a file of cosmic rays cut from UNIONS exposures, `cosmic_rays.npz`, which isn't in this repository. In ShapePipe's run config, set `exposure_masking: weightmask`.
+- **`library`** is a file of cosmic rays cut from UNIONS exposures, which isn't in this repository; `validation/cosmic_rays/` makes it. It holds real tracks of any length, each as often as on the sky. In ShapePipe's run config, set `exposure_masking: weightmask`.
+- **Cosmic rays** have the same charge under any sky, so `cosmic_rays` needs the chip's `rms`. For an exposure of `exptime` seconds, pass `scale=exptime / COSMIC_RAY_REF_EXPTIME`. CADC rejects them when it stacks exposures, so stack the exposures without them.
 
 ## Validation
 

@@ -108,7 +108,7 @@ def test_long_tracks_cross_the_edges_and_keep_their_charge():
         "good": np.array([1000 * 2048]),
         "rms": 15.0,
     }
-    out = cosmic_rays(library, np.random.default_rng(3), (1000, 2048))
+    out = cosmic_rays(library, np.random.default_rng(3), (1000, 2048), rms=15.0)
     columns = out.sum(0) / (20000 * 200 / 2048)
     for edge in (columns[:100], columns[-100:]):
         assert abs(edge.mean() - 1) < 0.05
