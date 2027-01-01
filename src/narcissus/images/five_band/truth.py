@@ -661,6 +661,8 @@ def _apply_star_dust_and_bprp(
     star_table: Any = None,
 ) -> dict[str, np.ndarray]:
     """Align star colors to ShapePipe's 2D Gaia stellar locus, apply Galactic-latitude ``u`` metallicity and 3D dust, and derive ``BP_RP`` and spectral moments."""
+    from tael import colour_term
+
     out = dict(star_cols)
     out["EBV"] = star_ebv.astype("f4")
     if "MAG_g" not in out or "MAG_i" not in out:
@@ -701,14 +703,7 @@ def _apply_star_dust_and_bprp(
         for b, val0 in m0.items():
             out[f"MAG_{b}"] = (val0 + (_STAR_EXT_COEFF[b] - _STAR_EXT_COEFF["r"]) * eff_ebv).astype("f4")
         bp_rp = bp0 + gaia_zp.GAIA_E_BPRP * eff_ebv
-        try:
-            from tael import colour_term
-
-            b_ln, v_dcr, _ = colour_term.gaia_star_spectral_moments(bp_rp, mag_r=None)
-        except ImportError:
-            b_ln, v_dcr = star_spectral_moments(
-                r_i=r - out["MAG_i"].astype(np.float64), g_r=out["MAG_g"].astype(np.float64) - r
-            )
+        b_ln, v_dcr, _ = colour_term.gaia_star_spectral_moments(bp_rp, mag_r=None)
     except ImportError:
         f_dust = _star_dust_fraction(r0, r - m0["i"], abs_b_deg) if abs_b_deg is not None else np.ones_like(star_ebv)
         eff_ebv = star_ebv * f_dust
