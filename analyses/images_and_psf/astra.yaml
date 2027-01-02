@@ -188,6 +188,10 @@ decisions:
       noise on MegaCam r exposures is drawn as Poisson sky photoelectrons plus
       Gaussian read noise (`images.delivered.sky_photon_noise`), preserving
       both ``rms`` and the physical MegaCam skewness (~0.04–0.06).
+      A block carries that white noise for each chip (`white_rms`). One that lacks it
+      has `rms`, 1.4826 times the median absolute deviation of whole ADU, which moves
+      in steps of 1.48 ADU and is 4 to 7% above the white noise on 8 tiles;
+      `five_band.draw_r.FAINT_LIGHT` takes out the average.
       Values: GAIN = 1.53; READ_NOISE = 4.0.
     options:
       one_gain_white_noise:
@@ -411,6 +415,49 @@ decisions:
         label: Growth with the object's color, as fitted on single stars
       one_psf_for_all_colors:
         label: The coadd's PSF model for every object
+
+  coadd_noise_and_zero_point:
+    label: Noise and zero point of the simulated u, g, i, and z coadds
+    rationale: >-
+      `five_band.draw_coadd` measures both on the donor tile. The noise has the
+      covariance of the donor's blank pixels at every separation up to 5 pixels,
+      fading to zero at 9, minus what the drawn sources too faint to mask add to
+      the same pixels. `sky_covariance` takes the median of cells of 200 pixels,
+      the size in which ShapePipe measures noise: over a whole tile at once, uneven
+      sky in a few places raises the noise of 5 by 5 pixels by 2 to 5%, and by 22%
+      in g on one tile. The zero point is how much fainter the
+      donor's stars of r = 18 to 20.5 are in the coadd's counts than in the
+      calibrated catalog (`donor_zero_point`): 0.10 to 0.14 mag in Pan-STARRS i on
+      7 tiles, 0.01 to 0.06 in u, and near 0 in g and z. Drawn at the nominal zero
+      point, sources are too bright for the noise, and flux errors in i come out 8%
+      too small. In g and z a pixel's variance also rises with its own noise, by the
+      slope that gives the donor's gap between the weighted and plain means of blank
+      sky, because the Subaru pipeline takes each visit's variance from its counts.
+      Values: COV_REACH = 8; COV_FLAT = 5; NO_DATA_WEIGHT = 1e-3.
+    options:
+      measured_on_the_donor:
+        label: The donor's two-dimensional noise covariance and its stars' zero point
+      rows_and_columns_at_nominal_zero_point:
+        label: Correlation along rows and columns only, at the survey's nominal zero point
+
+  star_proper_motion:
+    label: Motion of stars between the r exposures and the Subaru g and z visits
+    rationale: >-
+      ShapePipe places the PSF in g and z at one position for all bands, so a star that
+      moved between the visits looks wider, and red stars, which are nearer and
+      faster, more so than blue ones. `five_band.draw_coadd` moves each star for the
+      years between the donor's Subaru visits and its MegaCam exposures, read from
+      their headers: -3 to +7 yr over 100 tiles, 2.8 yr rms in g and 3.6 in z. Its
+      speed is a lognormal draw around the median of Gaia DR4 stars of its g - r, in
+      a random direction. Galaxies stay.
+      Values: STAR_PM_GR_KNOTS = (0.40, 0.70, 1.00, 1.28, 1.55);
+      STAR_PM_LOG10_MED = (0.617, 0.764, 0.778, 0.927, 1.087);
+      STAR_PM_LOG10_STD = 0.38.
+    options:
+      gaia_speeds_over_the_donors_years:
+        label: Gaia DR4 speeds by color, over the years between the donor's own exposures
+      stars_at_rest:
+        label: Every star at the same place in every band
 
   position_errors:
     label: Position errors of the simulated exposures and coadds

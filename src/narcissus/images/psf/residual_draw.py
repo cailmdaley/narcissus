@@ -287,6 +287,7 @@ def draw_residual_grids(
     static: dict | None = None,
     seed,
     step: int = 64,
+    project_poly: bool = True,
 ) -> dict[int, np.ndarray]:
     """One draw of the PSF model's error over an exposure, conditional on its stars.
 
@@ -306,6 +307,11 @@ def draw_residual_grids(
         Anything `numpy.random.default_rng` accepts.
     step : int
         Spacing of the returned grids in pixels.
+    project_poly : bool
+        When ``True``, project degree-2 chip polynomials out of the Matérn field and draw
+        independent polynomial fit noise ``poly_var`` per CCD (appropriate for per-CCD PSFEx).
+        When ``False``, draw and condition the unprojected focal-plane Matérn field directly
+        (appropriate for cross-CCD models such as ``PixelPsfField``).
 
     Returns
     -------
@@ -322,8 +328,12 @@ def draw_residual_grids(
     xg = psfex_reg.XC + psfex_reg.LX * np.linspace(-1.0, 1.0, nx)
     yg = psfex_reg.YC + psfex_reg.LY * np.linspace(-1.0, 1.0, ny)
     X, Y = (a.ravel() for a in np.meshgrid(xg, yg))
-    basis = _chip_polynomials(X, Y)
-    trapz = np.outer(*(np.r_[0.5, np.ones(n - 2), 0.5] / (n - 1) for n in (ny, nx))).ravel()
+    basis = _chip_polynomials(X, Y) if project_poly else None
+    trapz = (
+        np.outer(*(np.r_[0.5, np.ones(n - 2), 0.5] / (n - 1) for n in (ny, nx))).ravel()
+        if project_poly
+        else None
+    )
     node_uv = {c: chip_uv[c](X, Y) for c in ccds}
     all_uv = np.concatenate(list(node_uv.values()))
     lo = all_uv.min(0) - 1.0
@@ -332,12 +342,20 @@ def draw_residual_grids(
 
     n_star = len(stars["ccd"])
     pts = _Points(stars["x1"], stars["y1"], stars["ccd"], chip_uv) if n_star else None
-    nx1, ny1 = _projection_nodes()
-    q_proj = _chip_polynomials(nx1, ny1) / len(nx1)
-    proj_uv = {c: chip_uv[c](nx1, ny1) for c in ccds} if n_star else {}
+    if project_poly and n_star:
+        nx1, ny1 = _projection_nodes()
+        q_proj = _chip_polynomials(nx1, ny1) / len(nx1)
+        proj_uv = {c: chip_uv[c](nx1, ny1) for c in ccds}
+    else:
+        q_proj = None
+        proj_uv = {}
     star_ccds = np.unique(stars["ccd"]) if n_star else np.empty(0, int)
     star_masks = {int(c): stars["ccd"] == c for c in star_ccds}
-    node_b_all = np.concatenate([proj_uv[int(c)] for c in star_ccds], axis=0) if n_star else None
+    node_b_all = (
+        np.concatenate([proj_uv[int(c)] for c in star_ccds], axis=0)
+        if (project_poly and n_star)
+        else None
+    )
     chip_bbox = {c: (node_uv[c].min(0), node_uv[c].max(0)) for c in ccds} if n_star else {}
 
     ncx, ncy = 9, 17
@@ -360,21 +378,31 @@ def draw_residual_grids(
         for c in ccds:
             at = (node_uv[c] - lo).T[::-1] / _FFT_STEP
             f = np.stack([map_coordinates(g, at, order=1) for g in field])
-            coef = np.sqrt(prior.poly_var) * rng.standard_normal((len(cols), 6)) - (f * trapz) @ basis
-            out[c][cols] = (f + coef @ basis.T).reshape(len(cols), ny, nx)
+            if project_poly:
+                coef = np.sqrt(prior.poly_var) * rng.standard_normal((len(cols), 6)) - (f * trapz) @ basis
+                out[c][cols] = (f + coef @ basis.T).reshape(len(cols), ny, nx)
+            else:
+                out[c][cols] = f.reshape(len(cols), ny, nx)
         if n_star:
             var = prior.star_variance(stars["snr"])
             miss = stars["d"][:, cols] - rng.standard_normal((n_star, len(cols))) * np.sqrt(var)[:, None]
             for c, m in star_masks.items():
                 x1, y1 = stars["x1"][m], stars["y1"][m]
                 miss[m] -= (interp_grid(out[c], x1, y1) + interp_grid(mean[c], x1, y1))[:, cols]
-            k, poly = _unit_covariances(pts, pts, chip_uv, prior.length, proj_uv=proj_uv)
-            k = prior.var * k + prior.poly_var * poly + np.diag(var)
-            weights = cho_solve(cho_factor(k, lower=True), miss)
-            v_by_ccd = {c: pts.poly[m].T @ weights[m] for c, m in star_masks.items()}
-            u_all = np.concatenate([q_proj @ v_by_ccd[int(c)] for c in star_ccds], axis=0)
-            src_uv = np.vstack([pts.uv, node_b_all])
-            src_w = np.vstack([weights, -u_all])
+            if project_poly:
+                k, poly = _unit_covariances(pts, pts, chip_uv, prior.length, proj_uv=proj_uv)
+                k = prior.var * k + prior.poly_var * poly + np.diag(var)
+                weights = cho_solve(cho_factor(k, lower=True), miss)
+                v_by_ccd = {c: pts.poly[m].T @ weights[m] for c, m in star_masks.items()}
+                u_all = np.concatenate([q_proj @ v_by_ccd[int(c)] for c in star_ccds], axis=0)
+                src_uv = np.vstack([pts.uv, node_b_all])
+                src_w = np.vstack([weights, -u_all])
+            else:
+                k = prior.var * _matern(pts.uv, pts.uv, prior.length) + np.diag(var)
+                weights = cho_solve(cho_factor(k, lower=True), miss)
+                v_by_ccd = {}
+                src_uv = pts.uv
+                src_w = weights
             cut = _R_CUT * prior.length
             do_cheb = use_cheb_grid and prior.length >= 1.5
             pad = 2.5
@@ -403,10 +431,13 @@ def draw_residual_grids(
                         ).reshape(ny * nx, len(cols))
                 else:
                     kv = _matern_matvec(node_uv[c], src_uv[in_cut], src_w[in_cut], prior.length)
-                kv_proj = q_proj.T @ _matern_matvec(proj_uv[c], src_uv[in_cut], src_w[in_cut], prior.length)
-                delta = prior.var * (kv - basis @ kv_proj)
-                if c in v_by_ccd:
-                    delta = delta + prior.poly_var * (basis @ v_by_ccd[c])
+                if project_poly:
+                    kv_proj = q_proj.T @ _matern_matvec(proj_uv[c], src_uv[in_cut], src_w[in_cut], prior.length)
+                    delta = prior.var * (kv - basis @ kv_proj)
+                    if c in v_by_ccd:
+                        delta = delta + prior.poly_var * (basis @ v_by_ccd[c])
+                else:
+                    delta = prior.var * kv
                 out[c][cols] += delta.T.reshape(len(cols), ny, nx)
     for c in ccds:
         out[c] += interp_grid(mean[c], X, Y).T.reshape(3, ny, nx)

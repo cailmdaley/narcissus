@@ -60,7 +60,7 @@ from narcissus.survey.surveys.unions_conditions import (
     usable_chips,
 )
 
-FAINT_LIGHT = 1.02  # a block's "rms" is the scatter of real blank pixels over their white noise
+FAINT_LIGHT = 1.05  # a block's "rms", 1.4826 times the median absolute deviation of a chip in whole ADU, over its white noise
 STAR_MAG, STAR_RADIUS = 22.5, 26
 DEAD_PIXEL = 1  # its bit in the delivered flags
 BRIGHT_MARGIN = 3000  # pixels off the chip from which a bright star's light still counts
@@ -233,6 +233,7 @@ def exposure_psf(
         priors_et,
         static=static,
         seed=[cfg["seed"], int(exp), 7],
+        project_poly=not is_pixel_field,
     )
     if star_fields:
         from tael import psfex_reg
@@ -759,7 +760,7 @@ def draw_r_band(
         "swarp": str(swarp),
         "_kit_dir": str(kit_root),
     }
-    run_cfg["rms"] = {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
+    run_cfg["rms"] = cfg.get("white_rms") or {e: [r / FAINT_LIGHT for r in rms] for e, rms in cfg["rms"].items()}
     exps = list(exposures) if exposures else list(run_cfg["rms"])
     for d in ("truepsf", "tmp", "shared"):
         (out_dir / d).mkdir(parents=True, exist_ok=True)

@@ -505,12 +505,12 @@ def run_micro(args) -> dict:
                         p_file = out_dir / f"patch_{band}_1p2z.npy"
                         np.save(p_file, patch_out["1p2z"])
                         if ref_dir and (ref_dir / p_file.name).exists():
-                            sky_rms_b = float(np.sqrt(np.median(donor["depth"]) * donor["scale"]))
+                            sky_rms_b = float(np.sqrt(np.median(donor["depth"]) * coadd_mod.noise_correlation(donor["covariance"])[0]))
                             parity[p_file.name] = _compare_arrays(np.load(ref_dir / p_file.name), patch_out["1p2z"], rms=sky_rms_b)
             if band == "z":
                 with _timer(t_coadd, "correlated_noise_10k"):
                     rng_cn = np.random.default_rng([cfg_raw["seed"], 0, ord(band)])
-                    _cn = coadd_mod.correlated_noise(rng_cn, donor["correlation"])
+                    _cn = coadd_mod.correlated_noise(rng_cn, coadd_mod.noise_correlation(donor["covariance"])[1])
             if band == "i":
                 with _timer(t_coadd, "steepness_10k"):
                     _st = coadd_mod.steepness(np.zeros((coadd_mod.N, coadd_mod.N), np.float32))

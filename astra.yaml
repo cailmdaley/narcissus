@@ -277,6 +277,8 @@ universes:
       images_and_psf.subaru_chromatic_psf: fitted_on_stars
       images_and_psf.subaru_visits: as_in_the_donor
       images_and_psf.panstarrs_z: linear_in_i_minus_z
+      images_and_psf.coadd_noise_and_zero_point: measured_on_the_donor
+      images_and_psf.star_proper_motion: gaia_speeds_over_the_donors_years
       images_and_psf.position_errors: as_measured_on_the_sky
       images_and_psf.subaru_light_beyond_psf: measured_on_donor_stars
       images_and_psf.dead_pixels: zero_as_delivered

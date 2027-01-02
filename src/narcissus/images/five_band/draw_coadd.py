@@ -32,6 +32,7 @@ from scipy.fft import irfft2, rfft2
 from scipy.ndimage import (
     distance_transform_cdt,
     distance_transform_edt,
+    fourier_shift,
     gaussian_filter,
     gaussian_filter1d,
 )
@@ -71,6 +72,50 @@ SUBARU_PSF_ERR_STEP = 100  # pixels between nodes of the coadd PSF error grid (1
 # Tile-to-tile zero-point scatter [mag] of real UNIONS coadds before Gaia DR4 calibration
 # (measured across 995 tiles: u 18.4, g 23.2, i 13.9, z 13.7, z2 14.8 mmag).
 COADD_ZP_SCATTER = {"u": 0.0184, "g": 0.0232, "i": 0.0139, "z": 0.0137, "z2": 0.0148}
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+COV_REACH = 8  # pixels: half-width of the noise covariance measured on blank sky
+COV_CELL = 200  # pixels: side of the cells it is measured in, those of ShapePipe's background
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+COV_FLAT = 5  # pixels: lags up to here are drawn as measured, and the rest fade to zero
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+NO_DATA_WEIGHT = 1e-3  # a Pan-STARRS or CFIS u pixel below this share of the tile's usual weight holds no data
+# Proper motion of stars by color: median log10 [mas/yr] of 2,383 Gaia DR4 stars, r = 18 to 20.5, on 12 UNIONS tiles,
+# against their g - r, and the scatter about it.
+# @sc [decision:images_and_psf.star_proper_motion]
+STAR_PM_GR_KNOTS = (0.40, 0.70, 1.00, 1.28, 1.55)
+# @sc [decision:images_and_psf.star_proper_motion]
+STAR_PM_LOG10_MED = (0.617, 0.764, 0.778, 0.927, 1.087)
+# @sc [decision:images_and_psf.star_proper_motion]
+STAR_PM_LOG10_STD = 0.38
+
+
+def subaru_epoch(path: str | Path) -> float:
+    """Mean date [yr] of a Subaru coadd's visits, each chip weighted by its weight times its good pixels."""
+    with fits.open(path) as f:
+        tables = [h.data for h in f if isinstance(h, fits.BinTableHDU) and not isinstance(h, fits.CompImageHDU)]
+    chips = next(t for t in tables if {"visit", "ccd", "goodpix", "weight"} <= set(t.names))
+    visits = next(t for t in tables if "tai" in t.names)
+    tai = dict(zip(visits["exposureid"].tolist(), visits["tai"].tolist()))  # nanoseconds since 1970
+    when = np.array([tai[i] for i in chips["id"].tolist()], dtype=np.float64)
+    return float(1970.0 + np.average(when, weights=chips["weight"].astype(np.float64) * chips["goodpix"]) / (1e9 * 86400 * 365.25))
+
+
+def megacam_epoch(exposures: Sequence[str], kit_root: Path) -> float:
+    """Mean date [yr] of MegaCam exposures, from the headers in their kits."""
+    mjd = []
+    for exp in exposures:
+        with np.load(kit_root / f"kit/exp/{exp}.npz") as kit:
+            mjd.append(next(h["MJD-OBS"] for h in map(fits.Header.fromstring, kit["heads"][:2]) if "MJD-OBS" in h))
+    return float(1970.0 + (np.mean(mjd) - 40587.0) / 365.25)
+
+
+# @sc [decision:images_and_psf.star_proper_motion]
+def star_proper_motion(g_minus_r: np.ndarray, seed: Sequence[int]) -> np.ndarray:
+    """Proper motion of each star [arcsec per yr], ``(2, n)``: its speed follows its color, its direction is random."""
+    rng = np.random.default_rng(seed)
+    log_speed = np.interp(g_minus_r, STAR_PM_GR_KNOTS, STAR_PM_LOG10_MED) + rng.normal(0.0, STAR_PM_LOG10_STD, len(g_minus_r))
+    angle = rng.uniform(0.0, 2.0 * np.pi, len(g_minus_r))
+    return 10.0**log_speed / 1e3 * np.stack([np.cos(angle), np.sin(angle)])
 
 
 def _subaru_psf_error_grid(band: str, seed: Sequence[int]) -> np.ndarray:
@@ -228,42 +273,6 @@ def pixel_covariance(image: np.ndarray, sky: np.ndarray, reach: int) -> np.ndarr
     return cov
 
 
-def pixel_correlation(image: np.ndarray, sky: np.ndarray, n: int = 3) -> tuple[float, dict[tuple[int, int], float]]:
-    """Variance and correlation of the noise at lags up to ``n`` pixels; what is left at 4 and 5 is taken for faint sources."""
-    reach = 5
-    cov = pixel_covariance(image, sky, reach)
-    lag = np.arange(-reach, reach + 1)
-    far = np.maximum(abs(lag[:, None]), abs(lag)) > n
-    near = cov - np.mean(cov[far])
-    var = near[reach, reach]
-    return float(var), {(int(j), int(i)): float(near[reach + j, reach + i] / var) for j in lag for i in lag if max(abs(j), abs(i)) <= n}
-
-
-def subaru_correlation(image: np.ndarray, sky: np.ndarray, n: int = 6) -> tuple[float, dict[tuple[int, int], float]]:
-    """Variance and correlation of the noise of a Subaru coadd, at lags up to ``n`` pixels along rows and columns.
-
-    That noise has the power spectrum ``v (1 + A(kx) + A'(ky))``. Faint sources add power only below 0.3 cycles
-    per pixel, where the PSF ends, so the mean over ``|ky| > 0.3`` gives ``A`` at every ``kx``, and the same for ``A'``.
-    """
-    reach, size = 8, 64
-    cov = pixel_covariance(image, sky, reach)
-    lag = np.arange(-reach, reach + 1)
-    taper = np.cos(np.pi * lag / (2 * reach + 2)) ** 2
-    padded = np.zeros((size, size))
-    padded[np.ix_(lag, lag)] = cov * taper[:, None] * taper
-    power = np.fft.fft2(padded).real
-    high = abs(np.fft.fftfreq(size)) > 0.3
-    along = [power[:, high].mean(1), power[high].mean(0)]  # by ky, by kx
-    var = np.mean([2 * p.mean() - p[high].mean() for p in along])
-    out = {(0, 0): 1.0}
-    for axis, p in enumerate(along):
-        c = np.fft.ifft(p).real[1 : n + 1] / taper[reach + 1 : reach + 1 + n] / var
-        for k, v in enumerate(c, 1):
-            for q in (k, -k):
-                out[(q, 0) if axis == 0 else (0, q)] = float(v)
-    return float(var), out
-
-
 def steepness(image: np.ndarray) -> np.ndarray:
     """Slope and curvature of an image, in counts per pixel: Pan-STARRS i weights follow it."""
     gy = gaussian_filter1d(image, 1.0, axis=0, order=0)
@@ -281,6 +290,64 @@ def steepness(image: np.ndarray) -> np.ndarray:
     return np.sqrt(grad2, out=grad2)
 
 
+def blank_sky(image: np.ndarray) -> np.ndarray:
+    """Pixels more than 6 (rows plus columns) from any place where the smoothed image is 2 sigma above its median."""
+    smooth = gaussian_filter(image, 2.0)
+    smooth -= np.median(smooth)
+    return distance_transform_cdt(smooth <= 2 * 1.4826 * np.median(np.abs(smooth)), metric="taxicab") > 6
+
+
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+def sky_covariance(level: np.ndarray, sky: np.ndarray) -> np.ndarray:
+    """Covariance of blank pixels by separation, up to ``COV_REACH``: the median of cells of ``COV_CELL`` pixels.
+
+    Each cell's is about its own mean, as ShapePipe measures noise. Over the whole tile at once, a few places with
+    uneven sky or deeper noise than their weights say would add correlation at every separation.
+    """
+    n = N // COV_CELL
+    cells = lambda a: a[: n * COV_CELL, : n * COV_CELL].reshape(n, COV_CELL, n, COV_CELL).swapaxes(1, 2).reshape(-1, COV_CELL, COV_CELL)
+    return np.median([pixel_covariance(v - v[s].mean(), s, COV_REACH) for v, s in zip(cells(level), cells(sky)) if s.mean() > 0.3], 0)
+
+
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+def noise_correlation(cov: np.ndarray) -> tuple[float, dict[tuple[int, int], float]]:
+    """Variance of the noise and its correlation between pixels, fading to zero from ``COV_FLAT`` to ``COV_REACH + 1``."""
+    lag = np.arange(-COV_REACH, COV_REACH + 1)
+    far = np.maximum(np.abs(lag[:, None]), np.abs(lag))
+    fade = np.cos(0.5 * np.pi * np.clip((far - COV_FLAT) / (COV_REACH + 1 - COV_FLAT), 0, 1)) ** 2
+    variance = float(cov[COV_REACH, COV_REACH])
+    return variance, {(int(j), int(i)): float(c) for j, row in zip(lag, cov * fade / variance) for i, c in zip(lag, row)}
+
+
+# @sc [decision:images_and_psf.coadd_noise_and_zero_point]
+def donor_zero_point(
+    image: np.ndarray, bad: np.ndarray, psf: Any, light: np.ndarray | None, base: dict[str, Any], band: str, band_zp: float
+) -> float:
+    """How much fainter [mag] the donor's stars are in its own counts than in its calibrated catalog, at ``band_zp``.
+
+    The median of the stars of r = 18 to 20.5, each fitted with the PSF that the tile is drawn with.
+    """
+    cat = base["cat"]
+    flux = cat[f"FLUX_{band}"] * 10 ** (-0.4 * cat[f"EXTINCTION_{band}"])  # the catalog's fluxes are free of dust
+    use = (cat["STAR_FLAG"] == 1) & (cat["FLAGS"] == 0) & (cat["MAG_AUTO"] > 18) & (cat["MAG_AUTO"] < 20.5)
+    use &= (cat[f"OK_{band}"] == 1) & (flux > 0)
+    share = []
+    for x, y, f in zip(base["x"][use], base["y"][use], flux[use] * 10 ** (0.4 * (band_zp - 23.9))):
+        stamp, i, j = psf.evaluate(x, y), round(float(x)), round(float(y))
+        if stamp is None:
+            continue
+        t = len(stamp) // 2
+        here = np.s_[max(j - t, 0) : j + t + 1, max(i - t, 0) : i + t + 1]
+        if image[here].shape != stamp.shape or bad[here].any():
+            continue
+        stamp = np.fft.ifft2(fourier_shift(np.fft.fft2(stamp), (y - j, x - i))).real
+        if light is not None:
+            m = len(light) // 2
+            stamp = (stamp + light[m - t : m + t + 1, m - t : m + t + 1]) / (1 + light.sum())
+        share.append((image[here] * stamp).sum() / (stamp**2).sum() / f)
+    return float(-2.5 * np.log10(np.median(share)))
+
+
 def _read_donor_base(real: str | Path, tile: str, catalogue: str | Path) -> dict[str, Any]:
     """Donor catalogue, star selection, and r-band blank-sky mask shared across all bands."""
     import h5py
@@ -288,20 +355,15 @@ def _read_donor_base(real: str | Path, tile: str, catalogue: str | Path) -> dict
     survey = _survey_module()
     with h5py.File(catalogue) as f:
         first = np.unique(f["NUMBER"][:], return_index=True)[1]
-        cat = {k: f[k][:][first] for k in ("XWIN_WORLD", "YWIN_WORLD", "MAG_AUTO", "FLUX_RADIUS", "FLAGS", "SNR_WIN")}
+        columns = ["XWIN_WORLD", "YWIN_WORLD", "MAG_AUTO", "FLUX_RADIUS", "FLAGS", "SNR_WIN", "STAR_FLAG"]
+        columns += [f"{k}_{b}" for b in SATURATION for k in ("FLUX", "OK", "EXTINCTION") if f"FLUX_{b}" in f]
+        cat = {k: f[k][:][first] for k in columns}
     r, _w, header, good = survey.load_band_image(tile, "r", [str(real)])
     del _w
     r_cal = survey.calibrate_band(r, None, good, inplace=True)[0]
     del r, good
-    smooth = gaussian_filter(r_cal, 2.0)
+    sky = blank_sky(r_cal)
     del r_cal
-    med = np.median(smooth)
-    smooth -= med
-    limit = 1.4826 * np.median(np.abs(smooth))
-    bright_r = smooth > 2 * limit
-    del smooth
-    sky = distance_transform_cdt(~bright_r, metric="taxicab") > 6 if np.any(bright_r) else np.ones(bright_r.shape, bool)
-    del bright_r
     x, y = survey.pixel_xy(header, cat["XWIN_WORLD"], cat["YWIN_WORLD"])
     stars, size = survey.select_stars(cat["MAG_AUTO"], cat["FLUX_RADIUS"], cat["FLAGS"], x, y)
     bright = (cat["MAG_AUTO"] > 14.5) & (cat["MAG_AUTO"] < 17.5) & (cat["FLUX_RADIUS"] < 1.5 * size)
@@ -391,17 +453,20 @@ def read_donor(
 
     image, weight, own, good = survey.load_band_image(tile, band, [str(real)])
     path, gain = survey.find_band_files(tile, band, [str(real)])[0], own.get("GAIN")
-    bad = weight <= 0
+    bad = ~good | ~(weight > 0)
+    if band not in HSC:
+        bad |= weight < NO_DATA_WEIGHT * np.percentile(weight[~bad], 95)
     if band in HSC:
-        image, _, _ = survey.calibrate_band(image, None, good, inplace=True)
+        image, _, _ = survey.calibrate_band(image, None, ~bad, inplace=True)
         psf = HscPsf(path)
     else:
-        image, ivar, _ = survey.calibrate_band(image, weight.copy(), good, inplace=True)
+        image, ivar, _ = survey.calibrate_band(image, np.where(bad, np.float32(0.0), weight), ~bad, inplace=True)
         psf = StackedPsf(image, ivar, x[stars], y[stars])
         del ivar
     del good
     light = light_beyond_psf(path, cat, base["size"]) if star_light and band in HSC else None
     wing = star_wing(image, bad, x[base["bright"]], y[base["bright"]], psf, light)
+    zero_point = donor_zero_point(image, bad, psf, light, base, band, band_zp[band])
 
     sky = base["sky"] & ~bad
     variance = np.where(
@@ -419,6 +484,15 @@ def read_donor(
     del cells
     depth_cells[~np.isfinite(depth_cells)] = np.nanmedian(depth_cells)
     depth = visit_depth(variance, sky) if band in HSC else _upsample_cells_bilinear(depth_cells)
+
+    # A Subaru visit's variance is its own counts over the gain, so a pixel with bright noise has less weight, and the
+    # weighted mean of the sky falls below its mean by the slope of variance against noise times the noise's variance.
+    weighted_sky = 0.0
+    if band in HSC:
+        quiet = sky & (image * image < 16 * depth)
+        values, w = image[quiet].astype(float), 1 / variance[quiet].astype(float)
+        weighted_sky = np.average(values, weights=w) - values.mean()
+        del quiet, values, w
 
     inv_sqrt_depth = np.float32(1.0) / np.sqrt(depth)
     level = image * inv_sqrt_depth
@@ -449,11 +523,12 @@ def read_donor(
         added = np.array([0.0, *(np.median(ex_si[k]) for k in bins_i)])
         del st_s, ex_si, bins_i
     del excess, image
-    np.clip(level, np.float32(-5.0), np.float32(5.0), out=level)
-    scale, correlation = (subaru_correlation if band in HSC else pixel_correlation)(level, sky)
+    covariance = sky_covariance(level, sky)
     del level, sky
+    variance_ratio = float(covariance[COV_REACH, COV_REACH])
     if band in PANSTARRS_SKY:
-        per_count = np.median(depth) * scale / (10 ** (-0.4 * (PANSTARRS_SKY[band] - band_zp[band])) * survey.PIX_SCALE**2)
+        sky_counts = 10 ** (-0.4 * (PANSTARRS_SKY[band] - band_zp[band])) * survey.PIX_SCALE**2
+        per_count = float(np.median(depth[~bad])) * variance_ratio / sky_counts
     return {
         "path": str(path),
         "psf": psf,
@@ -462,8 +537,10 @@ def read_donor(
         "depth": depth.astype("f4", copy=False),
         "bad": bad,
         "planes": donor_planes(path) if band in HSC else None,
-        "scale": scale,
-        "correlation": correlation,
+        "covariance": covariance,
+        "per_noise": -weighted_sky / variance_ratio,
+        "epoch": subaru_epoch(path) if band in HSC else None,
+        "zero_point": zero_point,
         "per_count": per_count,
         "in_weight": (counts, added),
     }
@@ -869,6 +946,7 @@ def draw_light(
     wing: tuple[np.ndarray, np.ndarray, int] | None = None,
     light: np.ndarray | None = None,
     *,
+    star_shift: np.ndarray,
     achromatic: bool = False,
     position_errors: float = 0.0,
     psf_err_grid: np.ndarray | None = None,
@@ -922,7 +1000,8 @@ def draw_light(
             _, _, bg1, bg2 = galaxies_of(truth, layers, parts, component="bulge", idx=i)
             gal[f"b_{arm}"] = np.stack([bg1, bg2])
     i_star = near(truth["star_X"], truth["star_Y"])
-    stars = np.stack([*pixel(truth["star_X"][i_star], truth["star_Y"][i_star]), flux(star_mag[i_star]), np.zeros(len(i_star))])
+    star_x, star_y = np.stack([truth["star_X"], truth["star_Y"]])[:, i_star] + star_shift[:, i_star]
+    stars = np.stack([*pixel(star_x, star_y), flux(star_mag[i_star]), np.zeros(len(i_star))])
     star_b_ln = truth[f"star_{moment}"][i_star].astype(float) if colored else None
     bx = by = bf = np.empty(0)
     if bright is not None:
@@ -1008,6 +1087,7 @@ def draw_coadd_bands(
     star_light: bool = True,
     psf_errors: bool = True,
     zp_scatter: bool = True,
+    proper_motion: bool = True,
     position_errors: dict[str, float] | None = None,
     color_law_shift: dict[str, tuple[float, float]] | None = None,
     asteroids: bool = False,
@@ -1025,6 +1105,8 @@ def draw_coadd_bands(
     spatially correlated residual field matching real stars.
     ``zp_scatter=False`` leaves coadd zero points exact; by default shifts each tile by a random
     zero-point error of `COADD_ZP_SCATTER` [mag] so ShapePipe's Gaia calibration acts as on the sky.
+    ``proper_motion=False`` leaves the stars of ``g`` and ``z`` where they are in ``r``; by default they move
+    for the years between the donor's Subaru visits and its MegaCam exposures.
     ``position_errors`` [mas, rms per axis] by band shifts each coadd off its header's WCS.
     Returns ``{band: donor_file_path}`` so callers can attach rotated HSC PSF archives for ``g`` and ``z``.
     """
@@ -1063,14 +1145,22 @@ def draw_coadd_bands(
     donor_paths: dict[str, str] = {}
     fft_workers = max(1, min(n_workers, 8))
     arm_workers = max(1, min(len(arm_map), n_workers, 4))
+    motion = star_proper_motion((star_mag["g"] if "g" in star_mag else truth["star_MAG_g"]) - truth["star_MAG"], [cfg["seed"], 8])
+    first_arm = next(iter(arm_map))
+    sky_of: dict[int, np.ndarray] = {}
     with ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"), initializer=_start) as pool:
         for band in bands:
             donor_info = donors.pop(band)
             donor_paths[band] = donor_info["path"]
+            ratio = donor_info["covariance"] / donor_info["covariance"][COV_REACH, COV_REACH]
+            years = 0.0
+            if proper_motion and band in HSC:
+                years = donor_info["epoch"] - megacam_epoch(cfg["tile_exposures"][donor], _kit_root(kit_dir))
             print(
-                f"{band}: {Path(donor_info['path']).name}, sky rms {np.median(donor_info['depth']) ** 0.5:.3f} in the weights, "
-                f"{donor_info['scale'] ** 0.5:.3f} times that in the pixels, "
-                f"correlation with the next pixel {donor_info['correlation'][0, 1]:.3f}, "
+                f"{band}: {Path(donor_info['path']).name}, sky rms {np.median(donor_info['depth'][~donor_info['bad']]) ** 0.5:.3f} in the weights, "
+                f"{donor_info['covariance'][COV_REACH, COV_REACH] ** 0.5:.3f} times that in the pixels, "
+                f"correlation with the next pixel {ratio[COV_REACH, COV_REACH + 1]:.3f}, stars {donor_info['zero_point']:+.4f} mag fainter in counts, "
+                f"variance {donor_info['per_noise']:.5f} per count of noise, stars moved for {years:+.2f} yr, "
                 f"photon noise {donor_info['per_count']:.4f} per count, "
                 f"wing of {donor_info['wing'][2]} stars [1e-8] {np.round(1e8 * donor_info['wing'][1], 1)}, "
                 + ("" if donor_info["light"] is None else f"light beyond the PSF {donor_info['light'].sum():.4f} of the flux, ")
@@ -1078,8 +1168,6 @@ def draw_coadd_bands(
                 f"{np.round(donor_info['in_weight'][1], 3)}, unusable {donor_info['bad'].mean():.4f}",
                 flush=True,
             )
-            noise_power = _correlation_power(donor_info["correlation"], workers=fft_workers)
-            sky_scale = np.sqrt(donor_info["depth"] * donor_info["scale"]).astype(np.float32)
             for k, tile in enumerate(cfg["tiles"]):
                 band_id = int.from_bytes(band.encode())
                 psf_err_grid = (
@@ -1087,11 +1175,11 @@ def draw_coadd_bands(
                     if psf_errors and band in HSC
                     else None
                 )
-                dzp = (
-                    float(np.random.default_rng([cfg["seed"], k, band_id, 5]).normal(0.0, COADD_ZP_SCATTER[band]))
-                    if zp_scatter and band in COADD_ZP_SCATTER
-                    else 0.0
-                )
+                dzp = 0.0
+                if zp_scatter:  # the donor's own on its own tile, and the survey's scatter about it on the block's others
+                    dzp = donor_info["zero_point"]
+                    if k:
+                        dzp += float(np.random.default_rng([cfg["seed"], k, band_id, 5]).normal(0.0, COADD_ZP_SCATTER[band]))
                 header, light, n_gal = draw_light(
                     pool,
                     cfg,
@@ -1113,11 +1201,21 @@ def draw_coadd_bands(
                     psf_err_grid=psf_err_grid,
                     zp_offset=dzp,
                     color_law_shift=(color_law_shift or {}).get(band),
+                    star_shift=years * motion,
                     kit_dir=kit_dir,
                 )
+                if k not in sky_of:
+                    with fits.open(out_dir / first_arm / f"images/SP_tiles/CFIS_simu_image-{tile.replace('.', '-')}.fits") as f:
+                        sky_of[k] = blank_sky(f[0].data.astype("f4"))
+                # The donor's blank sky also holds the light of sources too faint to mask, which the tile draws itself.
+                blank = sky_of[k] & ~donor_info["bad"]
+                unseen = sky_covariance(light[first_arm] / np.sqrt(donor_info["depth"]), blank)
+                variance, correlation = noise_correlation(donor_info["covariance"] - unseen)
+                noise_power = _correlation_power(correlation, workers=fft_workers)
+                sky_scale = np.sqrt(donor_info["depth"] * variance).astype(np.float32)
                 rng = np.random.default_rng([cfg["seed"], k, int.from_bytes(band.encode())])
-                sky = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers) * sky_scale
-                photons = correlated_noise(rng, donor_info["correlation"], power=noise_power, workers=fft_workers)
+                sky = correlated_noise(rng, correlation, power=noise_power, workers=fft_workers) * sky_scale
+                photons = correlated_noise(rng, correlation, power=noise_power, workers=fft_workers)
                 extra_coadd: np.ndarray | float = 0.0
                 if asteroids and band in HSC:
                     ra_t, dec_t = cfg["tile_centres"][k]
@@ -1181,6 +1279,7 @@ def draw_coadd_bands(
                     img_light = np.minimum(_light[arm], SATURATION[_band])
                     steps = steepness(img_light) if _band in PANSTARRS_SKY else img_light
                     noise = _sky + _photons * np.sqrt(np.maximum(img_light, 0) * _donor["per_count"])
+                    variance = _donor["depth"] + np.interp(steps, *_donor["in_weight"]) + _donor["per_noise"] * noise
                     write_coadd(
                         out_dir / arm / "bands",
                         _tile,
@@ -1188,7 +1287,7 @@ def draw_coadd_bands(
                         _header,
                         np.minimum(img_light + noise, SATURATION[_band]).astype("f4"),
                         _donor,
-                        (_donor["depth"] + np.interp(steps, *_donor["in_weight"])).astype("f4"),
+                        variance.astype("f4"),
                         saturated=saturated,
                     )
 

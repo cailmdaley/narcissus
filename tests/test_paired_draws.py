@@ -175,6 +175,35 @@ def test_draw_agrees_with_its_stars():
     assert far > 1.2 * np.std(at(draws[0]) - at(draws[1]))
 
 
+def test_unprojected_residual_grids_keep_full_matern_variance_and_condition_on_stars():
+    """Unprojected draws (`project_poly=False`) retain full Matérn variance and still condition on stars."""
+    prior = ResidualPrior(var=4e-5, length=2.0, poly_var=0.0, noise0=0.0, noise_snr=0.05)
+    rng, chips = np.random.default_rng(13), _chips()
+    none = dict(ccd=np.empty(0, int))
+    var_unproj = np.mean([
+        np.mean([g[c][2].var() for c in range(4)])
+        for g in (draw_residual_grids(none, chips, (prior, prior), seed=k, project_poly=False) for k in range(25))
+    ])
+    var_proj = np.mean([
+        np.mean([g[c][2].var() for c in range(4)])
+        for g in (draw_residual_grids(none, chips, (prior, prior), seed=k, project_poly=True) for k in range(25))
+    ])
+    assert var_unproj > 1.4 * var_proj
+    assert abs(var_unproj / prior.var - 1.0) < 0.25
+
+    s = _stars(rng, 100)
+    truth = draw_residual_grids(none, chips, (prior, prior), seed=0, project_poly=False)
+    at = lambda g: np.concatenate([interp_grid(g[c], s["x1"][s["ccd"] == c], s["y1"][s["ccd"] == c]) for c in range(4)])
+    order = np.concatenate([np.flatnonzero(s["ccd"] == c) for c in range(4)])
+    s = {k: v[order] for k, v in s.items()}
+    d = at(truth) + rng.standard_normal((100, 3)) * np.sqrt(prior.star_variance(s["snr"]))[:, None]
+    draws = [draw_residual_grids(dict(s, d=d), chips, (prior, prior), seed=k, project_poly=False) for k in (1, 2, 3, 4)]
+    prior_rms = np.std(at(truth))
+    assert np.std([at(g) - at(truth) for g in draws]) < 0.5 * prior_rms
+    far = np.std([draws[0][c] - draws[1][c] for c in range(4)])
+    assert far > 1.2 * np.std(at(draws[0]) - at(draws[1]))
+
+
 def test_a_psf_image_per_object_draws_what_the_linear_model_draws():
     basis = _basis()
     poly = np.array([[1.0, 0.4], [1.0, -0.3]])
