@@ -53,7 +53,7 @@ Draw with the ShapePipe checkout that will measure the tiles: the Subaru PSF and
 *One tile through ShapePipe's photometry, against its truth.*
 
 - **Photometry.** Median colors of isolated galaxies are right to 0.005 mag down to $r = 23$ (0.02 mag in $u - r$) and to about 0.1 mag at $r$ = 24 to 25. A neighbor within 1.5″ pulls a galaxy's $g - i$ toward its own by 0.2 to 0.4 mag. Total fluxes are 2% to 3% low for small disks and lower for faint and extended galaxies, by about the same share in each band.
-- **Noise and PSF** of the coadds match the donor's on 8 tiles to 1.1% in sky scatter, 0.9% in correlated noise, and 0.4% in PSF FWHM (medians per band).
+- **Noise and PSF** of the coadds match the donor's on 16 tiles to 1.1% in sky scatter, 0.9% in correlated noise, and 0.2% in PSF FWHM (medians per band).
 - **Light beyond the PSF model** in `g` and `z`, measured on the stars of four drawn tiles: 1.4% to 2.5% of a star's flux, within 0.05% of the donor's.
 - **Colors against 50 real tiles.** Medians agree to 0.05 mag for $r$ = 22 to 25 (0.09 mag in $g - r$ at the faint end). Galaxies at $r$ = 19 to 21 are too blue, by 0.26 mag in $u - r$ and 0.12 mag in $g - r$.
 - **Shapes against real tiles.** Where S/N is above 50, adding `z` to the fit changes the size $T$ by a factor 0.965, against 0.994 on the sky and 1.003 with one component. It adds 4.5 ± 2.0% shear information, against 4.7 ± 1.2%.

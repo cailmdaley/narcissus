@@ -192,10 +192,17 @@ decisions:
       has `rms`, 1.4826 times the median absolute deviation of whole ADU, which moves
       in steps of 1.48 ADU and is 4 to 7% above the white noise on 8 tiles;
       `five_band.draw_r.FAINT_LIGHT` takes out the average.
-      Values: GAIN = 1.53; READ_NOISE = 4.0.
+      The sky of a real chip is also uneven from a few to more than 30 pixels, which
+      `images.delivered.slow_sky` draws as a Gaussian field on each chip. Its
+      correlations are what 8 real coadds have beyond their simulated twins. They
+      are the same share of the noise in single chips (36 pairs) as in coadds of
+      about 8 exposures, so each exposure has its own. They add 0.2% to the variance
+      of a pixel and 3% to that of 5 by 5 pixels.
+      Values: GAIN = 1.53; READ_NOISE = 4.0;
+      SLOW_SKY = ((2.0, 1.4e-3), (6.0, 4.0e-4), (25.0, 3.5e-4)).
     options:
       one_gain_white_noise:
-        label: One gain for all chips, on top of the white noise
+        label: One gain for all chips, on top of the white noise, and a slowly varying sky
       header_gains_pixel_scatter:
         label: Header gain of each amplifier, on top of the scatter of blank pixels
         excluded: >-

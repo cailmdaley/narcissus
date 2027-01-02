@@ -38,6 +38,7 @@ from narcissus.images.delivered import (
     sky_gradient,
     sky_level,
     sky_photon_noise,
+    slow_sky,
 )
 from narcissus.images.five_band.truth import sky_centre, tangent_plane
 from narcissus.images.pairing import noise_sign
@@ -453,6 +454,7 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
     rms, level = cfg["rms"][exp][ccd], exposure_sky(cfg, exp)
     rng = np.random.default_rng([cfg["seed"], int(exp), ccd])
     sky_noise = sky_photon_noise(rms, rng, (NY, NX))
+    uneven = slow_sky(rms, np.random.default_rng([cfg["seed"], int(exp), ccd, 6]), (NY, NX))
     unit = rng.standard_normal(size=(NY, NX), dtype=np.float32)
     bright = mag < STAR_MAG
     signs = {1: 1.0}
@@ -570,9 +572,9 @@ def draw_chip(task: tuple[str, int, dict[str, Any], Path]) -> tuple[str, int, in
             light = bleed(light + sky) - sky
         src_noise = np.sqrt(np.maximum(light, np.float32(0.0)) / np.float32(GAIN)) * unit
         if sign == 1:
-            noise = sky_noise + src_noise
+            noise = sky_noise + uneven + src_noise
         else:
-            noise = sky_flipped + src_noise * signs[sign]
+            noise = sky_flipped + (uneven + src_noise) * signs[sign]
         if cfg["rays"]:
             base = light + level + sky_grad + noise
             with_rays = base + rays + trails

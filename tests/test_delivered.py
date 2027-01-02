@@ -15,7 +15,9 @@ from narcissus.images.delivered import (
     satellite_trails,
     sky_gradient,
     sky_level,
+    SLOW_SKY,
     sky_photon_noise,
+    slow_sky,
 )
 from narcissus.survey.surveys.unions_conditions import GAIN, READ_NOISE
 
@@ -172,3 +174,12 @@ def test_pad_megacam_untrimmed_geometry_and_header():
     assert h_out["NAXIS1"] == 2112 and h_out["NAXIS2"] == 4644
     assert np.isclose(h_out["CRPIX1"], 1032.0)
     assert h_out["DATASEC"] == "[33:2080,1:4612]"
+
+
+def test_slow_sky_has_its_correlations_and_scales_with_the_noise():
+    fields = [slow_sky(20.0, np.random.default_rng(k), (1000, 900)) for k in range(12)]
+    for lag in (0, 2, 5, 10, 20, 30):
+        want = 400 * sum(a * np.exp(-0.5 * (lag / s) ** 2) for s, a in SLOW_SKY)
+        got = np.mean([np.mean(f[lag:] * f[: len(f) - lag]) for f in fields])
+        assert abs(got / want - 1) < 0.12, lag
+    assert np.allclose(slow_sky(40.0, np.random.default_rng(0), (1000, 900)), 2 * fields[0], rtol=1e-4)

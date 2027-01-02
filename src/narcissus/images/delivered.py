@@ -11,9 +11,11 @@ another shear keep the same noise and the same cosmic rays.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
+from scipy.fft import irfft2, next_fast_len, rfft2
 
 from narcissus.survey.surveys.unions_conditions import CCD_NX, CCD_NY, GAIN, OVERSCAN_X, READ_NOISE
 
@@ -36,6 +38,7 @@ __all__ = [
     "sky_gradient",
     "sky_level",
     "sky_photon_noise",
+    "slow_sky",
 ]
 
 CEILING = 32760  # largest value in a delivered MegaCam chip [ADU]; its header's SATURATE says 65535
@@ -48,6 +51,10 @@ COSMIC_RAY_DEAD_TIME = 45.0
 # Median fractional sky slope across a MegaCam CCD (4.6% peak-to-peak; 8% at 95th percentile).
 SKY_SLOPE_MEDIAN = 0.046
 SKY_SLOPE_LOG_SIGMA = 0.34
+# Unevenness of a real chip's sky: a sum of Gaussian correlations, each with its scale [pixels] and its variance over
+# that of the pixels' white noise.
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+SLOW_SKY = ((2.0, 1.4e-3), (6.0, 4.0e-4), (25.0, 3.5e-4))
 # Drawn satellite trails per MegaCam CCD (~2.3% flagged by weightmask STREAK after ~45% detection efficiency on faint/short trails).
 SAT_TRAIL_CCD_RATE = 0.045
 # Physical flux-linear brighter-fatter PSF area slope d(ln T)/dx_bf [mag^-1 at mag=20], matching ShapePipe gp_kernel.
@@ -84,6 +91,22 @@ def sky_photon_noise(rms: float, rng: np.random.Generator, shape: tuple[int, int
     sky_e = rng.poisson(lam, size=shape).astype(np.float32) - np.float32(lam)
     read_e = np.float32(READ_NOISE) * rng.standard_normal(shape, dtype=np.float32)
     return ((sky_e + read_e) / np.float32(GAIN)).astype(np.float32)
+
+
+@lru_cache(maxsize=2)
+def _slow_sky_amplitude(shape: tuple[int, int]) -> np.ndarray:
+    """Square root of the power of `SLOW_SKY` at the frequencies of ``rfft2``."""
+    ky, kx = 2 * np.pi * np.fft.fftfreq(shape[0])[:, None], 2 * np.pi * np.fft.rfftfreq(shape[1])
+    k2 = ky**2 + kx**2
+    return np.sqrt(sum(a * 2 * np.pi * s**2 * np.exp(-0.5 * k2 * s**2) for s, a in SLOW_SKY)).astype(np.float32)
+
+
+# @sc [decision:images_and_psf.drawn_pixel_noise]
+def slow_sky(rms: float, rng: np.random.Generator, shape: tuple[int, int]) -> np.ndarray:
+    """Uneven sky [ADU] of one chip whose white noise is ``rms``: a Gaussian field with the correlations `SLOW_SKY`."""
+    full = tuple(next_fast_len(n + 75, real=True) for n in shape)  # opposite edges are neighbors in the transform
+    white = rng.standard_normal(full, dtype=np.float32)
+    return np.float32(rms) * irfft2(rfft2(white) * _slow_sky_amplitude(full), full)[: shape[0], : shape[1]]
 
 
 def paired_sky_noise(sky_noise: np.ndarray, rms: float) -> np.ndarray:

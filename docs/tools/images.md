@@ -53,17 +53,19 @@ Stamps of 65, 129, or 255 pixels cut off 0.3% of the light at $r$ = 21 to 23.
 `as_delivered` adds the sky, its noise, and cosmic rays to noiseless light, and returns integers in ADU, clipped at MegaCam's ceiling:
 
 ```python
-from narcissus.images import as_delivered, cosmic_rays, sky_level, sky_photon_noise
+from narcissus.images import as_delivered, cosmic_rays, sky_level, sky_photon_noise, slow_sky
 
 rays = rms * cosmic_rays(library, rng, rms=rms)                # one chip's worth of real cosmic rays
 sky_noise = sky_photon_noise(rms, rng, light.shape)            # photons of the sky and read noise
+uneven = slow_sky(rms, rng, light.shape)                       # correlated sky unevenness on each chip
 normal = rng.standard_normal(light.shape)                      # for the photon noise of the sources
-chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_noise)
+chip = as_delivered(light, rms, sky_level(rms), normal, rays, sky_noise=sky_noise + uneven)
 ```
 
 - **`rms`** is the chip's white noise in ADU, the square root of [`noise_var`](surveys.md). Don't use the scatter of blank pixels, which includes undetected galaxies.
 - **Gain.** Delivered images have 1.53 electrons per ADU; the header's gains belong to the raw images.
 - **Sky noise.** `sky_photon_noise` has the skewness of real photon noise, which shifts sky estimates such as 2.5 median − 1.5 mean. Without `sky_noise`, the noise is Gaussian.
+- **Slow sky unevenness.** `slow_sky` draws a correlated Gaussian field (`SLOW_SKY`, scales of 2, 6, and 25 pixels) measured on real MegaCam chips and coadds. Adding it to each chip brings the `r` coadd's 5×5 correlated noise and `SKYSIG` scatter into agreement with real tiles (0.1% in correlated noise and 1.099 against 1.115 in `SKYSIG` scatter on 8 tiles).
 - **Paired images.** Reuse `sky_noise`, `normal`, and `rays` under another shear to keep the noise. `paired_sky_noise` gives a partner whose noise cancels.
 - **`library`** is a file of cosmic rays cut from UNIONS exposures, which isn't in this repository; `validation/cosmic_rays/` makes it. It holds real tracks of any length, each as often as on the sky. In ShapePipe's run config, set `exposure_masking: weightmask`.
 - **Cosmic rays** have the same charge under any sky, so `cosmic_rays` needs the chip's `rms`. For an exposure of `exptime` seconds, pass `scale=exptime / COSMIC_RAY_REF_EXPTIME`. CADC rejects them when it stacks exposures, so stack the exposures without them.
