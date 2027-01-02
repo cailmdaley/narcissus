@@ -1,4 +1,4 @@
-# COSMOS2020 Farmer galaxy colors minus the corrected ones, (band - r) in mag, by observed COSMOS2020 r. Subtract from COSMOS2020 before fitting colors; this also removes Galactic dust. Measured against CLAUDS+HSC totals, then shifted by constants, because those totals use 2 arcsec apertures without matched seeing: u by -0.050 (SDSS stars), i by -0.011 and z by -0.061 (Legacy DR10 galaxies). population_red_refit*.json were fitted before the shifts.
+# COSMOS2020 Farmer galaxy colors minus the corrected ones, (band - r) in mag, by observed COSMOS2020 r. Subtract from COSMOS2020 before fitting colors; this also removes Galactic dust. Measured against CLAUDS+HSC totals, then shifted by constants, because those totals use 2 arcsec apertures without matched seeing: u by -0.050 (SDSS stars), i by -0.011 and z by -0.061 (Legacy DR10 galaxies). population_red_refit*.json are fitted to colors corrected with this table.
 r_mag,u_minus_r,g_minus_r,i_minus_r,z_minus_r
 19.750,-0.0017,-0.0231,0.0188,-0.0155
 21.000,0.0128,-0.0118,0.0196,-0.0180
