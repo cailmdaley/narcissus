@@ -4,6 +4,8 @@ import numpy as np
 from narcissus.images.delivered import (
     BRIGHTER_FATTER_SLOPE,
     CEILING,
+    COSMIC_RAY_DEAD_TIME,
+    COSMIC_RAY_REF_EXPTIME,
     MEGACAM_UNTRIMMED_SHAPE,
     SKY_SLOPE_MEDIAN,
     apply_serial_cti,
@@ -95,6 +97,9 @@ def test_cosmic_rays_follow_the_real_counts_and_sizes():
     }
     out = cosmic_rays(library, np.random.default_rng(2), (1000, 2048))
     assert abs(out.sum() / 50 / (8000 * 1.75) - 1) < 0.02
+    # Legacy library without `rms` ignores `rms` and scales linearly without dead time.
+    np.testing.assert_array_equal(out, cosmic_rays(library, np.random.default_rng(2), (1000, 2048), rms=15.0))
+    np.testing.assert_array_equal(out, cosmic_rays(library, np.random.default_rng(2), (1000, 2048), rms=30.0))
     scaled = cosmic_rays(library, np.random.default_rng(2), (1000, 2048), scale=0.5)
     assert abs(scaled.sum() / 50 / (4000 * 1.75) - 1) < 0.03
 
@@ -117,6 +122,42 @@ def test_long_tracks_cross_the_edges_and_keep_their_charge():
     # The same rays on a chip with twice the library's noise: half as many sigma, the same charge.
     noisy = cosmic_rays(library, np.random.default_rng(3), (1000, 2048), rms=30.0)
     np.testing.assert_allclose(30.0 * noisy, 15.0 * out)
+
+
+def test_physical_cosmic_rays_dead_time_and_edge_clipping():
+    # Dead-time scaling: counts follow (t + COSMIC_RAY_DEAD_TIME) / (COSMIC_RAY_REF_EXPTIME + COSMIC_RAY_DEAD_TIME).
+    point_lib = {
+        "light": np.array([10.0], np.float32),
+        "core": np.array([True]),
+        "shape": np.array([[1, 1]]),
+        "size_all": np.array([1]),
+        "n_per_ccd": np.array([10000]),
+        "good": np.array([1000 * 1000]),
+        "rms": 15.0,
+    }
+    ref = cosmic_rays(point_lib, np.random.default_rng(4), (1000, 1000), scale=1.0, rms=15.0)
+    for exptime in (0.0, 100.0, 300.0):
+        scale = exptime / COSMIC_RAY_REF_EXPTIME
+        got = cosmic_rays(point_lib, np.random.default_rng(4), (1000, 1000), scale=scale, rms=15.0)
+        expected_ratio = (exptime + COSMIC_RAY_DEAD_TIME) / (COSMIC_RAY_REF_EXPTIME + COSMIC_RAY_DEAD_TIME)
+        assert abs(got.sum() / ref.sum() - expected_ratio) < 0.02
+
+    # Tall tracks (>50 px) cross top/bottom edges uniformly and clip cleanly on chips smaller than the track.
+    tall_lib = {
+        "light": np.ones(160, np.float32),
+        "core": np.ones(160, bool),
+        "shape": np.array([[160, 1]]),
+        "size_all": np.array([160]),
+        "n_per_ccd": np.array([16000]),
+        "good": np.array([1000 * 1000]),
+        "rms": 15.0,
+    }
+    tall = cosmic_rays(tall_lib, np.random.default_rng(5), (1000, 1000), rms=15.0)
+    rows = tall.sum(1) / (16000 * 160 / 1000)
+    for edge in (rows[:100], rows[-100:]):
+        assert abs(edge.mean() - 1) < 0.05
+    tiny = cosmic_rays(tall_lib, np.random.default_rng(6), (40, 40), rms=15.0)
+    assert tiny.shape == (40, 40) and tiny.dtype == np.float32 and tiny.sum() > 0
 
 
 def test_brighter_fatter_dt_is_flux_linear_and_vanishes_faint():

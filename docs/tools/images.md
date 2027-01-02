@@ -94,6 +94,9 @@ ebv = filament_ebv(read_cirrus("028.fits"), ra, dec, ebv_map, light_per_ebv=2000
 | Batched renderer, galaxies of $r$ = 20 to 24.5 | GalSim | pixels within $3 \times 10^{-4}$ of the peak; shear response differs by $(3.4 \pm 1.0) \times 10^{-7}$ |
 | `sky_level` | 480 amplifiers of real exposures | 0.997 of the measured sky, 3% scatter |
 | `as_delivered`, bias $m$ with cosmic rays and `weightmask` | delivered flags, no cosmic rays | differs by $(-2.7 \pm 2.3) \times 10^{-3}$ |
+| `cosmic_rays` (uncapped library), track lengths, charge, and `weightmask` survival, 8 tiles | real MegaCam exposures on the same tiles | 2.98% unflagged light (0.76% outside 1 px dilation) against 2.89% (0.64%); 7.73 against 7.48 escaped rays above $20\sigma$ per chip |
+| `cosmic_rays` and `apply_serial_cti`, downstream asymmetry removed by ShapePipe, 11 exposures | real MegaCam exposures on pair 028 | $(0.103, 0.055, 0.023)\%$ at $d = +1, +2, +3$ px against $(0.111, 0.059, 0.025)\%$ |
+| `cosmic_rays` (uncapped library), four-pair shear and catalog test, 8 tiles (104,725 galaxies) | same noise without cosmic rays | $\Delta m_1 = (+0.89 \pm 3.25) \times 10^{-3}$, $\Delta c_1 = (-0.64 \pm 0.52) \times 10^{-4}$, 0 added false shear galaxies |
 
 `tests/test_slice1_inject.py` has the unit checks, and `validation/validate_coadd_psf.py` checks the coadd PSF against analytic moments.
 
