@@ -822,6 +822,7 @@ def like_real_profiles_and_shapes(
     return hlr_out, n_out, q_out
 
 
+# @sc [decision:images_and_psf.close_companions]
 def build_truth(
     cfg: dict[str, Any],
     out: str | Path,
@@ -835,7 +836,7 @@ def build_truth(
     binaries: bool = True,
     match_real_morphology: bool = True,
     dust_mismatch: bool = False,
-    companions: bool | Any = False,
+    companions: bool | Any = True,
 ) -> dict[str, Any]:
     """Generate the truth ``.npz`` for one block and write it to ``out``.
 

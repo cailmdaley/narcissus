@@ -607,6 +607,55 @@ decisions:
       anchors_brighter_than_24_5:
         label: Links within 4 arcsec that include a galaxy of r < 24.5
 
+  close_companions:
+    label: Physical close galaxy companions below 4 arcsec in five-band truth catalogs
+    rationale: >-
+      SKiLLS lightcone patches are nearly flat in 1 + w(theta) below 4 arcsec
+      (1.15 at 4 to 5 arcsec rising only to 1.22 at 0.5 to 1 arcsec), leaving
+      100 simulated UNIONS survey-4 tiles short of real data by 11.35 +- 0.72%
+      in weighted nearest-neighbor fraction below 2 arcsec, 11.65 +- 1.06% in
+      Tractor blends (N_blend > 1), and 19 to 24% in physical (|dz| < 0.05)
+      unique-object pairs at 1 to 2 arcsec, while inflating score-weighted
+      response at 1.5 to 2.5 arcsec by +4.05 +- 0.69% and depleting the
+      S/N > 50 low-response tail (R < 0.3). `images.companions.place_companions`
+      moves 4.9% of galaxies from the same narrow redshift slice (|dz|/(1+z) <
+      dz_slice) into 0.3 to 4.0 arcsec of brighter hosts on the pre-cut square
+      patch before `near_exposures`, conserving magnitude counts identically and
+      assigning 300 km/s pairwise velocities so pairs shear coherently in
+      `shear_in_groups`. Default parameters come directly from the blind Euclid
+      Q1 and Hubble COSMOS fit without refitting to UNIONS shear bias. On 6
+      paired tuning tiles (placement_scale = 0.50, 0.75, 1.00), placement_scale
+      = 0.75 raises d_nn < 2 arcsec by +13.9 +- 2.5%, raises N_blend > 1 by
+      +13.9 +- 1.3%, lowers matched-(size, S/N) R_shear excess by -1.09 +- 0.28%,
+      and adds +0.27 +- 0.08 pp to the S/N > 50 R < 0.3 tail. On 8 validation
+      tiles with updated galaxy morphology and coadd noise (same noise draws),
+      enabling companions cuts matched-(size, S/N) R_shear excess from +2.04 +-
+      0.48% to +1.17 +- 0.57% (r-only +1.34% to +0.13%, r+g+z +2.14% to +1.25%),
+      leaves isolated S/N > 50 galaxies unchanged (+1.00% to +1.05%), and cuts
+      S/N > 50 d_nn < 2 arcsec R_shear excess from +8.50% to +4.68% (R < 0.3
+      deficit from -2.85 to -0.77 +- 2.05 pp), with no regressions in per-band
+      flux errors or star sizes. Caveats on those 8 tiles (which fluctuate
+      +5.6% high in total galaxy counts vs +1.8% on 100 pairs): placement_scale
+      = 0.75 moves weighted d_nn < 2 arcsec from -9.94% to +7.98 +- 2.08%
+      (unweighted +4.84 +- 1.78%), weighted N_blend > 1 from -9.44% to +6.65 +-
+      3.40%, and FRACFLUX_r > 0.1 from -18.7% to -4.5 +- 7.8% (scaling onto the
+      100-pair morphology-adjusted deficits projects N_blend > 1 near 0% and
+      weighted d_nn < 2 arcsec near +4%); r = 22 to 23 close neighbors overshoot
+      at +22.6 +- 5.4%, while bright r = 18 to 21 hosts remain -32.9 +- 17.2%
+      low because the Euclid Q1 fit clamps host magnitude at r = 22. We retain
+      blind placement_scale = 0.75 without tuning to these 8 tiles, deferring
+      any recalibration to the combined 16-tile held-out and 4-arm shear-bias
+      validation.
+      Values: CompanionModel.placement_scale = 0.75; CompanionModel.theta_core = 0.50;
+      CompanionModel.theta_min = 0.30; CompanionModel.theta_max = 4.00;
+      CompanionModel.sigma_v_kms = 300.0; CompanionModel.dz_slice = 0.03;
+      build_truth::companions = True; draw_five_band_block::companions = True.
+    options:
+      euclid_q1_physical_companions:
+        label: Move 4.9% of redshift-matched SKiLLS galaxies within 0.3 to 4.0 arcsec using the Euclid Q1 companion model
+      raw_skills_positions:
+        label: Leave SKiLLS galaxy positions unmodified (companions=False)
+
   real_galaxy_morphology:
     label: Rescaling of SKiLLS galaxy sizes, Sérsic indices, and radial ellipticities to real UNIONS distributions
     rationale: >-

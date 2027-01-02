@@ -23,6 +23,7 @@ def _synthetic_patch(n_gal: int = 8000, side_deg: float = 0.25, seed: int = 17):
 
 
 def test_resolve_companion_model():
+    assert resolve_companion_model() == DEFAULT_COMPANION_MODEL
     assert resolve_companion_model(False) is None
     assert resolve_companion_model(True) == DEFAULT_COMPANION_MODEL
     custom = CompanionModel(placement_scale=1.0)
@@ -30,6 +31,18 @@ def test_resolve_companion_model():
     assert resolve_companion_model({"placement_scale": 0.5}) == CompanionModel(placement_scale=0.5)
     with pytest.raises(TypeError):
         resolve_companion_model("invalid")  # type: ignore[arg-type]
+
+
+def test_five_band_defaults_enable_companions():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src" / "narcissus" / "images" / "five_band"
+    for fname, fn_name in (("truth.py", "build_truth"), ("pipeline.py", "draw_five_band_block")):
+        tree = ast.parse((root / fname).read_text(encoding="utf-8"))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+        kw = {a.arg: d for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults)}
+        assert isinstance(kw["companions"], ast.Constant) and kw["companions"].value is True
 
 
 def test_apply_five_band_companions_preserves_counts_and_groups_coherently():

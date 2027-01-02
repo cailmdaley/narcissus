@@ -22,7 +22,7 @@ __all__ = ["apply_five_band_companions", "resolve_companion_model"]
 
 
 def resolve_companion_model(
-    companions: bool | CompanionModel | dict[str, Any] = False,
+    companions: bool | CompanionModel | dict[str, Any] = True,
 ) -> CompanionModel | None:
     """Resolve a ``companions`` flag or specification into a `CompanionModel` or ``None``."""
     if not companions:

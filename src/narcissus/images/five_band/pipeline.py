@@ -45,6 +45,7 @@ def dust_of_donor(dust_map: str | Path, donor: str, centre: Sequence[float], out
     return Path(out)
 
 
+# @sc [decision:images_and_psf.close_companions]
 def draw_five_band_block(
     block_path: str | Path,
     set_dir: str | Path,
@@ -61,7 +62,7 @@ def draw_five_band_block(
     bulge_disk: bool = True,
     binaries: bool = True,
     match_real_morphology: bool = True,
-    companions: bool | Any = False,
+    companions: bool | Any = True,
     mode: str = "shears",
     arms: Sequence[str] | None = None,
     delivered: str | Path = "",

@@ -28,6 +28,7 @@ __all__ = [
 _C_KMS: float = 299_792.458
 
 
+# @sc [decision:images_and_psf.close_companions]
 @dataclass(frozen=True)
 class CompanionModel:
     """Parametric model of physical close-pair excess beyond the baseline catalogue.
@@ -207,9 +208,12 @@ def place_companions(
     busy[h_all] = True
 
     lists = []
+    z_lists = []
     for kb in range(len(mc)):
         j = np.flatnonzero(bin_idx == kb)
-        lists.append(j[np.argsort(z_in[j])])
+        js = j[np.argsort(z_in[j])]
+        lists.append(js)
+        z_lists.append(z_in[js])
 
     moved_idx, host_idx = [], []
     sig_dz = model.sigma_v_kms / _C_KMS
@@ -218,7 +222,7 @@ def place_companions(
         if len(L) == 0:
             continue
         dz_win = model.dz_slice * (1.0 + z_in[a])
-        lo, hi = np.searchsorted(z_in[L], [z_in[a] - dz_win, z_in[a] + dz_win])
+        lo, hi = np.searchsorted(z_lists[kb], [z_in[a] - dz_win, z_in[a] + dz_win])
         cand = L[lo:hi]
         cand = cand[~busy[cand]]
         if len(cand) == 0:
