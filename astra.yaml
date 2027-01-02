@@ -40,7 +40,8 @@ inputs:
       Committed galaxy, star, and quasar template library (5 Blanton & Roweis
       2007 kcorrect templates, 29 Pickles 1998 main-sequence stars, Selsing 2016
       quasar composite, and speclite bandpasses for CFHT MegaCam, HSC,
-      Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell).
+      Pan-STARRS, DECam, SDSS, LSST, Euclid, and Bessell; Euclid VIS from the
+      SVO Filter Profile Service).
   xgpaint_reference:
     label: XGPaint.jl reference flux fixture
     path: tests/fixtures/xgpaint_extragalactic.npz

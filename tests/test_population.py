@@ -294,3 +294,10 @@ def test_sersic_morphology():
     assert np.isclose(m_cut.concentration[0], 3.0)
     assert np.isnan(m_cut.hlr[3]) and np.isnan(m_cut.sersic_n[5])
 
+
+
+def test_vis_bandpass_includes_the_detector():
+    """Gaia stars in COSMOS and EDF-North exclude a VIS curve that stays flat to 9200 Angstrom."""
+    wave, response = pop._bandpass("Euclid-VIS")
+    at = np.interp([7000.0, 9000.0], wave, response)
+    assert 0.4 < at[1] / at[0] < 0.7

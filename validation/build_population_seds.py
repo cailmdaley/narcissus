@@ -8,12 +8,14 @@ Collects, on a common footing, the inputs ``narcissus.galaxies.population.sed_ta
   from the STScI reference atlas;
 - the Selsing et al. (2016) quasar composite (1000 to 11000 Angstrom, rest frame);
 - bandpass curves from ``speclite`` (CFHT MegaCam, HSC, Pan-STARRS, DECam, SDSS, LSST,
-  Euclid, Bessell), converted to Angstrom.
+  Euclid NISP, Bessell), converted to Angstrom;
+- the Euclid VIS curve from the SVO Filter Profile Service (``Euclid/VIS.vis``, ASCII), which
+  includes the telescope and the detector. The ``speclite`` curve stays flat to 9200 Angstrom.
 
 Writes ``src/narcissus/galaxies/data/population_seds.npz``. Wavelengths are in Angstrom and spectra
 are ``f_lambda`` in arbitrary units per template.
 
-Run with ``python validation/build_population_seds.py <kcorrect dir> <pickles dir> <selsing file> <speclite filter dir>``.
+Run with ``python validation/build_population_seds.py <kcorrect dir> <pickles dir> <selsing file> <speclite filter dir> <SVO VIS file>``.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ PICKLES_MAIN_SEQUENCE = {
 FILTER_SETS = ("cfht_megacam", "hsc2017", "panstarrs", "decam2014", "sdss2010", "lsst2023", "Euclid", "bessell")
 
 
-def main(kcorrect_dir: Path, pickles_dir: Path, selsing_file: Path, filter_dir: Path) -> None:
+def main(kcorrect_dir: Path, pickles_dir: Path, selsing_file: Path, filter_dir: Path, vis_file: Path) -> None:
     out: dict[str, np.ndarray] = {}
 
     with fits.open(kcorrect_dir / "templates" / "kcorrect-default-v4.fits") as h:
@@ -72,6 +74,9 @@ def main(kcorrect_dir: Path, pickles_dir: Path, selsing_file: Path, filter_dir: 
         out[f"bandpass:{name}:wavelength"] = t["wavelength"].quantity.to_value("Angstrom").astype(np.float32)
         out[f"bandpass:{name}:response"] = np.asarray(t["response"], dtype=np.float32)
         names.append(name)
+    vis = np.loadtxt(vis_file)
+    out["bandpass:Euclid-VIS:wavelength"] = vis[:, 0].astype(np.float32)
+    out["bandpass:Euclid-VIS:response"] = vis[:, 1].astype(np.float32)
     out["bandpass_names"] = np.array(names)
 
     dest = ROOT / "src" / "narcissus" / "galaxies" / "data" / "population_seds.npz"
@@ -83,4 +88,4 @@ def main(kcorrect_dir: Path, pickles_dir: Path, selsing_file: Path, filter_dir: 
 
 
 if __name__ == "__main__":
-    main(*(Path(a) for a in sys.argv[1:5]))
+    main(*(Path(a) for a in sys.argv[1:6]))

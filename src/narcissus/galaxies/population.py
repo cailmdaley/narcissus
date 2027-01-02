@@ -146,7 +146,8 @@ def bandpass_names() -> tuple[str, ...]:
     The curves come from ``speclite``: ``cfht_megacam-{u,ustar,g,r,i,z}``,
     ``hsc2017-{g,r,r2,i,i2,z,y}``, ``panstarrs-{g,r,i,z,y,w}``, ``decam2014-{u,g,r,i,z,Y}``,
     ``sdss2010-{u,g,r,i,z}``, ``lsst2023-{u,g,r,i,z,y}``, ``Euclid-{VIS,Y,J,H}`` and
-    ``bessell-{U,B,V,R,I}``.
+    ``bessell-{U,B,V,R,I}``. ``Euclid-VIS`` is the SVO curve ``Euclid/VIS.vis``, which includes the
+    detector.
     """
     return tuple(str(n) for n in _library()["bandpass_names"])
 
